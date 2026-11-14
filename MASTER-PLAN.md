@@ -8,14 +8,14 @@ tags:
   - heatmap
   - neon-postgres
   - agent-first
-status: Active (M1-S1 Done -> Next: M1-S2 & M2-S1)
+status: Active (M0, M1, M2 Done -> Next: M3 Skills & /batch Excel)
 ---
 
 # 🗺️ MASTER PLAN & SPRINT ROADMAP (`finance-manage-ag`)
 
 > [!IMPORTANT] Kim Chỉ Nam Thực Thi (Anti-Drift Rules)
 > 1. **Không làm lệch thứ tự Phase:** Hoàn thành tầng **Database (Neon) + Sườn `.md` (M1 & M2)** trước khi gắn **Skills/MCP (M3)** và **Tự động hóa/Dashboards (M4)**.
-> 2. **Rule Thẻ Tín Dụng (`accounts/cards/*.md`):** Tạo sẵn bộ sườn `.md` từ dữ liệu DB hiện có trước để hệ thống chạy ngay; bạn có thể gửi link chi tiết từng thẻ để cập nhật/chuẩn hóa bất kỳ lúc nào mà **không chặn** tiến độ của DB hay các luồng khác.
+> 2. **Rule Thẻ Tín Dụng (`accounts/cards/*.md`):** Đã tạo sẵn bộ sườn `.md` từ dữ liệu DB hiện có để hệ thống chạy ngay; bạn có thể gửi link chi tiết từng thẻ để cập nhật/chuẩn hóa bất kỳ lúc nào mà **không chặn** tiến độ của DB hay các luồng khác.
 > 3. **Zero-Hallucination Math:** Mọi phép tính số dư (`Available`), nợ (`Net Debt`), và hạn mức hoàn tiền (`Remaining Cap`) đều do **Neon Postgres Views & Functions** xử lý 100%.
 
 ---
@@ -27,11 +27,11 @@ status: Active (M1-S1 Done -> Next: M1-S2 & M2-S1)
 | **0. Discovery & Audit** | Đọc hiểu repo cũ, truy vết luồng, kiểm kê 59 accounts, 58 rules, 10 batches | `M0-S1` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | Đã chụp snapshot toàn bộ DB thực tế |
 | **0. Architecture RFC** | Chốt kiến trúc **Neon Postgres + Cloudflare Worker (Mistral) + Obsidian iPad + TablePro** | `M0-S2` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | Chi tiết tại `ARCHITECTURE.md` |
 | **1. Repo Scaffold** | Khởi tạo `/Users/rei/Github/finance-manage-ag`, phân chia 9 skills & cấu trúc thư mục, push 1st commit | `M1-S1` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | Đã push lên `namnt888/finance-manage-ag` |
-| **1. Markdown Skeletons** | Sinh tự động sườn `.md` cho 26 thẻ, 25 bank, 3 túi sinh lời, 4 tài sản, 16 people (Pre-fill từ DB cũ) | `M1-S2` | 🟡 **NEXT** | `░░░░░░░░░░ 0%` | Tạo sườn trước, điền chi tiết rule thẻ sau |
-| **2. Neon DB Migration** | Tạo project Neon, bê nguyên schema + dữ liệu từ Supabase sang Neon, kết nối TablePro | `M2-S1` | 🟡 **NEXT** | `░░░░░░░░░░ 0%` | Giữ nguyên 100% UUID để không lệch Sheet |
-| **2. Deterministic Views** | Viết 5 SQL Views (`v_account_available_balance`, `v_person_cycle_debt`, `v_card_cycle_cashback`...) & RPC | `M2-S2` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Kiểm thử sai số = `0 VND` so với app cũ |
-| **3. Core Agent Skills** | Viết 9 file `SKILL.md` (`/submit`, `/batch`, `/interest`, `/advisor`, `/reconcile`, `/rollover`, `/gold`, `/report`) | `M3-S1` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Cho Antigravity / Claude / OpenCode |
-| **3. Batch Excel Engine** | Đưa mẫu `.xlsx` vào `batches/templates/`, viết script điền tiền & tách **Trả thẳng vs. Chờ trả Linked Bank** | `M3-S2` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Gõ `/batch` là ra file `.xlsx` + lưu DB |
+| **1. Markdown Skeletons** | Sinh tự động sườn `.md` cho 24 thẻ active, 25 bank, 3 túi sinh lời, 4 tài sản, 16 people (Pre-fill từ DB cũ) | `M1-S2` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | Đã sinh toàn bộ file `.md` + `_INDEX.md` |
+| **2. Neon DB Migration** | Tạo project Neon, bê nguyên 25 bảng (3,020 dòng) từ Supabase sang Neon, giữ nguyên 100% UUID | `M2-S1` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | `01_tables.sql` + dữ liệu đã lên `neondb` |
+| **2. Deterministic Views** | Viết 5 SQL Views (`v_account_available_balance`, `v_person_cycle_debt`, `v_card_cycle_cashback`...) & RPC | `M2-S2` | 🟢 **DONE** | `▓▓▓▓▓▓▓▓▓▓ 100%` | Parity Check 59 accounts: sai số = `0 VND` |
+| **3. Core Agent Skills** | Viết 9 file `SKILL.md` (`/submit`, `/batch`, `/interest`, `/advisor`, `/reconcile`, `/rollover`, `/gold`, `/report`) | `M3-S1` | 🟡 **NEXT** | `░░░░░░░░░░ 0%` | Cho Antigravity / Claude / OpenCode |
+| **3. Batch Excel Engine** | Đưa mẫu `.xlsx` vào `batches/templates/`, viết script điền tiền & tách **Trả thẳng vs. Chờ trả Linked Bank** | `M3-S2` | 🟡 **NEXT** | `░░░░░░░░░░ 0%` | Gõ `/batch` là ra file `.xlsx` + lưu DB |
 | **4. Obsidian Dashboards** | Tạo 4 màn hình DataviewJS (`Command Center`, `Cards Cap`, `People Debt`, `Wealth`) chạy trên Mac & iPad | `M4-S1` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Fetch trực tiếp qua Neon HTTP SQL API |
 | **4. Zero-VPS Bridge** | Deploy Cloudflare Worker kết nối **Mistral (Text + Pixtral Vision)**, Telegram/Slack, Samsung & Google Sheet | `M4-S2` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Tự động hóa ảnh chụp màn hình trừ tiền |
 | **5. Monthly Cron & Report**| GitHub Actions ngày 01 hàng tháng (Subscriptions, Installments, Tab Sheet mới) & Skill `/report` | `M5-S1` | ⚪ **PENDING** | `░░░░░░░░░░ 0%` | Báo cáo phân tích tài chính cuối tháng |
@@ -42,9 +42,9 @@ status: Active (M1-S1 Done -> Next: M1-S2 & M2-S1)
 
 ```mermaid
 flowchart LR
-    M0["🟢 M0: Discovery & Architecture<br/>(M0-S1, M0-S2 — DONE)"] --> M1["🟡 M1: Scaffold & MD Skeletons<br/>(M1-S1 DONE, M1-S2 NEXT)"]
-    M1 --> M2["⚪ M2: Neon Postgres & Views<br/>(M2-S1 Migration, M2-S2 SQL Views)"]
-    M2 --> M3["⚪ M3: 9 Skills & /batch Excel<br/>(M3-S1 Skills, M3-S2 Batch Engine)"]
+    M0["🟢 M0: Discovery & Architecture<br/>(M0-S1, M0-S2 — DONE)"] --> M1["🟢 M1: Scaffold & MD Skeletons<br/>(M1-S1, M1-S2 — DONE)"]
+    M1 --> M2["🟢 M2: Neon Postgres & Views<br/>(M2-S1, M2-S2 — DONE)"]
+    M2 --> M3["🟡 M3: 9 Skills & /batch Excel<br/>(M3-S1, M3-S2 — NEXT)"]
     M3 --> M4["⚪ M4: Obsidian iPad & Mistral Bridge<br/>(M4-S1 Dashboards, M4-S2 Worker)"]
     M4 --> M5["⚪ M5: Cron & Monthly Report<br/>(M5-S1 Automation & Analytics)"]
 ```
@@ -55,32 +55,25 @@ flowchart LR
 
 ---
 
-### 🏗️ Milestone 1: Khởi Tạo Repo & Bộ Sườn Markdown (`.md` Skeletons) — `🟡 IN PROGRESS`
+### 🏗️ Milestone 1: Khởi Tạo Repo & Bộ Sườn Markdown (`.md` Skeletons) — `🟢 COMPLETED`
 - [x] **`M1-S1` — Scaffold Directory & 1st Commit (`🟢 DONE`):**
   - Tạo thư mục `/Users/rei/Github/finance-manage-ag` độc lập, phân chia rõ `accounts/`, `batches/`, `config/`, `skills/`, `dashboards/`, `database/`, `workers/`.
   - Push `1st commit` lên `https://github.com/namnt888/finance-manage-ag`.
-- [ ] **`M1-S2` — Auto-Generate `.md` Skeletons (Tạo sườn file từ DB cũ, Pre-fill metadata):**
-  - Tạo `AGENTS.md` và `README.md` chuẩn cho `finance-manage-ag`.
-  - Tự động sinh **26 file sườn `.md`** trong `accounts/cards/` (có sẵn `account_id`, `credit_limit`, `billing_day`, `family_parent_id`, `linked_bank`, và khung YAML trống/sơ bộ để bạn bổ sung rule chi tiết từng thẻ sau).
-  - Tự động sinh sườn `.md` cho `accounts/banks/` (25 bank), `accounts/yield-pockets/` (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`), `accounts/wealth/` (`Gold Holdings`, `Chứng chỉ quỹ...`), và `people/` (16 hồ sơ kèm `sheet_id`, `qr_image`).
-  - Tạo `config/mcc/mcc-dictionary.md`, `config/subscriptions/active-subscriptions.md`, `config/bank-mappings/banks.md`.
+- [x] **`M1-S2` — Auto-Generate `.md` Skeletons (`🟢 DONE`):**
+  - Đã sinh tự động **24 file sườn `.md`** cho toàn bộ thẻ active trong `accounts/cards/` kèm `accounts/cards/_INDEX.md`.
+  - Đã sinh tự động `accounts/banks/_INDEX.md`, `accounts/yield-pockets/*.md` (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`), `accounts/wealth/_INDEX.md`, và `people/*.md` (16 hồ sơ kèm `sheet_url`).
+  - Đã tạo `config/mcc/mcc-dictionary.md`, `config/subscriptions/active-subscriptions.md`, `config/bank-mappings/banks.md`.
 
 ---
 
-### 🐘 Milestone 2: Di Trú Sang Neon Postgres & Xây Dựng Deterministic Engine — `⚪ UPCOMING`
-- [ ] **`M2-S1` — Neon Postgres Setup & Full Data Migration:**
-  - Tạo project miễn phí trên [Neon.tech](https://neon.tech) (chọn region Singapore `ap-southeast-1` cho tốc độ nhanh nhất tại VN).
-  - Chạy script di trú toàn bộ cấu trúc bảng & dữ liệu (`accounts`, `transactions`, `transaction_events`, `people`, `batches`, `batch_items`, `subscriptions`, `installment_slots`, `gold_prices`) từ Supabase sang Neon (**giữ nguyên 100% UUID**).
-  - Kết nối thử nghiệm trên **[TablePro](https://tablepro.app)**.
-- [ ] **`M2-S2` — Deterministic SQL Views & Stored Functions (Chống lệch Balance 100%):**
-  - Tạo 5 SQL Views trên Neon:
-    1. `v_account_available_balance` (tự động xử lý Family Card & `not_calculate_balance`).
-    2. `v_person_cycle_debt` (tính `Original`, `Sum Back`, `Final Price`, `Received`, `Net Debt` theo `debt_cycle_tag`).
-    3. `v_card_cycle_cashback` (tính `spent_amount`, `min_spend`, `est_cashback`, `remaining_cap`, `vol_profit`).
-    4. `v_batch_pending_clear` (theo dõi các khoản Batch Transfer đang chờ cắt nợ ở Linked Bank vs. đã trả thẳng).
-    5. `v_monthly_financial_summary` (tổng hợp dữ liệu cho báo cáo `/report`).
-  - Tạo hàm SQL RPC `submit_agent_txn(...)` để mọi lệnh gọi từ Agent/Mistral đều được chuẩn hóa tự động ngay trong DB.
-  - Chạy **Parity Check**: Đối chiếu số dư giữa Neon Views và Supabase cũ (sai số = `0 VND`).
+### 🐘 Milestone 2: Di Trú Sang Neon Postgres & Xây Dựng Deterministic Engine — `🟢 COMPLETED`
+- [x] **`M2-S1` — Neon Postgres Setup & Full Data Migration (`🟢 DONE`):**
+  - Đã kết nối tới Neon Postgres (`neondb` — PostgreSQL 18.7 tại `ap-southeast-1`) qua `.env.local` bảo mật.
+  - Đã di trú **25 bảng (3,020 bản ghi: 996 transactions, 1,224 events, 59 accounts, 58 rules...)** sang Neon, giữ nguyên 100% UUID.
+- [x] **`M2-S2` — Deterministic SQL Views & Stored Functions (`🟢 DONE`):**
+  - Đã khởi tạo 5 SQL Views trên Neon (`database/schema/02_views.sql`): `v_transactions_enriched`, `v_account_available_balance`, `v_person_cycle_debt`, `v_card_cycle_cashback`, `v_batch_pending_clear`.
+  - Đã khởi tạo hàm RPC `submit_agent_txn(...)` và `compute_card_cycle_tag(...)` (`database/functions/01_rpc.sql`).
+  - **Parity Check:** Kiểm tra đối chiếu toàn bộ 59 tài khoản giữa Neon View và thuật toán `financial.service.ts` đạt **0 lệch (0 VND diff)**.
 
 ---
 

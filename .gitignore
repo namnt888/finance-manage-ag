@@ -1,0 +1,17 @@
+# Secrets & Environment variables (NEVER COMMIT)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# macOS / OS files
+.DS_Store
+
+# Local DB / cache / temp files
+*.sqlite
+*.sqlite3
+*.db
+node_modules/
+.wrangler/
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
