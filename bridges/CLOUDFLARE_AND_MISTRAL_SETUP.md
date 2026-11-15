@@ -84,3 +84,12 @@ Trên **[Mistral Le Chat](https://chat.mistral.ai/)**:
    - [`accounts/cards/_INDEX.md`](../accounts/cards/_INDEX.md) và các file trong `accounts/cards/*.md` (Rule 26 thẻ tín dụng từ `rcgv.vn`)
    - [`batches/templates/_TEMPLATE_SCHEMAS.md`](../batches/templates/_TEMPLATE_SCHEMAS.md) (Cấu trúc xuất file Excel Batch MBB & VIB)
 3. Gắn Library **`Finance-Manage-AG`** vào Agent trên Le Chat ➔ Từ đó bạn hỏi bất kỳ câu nào trên điện thoại/iPad (*" Đang cần quẹt 15tr bảo hiểm hoặc siêu thị thì dùng thẻ nào tối ưu?"*), Mistral sẽ tra cứu chính xác từng MCC và hạn mức từ repo của bạn!
+
+---
+
+## 💬 Telegram Bot Webhook (`/webhook/telegram`)
+
+1. **Multi-Provider AI Fallback (18s timeout/provider):** Hỗ trợ `AI_PROVIDERS_JSON`, `GITHUB_TOKEN`, `OPENROUTER_API_KEY` (mặc định `openrouter/free` + model dự phòng), `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`.
+2. **Instant Feedback & Background Execution:** Gửi ngay `"⏳ Chờ chút nhé, đang xử lý..."` rồi chạy AI/DB qua `ctx.waitUntil(...)` và `editMessageText` kết quả vào đúng tin nhắn đó.
+3. **Session Memory & Inline Confirm Buttons:** Lưu 6–8 lượt chat gần nhất + `pending_action` vào bảng `public.telegram_sessions` trên Neon DB (gõ `/reset` hoặc `/clear` để làm mới). Khi xoá giao dịch (`xóa txn <uuid>`), bot chạy fast-path <1s trả về bản backup + nút **`✅ Xác nhận xoá`** / **`❌ Huỷ`** (hoặc xác nhận bằng text `"có"`/`"ok"`).
+4. **MCP Tools (`/mcp`):** `get_finance_snapshot`, `submit_finance_transaction`, `update_finance_transaction` (bao gồm `is_sync_sheet`), `delete_finance_transaction` (`confirm=false` lấy backup -> `confirm=true` xoá & sync sheet), `sync_person_sheet`.

@@ -12,7 +12,7 @@ flowchart LR
     A1["AI Agent Local\n(Antigravity / Claude / Hermes)"]
     A2["Obsidian Vault\n(macOS & iPadOS)"]
     A3["TablePro Native GUI\n(macOS / iPadOS)"]
-    A4["Telegram / Samsung Auto\n(Mistral + Pixtral OCR)"]
+    A4["Telegram / Samsung Auto\n(Multi-AI + Inline Confirm)"]
   end
 
   subgraph Brain["🧠 Markdown Knowledge & Skills"]
