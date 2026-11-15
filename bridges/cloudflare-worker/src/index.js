@@ -470,9 +470,119 @@ function buildTelegramProviderList(env, hasImage) {
   return providers;
 }
 
-async function runTelegramAgentWithProvider(env, provider, baseMessages, tools) {
+function fmtVnd(n) {
+  return Math.round(Number(n || 0)).toLocaleString("vi-VN") + " ₫";
+}
+
+function formatDeleteResultMessage(res) {
+  if (!res || res.status === "not_found") {
+    return `⚠️ Không tìm thấy giao dịch \`${res?.txn_id || ""}\` (có thể đã được xoá trước đó).`;
+  }
+  if (res.status !== "deleted") {
+    return `⚠️ Không thể xoá: ${res?.message || JSON.stringify(res)}`;
+  }
+  const b = res.deleted_backup || {};
+  const ua = res.updated_account;
+  const ss = res.sheet_sync;
+  const lines = [
+    `✅ *Đã xoá giao dịch thành công!*`,
+    `• ID: \`${b.id}\``,
+    `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""}${b.subtype ? " / " + b.subtype : ""})`,
+    `• Thẻ/TK: *${b.account_name || "-"}*${b.person_name ? " • Người: *" + b.person_name + "*" : ""}${b.debt_cycle_tag ? " • Kỳ: `" + b.debt_cycle_tag + "`" : ""}`,
+    `• Nguồn: ${b.shop_name || b.shop_source || "-"} • Ghi chú: ${b.notes || "-"}`,
+  ];
+  if (ua) {
+    lines.push("");
+    lines.push(`💳 *${ua.account_name}* (SK ngày ${ua.billing_day || "-"} • Hạn TT ngày ${ua.payment_due_day || "-"})`);
+    lines.push(`• Khả dụng: *${fmtVnd(ua.available_balance)}* | Dư nợ: *${fmtVnd(ua.utilized_debt)}* | HM: ${fmtVnd(ua.effective_credit_limit)}`);
+  }
+  if (ss) {
+    lines.push(ss.status === "ok" || ss.ok ? `📄 Google Sheet (${b.person_name}): Đã đồng bộ lại ✅` : `⚠️ Sheet sync: ${ss.error || JSON.stringify(ss)}`);
+  }
+  return lines.join("\n");
+}
+
+async function tgApi(env, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json().catch(() => ({ ok: false }));
+}
+
+async function sendTgText(env, chatId, text, replyMarkup = null) {
+  const payload = { chat_id: chatId, text, parse_mode: "Markdown" };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
+  let data = await tgApi(env, "sendMessage", payload);
+  if (!data.ok) {
+    const plain = { chat_id: chatId, text };
+    if (replyMarkup) plain.reply_markup = replyMarkup;
+    data = await tgApi(env, "sendMessage", plain);
+  }
+  return data?.result?.message_id || null;
+}
+
+async function editTgText(env, chatId, messageId, text, replyMarkup = null) {
+  if (!messageId) return sendTgText(env, chatId, text, replyMarkup);
+  const payload = { chat_id: chatId, message_id: messageId, text, parse_mode: "Markdown" };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
+  let data = await tgApi(env, "editMessageText", payload);
+  if (!data.ok) {
+    const plain = { chat_id: chatId, message_id: messageId, text };
+    if (replyMarkup) plain.reply_markup = replyMarkup;
+    data = await tgApi(env, "editMessageText", plain);
+  }
+  if (!data.ok) {
+    return sendTgText(env, chatId, text, replyMarkup);
+  }
+  return messageId;
+}
+
+async function loadTgSession(env, chatId) {
+  try {
+    const rows = await queryNeon(
+      env,
+      `SELECT history, pending_action FROM public.telegram_sessions WHERE chat_id = $1 LIMIT 1`,
+      [String(chatId)]
+    );
+    if (!rows.length) return { history: [], pending_action: null };
+    return {
+      history: Array.isArray(rows[0].history) ? rows[0].history : [],
+      pending_action: rows[0].pending_action || null,
+    };
+  } catch (e) {
+    return { history: [], pending_action: null };
+  }
+}
+
+async function saveTgSession(env, chatId, history, pendingAction) {
+  try {
+    const trimmed = (Array.isArray(history) ? history : []).slice(-8);
+    await queryNeon(
+      env,
+      `INSERT INTO public.telegram_sessions (chat_id, history, pending_action, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, now())
+       ON CONFLICT (chat_id) DO UPDATE SET
+         history = EXCLUDED.history,
+         pending_action = EXCLUDED.pending_action,
+         updated_at = now()`,
+      [String(chatId), JSON.stringify(trimmed), pendingAction ? JSON.stringify(pendingAction) : null]
+    );
+  } catch (e) {}
+}
+
+function needsToolGrounding(text) {
+  return /(xoá|xóa|delete|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|repay|trả nợ|sync|sheet|giao dịch|txn)/i.test(text || "");
+}
+
+async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false) {
   const messages = baseMessages.map((m) => ({ ...m }));
-  for (let round = 0; round < 4; round++) {
+  let usedTool = false;
+  let pendingAction = null;
+  let replyMarkup = null;
+
+  for (let round = 0; round < 5; round++) {
     const res = await fetch(provider.url, {
       method: "POST",
       headers: {
@@ -489,9 +599,24 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools) 
 
     const toolCalls = msg.tool_calls || [];
     if (!toolCalls.length) {
-      return `${msg.content || "Đã xử lý xong."}\n\n_⚡ ${provider.name} (${provider.model})_`;
+      if (requireTool && !usedTool && round === 0) {
+        messages.push({
+          role: "user",
+          content: "CHÚ Ý: Bạn chưa gọi tool nào! Tuyệt đối không tự bịa số liệu hay tên thẻ/người. Hãy gọi đúng tool (get_finance_snapshot / delete_finance_transaction / submit_finance_transaction / sync_person_sheet) ngay bây giờ.",
+        });
+        continue;
+      }
+      if (requireTool && !usedTool) {
+        throw new Error(`${provider.name} refused to call required tool`);
+      }
+      return {
+        text: `${msg.content || "Đã xử lý xong."}\n\n_⚡ ${provider.name} (${provider.model})_`,
+        pendingAction,
+        replyMarkup,
+      };
     }
 
+    usedTool = true;
     for (const tc of toolCalls) {
       const fnName = tc.function?.name;
       let fnArgs = {};
@@ -504,6 +629,15 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools) 
       } catch (err) {
         out = { error: err.message };
       }
+      if (fnName === "delete_finance_transaction" && out?.status === "confirmation_required" && out.backup?.id) {
+        pendingAction = { type: "delete_txn", txn_id: out.backup.id, backup: out.backup };
+        replyMarkup = {
+          inline_keyboard: [[
+            { text: "✅ Xác nhận xoá", callback_data: `del_ok:${out.backup.id}` },
+            { text: "❌ Huỷ", callback_data: `del_cancel:${out.backup.id}` },
+          ]],
+        };
+      }
       messages.push({
         role: "tool",
         tool_call_id: tc.id,
@@ -511,10 +645,10 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools) 
       });
     }
   }
-  return `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`;
+  return { text: `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`, pendingAction, replyMarkup };
 }
 
-async function runTelegramAgent(env, { text, imageUrl }) {
+async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
   const providers = buildTelegramProviderList(env, Boolean(imageUrl));
   if (!providers.length) {
     throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY).");
@@ -522,11 +656,12 @@ async function runTelegramAgent(env, { text, imageUrl }) {
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
 Bạn có 4 tools: get_finance_snapshot, submit_finance_transaction, delete_finance_transaction, sync_person_sheet.
-Quy tắc:
-1. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> gọi get_finance_snapshot để lấy số liệu thật, TUYỆT ĐỐI không bịa số.
-2. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
-3. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận; chỉ gọi confirm=true khi user đồng ý, và luôn trả về bản backup JSON.
-4. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
+Quy tắc BẮT BUỘC:
+1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người (như Lộc...), tên thẻ (như VPBank Neo AI...) hoặc bất kỳ con số nào. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
+2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật.
+3. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
+4. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
+5. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
    💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
    • Khả dụng: ... | Dư nợ: ... | HM: ...
    • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
@@ -536,8 +671,13 @@ Quy tắc:
   if (text) userContent.push({ type: "text", text });
   if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });
 
+  const cleanHistory = (history || [])
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+    .slice(-6);
+
   const baseMessages = [
     { role: "system", content: systemPrompt },
+    ...cleanHistory,
     { role: "user", content: userContent.length === 1 && text ? text : userContent },
   ];
 
@@ -546,10 +686,11 @@ Quy tắc:
     function: { name: t.name, description: t.description, parameters: t.inputSchema },
   }));
 
+  const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
   const errors = [];
   for (const provider of providers) {
     try {
-      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools);
+      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool);
     } catch (err) {
       errors.push(`• ${provider.name}: ${err.message}`);
     }
@@ -725,7 +866,7 @@ function renderMobileWebUI() {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const cors = {
       "Access-Control-Allow-Origin": "*",
@@ -829,38 +970,113 @@ export default {
       // 6. Telegram Bot Webhook
       if (url.pathname === "/webhook/telegram" && request.method === "POST") {
         const update = await request.json();
+
+        // 6a. Inline Keyboard Callback (✅ Xác nhận xoá / ❌ Huỷ)
+        if (update.callback_query) {
+          const cq = update.callback_query;
+          const chatId = cq.message?.chat?.id;
+          const msgId = cq.message?.message_id;
+          const data = String(cq.data || "");
+          await tgApi(env, "answerCallbackQuery", { callback_query_id: cq.id });
+
+          if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
+            const work = (async () => {
+              const session = await loadTgSession(env, chatId);
+              if (data.startsWith("del_cancel:")) {
+                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác xoá giao dịch." }], null);
+                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác xoá giao dịch.");
+                return;
+              }
+              const txnId = data.slice("del_ok:".length).trim();
+              await editTgText(env, chatId, msgId, "⏳ Đang xoá giao dịch trên Neon DB và đồng bộ Google Sheet...");
+              let replyText;
+              try {
+                const delRes = await deleteTxnFromNeon(env, txnId, true);
+                replyText = formatDeleteResultMessage(delRes);
+              } catch (err) {
+                replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
+              }
+              await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
+              await editTgText(env, chatId, msgId, replyText);
+            })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
+          }
+          return new Response("OK");
+        }
+
         const msg = update.message;
         if (!msg) return new Response("OK");
         const chatId = msg.chat.id;
-        const text = msg.text || msg.caption || "";
-        let imageUrl = null;
+        const text = (msg.text || msg.caption || "").trim();
 
-        if (msg.photo && msg.photo.length > 0) {
-          const fileId = msg.photo[msg.photo.length - 1].file_id;
-          const fRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${fileId}`);
-          const fData = await fRes.json();
-          if (fData.ok) {
-            imageUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${fData.result.file_path}`;
+        if (text === "/reset" || text === "/clear") {
+          await saveTgSession(env, chatId, [], null);
+          await sendTgText(env, chatId, "🧹 Đã làm mới ngữ cảnh hội thoại.");
+          return new Response("OK");
+        }
+
+        // Send immediate typing + waiting placeholder so user gets instant feedback
+        await tgApi(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+        const placeholderMsgId = await sendTgText(env, chatId, "⏳ Chờ chút nhé, đang xử lý...");
+
+        const processWork = (async () => {
+          let imageUrl = null;
+          if (msg.photo && msg.photo.length > 0) {
+            const fileId = msg.photo[msg.photo.length - 1].file_id;
+            const fRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${fileId}`);
+            const fData = await fRes.json();
+            if (fData.ok) {
+              imageUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${fData.result.file_path}`;
+            }
           }
-        }
 
-        let replyText;
-        try {
-          replyText = await runTelegramAgent(env, { text, imageUrl });
-        } catch (agentErr) {
-          replyText = `⚠️ Lỗi AI Agent: ${agentErr.message}`;
-        }
-        const tgRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chat_id: chatId, text: replyText, parse_mode: "Markdown" }),
-        });
-        if (!tgRes.ok) {
-          await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: chatId, text: replyText }),
-          });
+          const session = await loadTgSession(env, chatId);
+          const pending = session.pending_action;
+          const norm = text.toLowerCase();
+
+          // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
+          if (pending && pending.type === "delete_txn" && pending.txn_id && !imageUrl) {
+            if (/^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|xoá đi|xoa di|xoá|xoa)$/i.test(norm)) {
+              let replyText;
+              try {
+                const delRes = await deleteTxnFromNeon(env, pending.txn_id, true);
+                replyText = formatDeleteResultMessage(delRes);
+              } catch (err) {
+                replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
+              }
+              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+              await editTgText(env, chatId, placeholderMsgId, replyText);
+              return;
+            }
+            if (/^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)) {
+              const replyText = "❎ Đã huỷ thao tác xoá giao dịch.";
+              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+              await editTgText(env, chatId, placeholderMsgId, replyText);
+              return;
+            }
+          }
+
+          let agentOut = { text: "", pendingAction: null, replyMarkup: null };
+          try {
+            agentOut = await runTelegramAgent(env, { text, imageUrl, history: session.history });
+          } catch (agentErr) {
+            agentOut = { text: `⚠️ Lỗi AI Agent: ${agentErr.message}`, pendingAction: null, replyMarkup: null };
+          }
+
+          const nextHistory = [
+            ...session.history,
+            { role: "user", content: text || (imageUrl ? "[Đã gửi ảnh bill]" : "") },
+            { role: "assistant", content: agentOut.text },
+          ];
+          await saveTgSession(env, chatId, nextHistory, agentOut.pendingAction || null);
+          await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
+        })();
+
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(processWork);
+        } else {
+          await processWork;
         }
         return new Response("OK");
       }
