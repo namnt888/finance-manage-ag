@@ -6,7 +6,7 @@
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 const PALETTE = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#4f46e5", "#ea580c", "#16a34a", "#dc2626"];
 function dynamicColor(str) {

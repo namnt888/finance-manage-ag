@@ -8,7 +8,7 @@ tags: [dashboard, people, debt, interactive]
 > 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 function slugifyVi(str) {
   return String(str || "")
@@ -35,7 +35,7 @@ try {
     '<label style="font-size:12px;font-weight:600;">Chế độ: <select id="p-mode"><option value="person">👤 Gộp theo Người (Gọn)</option><option value="cycle">📅 Bảng chi tiết theo Kỳ</option></select></label>' +
     '<label style="font-size:12px;font-weight:600;">Kỳ nợ: <select id="p-cycle"><option value="ALL">Tất cả kỳ</option>' + allCycles.map(c => '<option value="' + c + '">' + c + '</option>').join("") + '</select></label>' +
     '<label style="font-size:12px;font-weight:600;">Người: <select id="p-person"><option value="ALL">Tất cả (' + allPeople.length + ')</option>' + allPeople.map(p => '<option value="' + p + '">' + p + '</option>').join("") + '</select></label>' +
-    '<label style="font-size:12px;font-weight:600;">Trạng thái: <select id="p-status"><option value="UNPAID">🔥 Còn dư nợ (!= 0 đ)</option><option value="ALL">Tất cả (Gồm đã trả hết)</option></select></label>';
+    '<label style="font-size:12px;font-weight:600;">Trạng thái: <select id="p-status"><option value="UNPAID">🔥 Còn dư nợ (!= 0)</option><option value="ALL">Tất cả (Gồm đã trả hết)</option></select></label>';
   root.appendChild(filterBar);
 
   const bodyDiv = document.createElement("div");

@@ -8,7 +8,7 @@ tags: [dashboard, cards, cashback]
 ## 1. Hạn Mức Khả Dụng & Dư Nợ Thẻ (`v_account_available_balance`)
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");
@@ -43,7 +43,7 @@ try {
 ## 2. Theo Dõi Min-Spend, Hạn Mức Hoàn Tiền Còn Lại & Vol/Profit (`v_card_cycle_cashback`)
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");

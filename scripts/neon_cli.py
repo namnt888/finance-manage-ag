@@ -150,25 +150,43 @@ def generate_vault_snapshot():
             SELECT transaction_id, SUM(amount) AS total_back
             FROM public.cashback_entries
             GROUP BY transaction_id
+        ),
+        cb_rule_best AS (
+            SELECT DISTINCT ON (account_id, category_id)
+                account_id, category_id, rate, is_excluded
+            FROM public.cashback_rules
+            WHERE category_id IS NOT NULL
+            ORDER BY account_id, category_id, rate DESC
+        ),
+        enriched_cb AS (
+            SELECT
+                t.id,
+                to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
+                t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
+                t.category_name, t.shop_name,
+                t.amount, t.final_price, t.computed_sum_back, t.notes,
+                tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
+                CASE
+                    WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
+                    WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, false) = false
+                        THEN ROUND(ABS(t.amount) * COALESCE(cr.rate, 0))
+                    ELSE 0
+                END AS total_back,
+                t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
+                a.image_url AS account_image_url
+            FROM public.v_transactions_enriched t
+            JOIN public.transactions tx ON tx.id = t.id
+            LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
+            LEFT JOIN public.accounts a ON a.id = t.account_id
+            LEFT JOIN cb_rule_best cr ON cr.account_id = t.account_id AND cr.category_id = tx.category_id
+            WHERE t.status = 'posted'
+            ORDER BY t.occurred_at DESC
+            LIMIT 1200
         )
         SELECT
-            t.id,
-            to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
-            t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
-            t.category_name, t.shop_name,
-            t.amount, t.final_price, t.computed_sum_back, t.notes,
-            tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
-            COALESCE(ce.total_back, 0) AS total_back,
-            (COALESCE(ce.total_back, 0) - COALESCE(t.computed_sum_back, 0)) AS profit,
-            t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
-            a.image_url AS account_image_url
-        FROM public.v_transactions_enriched t
-        JOIN public.transactions tx ON tx.id = t.id
-        LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
-        LEFT JOIN public.accounts a ON a.id = t.account_id
-        WHERE t.status = 'posted'
-        ORDER BY t.occurred_at DESC
-        LIMIT 1200
+            *,
+            (total_back - COALESCE(computed_sum_back, 0)) AS profit
+        FROM enriched_cb
     """).get("rows", [])
 
     cashback = run_sql("""
@@ -230,12 +248,26 @@ def generate_vault_snapshot():
         ORDER BY srv.name ASC, sub.slot_number ASC
     """).get("rows", [])
 
+    cashback_rules = run_sql("""
+        SELECT
+            cr.account_id, a.name AS account_name, cr.category_id,
+            COALESCE(c.name, 'Lĩnh vực khác') AS category_name,
+            cr.rate, cr.fixed_amount, cr.max_budget, cr.min_cycle_spend,
+            cr.merchant_match, cr.sub_caps
+        FROM public.cashback_rules cr
+        JOIN public.accounts a ON a.id = cr.account_id
+        LEFT JOIN public.categories c ON c.id = cr.category_id
+        WHERE COALESCE(cr.is_excluded, false) = false
+        ORDER BY a.name ASC, cr.rate DESC
+    """).get("rows", [])
+
     snapshot = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "balances": balances,
         "people": people,
         "recent_txns": recent_txns,
         "cashback": cashback,
+        "cashback_rules": cashback_rules,
         "debts": debts,
         "batches": batches,
         "services": services,

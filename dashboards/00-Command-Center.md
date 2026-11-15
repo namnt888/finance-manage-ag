@@ -4,7 +4,7 @@
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 const fmtShort = (n) => {
   const val = Number(n || 0);
   const abs = Math.abs(val);
@@ -12,7 +12,7 @@ const fmtShort = (n) => {
   if (abs >= 1e9) return sign + (abs / 1e9).toFixed(2) + " tỷ";
   if (abs >= 1e6) return sign + (abs / 1e6).toFixed(1) + " tr";
   if (abs >= 1e3) return sign + Math.round(abs / 1e3) + " k";
-  return sign + Math.round(abs) + " đ";
+  return sign + Math.round(abs) ;
 };
 
 function classifyTxn(t) {

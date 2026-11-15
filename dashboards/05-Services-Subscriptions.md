@@ -11,7 +11,7 @@ tags: [dashboard, services, subscriptions, cron]
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 const root = dv.el("div", "", { cls: "srv-root" });
 const style = document.createElement("style");

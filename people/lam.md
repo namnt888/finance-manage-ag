@@ -6,7 +6,6 @@ image_url: "https://res.cloudinary.com/dwzciowzf/image/upload/v1771500001/ChatGP
 sheet_url: "https://docs.google.com/spreadsheets/d/1ZbrVMs4-HmDXpgrC6_NMicIwlVN5j5RLP4LqE-62y_Q"
 repay_account_name: "VIB"
 ---
-
 # 👤 Hồ Sơ Công Nợ & Sổ Cái Giao Dịch: Lam (`Lâm`)
 
 > 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]

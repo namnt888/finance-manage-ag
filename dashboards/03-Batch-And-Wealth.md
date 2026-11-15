@@ -8,7 +8,7 @@ tags: [dashboard, batch, wealth, gold]
 ## 1. Danh Sách Batch Transfer & Trạng Thái Khấu Trừ Thẻ Liên Kết
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");
@@ -38,7 +38,7 @@ try {
 ## 2. Danh Mục Đầu Tư, Chứng Chỉ Tiền Gửi & Vàng
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
 
 try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");
