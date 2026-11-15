@@ -1,8 +1,7 @@
 -- ============================================================================
 -- finance-manage-ag: Deterministic RPC Functions inside Neon PostgreSQL
 -- Allows Zero-VPS callers (Mistral, Cloudflare Worker, CLI, Obsidian) to submit
--- transactions safely with automatic cycle tag, yield-pocket routing, and
--- final_price calculation.
+-- transactions and roll over person debt safely.
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION public.compute_card_cycle_tag(
@@ -94,7 +93,7 @@ BEGIN
   END IF;
 
   -- 4. Yield-Pocket Routing Rule:
-  -- Yield pockets (e.g. Vpbank Premier, MSB Saving, Shinhan Premier: type IN ('bank','savings') AND parent_id IS NOT NULL)
+  -- Yield pockets (type IN ('bank','savings') AND parent_id IS NOT NULL)
   -- cannot transfer directly to external recipients/people. They MUST first withdraw to their parent bank account.
   v_exec_account := v_account;
   IF v_type = 'expense' AND v_account.parent_id IS NOT NULL AND v_account.type IN ('bank', 'savings') THEN
@@ -178,6 +177,114 @@ BEGIN
     'yield_pocket_routed', (v_pocket_out_id IS NOT NULL),
     'pocket_out_txn_id', v_pocket_out_id,
     'parent_in_txn_id', v_parent_in_id
+  );
+END;
+$$ LANGUAGE plpgsql;
+
+-- ============================================================================
+-- Deterministic Person Debt Rollover RPC (`public.rollover_person_debt`)
+-- Uses virtual account SERVICE_PENDING (77777777-8888-8888-8888-777777777777)
+-- to close source_cycle and carry forward remaining debt into target_cycle.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.rollover_person_debt(
+  p_person_name TEXT,
+  p_source_cycle TEXT,
+  p_target_cycle TEXT,
+  p_amount NUMERIC DEFAULT NULL,
+  p_is_debt_increase BOOLEAN DEFAULT false,
+  p_occurred_at TIMESTAMPTZ DEFAULT now()
+) RETURNS JSONB AS $$
+DECLARE
+  v_service_pending_id UUID := '77777777-8888-8888-8888-777777777777';
+  v_person RECORD;
+  v_net_debt NUMERIC := 0;
+  v_roll_amount NUMERIC;
+  v_repay_cat_id UUID := NULL;
+  v_src_type TEXT;
+  v_src_subtype TEXT;
+  v_src_note TEXT;
+  v_tgt_type TEXT;
+  v_tgt_subtype TEXT;
+  v_tgt_note TEXT;
+  v_src_txn_id UUID;
+  v_tgt_txn_id UUID;
+BEGIN
+  IF p_source_cycle = p_target_cycle THEN
+    RAISE EXCEPTION 'source_cycle and target_cycle must be different';
+  END IF;
+
+  SELECT id, name, label INTO v_person
+  FROM public.people
+  WHERE LOWER(name) = LOWER(TRIM(p_person_name))
+     OR LOWER(COALESCE(label, '')) = LOWER(TRIM(p_person_name))
+  LIMIT 1;
+
+  IF v_person.id IS NULL THEN
+    RAISE EXCEPTION 'Person not found: %', p_person_name;
+  END IF;
+
+  SELECT COALESCE(net_debt, 0) INTO v_net_debt
+  FROM public.v_person_cycle_debt
+  WHERE person_id = v_person.id AND debt_cycle_tag = p_source_cycle
+  LIMIT 1;
+
+  v_roll_amount := COALESCE(p_amount, v_net_debt);
+  IF v_roll_amount IS NULL OR v_roll_amount <= 0 THEN
+    RAISE EXCEPTION 'No positive debt amount to roll over for % in cycle % (net_debt = %)', v_person.name, p_source_cycle, v_net_debt;
+  END IF;
+
+  SELECT id INTO v_repay_cat_id FROM public.categories WHERE code = 'repayment' LIMIT 1;
+
+  IF p_is_debt_increase THEN
+    v_src_type := 'expense';
+    v_src_subtype := 'lent';
+    v_src_note := '[Debt Rollover] Increase debt rollover to ' || p_target_cycle;
+    v_tgt_type := 'income';
+    v_tgt_subtype := 'repayment';
+    v_tgt_note := '[Debt Rollover] Debt rolled over from ' || p_source_cycle;
+  ELSE
+    v_src_type := 'income';
+    v_src_subtype := 'repayment';
+    v_src_note := '[Debt Rollover] Rollover remaining debt to ' || p_target_cycle;
+    v_tgt_type := 'expense';
+    v_tgt_subtype := 'lent';
+    v_tgt_note := '[Debt Rollover] Debt rolled over from ' || p_source_cycle;
+  END IF;
+
+  -- 1. Source Cycle Transaction
+  INSERT INTO public.transactions (
+    amount, type, subtype, account_id, category_id, person_id,
+    notes, shop_source, occurred_at, persisted_cycle_tag, debt_cycle_tag,
+    final_price, status, is_sync_sheet
+  ) VALUES (
+    v_roll_amount, v_src_type, v_src_subtype, v_service_pending_id,
+    CASE WHEN v_src_subtype = 'repayment' THEN v_repay_cat_id ELSE NULL END,
+    v_person.id, v_src_note, 'Rollover', p_occurred_at, p_source_cycle, p_source_cycle,
+    v_roll_amount, 'posted', true
+  ) RETURNING id INTO v_src_txn_id;
+
+  -- 2. Target Cycle Transaction
+  INSERT INTO public.transactions (
+    amount, type, subtype, account_id, category_id, person_id,
+    notes, shop_source, occurred_at, persisted_cycle_tag, debt_cycle_tag,
+    final_price, status, is_sync_sheet
+  ) VALUES (
+    v_roll_amount, v_tgt_type, v_tgt_subtype, v_service_pending_id,
+    CASE WHEN v_tgt_subtype = 'repayment' THEN v_repay_cat_id ELSE NULL END,
+    v_person.id, v_tgt_note, 'Rollover', p_occurred_at, p_target_cycle, p_target_cycle,
+    v_roll_amount, 'posted', true
+  ) RETURNING id INTO v_tgt_txn_id;
+
+  RETURN jsonb_build_object(
+    'status', 'ok',
+    'person_id', v_person.id,
+    'person_name', v_person.name,
+    'source_cycle', p_source_cycle,
+    'target_cycle', p_target_cycle,
+    'rolled_amount', v_roll_amount,
+    'previous_net_debt', v_net_debt,
+    'source_txn_id', v_src_txn_id,
+    'target_txn_id', v_tgt_txn_id
   );
 END;
 $$ LANGUAGE plpgsql;

@@ -26,7 +26,6 @@ rule_status: "verified_rcgv_2026"
 
 # 💳 VPBank Lady Mastercard
 
-## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
 const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);

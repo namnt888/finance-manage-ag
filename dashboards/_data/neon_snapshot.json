@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-15T06:36:08.455964+00:00",
+  "updated_at": "2026-11-15T06:58:14.261027+00:00",
   "balances": [
     {
       "account_id": "96091af6-67cf-4a95-b6c9-860ab22569d9",
@@ -20,7 +20,12 @@
       "image_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSpK4I44PHt9kHmQWeIbz0X5AsqiA_pvD46HdBx077Lu4H0jNjVKVDEMvO5&s=10",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/cake"
     },
     {
       "account_id": "4c029c6e-9185-4618-ae48-3b82cf13ad15",
@@ -41,7 +46,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781506644/mbb.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "SOURCE_BATCH_BANK",
+      "wiki_path": "accounts/banks/mbb-bank"
     },
     {
       "account_id": "8b2dde59-3169-4c7d-9d4a-dac466cc53f8",
@@ -62,7 +72,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/mbb-jcb-platinum-test"
     },
     {
       "account_id": "c8b34479-d085-4144-a473-f6978ea89a65",
@@ -83,7 +98,17 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1783247761/msb.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [
+        "MSB Saving"
+      ],
+      "linked_cards": [
+        "MSB Online - Rei",
+        "MSB mDigi - Rei"
+      ],
+      "batch_routing_mode": "LINKED_BANK_WAIT_DEBIT",
+      "wiki_path": "accounts/banks/msb"
     },
     {
       "account_id": "197ee58b-0e39-4da3-8192-951924fc1771",
@@ -104,7 +129,15 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1783247761/msb.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [
+        "MSB Online - Mom",
+        "MSB mDigi - Mom"
+      ],
+      "batch_routing_mode": "LINKED_BANK_WAIT_DEBIT",
+      "wiki_path": "accounts/banks/msb-mom"
     },
     {
       "account_id": "88b3eb77-3a5a-4ef3-a9eb-66df5b269a30",
@@ -125,7 +158,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1783247761/msb.png",
       "receiver_name": null,
       "parent_id": "c8b34479-d085-4144-a473-f6978ea89a65",
-      "parent_account_name": "MSB"
+      "parent_account_name": "MSB",
+      "is_yield_pocket": true,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "YIELD_POCKET",
+      "wiki_path": "accounts/yield-pockets/msb-saving"
     },
     {
       "account_id": "4c78467a-f166-4708-89a2-18923b604bfe",
@@ -146,7 +184,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/sacombank"
     },
     {
       "account_id": "e0000000-0000-0000-0000-000000000101",
@@ -167,7 +210,16 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781330568/images_jeqbj3.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [
+        "Shinhan Premier"
+      ],
+      "linked_cards": [
+        "Shinhan Supreme"
+      ],
+      "batch_routing_mode": "SOURCE_BATCH_BANK",
+      "wiki_path": "accounts/banks/shinhan"
     },
     {
       "account_id": "e0000000-0000-0000-0000-000000000103",
@@ -188,7 +240,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781330568/images_jeqbj3.png",
       "receiver_name": null,
       "parent_id": "e0000000-0000-0000-0000-000000000101",
-      "parent_account_name": "Shinhan"
+      "parent_account_name": "Shinhan",
+      "is_yield_pocket": true,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "YIELD_POCKET",
+      "wiki_path": "accounts/yield-pockets/shinhan-premier"
     },
     {
       "account_id": "12500b8e-3c22-46df-b5de-b8b8f9945726",
@@ -209,7 +266,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781013358/images_xtve2i.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/shopcash-techcombank"
     },
     {
       "account_id": "e3000000-0000-4000-a000-000000000003",
@@ -230,7 +292,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1783248834/d20f367d19efa2135a96fa5b5fe84d87_icon_l8ta6j.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/tpbank"
     },
     {
       "account_id": "5cc446b8-4e14-4f57-9c76-42c62c56f51b",
@@ -251,7 +318,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/techcombank"
     },
     {
       "account_id": "75016de8-693f-4105-bc50-9ff1e8d4e0d7",
@@ -272,7 +344,14 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781013358/images_xtve2i.png",
       "receiver_name": "NGYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [
+        "Techcombank Everyday Mom"
+      ],
+      "batch_routing_mode": "LINKED_BANK_WAIT_DEBIT",
+      "wiki_path": "accounts/banks/techcombank-mom"
     },
     {
       "account_id": "861aa9be-3d4d-4c2a-b40a-af4dfea1684f",
@@ -293,7 +372,14 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781013358/images_xtve2i.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [
+        "Techcombank Everyday #Rei"
+      ],
+      "batch_routing_mode": "LINKED_BANK_WAIT_DEBIT",
+      "wiki_path": "accounts/banks/techcombank-nam"
     },
     {
       "account_id": "930a54d5-2002-4a9c-b4fd-2e57d1fcf9f9",
@@ -314,7 +400,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/uob"
     },
     {
       "account_id": "f99ff221-3db4-4219-8b11-baab682317c6",
@@ -335,7 +426,16 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780746728/FgCxU9XrRnfxTmZ9J5mcAPFYfghbg_dEeiRZD3NdBMLC319ARXIxCll9UMTwnwlRjZnrIrS9HWWitrXPTCVEqeE_a86e1q.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [
+        "VIB Online 2in1",
+        "VIB Super Card",
+        "VIB Travel Elite"
+      ],
+      "batch_routing_mode": "SOURCE_BATCH_BANK",
+      "wiki_path": "accounts/banks/vib"
     },
     {
       "account_id": "7e8ae130-ec82-4336-97c3-1d0190833afe",
@@ -356,7 +456,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780746728/FgCxU9XrRnfxTmZ9J5mcAPFYfghbg_dEeiRZD3NdBMLC319ARXIxCll9UMTwnwlRjZnrIrS9HWWitrXPTCVEqeE_a86e1q.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vib-mom"
     },
     {
       "account_id": "e72f7b1a-d7ea-4c0b-9d90-90309c03d6fc",
@@ -377,7 +482,17 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781167702/u9fUwltudW3eSwh0RddQsiAzTpXWRtD8TS0TCC3s--NgUej28iWoCikXCrFLd89YgxHX_jyufbt.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [
+        "Vpbank Premier"
+      ],
+      "linked_cards": [
+        "VPBank Diamond World",
+        "Vpbank Lady"
+      ],
+      "batch_routing_mode": "SOURCE_BATCH_BANK",
+      "wiki_path": "accounts/banks/vpbank"
     },
     {
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
@@ -398,7 +513,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780741181/vcb-digicard_mqwji5.webp",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vcb-digi"
     },
     {
       "account_id": "e220a018-2ef4-4b89-b451-6bac2dc8a473",
@@ -419,7 +539,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780743624/Icon-Vietcombank_r9prpf.webp",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vcb-salad"
     },
     {
       "account_id": "1a819524-e7d1-4b79-ab3a-8f0924f1b367",
@@ -440,7 +565,12 @@
       "image_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTagm8DZfewwBWIpbM72tEQiIbOW77pBZszjkFXC9OBKx_SHuN9BWASLSDr&s=10",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vietin"
     },
     {
       "account_id": "33109a1f-d9b8-464c-b600-8ef791b980fc",
@@ -461,7 +591,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781347913/volunteer.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/volunteer-account"
     },
     {
       "account_id": "ed7f2ca3-9c3d-4a43-96b3-76eff66813af",
@@ -482,7 +617,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781166665/images_u8bk4n.jpg",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vpbank-debit"
     },
     {
       "account_id": "ee53d222-314d-43b6-bb81-7d0086213814",
@@ -503,7 +643,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": "e72f7b1a-d7ea-4c0b-9d90-90309c03d6fc",
-      "parent_account_name": "VPBank"
+      "parent_account_name": "VPBank",
+      "is_yield_pocket": true,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "YIELD_POCKET",
+      "wiki_path": "accounts/yield-pockets/vpbank-premier"
     },
     {
       "account_id": "434af02c-5e18-48fb-a786-9d8f54757e55",
@@ -524,7 +669,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/test-account"
     },
     {
       "account_id": "f7d88106-3f2e-4c3f-9f41-a76d7d230b04",
@@ -545,7 +695,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/tien-mat"
     },
     {
       "account_id": "78f12876-d4e8-4748-8083-abc514060929",
@@ -566,7 +721,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781439366/acb.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/acb-platinum"
     },
     {
       "account_id": "236d7671-c4fe-4069-9d64-fc617f9246f8",
@@ -587,7 +747,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781439366/acb.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/acb-platinum-mom"
     },
     {
       "account_id": "34b3cf8f-42c4-4447-9158-eeee614b2dd1",
@@ -608,7 +773,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780739249/the-bidv-visa-cashback-online_bsxraq.jpg",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/bidv-cashback"
     },
     {
       "account_id": "5c1acec6-14bf-4a1b-b07c-cf4c6b763732",
@@ -629,7 +799,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1782964149/hdbank.jpg",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/hdbank-ezcard-rei"
     },
     {
       "account_id": "c1be0f0b-ec11-4ce7-852c-51e878241374",
@@ -650,7 +825,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1782964149/hdbank.jpg",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/hdbank-ezcard-mom"
     },
     {
       "account_id": "b691e96f-1b24-474e-b578-b5855672a8c7",
@@ -671,7 +851,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780732463/23fedb36-b0ab-dba6-650d-54a251e2cc01_jacvwt.jpg",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/msb-online-mom"
     },
     {
       "account_id": "addd010b-14eb-4043-a72f-1a3df1d31660",
@@ -692,7 +877,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781338740/23fedb36-b0ab-dba6-650d-54a251e2cc01_jacvwt.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/msb-online-rei"
     },
     {
       "account_id": "776cc8a6-2abe-4aca-aabc-eaae4b8c5eb4",
@@ -713,7 +903,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780733513/ldp-cc-mDigi_rhfuwq.png",
       "receiver_name": null,
       "parent_id": "b691e96f-1b24-474e-b578-b5855672a8c7",
-      "parent_account_name": "MSB Online - Mom"
+      "parent_account_name": "MSB Online - Mom",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/msb-mdigi-mom"
     },
     {
       "account_id": "772c5eb1-d766-4f00-a259-8e70df2a1314",
@@ -734,7 +929,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780733513/ldp-cc-mDigi_rhfuwq.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": "addd010b-14eb-4043-a72f-1a3df1d31660",
-      "parent_account_name": "MSB Online - Rei"
+      "parent_account_name": "MSB Online - Rei",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/msb-mdigi-rei"
     },
     {
       "account_id": "2044ab3d-e848-4ac7-b1df-175c31b856b2",
@@ -755,7 +955,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1782554944/127093_pic_mb_02_jv8qie.jpg",
       "receiver_name": null,
       "parent_id": "7f20a018-2ef4-4b89-b451-6bac2dc8a473",
-      "parent_account_name": "Mbb JCB Ultimate"
+      "parent_account_name": "Mbb JCB Ultimate",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/mbb-jcb-platinum"
     },
     {
       "account_id": "7f20a018-2ef4-4b89-b451-6bac2dc8a473",
@@ -776,7 +981,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1782550764/The-tin-dung-MB-JCB-Ultimate_qqxaws.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/mbb-jcb-ultimate"
     },
     {
       "account_id": "3f990ca4-3b39-42a9-bb22-9cb2b4ebe776",
@@ -797,7 +1007,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1784623411/Visa_20Credit_20Plantinum_20Cashback_contactless-01_qnq4x8.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/sacombank-cashback"
     },
     {
       "account_id": "688bdd49-9e2a-4cf6-9fa5-092dfb067fc1",
@@ -818,7 +1033,12 @@
       "image_url": null,
       "receiver_name": null,
       "parent_id": "3f990ca4-3b39-42a9-bb22-9cb2b4ebe776",
-      "parent_account_name": "Sacombank Cashback"
+      "parent_account_name": "Sacombank Cashback",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/sacombank-o2"
     },
     {
       "account_id": "e0000000-0000-0000-0000-000000000102",
@@ -839,7 +1059,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781330470/365-CashBack-doc_igcmpv.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/shinhan-cashback-365"
     },
     {
       "account_id": "435a79c3-7476-4789-acbc-284cbfd4e55b",
@@ -860,7 +1085,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781338785/Supreme-Card-2_zz3nok.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": "e0000000-0000-0000-0000-000000000102",
-      "parent_account_name": "Shinhan Cashback 365"
+      "parent_account_name": "Shinhan Cashback 365",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/shinhan-supreme"
     },
     {
       "account_id": "f17d8ce4-4695-435d-ac4d-cf904020a3f2",
@@ -881,7 +1111,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1771807109/The-tin-dung-Techcombank-Everyday_fjkgwx.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/techcombank-everyday-rei"
     },
     {
       "account_id": "06067af4-e4a6-41e2-9e32-1f3111636c04",
@@ -902,7 +1137,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1771807109/The-tin-dung-Techcombank-Everyday_fjkgwx.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/techcombank-everyday-mom"
     },
     {
       "account_id": "1bb46fba-c254-4ec2-a273-a18128b053ec",
@@ -923,7 +1163,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/f_auto/q_auto/53dd1b31-8bd6-4b0a-8678-72f59269ab48_rqn1nh.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/techcombank-spark-mom"
     },
     {
       "account_id": "7543fea2-abf8-421b-8419-cdd5056aa1f6",
@@ -944,7 +1189,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781436765/The-tin-dung-Vietcombank-Visa-Signature_opbtcv.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vcb-visa-signature"
     },
     {
       "account_id": "1682859b-4b4f-4a1d-81de-03fd0f2b66a4",
@@ -965,7 +1215,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780739728/vib-online_jwgb2j.jpg",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": "17df3cd5-a04d-4a38-8337-1ec72775cd4e",
-      "parent_account_name": "Vib Max"
+      "parent_account_name": "Vib Max",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "SOURCE_BATCH_BANK",
+      "wiki_path": "accounts/cards/vib-online-2in1"
     },
     {
       "account_id": "7b9dff13-b570-40c4-9007-c1dc65f6f848",
@@ -986,7 +1241,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780739728/vib-online_jwgb2j.jpg",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vib-online-2in1-mom"
     },
     {
       "account_id": "bf0d2a3b-fd20-4e8a-82fb-5ee46e9f5441",
@@ -1007,7 +1267,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780739535/VIB_supercard_bgsmob.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": "17df3cd5-a04d-4a38-8337-1ec72775cd4e",
-      "parent_account_name": "Vib Max"
+      "parent_account_name": "Vib Max",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vib-super-card"
     },
     {
       "account_id": "7c0a3b4c-2e06-44e5-8abc-e60cf74ecbda",
@@ -1028,7 +1293,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780739727/travel-elite_tffmey.webp",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": "17df3cd5-a04d-4a38-8337-1ec72775cd4e",
-      "parent_account_name": "Vib Max"
+      "parent_account_name": "Vib Max",
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vib-travel-elite"
     },
     {
       "account_id": "d8a9e102-3c1a-471a-bf41-477002000001",
@@ -1049,7 +1319,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780496373/vpbank-diamond-world_armjxx.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vpbank-diamond-world"
     },
     {
       "account_id": "17df3cd5-a04d-4a38-8337-1ec72775cd4e",
@@ -1070,7 +1345,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1784605346/vibmaxcard_p8y3qe.webp",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vib-max"
     },
     {
       "account_id": "d8a9e102-3c1a-471a-bf41-4770020000aa",
@@ -1091,7 +1371,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781236088/getDataImageById_ookaky.png",
       "receiver_name": "NGUYEN THANH NAM",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "CREDIT_CARD",
+      "wiki_path": "accounts/cards/vpbank-lady"
     },
     {
       "account_id": "a0000000-0000-0000-0000-000000000001",
@@ -1112,7 +1397,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781232310/WqO_0KftNbddYU70CjtUptsB6iwzh7IPKyxGGyBfRcqvAaTKXrNTh760Wz7JUxFqxw_jmtpla.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/gold-holdings"
     },
     {
       "account_id": "a0000000-0000-0000-0000-000000000002",
@@ -1133,7 +1423,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781235460/golden-shield-checkmark-account-access-control-positive-verification-privacy-armor-d-icon-vector-done-insurance-realistic-252419143_lomapm.jpg",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/vang-cu"
     },
     {
       "account_id": "8f83f832-9aa0-4c61-b30d-1e67b36263c1",
@@ -1154,7 +1449,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1780757930/7037916_oknhvz.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/chung-chi-quy-abbank"
     },
     {
       "account_id": "1d3019f3-a3da-4ac1-a7e2-0b1502f4bf54",
@@ -1175,7 +1475,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781506644/mbb.png",
       "receiver_name": "NGUYEN THI THAO TRANG",
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/chung-chi-tien-gui-mbb"
     },
     {
       "account_id": "88888888-9999-9999-9999-888888888888",
@@ -1196,7 +1501,12 @@
       "image_url": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22100%22%20height%3D%22100%22%20viewBox%3D%220%200%20100%20100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2214%22%20fill%3D%22%236366f1%22/%3E%3Cg%20fill%3D%22white%22%3E%3Crect%20x%3D%2224%22%20y%3D%2222%22%20width%3D%2252%22%20height%3D%2256%22%20rx%3D%222%22/%3E%3Crect%20x%3D%2228%22%20y%3D%2232%22%20width%3D%2244%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23a5b4fc%22/%3E%3Crect%20x%3D%2228%22%20y%3D%2240%22%20width%3D%2232%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23a5b4fc%22/%3E%3Crect%20x%3D%2228%22%20y%3D%2248%22%20width%3D%2238%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23a5b4fc%22/%3E%3Crect%20x%3D%2228%22%20y%3D%2256%22%20width%3D%2222%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23a5b4fc%22/%3E%3C/g%3E%3Crect%20x%3D%2222%22%20y%3D%2222%22%20width%3D%225%22%20height%3D%2256%22%20rx%3D%221%22%20fill%3D%22%23e0e7ff%22/%3E%3C/svg%3E",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/batch-clearing"
     },
     {
       "account_id": "77777777-8888-8888-8888-777777777777",
@@ -1217,7 +1527,12 @@
       "image_url": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22100%22%20height%3D%22100%22%20viewBox%3D%220%200%20100%20100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2214%22%20fill%3D%22%2306b6d4%22/%3E%3Cpath%20d%3D%22M28%2060a10%2010%200%200%201%200-20c1.5-8.3%209.5-14%2018-12a14%2014%200%200%201%2026%203%2010%2010%200%200%201%200%2019H28z%22%20fill%3D%22white%22/%3E%3Cpolygon%20points%3D%2244%2C44%2044%2C64%2062%2C54%22%20fill%3D%22%2306b6d4%22/%3E%3C/svg%3E",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/service-pending"
     },
     {
       "account_id": "17d627b6-cf80-4814-b014-b4045089ddfc",
@@ -1238,7 +1553,12 @@
       "image_url": "https://res.cloudinary.com/dwzciowzf/image/upload/v1781013125/zalo-pay.png",
       "receiver_name": null,
       "parent_id": null,
-      "parent_account_name": null
+      "parent_account_name": null,
+      "is_yield_pocket": false,
+      "child_yield_pockets": [],
+      "linked_cards": [],
+      "batch_routing_mode": "STANDARD_BANK",
+      "wiki_path": "accounts/banks/zalo-pay"
     }
   ],
   "people": [
@@ -1251,7 +1571,8 @@
       "is_favorite": true,
       "repay_account_id": "f99ff221-3db4-4219-8b11-baab682317c6",
       "repay_account_name": "VIB",
-      "repay_account_number": "322338"
+      "repay_account_number": "322338",
+      "wiki_path": "people/ashley"
     },
     {
       "person_id": "228cac56-bff8-4ff0-ab39-ce71409828d2",
@@ -1262,7 +1583,8 @@
       "is_favorite": true,
       "repay_account_id": "f99ff221-3db4-4219-8b11-baab682317c6",
       "repay_account_name": "VIB",
-      "repay_account_number": "322338"
+      "repay_account_number": "322338",
+      "wiki_path": "people/lam"
     },
     {
       "person_id": "31898cb0-d2bf-45c8-bd1c-2124f38a22c6",
@@ -1273,7 +1595,8 @@
       "is_favorite": true,
       "repay_account_id": "e72f7b1a-d7ea-4c0b-9d90-90309c03d6fc",
       "repay_account_name": "VPBank",
-      "repay_account_number": "8668668899"
+      "repay_account_number": "8668668899",
+      "wiki_path": "people/tuan"
     },
     {
       "person_id": "b0bf3361-585f-4c7e-a2ff-231e683f3736",
@@ -1284,7 +1607,8 @@
       "is_favorite": true,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/tam"
     },
     {
       "person_id": "264777f1-c35d-4f53-b7b1-25644e3c6c53",
@@ -1295,7 +1619,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/huong"
     },
     {
       "person_id": "c6f5921c-8999-423a-90a1-3e704be11f44",
@@ -1306,7 +1631,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/khoa"
     },
     {
       "person_id": "58ebab12-0c77-42e1-9ed5-59153964b266",
@@ -1317,7 +1643,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/minh"
     },
     {
       "person_id": "6db46f7d-1e57-475e-ba62-d8ab47a64e05",
@@ -1328,7 +1655,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/my"
     },
     {
       "person_id": "982e871e-fb70-4081-993f-8476ea7e92cd",
@@ -1339,7 +1667,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/nam"
     },
     {
       "person_id": "9eacab21-c5fc-4885-ab9a-55103733923f",
@@ -1350,7 +1679,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/ngoc"
     },
     {
       "person_id": "530933a0-9954-4b43-a310-1f44c1c17562",
@@ -1361,7 +1691,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/nhi"
     },
     {
       "person_id": "8e5cc5d9-ba46-4d5e-9303-151e7e985a8f",
@@ -1372,7 +1703,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/rei"
     },
     {
       "person_id": "164ad372-852a-4bbb-a28c-da54b382ef7b",
@@ -1383,7 +1715,8 @@
       "is_favorite": false,
       "repay_account_id": "88888888-9999-9999-9999-888888888888",
       "repay_account_name": "BATCH_CLEARING",
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/test-user"
     },
     {
       "person_id": "d8bb0ad9-9be0-41bf-b9ec-40c696fde84a",
@@ -1394,7 +1727,8 @@
       "is_favorite": false,
       "repay_account_id": "e72f7b1a-d7ea-4c0b-9d90-90309c03d6fc",
       "repay_account_name": "VPBank",
-      "repay_account_number": "8668668899"
+      "repay_account_number": "8668668899",
+      "wiki_path": "people/thao"
     },
     {
       "person_id": "aeec512a-9478-4c17-9154-b4fc80f8e02b",
@@ -1405,7 +1739,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/tham"
     },
     {
       "person_id": "57f5aa4a-0f4d-4c21-a8af-1c6e3f83a571",
@@ -1416,7 +1751,8 @@
       "is_favorite": false,
       "repay_account_id": null,
       "repay_account_name": null,
-      "repay_account_number": null
+      "repay_account_number": null,
+      "wiki_path": "people/nhu-le"
     }
   ],
   "recent_txns": [

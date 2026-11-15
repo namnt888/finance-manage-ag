@@ -5,8 +5,20 @@ tags: [dashboard, people, debt, interactive]
 
 # 🤝 Bảng Công Nợ Cá Nhân (Gộp Theo Người & Lọc Theo Kỳ)
 
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+
 ```dataviewjs
 const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+
+function slugifyVi(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d").replace(/Đ/g, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
 
 try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");
@@ -20,10 +32,10 @@ try {
   const filterBar = document.createElement("div");
   filterBar.style.cssText = "display:flex;flex-wrap:wrap;gap:10px;background:var(--background-secondary);padding:10px 12px;border-radius:10px;margin-bottom:14px;border:1px solid var(--background-modifier-border);";
   filterBar.innerHTML =
-    '<label style="font-size:12px;">Chế độ: <select id="p-mode"><option value="person">👤 Gộp theo Người (Gọn)</option><option value="cycle">📅 Bảng chi tiết theo Kỳ</option></select></label>' +
-    '<label style="font-size:12px;">Kỳ nợ: <select id="p-cycle"><option value="ALL">Tất cả kỳ</option>' + allCycles.map(c => '<option value="' + c + '">' + c + '</option>').join("") + '</select></label>' +
-    '<label style="font-size:12px;">Người: <select id="p-person"><option value="ALL">Tất cả (' + allPeople.length + ')</option>' + allPeople.map(p => '<option value="' + p + '">' + p + '</option>').join("") + '</select></label>' +
-    '<label style="font-size:12px;">Trạng thái: <select id="p-status"><option value="UNPAID">🔥 Còn dư nợ (!= 0 đ)</option><option value="ALL">Tất cả (Gồm đã trả hết)</option></select></label>';
+    '<label style="font-size:12px;font-weight:600;">Chế độ: <select id="p-mode"><option value="person">👤 Gộp theo Người (Gọn)</option><option value="cycle">📅 Bảng chi tiết theo Kỳ</option></select></label>' +
+    '<label style="font-size:12px;font-weight:600;">Kỳ nợ: <select id="p-cycle"><option value="ALL">Tất cả kỳ</option>' + allCycles.map(c => '<option value="' + c + '">' + c + '</option>').join("") + '</select></label>' +
+    '<label style="font-size:12px;font-weight:600;">Người: <select id="p-person"><option value="ALL">Tất cả (' + allPeople.length + ')</option>' + allPeople.map(p => '<option value="' + p + '">' + p + '</option>').join("") + '</select></label>' +
+    '<label style="font-size:12px;font-weight:600;">Trạng thái: <select id="p-status"><option value="UNPAID">🔥 Còn dư nợ (!= 0 đ)</option><option value="ALL">Tất cả (Gồm đã trả hết)</option></select></label>';
   root.appendChild(filterBar);
 
   const bodyDiv = document.createElement("div");
@@ -48,31 +60,35 @@ try {
       const byPerson = {};
       filtered.forEach(d => {
         const p = d.person_name || "Khác";
-        if (!byPerson[p]) byPerson[p] = { person_name: p, sheet_url: d.sheet_url, total_net: 0, cycles: [] };
+        if (!byPerson[p]) byPerson[p] = { person_name: p, wiki_path: d.wiki_path || ("people/" + slugifyVi(p)), sheet_url: d.sheet_url, total_net: 0, cycles: [] };
         byPerson[p].total_net += Number(d.net_debt || 0);
         if (!byPerson[p].sheet_url && d.sheet_url) byPerson[p].sheet_url = d.sheet_url;
         byPerson[p].cycles.push(d);
       });
       const groups = Object.values(byPerson).sort((a, b) => b.total_net - a.total_net);
       bodyDiv.innerHTML =
-        '<div style="margin-bottom:10px;font-weight:700;">📌 Tổng Dư Nợ Đang Lọc: ' + fmtVND(totalNet) + ' (' + groups.length + ' người)</div>' +
+        '<div style="margin-bottom:10px;font-weight:800;">📌 Tổng Dư Nợ Đang Lọc: <span style="color:#e11d48;">' + fmtVND(totalNet) + '</span> (' + groups.length + ' người)</div>' +
         groups.map((g, i) =>
           '<details style="background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:10px;margin-bottom:8px;padding:8px 12px;" ' + (i < 4 ? "open" : "") + '>' +
-            '<summary style="cursor:pointer;display:flex;justify-content:space-between;font-weight:600;">' +
-              '<span>👤 ' + g.person_name + ' (' + g.cycles.length + ' kỳ) ' + (g.sheet_url ? '<a href="' + g.sheet_url + '" target="_blank" style="margin-left:8px;font-size:12px;">📄 Sheet</a>' : '') + '</span>' +
-              '<span style="color:' + (g.total_net > 0 ? '#f87171' : '#4ade80') + ';">' + fmtVND(g.total_net) + '</span>' +
+            '<summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;">' +
+              '<span style="display:inline-flex;align-items:center;gap:8px;">' +
+                '<a class="internal-link" data-href="' + g.wiki_path + '" style="display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;background:#b45309;color:#ffffff !important;font-weight:700;font-size:12px;text-decoration:none !important;">👤 ' + g.person_name + ' ↗</a>' +
+                '<span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">' + g.cycles.length + ' kỳ</span>' +
+                (g.sheet_url ? '<a href="' + g.sheet_url + '" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Google Sheet</a>' : '') +
+              '</span>' +
+              '<span style="display:inline-flex;padding:3px 10px;border-radius:999px;background:' + (g.total_net > 0 ? '#be123c' : '#15803d') + ';color:#ffffff !important;font-size:12px;font-weight:800;">' + fmtVND(g.total_net) + '</span>' +
             '</summary>' +
             '<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">' +
               '<thead><tr><th style="text-align:left;">Kỳ nợ</th><th style="text-align:right;">Tổng gốc</th><th style="text-align:right;">Cashback</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th></tr></thead>' +
               '<tbody>' +
                 g.cycles.map(c =>
                   '<tr>' +
-                    '<td><b>' + c.debt_cycle_tag + '</b></td>' +
+                    '<td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">' + c.debt_cycle_tag + '</span></td>' +
                     '<td style="text-align:right;">' + fmtVND(c.total_original) + '</td>' +
-                    '<td style="text-align:right;">' + fmtVND(c.total_cashback) + '</td>' +
-                    '<td style="text-align:right;">' + fmtVND(c.total_final_price) + '</td>' +
-                    '<td style="text-align:right;">' + fmtVND(c.total_repaid) + '</td>' +
-                    '<td style="text-align:right;font-weight:700;">' + fmtVND(c.net_debt) + '</td>' +
+                    '<td style="text-align:right;color:#16a34a;font-weight:600;">' + fmtVND(c.total_cashback) + '</td>' +
+                    '<td style="text-align:right;font-weight:600;">' + fmtVND(c.total_final_price) + '</td>' +
+                    '<td style="text-align:right;color:#16a34a;font-weight:600;">' + fmtVND(c.total_repaid) + '</td>' +
+                    '<td style="text-align:right;font-weight:800;color:' + (Number(c.net_debt) > 0 ? '#e11d48' : '#16a34a') + ';">' + fmtVND(c.net_debt) + '</td>' +
                   '</tr>'
                 ).join("") +
               '</tbody>' +
@@ -81,12 +97,12 @@ try {
         ).join("");
     } else {
       bodyDiv.innerHTML =
-        '<div style="margin-bottom:10px;font-weight:700;">📌 Tổng Dư Nợ Đang Lọc: ' + fmtVND(totalNet) + '</div>' +
+        '<div style="margin-bottom:10px;font-weight:800;">📌 Tổng Dư Nợ Đang Lọc: <span style="color:#e11d48;">' + fmtVND(totalNet) + '</span></div>' +
         '<table style="width:100%;border-collapse:collapse;font-size:12.5px;">' +
           '<thead><tr><th style="text-align:left;">Người nợ</th><th style="text-align:left;">Kỳ</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th></tr></thead>' +
           '<tbody>' +
             filtered.map(c =>
-              '<tr><td><b>' + c.person_name + '</b></td><td>' + c.debt_cycle_tag + '</td><td style="text-align:right;">' + fmtVND(c.total_final_price) + '</td><td style="text-align:right;">' + fmtVND(c.total_repaid) + '</td><td style="text-align:right;font-weight:700;">' + fmtVND(c.net_debt) + '</td></tr>'
+              '<tr><td><a class="internal-link" data-href="' + (c.wiki_path || ('people/' + slugifyVi(c.person_name))) + '" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#b45309;color:#ffffff !important;font-size:11.5px;font-weight:700;text-decoration:none !important;">👤 ' + c.person_name + ' ↗</a></td><td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">' + c.debt_cycle_tag + '</span></td><td style="text-align:right;">' + fmtVND(c.total_final_price) + '</td><td style="text-align:right;color:#16a34a;">' + fmtVND(c.total_repaid) + '</td><td style="text-align:right;font-weight:800;color:' + (Number(c.net_debt) > 0 ? '#e11d48' : '#16a34a') + ';">' + fmtVND(c.net_debt) + '</td></tr>'
             ).join("") +
           '</tbody>' +
         '</table>';

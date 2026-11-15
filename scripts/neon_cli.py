@@ -2,14 +2,15 @@
 """
 Zero-Dependency Neon HTTP SQL & Finance CLI (`neon_cli.py`)
 ===========================================================
-Provides deterministic database operations for AI Agents (Antigravity, Claude Code,
-Hermes, Mistral Bridge) without requiring `psql`, `node`, or `pip` packages.
+Provides 100% dynamic, deterministic database operations for AI Agents (Antigravity,
+Claude Code, Hermes, Mistral Bridge) without requiring `psql`, `node`, or `pip` packages.
 Reads `NEON_DATABASE_URL` from `.env.local` (or environment).
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -18,6 +19,20 @@ from urllib.parse import urlparse
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPSHOT_PATH = os.path.join(REPO_ROOT, "dashboards", "_data", "neon_snapshot.json")
+
+VN_MAP = {
+    "à":"a","á":"a","ạ":"a","ả":"a","ã":"a","â":"a","ầ":"a","ấ":"a","ậ":"a","ẩ":"a","ẫ":"a","ă":"a","ằ":"a","ắ":"a","ặ":"a","ẳ":"a","ẵ":"a",
+    "è":"e","é":"e","ẹ":"e","ẻ":"e","ẽ":"e","ê":"e","ề":"e","ế":"e","ệ":"e","ể":"e","ễ":"e",
+    "ì":"i","í":"i","ị":"i","ỉ":"i","ĩ":"i",
+    "ò":"o","ó":"o","ọ":"o","ỏ":"o","õ":"o","ô":"o","ồ":"o","ố":"o","ộ":"o","ổ":"o","ỗ":"o","ơ":"o","ờ":"o","ớ":"o","ợ":"o","ở":"o","ỡ":"o",
+    "ù":"u","ú":"u","ụ":"u","ủ":"u","ũ":"u","ư":"u","ừ":"u","ứ":"u","ự":"u","ử":"u","ữ":"u",
+    "ỳ":"y","ý":"y","ỵ":"y","ỷ":"y","ỹ":"y","đ":"d"
+}
+
+
+def slugify(name):
+    s = "".join(VN_MAP.get(c, c) for c in str(name or "").lower().strip())
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
 
 
 def load_neon_url():
@@ -62,21 +77,59 @@ def fmt_vnd(val):
 
 
 def generate_vault_snapshot():
-    """Fetch deterministic views from Neon and write dashboards/_data/neon_snapshot.json for iPad/Mac instant render."""
+    """Fetch 100% dynamic views & relationships from Neon and write dashboards/_data/neon_snapshot.json."""
     os.makedirs(os.path.dirname(SNAPSHOT_PATH), exist_ok=True)
     balances = run_sql("""
+        WITH child_pockets AS (
+            SELECT parent_id, array_agg(name ORDER BY name) AS pocket_names
+            FROM public.accounts
+            WHERE is_active = true AND parent_id IS NOT NULL AND type IN ('bank', 'savings')
+            GROUP BY parent_id
+        ),
+        cleared_cards AS (
+            SELECT bi.cleared_account_id AS bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
+            FROM public.batch_items bi
+            JOIN public.accounts a ON a.id = bi.target_account_id
+            WHERE bi.cleared_account_id IS NOT NULL
+            GROUP BY bi.cleared_account_id
+        ),
+        batch_sources AS (
+            SELECT DISTINCT source_account_id FROM public.batches WHERE source_account_id IS NOT NULL
+        )
         SELECT
             v.account_id, v.account_name, v.type, v.is_active, v.family_root_name, v.is_family,
             v.account_number, v.billing_day, v.payment_due_day, v.cashback_type,
             v.own_credit_limit, v.effective_credit_limit, v.own_balance, v.available_balance,
             (v.effective_credit_limit - v.available_balance) AS utilized_debt,
-            a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name
+            a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name,
+            (a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings')) AS is_yield_pocket,
+            COALESCE(cp.pocket_names, ARRAY[]::text[]) AS child_yield_pockets,
+            COALESCE(cc.card_names, ARRAY[]::text[]) AS linked_cards,
+            CASE
+                WHEN a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings') THEN 'YIELD_POCKET'
+                WHEN bs.source_account_id IS NOT NULL THEN 'SOURCE_BATCH_BANK'
+                WHEN cc.bank_id IS NOT NULL THEN 'LINKED_BANK_WAIT_DEBIT'
+                WHEN v.type = 'credit_card' THEN 'CREDIT_CARD'
+                ELSE 'STANDARD_BANK'
+            END AS batch_routing_mode
         FROM public.v_account_available_balance v
         JOIN public.accounts a ON a.id = v.account_id
         LEFT JOIN public.accounts p ON p.id = a.parent_id
+        LEFT JOIN child_pockets cp ON cp.parent_id = v.account_id
+        LEFT JOIN cleared_cards cc ON cc.bank_id = v.account_id
+        LEFT JOIN batch_sources bs ON bs.source_account_id = v.account_id
         WHERE v.is_active = true
         ORDER BY v.type, v.account_name
     """).get("rows", [])
+
+    for b in balances:
+        slug = slugify(b["account_name"])
+        if b.get("is_yield_pocket"):
+            b["wiki_path"] = f"accounts/yield-pockets/{slug}"
+        elif b.get("type") == "credit_card":
+            b["wiki_path"] = f"accounts/cards/{slug}"
+        else:
+            b["wiki_path"] = f"accounts/banks/{slug}"
 
     people = run_sql("""
         SELECT
@@ -88,6 +141,9 @@ def generate_vault_snapshot():
         WHERE p.is_active = true
         ORDER BY p.is_favorite DESC NULLS LAST, p.name ASC
     """).get("rows", [])
+
+    for p in people:
+        p["wiki_path"] = f"people/{slugify(p['person_name'])}"
 
     recent_txns = run_sql("""
         SELECT
@@ -423,6 +479,36 @@ def cmd_sync_sheet(args):
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_rollover_debt(args):
+    res = run_sql("""
+        SELECT public.rollover_person_debt(
+            $1::text, $2::text, $3::text, $4::numeric, $5::boolean, now()
+        ) AS result
+    """, [args.person, args.from_cycle, args.to_cycle, args.amount, bool(args.increase)])
+    rows = res.get("rows", [])
+    roll_res = rows[0].get("result", {}) if rows else {}
+
+    sync_src = None
+    sync_tgt = None
+    if not args.no_sync_sheet:
+        try:
+            sync_src = sync_person_sheet(args.person, args.from_cycle)
+            sync_tgt = sync_person_sheet(args.person, args.to_cycle)
+        except Exception as e:
+            sync_src = {"status": "error", "error": str(e)}
+
+    try:
+        generate_vault_snapshot()
+    except Exception:
+        pass
+
+    print(json.dumps({
+        "rollover": roll_res,
+        "sheet_sync_source": sync_src,
+        "sheet_sync_target": sync_tgt,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
     sql = """
@@ -512,6 +598,15 @@ def main():
     p_sheet.add_argument("--person", required=True, help="Person name or label (e.g. 'Tuấn')")
     p_sheet.add_argument("--cycle", default=None, help="Cycle tag YYYY-MM (defaults to current month)")
     p_sheet.set_defaults(func=cmd_sync_sheet)
+
+    p_roll = sub.add_parser("rollover-debt", help="Roll over person debt from source cycle to target cycle via SERVICE_PENDING")
+    p_roll.add_argument("--person", required=True, help="Person name or label")
+    p_roll.add_argument("--from-cycle", required=True, help="Source cycle YYYY-MM (e.g. 2026-10)")
+    p_roll.add_argument("--to-cycle", required=True, help="Target cycle YYYY-MM (e.g. 2026-11)")
+    p_roll.add_argument("--amount", type=float, default=None, help="Optional custom rollover amount (defaults to full net_debt)")
+    p_roll.add_argument("--increase", action="store_true", help="Increase debt mode instead of rollover remaining debt")
+    p_roll.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
+    p_roll.set_defaults(func=cmd_rollover_debt)
 
     p_sub = sub.add_parser("submit-txn", help="Submit a transaction via submit_agent_txn RPC + auto-sync Sheet + refresh Snapshot")
     p_sub.add_argument("--amount", type=float, required=True, help="Positive amount in VND")
