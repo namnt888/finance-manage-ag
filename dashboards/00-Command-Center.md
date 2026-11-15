@@ -1,6 +1,6 @@
 # 🏛️ Trung Tâm Điều Hành Tài Chính Cá Nhân (Dynamic Pro Edition — Mac & iPadOS)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/04-Personal-Spending-Analytics|🍕 Phân Tích Chi Tiêu Cá Nhân]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank & Batch]] • [[accounts/cards/_INDEX|💳 26 Thẻ Tín Dụng]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/04-Personal-Spending-Analytics|🍕 Chi Tiêu Cá Nhân]] • [[dashboards/05-Services-Subscriptions|🔁 Services & Cron]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [[accounts/cards/_INDEX|💳 26 Thẻ Tín Dụng]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]]
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";

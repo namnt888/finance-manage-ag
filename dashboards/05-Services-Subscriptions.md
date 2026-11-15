@@ -1,0 +1,126 @@
+---
+title: "05 — Services, Shared Slots & Monthly Cron"
+tags: [dashboard, services, subscriptions, cron]
+---
+
+# 🔁 Quản Lý Dịch Vụ Dùng Chung & Cron Hàng Tháng
+
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[dashboards/02-People-Debt-Matrix|🤝 Ma Trận Công Nợ]] • [[people/_INDEX|👤 Danh Bạ Công Nợ]]
+>
+> **Cơ chế Cron tự động hàng tháng:** Mỗi ngày `01` hàng tháng, lệnh `python3 scripts/neon_cli.py run-services-cron --execute` tự động kiểm tra các slot có `next_due <= today` (bỏ qua slot `prepaid_until > today`), tạo giao dịch chia đều cho từng thành viên, cộng `next_due + 1 month`, đồng bộ Google Sheet và làm mới Snapshot.
+
+```dataviewjs
+const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
+
+const root = dv.el("div", "", { cls: "srv-root" });
+const style = document.createElement("style");
+style.textContent = `
+  .srv-root { font-family: var(--font-interface); display: flex; flex-direction: column; gap: 14px; }
+  .srv-sec { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: 12px; padding: 14px 16px; }
+  .srv-hdr { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--background-modifier-border); }
+  .srv-title { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; margin: 0; }
+  .srv-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .srv-kpi { padding: 10px 12px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 9px; }
+  .srv-kpi .lbl { font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; }
+  .srv-kpi .val { font-size: 16.5px; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .srv-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 12px; }
+  .srv-card { background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 12px 14px; }
+  .srv-slots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 10px; }
+  .srv-slot { padding: 7px 9px; border-radius: 8px; border: 1px solid var(--background-modifier-border); background: var(--background-secondary); font-size: 12px; }
+  .srv-pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; color: #ffffff !important; }
+  .srv-btn { padding: 6px 11px; border-radius: 7px; border: none; cursor: pointer; font-size: 12px; font-weight: 700; color: #ffffff; }
+`;
+root.appendChild(style);
+
+let snap = null;
+try {
+  if (await app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
+    snap = JSON.parse(await app.vault.adapter.read(SNAPSHOT_REL_PATH));
+  }
+} catch (e) {}
+
+if (!snap) {
+  root.innerHTML += "<div class='srv-sec'>⚠️ Chưa có Snapshot.</div>";
+} else {
+  const services = snap.services || [];
+  const subs = snap.subscriptions || [];
+
+  const activeServices = services.filter(s => s.is_active);
+  const totalMonthly = activeServices.reduce((s, x) => s + Number(x.price_per_cycle || 0), 0);
+  const prepaidSubs = subs.filter(x => x.prepaid_until && x.prepaid_until > new Date().toISOString().slice(0, 10));
+  const monthlySubs = subs.filter(x => x.is_active && !prepaidSubs.includes(x));
+  const nextDueDates = Array.from(new Set(monthlySubs.map(x => x.next_due).filter(Boolean))).sort();
+
+  const secSum = document.createElement("div");
+  secSum.className = "srv-sec";
+  secSum.innerHTML = `
+    <div class="srv-hdr">
+      <h4 class="srv-title">📌 1. Tổng Quan Dịch Vụ & Lịch Chạy Cron</h4>
+      <span style="font-size:11.5px;color:var(--text-muted);">Kỳ kế tiếp: <b>${nextDueDates[0] || "—"}</b></span>
+    </div>
+    <div class="srv-kpis">
+      <div class="srv-kpi"><div class="lbl">🔁 Dịch Vụ Active</div><div class="val">${activeServices.length} gói</div></div>
+      <div class="srv-kpi"><div class="lbl">💸 Tổng Chi Phí / Tháng</div><div class="val" style="color:#e11d48">${fmtVND(totalMonthly)}</div></div>
+      <div class="srv-kpi"><div class="lbl">📅 Slot Thu Hàng Tháng</div><div class="val" style="color:#2563eb">${monthlySubs.length} / ${subs.length} slots</div></div>
+      <div class="srv-kpi"><div class="lbl">🛡️ Slot Đã Đóng Trước (Prepaid)</div><div class="val" style="color:#16a34a">${prepaidSubs.length} slots</div></div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center;">
+      <button type="button" class="srv-btn" id="btn-cron-dry" style="background:#0369a1;">🔍 Copy Lệnh Preview Cron (Dry-Run)</button>
+      <button type="button" class="srv-btn" id="btn-cron-exec" style="background:#15803d;">⚡ Copy Lệnh Chạy Cron Tháng Mới (--execute)</button>
+    </div>
+  `;
+  root.appendChild(secSum);
+
+  secSum.querySelector("#btn-cron-dry").onclick = async () => {
+    const cmd = "python3 scripts/neon_cli.py run-services-cron";
+    await navigator.clipboard.writeText(cmd);
+    new Notice("📋 Đã copy lệnh Dry-Run Cron!");
+  };
+  secSum.querySelector("#btn-cron-exec").onclick = async () => {
+    const cmd = "python3 scripts/neon_cli.py run-services-cron --execute";
+    await navigator.clipboard.writeText(cmd);
+    new Notice("⚡ Đã copy lệnh Execute Cron! Dán vào Terminal hoặc Agent để chạy.");
+  };
+
+  const secMatrix = document.createElement("div");
+  secMatrix.className = "srv-sec";
+  secMatrix.innerHTML = `
+    <div class="srv-hdr">
+      <h4 class="srv-title">🧩 2. Ma Trận Slot Từng Dịch Vụ (Visual Slots)</h4>
+      <span style="font-size:11.5px;color:var(--text-muted);">Tự động chia đều theo <code>price_per_cycle / total_slots</code></span>
+    </div>
+    <div class="srv-cards">
+      ${services.map(srv => {
+        const srvSubs = subs.filter(s => s.service_id === srv.id).sort((a, b) => Number(a.slot_number) - Number(b.slot_number));
+        const perSlot = Math.round(Number(srv.price_per_cycle || 0) / Math.max(1, Number(srv.total_slots || 1)));
+        return `<div class="srv-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <b style="font-size:14.5px;">🔁 ${srv.name} <code style="font-size:11px;">${srv.code || ""}</code></b>
+            <span class="srv-pill" style="background:${srv.is_active ? '#15803d' : '#475569'};">${srv.is_active ? 'ACTIVE' : 'PAUSED'}</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+            Tổng gói: <b>${fmtVND(srv.price_per_cycle)}/tháng</b> • Mỗi slot: <b style="color:#d97706;">${fmtVND(perSlot)}</b> (${srv.total_slots} slots)
+          </div>
+          <div class="srv-slots">
+            ${srvSubs.map(slot => {
+              const isPrepaid = slot.prepaid_until && slot.prepaid_until > new Date().toISOString().slice(0, 10);
+              const badgeBg = isPrepaid ? "#15803d" : "#4338ca";
+              const badgeTxt = isPrepaid ? `🛡️ Prepaid -> ${slot.prepaid_until}` : `📅 Due: ${slot.next_due || "—"}`;
+              return `<div class="srv-slot">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <b>Slot #${slot.slot_number}</b>
+                  <span class="srv-pill" style="background:${badgeBg};">${badgeTxt}</span>
+                </div>
+                <div>👤 <b>${slot.person_label || slot.person_name || "Trống"}</b></div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">🏦 ${slot.account_name || "—"}</div>
+              </div>`;
+            }).join("")}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
+  `;
+  root.appendChild(secMatrix);
+}
+```

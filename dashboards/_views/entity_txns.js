@@ -83,9 +83,17 @@ style.textContent = `
   .ep-person-link { text-decoration: none !important; }
   .ep-id-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: 11px; color: var(--text-muted); cursor: pointer; }
   .ep-id-btn:hover { border-color: var(--interactive-accent); color: var(--text-normal); }
-  .ep-bulk-bar { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: #1e293b; color: #ffffff; font-size: 12.5px; font-weight: 600; }
+  .ep-bulk-bar { display: none; position: sticky; top: 8px; z-index: 40; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 10px; border-radius: 10px; background: #0f172a; border: 1.5px solid #38bdf8; box-shadow: 0 10px 26px rgba(0,0,0,0.35); color: #ffffff; font-size: 12.5px; font-weight: 600; }
   .ep-bulk-bar.active { display: flex; }
-  .ep-bulk-btn { padding: 4px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: 700; }
+  .ep-bulk-metrics { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
+  .ep-bulk-chip { background: rgba(255,255,255,0.1); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; }
+  .ep-bulk-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: 700; }
+  .ep-col-panel { display: none; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; margin-top: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; font-size: 12px; }
+  .ep-col-panel.open { display: flex; }
+  .ep-col-panel label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600; }
+  .ep-repay-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); align-items: center; }
+  .ep-repay-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: none; background: #15803d; color: #ffffff; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+  .ep-repay-btn:hover { background: #166534; }
 `;
 root.appendChild(style);
 
@@ -155,12 +163,13 @@ if (!snap) {
 
   summaryHtml += `<div class="ep-kpis">`;
   if (mode === "person") {
-    const pDebts = (snap.debts || []).filter(d => String(d.person_name || "").toLowerCase() === targetLower);
+    const pDebts = (snap.debts || []).filter(d => String(d.person_name || "").toLowerCase() === resolvedPersonLower);
     const totFinal = pDebts.reduce((s, d) => s + Number(d.total_final_price || 0), 0);
     const totRepaid = pDebts.reduce((s, d) => s + Number(d.total_repaid || 0), 0);
     const netDebt = pDebts.reduce((s, d) => s + Number(d.net_debt || 0), 0);
+    const displayPerson = person ? person.person_name : targetName;
     summaryHtml += `
-      <div class="ep-kpi"><div class="lbl">👤 Người Nợ</div><div class="val">${targetName}</div></div>
+      <div class="ep-kpi"><div class="lbl">👤 Người Nợ</div><div class="val">${displayPerson}</div></div>
       <div class="ep-kpi"><div class="lbl">📤 Tổng Phải Thu</div><div class="val">${fmtVND(totFinal)}</div></div>
       <div class="ep-kpi"><div class="lbl">🟢 Đã Trả</div><div class="val" style="color:#16a34a">${fmtVND(totRepaid)}</div></div>
       <div class="ep-kpi"><div class="lbl">🟠 Còn Nợ Ròng</div><div class="val" style="color:${netDebt > 0 ? '#d97706' : '#16a34a'}">${fmtVND(netDebt)}</div></div>
@@ -222,7 +231,36 @@ if (!snap) {
   if (linksParts.length > 0) {
     summaryHtml += `<div class="ep-links-row">${linksParts.join(" &nbsp;•&nbsp; ")}</div>`;
   }
+  if (mode === "person") {
+    const openDebts = (snap.debts || [])
+      .filter(d => String(d.person_name || "").toLowerCase() === resolvedPersonLower && Math.round(Number(d.net_debt || 0)) > 0)
+      .sort((a, b) => String(b.debt_cycle_tag || "").localeCompare(String(a.debt_cycle_tag || "")));
+    if (openDebts.length > 0) {
+      const targetBank = (person && person.repay_account_name) || "VPBank";
+      const pName = (person && person.person_name) || targetName;
+      summaryHtml += `<div class="ep-repay-strip"><span style="font-size:12px;font-weight:700;color:var(--text-muted);">💸 Repay Nhanh (về ${targetBank}):</span>`;
+      for (const od of openDebts) {
+        summaryHtml += `<button type="button" class="ep-repay-btn" data-person="${pName}" data-cycle="${od.debt_cycle_tag}" data-amt="${Math.round(Number(od.net_debt))}" data-bank="${targetBank}">💸 Repay ${od.debt_cycle_tag}: ${fmtVND(od.net_debt)}</button>`;
+      }
+      summaryHtml += `</div>`;
+    }
+  }
   secSummary.innerHTML = summaryHtml;
+  secSummary.querySelectorAll(".ep-repay-btn").forEach(btn => {
+    btn.onclick = async () => {
+      const p = btn.getAttribute("data-person");
+      const c = btn.getAttribute("data-cycle");
+      const b = btn.getAttribute("data-bank");
+      const a = btn.getAttribute("data-amt");
+      const cmd = `python3 scripts/neon_cli.py repay-debt --person "${p}" --cycle "${c}"`;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        new Notice(`💸 Đã copy lệnh Repay ${c} (${fmtVND(a)} về ${b})! Dán vào Terminal hoặc Agent để thực thi.`);
+      } catch (e) {
+        new Notice(cmd);
+      }
+    };
+  });
   root.appendChild(secSummary);
 
   // =========================================================================
@@ -305,7 +343,54 @@ if (!snap) {
   selSort.onchange = (e) => { state.sort = e.target.value; renderReportAndTxns(); };
   filterGrid.appendChild(selSort);
 
+  // Column Visibility Toggle (Saved to localStorage)
+  const ALL_COLS = [
+    { key: "id", label: "ID", defaultOn: true },
+    { key: "time", label: "Thời gian", defaultOn: true },
+    { key: "cycle", label: "Kỳ", defaultOn: true },
+    { key: "type", label: "Loại GD", defaultOn: true },
+    { key: "account", label: "Tài khoản / Thẻ", defaultOn: true },
+    { key: "person", label: "Người nợ", defaultOn: true },
+    { key: "shop", label: "Shop / Danh mục", defaultOn: true },
+    { key: "notes", label: "Ghi chú", defaultOn: true },
+    { key: "amount", label: "Số tiền gốc", defaultOn: true },
+    { key: "back_share", label: "Back (Share % / đ)", defaultOn: true },
+    { key: "total_back", label: "Total Back", defaultOn: false },
+    { key: "profit", label: "Profit (Thực nhận - Share)", defaultOn: false },
+    { key: "final_price", label: "Sau CB", defaultOn: true },
+  ];
+  const COL_STORAGE_KEY = "ep_visible_cols_v1";
+  let colVis = {};
+  ALL_COLS.forEach(c => { colVis[c.key] = c.defaultOn; });
+  try {
+    const savedCols = localStorage.getItem(COL_STORAGE_KEY);
+    if (savedCols) colVis = Object.assign(colVis, JSON.parse(savedCols));
+  } catch (e) {}
+
+  const btnCols = document.createElement("button");
+  btnCols.type = "button";
+  btnCols.className = "ep-select";
+  btnCols.style.cursor = "pointer";
+  btnCols.textContent = "⚙️ Cột hiển thị";
+  filterGrid.appendChild(btnCols);
+
+  const colPanel = document.createElement("div");
+  colPanel.className = "ep-col-panel";
+  colPanel.innerHTML = ALL_COLS.map(c =>
+    `<label><input type="checkbox" data-col="${c.key}" ${colVis[c.key] ? "checked" : ""} /> ${c.label}</label>`
+  ).join("");
+  btnCols.onclick = () => { colPanel.classList.toggle("open"); };
+  colPanel.querySelectorAll("input[type=checkbox]").forEach(cb => {
+    cb.onchange = (e) => {
+      const k = e.target.getAttribute("data-col");
+      colVis[k] = e.target.checked;
+      try { localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(colVis)); } catch (err) {}
+      renderReportAndTxns();
+    };
+  });
+
   secFilter.appendChild(filterGrid);
+  secFilter.appendChild(colPanel);
   root.appendChild(secFilter);
 
   // =========================================================================
@@ -413,6 +498,20 @@ if (!snap) {
     `;
 
     const selectedIds = new Set();
+    const rowById = {};
+    rows.slice(0, 150).forEach(r => { if (r.id) rowById[r.id] = r; });
+
+    const fmtBackShare = (t) => {
+      const pct = Number(t.cashback_share_percent || 0);
+      const fix = Number(t.cashback_share_fixed || 0);
+      const sumBack = Number(t.computed_sum_back || 0);
+      if (sumBack <= 0 && pct <= 0 && fix <= 0) return "—";
+      const tags = [];
+      if (pct > 0) tags.push(`${pct}%`);
+      if (fix > 0) tags.push(`+${fmtShort(fix)}`);
+      const tagStr = tags.length ? `<span style="color:var(--text-muted);font-size:11px;">(${tags.join(" ")})</span> ` : "";
+      return `${tagStr}<span style="color:#16a34a;font-weight:700;">${fmtVND(sumBack)}</span>`;
+    };
 
     secTxns.innerHTML = `
       <div class="ep-sec-title">
@@ -420,7 +519,7 @@ if (!snap) {
         <span>Hiển thị <b>${Math.min(rows.length, 150)} / ${rows.length}</b> giao dịch khớp lọc</span>
       </div>
       <div class="ep-bulk-bar" id="ep-bulk-bar">
-        <span id="ep-bulk-count">✅ Đã chọn 0 giao dịch</span>
+        <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ Đã chọn 0 giao dịch</div>
         <div style="display:flex;gap:8px;align-items:center;">
           <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 Copy IDs (Gửi Agent sửa)</button>
           <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ Bỏ chọn</button>
@@ -432,16 +531,19 @@ if (!snap) {
           <thead>
             <tr>
               <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="Chọn tất cả" /></th>
-              <th>ID</th>
-              <th>Thời gian</th>
-              <th>Kỳ</th>
-              <th>Loại GD</th>
-              <th>Tài khoản / Thẻ</th>
-              <th>Người nợ</th>
-              <th>Shop / Danh mục</th>
-              <th>Ghi chú chi tiết</th>
-              <th class="num">Số tiền</th>
-              <th class="num">Sau CB</th>
+              ${colVis.id ? "<th>ID</th>" : ""}
+              ${colVis.time ? "<th>Thời gian</th>" : ""}
+              ${colVis.cycle ? "<th>Kỳ</th>" : ""}
+              ${colVis.type ? "<th>Loại GD</th>" : ""}
+              ${colVis.account ? "<th>Tài khoản / Thẻ</th>" : ""}
+              ${colVis.person ? "<th>Người nợ</th>" : ""}
+              ${colVis.shop ? "<th>Shop / Danh mục</th>" : ""}
+              ${colVis.notes ? "<th>Ghi chú chi tiết</th>" : ""}
+              ${colVis.amount ? '<th class="num">Số tiền</th>' : ""}
+              ${colVis.back_share ? '<th class="num">Back (Share)</th>' : ""}
+              ${colVis.total_back ? '<th class="num">Total Back</th>' : ""}
+              ${colVis.profit ? '<th class="num">Profit</th>' : ""}
+              ${colVis.final_price ? '<th class="num">Sau CB</th>' : ""}
             </tr>
           </thead>
           <tbody>
@@ -458,18 +560,23 @@ if (!snap) {
                 ? `<a class="internal-link" data-href="${aWiki}" href="${aWiki}"><b>${t.account_name}</b></a>`
                 : `<b>${t.account_name || "—"}</b>`;
               const shortId = t.id ? String(t.id).slice(0, 8) : "—";
+              const totalBack = Number(t.total_back || 0);
+              const profitVal = Number(t.profit || 0);
               return `<tr>
                 <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
-                <td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Copy full ID: ${t.id}"><span>${shortId}</span><span>📋</span></button>` : "—"}</td>
-                <td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>
-                <td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>
-                <td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span></td>
-                <td>${acctCell}</td>
-                <td>${personCell}</td>
-                <td>${t.shop_name || t.category_name || "—"}</td>
-                <td>${t.notes || "—"}</td>
-                <td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>
-                <td class="num">${fmtVND(t.final_price)}</td>
+                ${colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Copy full ID: ${t.id}"><span>${shortId}</span><span>📋</span></button>` : "—"}</td>` : ""}
+                ${colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>` : ""}
+                ${colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
+                ${colVis.type ? `<td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span></td>` : ""}
+                ${colVis.account ? `<td>${acctCell}</td>` : ""}
+                ${colVis.person ? `<td>${personCell}</td>` : ""}
+                ${colVis.shop ? `<td>${t.shop_name || t.category_name || "—"}</td>` : ""}
+                ${colVis.notes ? `<td>${t.notes || "—"}</td>` : ""}
+                ${colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
+                ${colVis.back_share ? `<td class="num" style="white-space:nowrap;">${fmtBackShare(t)}</td>` : ""}
+                ${colVis.total_back ? `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>` : ""}
+                ${colVis.profit ? `<td class="num" style="color:${profitVal >= 0 ? '#16a34a' : '#e11d48'};font-weight:700;">${(totalBack > 0 || Number(t.computed_sum_back || 0) > 0) ? fmtVND(profitVal) : "—"}</td>` : ""}
+                ${colVis.final_price ? `<td class="num">${fmtVND(t.final_price)}</td>` : ""}
               </tr>`;
             }).join("")}
           </tbody>
@@ -478,10 +585,27 @@ if (!snap) {
     `;
 
     const bulkBar = secTxns.querySelector("#ep-bulk-bar");
-    const bulkCount = secTxns.querySelector("#ep-bulk-count");
+    const bulkMetrics = secTxns.querySelector("#ep-bulk-metrics");
     const updateBulkUI = () => {
-      if (!bulkBar || !bulkCount) return;
-      bulkCount.textContent = `✅ Đã chọn ${selectedIds.size} giao dịch`;
+      if (!bulkBar || !bulkMetrics) return;
+      let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0;
+      selectedIds.forEach(id => {
+        const r = rowById[id];
+        if (!r) return;
+        sumAmt += Number(r.amount || 0);
+        sumShare += Number(r.computed_sum_back || 0);
+        sumTotalCb += Number(r.total_back || 0);
+        sumProfit += Number(r.profit || 0);
+        sumFinal += Number(r.final_price || 0);
+      });
+      bulkMetrics.innerHTML = `
+        <span>✅ Đã chọn <b>${selectedIds.size}</b> GD</span>
+        <span class="ep-bulk-chip">Gốc: <b>${fmtVND(sumAmt)}</b></span>
+        <span class="ep-bulk-chip">Back (Share): <b>${fmtVND(sumShare)}</b></span>
+        <span class="ep-bulk-chip">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
+        <span class="ep-bulk-chip">Profit: <b style="color:${sumProfit >= 0 ? '#4ade80' : '#fb7185'}">${fmtVND(sumProfit)}</b></span>
+        <span class="ep-bulk-chip">Sau CB: <b>${fmtVND(sumFinal)}</b></span>
+      `;
       bulkBar.classList.toggle("active", selectedIds.size > 0);
     };
 

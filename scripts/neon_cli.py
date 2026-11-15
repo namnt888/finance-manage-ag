@@ -146,15 +146,25 @@ def generate_vault_snapshot():
         p["wiki_path"] = f"people/{slugify(p['person_name'])}"
 
     recent_txns = run_sql("""
+        WITH cb_entry AS (
+            SELECT transaction_id, SUM(amount) AS total_back
+            FROM public.cashback_entries
+            GROUP BY transaction_id
+        )
         SELECT
             t.id,
             to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
             t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
             t.category_name, t.shop_name,
             t.amount, t.final_price, t.computed_sum_back, t.notes,
+            tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
+            COALESCE(ce.total_back, 0) AS total_back,
+            (COALESCE(ce.total_back, 0) - COALESCE(t.computed_sum_back, 0)) AS profit,
             t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
             a.image_url AS account_image_url
         FROM public.v_transactions_enriched t
+        JOIN public.transactions tx ON tx.id = t.id
+        LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
         LEFT JOIN public.accounts a ON a.id = t.account_id
         WHERE t.status = 'posted'
         ORDER BY t.occurred_at DESC
@@ -194,6 +204,32 @@ def generate_vault_snapshot():
         LIMIT 150
     """).get("rows", [])
 
+    services = run_sql("""
+        SELECT
+            s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active,
+            s.account_id, a.name AS account_name, s.last_charged_at
+        FROM public.services s
+        LEFT JOIN public.accounts a ON a.id = s.account_id
+        ORDER BY s.is_active DESC, s.name ASC
+    """).get("rows", [])
+
+    subscriptions = run_sql("""
+        SELECT
+            sub.id, sub.service_id, srv.name AS service_name, srv.code AS service_code,
+            srv.price_per_cycle AS service_price, srv.total_slots,
+            sub.slot_number, sub.person_id, p.name AS person_name, p.label AS person_label,
+            sub.account_id, a.name AS account_name,
+            sub.frequency, sub.is_active, sub.is_synced,
+            to_char(sub.next_due, 'YYYY-MM-DD') AS next_due,
+            to_char(sub.prepaid_until, 'YYYY-MM-DD') AS prepaid_until,
+            to_char(sub.last_synced_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS last_synced_at
+        FROM public.subscriptions sub
+        LEFT JOIN public.services srv ON srv.id = sub.service_id
+        LEFT JOIN public.people p ON p.id = sub.person_id
+        LEFT JOIN public.accounts a ON a.id = sub.account_id
+        ORDER BY srv.name ASC, sub.slot_number ASC
+    """).get("rows", [])
+
     snapshot = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "balances": balances,
@@ -202,6 +238,8 @@ def generate_vault_snapshot():
         "cashback": cashback,
         "debts": debts,
         "batches": batches,
+        "services": services,
+        "subscriptions": subscriptions,
     }
     with open(SNAPSHOT_PATH, "w", encoding="utf-8") as f:
         json.dump(snapshot, f, ensure_ascii=False, indent=2)
@@ -509,6 +547,165 @@ def cmd_rollover_debt(args):
     }, ensure_ascii=False, indent=2))
 
 
+def cmd_repay_debt(args):
+    # Resolve person + repay_account + net_debt for cycle
+    p_rows = run_sql("""
+        SELECT p.id, p.name, a.name AS repay_account_name
+        FROM public.people p
+        LEFT JOIN public.accounts a ON a.id = p.repay_account_id
+        WHERE p.is_active = true AND (lower(p.name) = lower($1) OR lower(p.label) = lower($1))
+        LIMIT 1
+    """, [args.person]).get("rows", [])
+    if not p_rows:
+        raise RuntimeError(f"Person '{args.person}' not found")
+    p_info = p_rows[0]
+    person_name = p_info["name"]
+    target_bank = args.account or p_info.get("repay_account_name") or "VPBank"
+
+    d_rows = run_sql("""
+        SELECT net_debt
+        FROM public.v_person_cycle_debt
+        WHERE person_id = $1::uuid AND debt_cycle_tag = $2
+        LIMIT 1
+    """, [p_info["id"], args.cycle]).get("rows", [])
+    net_debt = float(d_rows[0]["net_debt"]) if d_rows else 0.0
+    repay_amt = float(args.amount) if args.amount is not None else net_debt
+    if repay_amt <= 0:
+        raise RuntimeError(f"Nothing to repay for {person_name} cycle {args.cycle} (net_debt={net_debt})")
+
+    occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
+    note_text = args.note or f"Repay {args.cycle}"
+    sql = """
+    SELECT public.submit_agent_txn(
+        $1::numeric, 'income', $2::text, $3::text, $4::text,
+        $5::timestamptz, 'repayment', $6::text, 0, 0, $7::text, $7::text
+    ) AS result
+    """
+    res = run_sql(sql, [repay_amt, target_bank, person_name, note_text, occurred, target_bank, args.cycle])
+    txn_result = res.get("rows", [{}])[0].get("result", {})
+
+    sheet_sync_result = None
+    if not args.no_sync_sheet:
+        try:
+            sheet_sync_result = sync_person_sheet(person_name, args.cycle)
+        except Exception as e:
+            sheet_sync_result = {"status": "error", "error": str(e)}
+
+    try:
+        generate_vault_snapshot()
+    except Exception:
+        pass
+
+    chat_card = build_chat_balance_card(txn_result, person_name, sheet_sync_result)
+    print(json.dumps({
+        "repay_summary": {
+            "person": person_name,
+            "cycle": args.cycle,
+            "amount": repay_amt,
+            "target_bank": target_bank,
+            "shop": target_bank,
+            "note": note_text,
+        },
+        "transaction": txn_result,
+        "sheet_sync": sheet_sync_result,
+        "chat_balance_card_markdown": chat_card,
+    }, ensure_ascii=False, indent=2))
+
+
+def cmd_run_services_cron(args):
+    target_date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cycle_tag = target_date[:7]
+    due_slots = run_sql("""
+        SELECT
+            sub.id AS sub_id, sub.slot_number, sub.next_due, sub.prepaid_until,
+            srv.id AS service_id, srv.name AS service_name, srv.price_per_cycle, srv.total_slots,
+            p.id AS person_id, p.name AS person_name, p.label AS person_label,
+            COALESCE(a_sub.name, a_srv.name, 'SERVICE_PENDING') AS account_name
+        FROM public.subscriptions sub
+        JOIN public.services srv ON srv.id = sub.service_id
+        LEFT JOIN public.people p ON p.id = sub.person_id
+        LEFT JOIN public.accounts a_sub ON a_sub.id = sub.account_id
+        LEFT JOIN public.accounts a_srv ON a_srv.id = srv.account_id
+        WHERE sub.is_active = true AND srv.is_active = true
+          AND sub.next_due <= $1::date
+          AND (sub.prepaid_until IS NULL OR sub.prepaid_until <= $1::date)
+        ORDER BY srv.name, sub.slot_number
+    """, [target_date]).get("rows", [])
+
+    plan = []
+    for row in due_slots:
+        per_slot = round(float(row["price_per_cycle"] or 0) / max(1, int(row["total_slots"] or 1)))
+        plan.append({
+            "sub_id": row["sub_id"],
+            "service": row["service_name"],
+            "slot": f"{row['slot_number']}/{row['total_slots']}",
+            "person": row["person_name"],
+            "account": row["account_name"],
+            "amount": per_slot,
+            "cycle": cycle_tag,
+            "note": f"{row['service_name']} {cycle_tag} (Slot {row['slot_number']}/{row['total_slots']})",
+        })
+
+    if not args.execute:
+        print(json.dumps({
+            "mode": "dry_run",
+            "as_of_date": target_date,
+            "due_count": len(plan),
+            "items": plan,
+            "hint": "Re-run with --execute to create transactions and advance next_due by 1 month.",
+        }, ensure_ascii=False, indent=2))
+        return
+
+    created = []
+    affected_people = set()
+    for item in plan:
+        sql = """
+        SELECT public.submit_agent_txn(
+            $1::numeric, 'expense', $2::text, $3::text, $4::text,
+            $5::timestamptz, 'lent', $6::text, 0, 0, $7::text, $7::text
+        ) AS result
+        """
+        res = run_sql(sql, [
+            item["amount"],
+            item["account"],
+            item["person"],
+            item["note"],
+            datetime.now(timezone.utc).isoformat(),
+            item["service"],
+            cycle_tag,
+        ])
+        run_sql("""
+            UPDATE public.subscriptions
+            SET next_due = (next_due + INTERVAL '1 month')::date,
+                last_synced_at = NOW(),
+                is_synced = true
+            WHERE id = $1::uuid
+        """, [item["sub_id"]])
+        created.append({"item": item, "result": res.get("rows", [{}])[0].get("result", {})})
+        if item["person"]:
+            affected_people.add(item["person"])
+
+    sheet_syncs = {}
+    if not args.no_sync_sheet:
+        for pname in sorted(affected_people):
+            try:
+                sheet_syncs[pname] = sync_person_sheet(pname, cycle_tag)
+            except Exception as e:
+                sheet_syncs[pname] = {"status": "error", "error": str(e)}
+
+    try:
+        generate_vault_snapshot()
+    except Exception:
+        pass
+
+    print(json.dumps({
+        "mode": "executed",
+        "as_of_date": target_date,
+        "created_count": len(created),
+        "sheet_syncs": sheet_syncs,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
     sql = """
@@ -607,6 +804,22 @@ def main():
     p_roll.add_argument("--increase", action="store_true", help="Increase debt mode instead of rollover remaining debt")
     p_roll.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_roll.set_defaults(func=cmd_rollover_debt)
+
+    p_repay = sub.add_parser("repay-debt", help="Repay full/partial person debt for a cycle into their linked bank")
+    p_repay.add_argument("--person", required=True, help="Person name or label (e.g. 'Lâm')")
+    p_repay.add_argument("--cycle", required=True, help="Debt cycle YYYY-MM (e.g. 2026-11)")
+    p_repay.add_argument("--amount", type=float, default=None, help="Optional custom amount (defaults to full net_debt)")
+    p_repay.add_argument("--account", default=None, help="Optional target bank override (defaults to person's repay_account)")
+    p_repay.add_argument("--note", default=None, help="Optional note (defaults to 'Repay <cycle>')")
+    p_repay.add_argument("--occurred-at", default=None)
+    p_repay.add_argument("--no-sync-sheet", action="store_true")
+    p_repay.set_defaults(func=cmd_repay_debt)
+
+    p_srv = sub.add_parser("run-services-cron", help="Check/execute monthly shared services (Google One, YouTube, iCloud) due slots")
+    p_srv.add_argument("--date", default=None, help="As-of date YYYY-MM-DD (defaults to today UTC)")
+    p_srv.add_argument("--execute", action="store_true", help="Actually create transactions & advance next_due (default is dry-run)")
+    p_srv.add_argument("--no-sync-sheet", action="store_true")
+    p_srv.set_defaults(func=cmd_run_services_cron)
 
     p_sub = sub.add_parser("submit-txn", help="Submit a transaction via submit_agent_txn RPC + auto-sync Sheet + refresh Snapshot")
     p_sub.add_argument("--amount", type=float, required=True, help="Positive amount in VND")

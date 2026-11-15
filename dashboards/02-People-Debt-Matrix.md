@@ -79,7 +79,7 @@ try {
               '<span style="display:inline-flex;padding:3px 10px;border-radius:999px;background:' + (g.total_net > 0 ? '#be123c' : '#15803d') + ';color:#ffffff !important;font-size:12px;font-weight:800;">' + fmtVND(g.total_net) + '</span>' +
             '</summary>' +
             '<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">' +
-              '<thead><tr><th style="text-align:left;">Kỳ nợ</th><th style="text-align:right;">Tổng gốc</th><th style="text-align:right;">Cashback</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th></tr></thead>' +
+              '<thead><tr><th style="text-align:left;">Kỳ nợ</th><th style="text-align:right;">Tổng gốc</th><th style="text-align:right;">Cashback</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th><th style="text-align:right;">Thao tác</th></tr></thead>' +
               '<tbody>' +
                 g.cycles.map(c =>
                   '<tr>' +
@@ -89,12 +89,22 @@ try {
                     '<td style="text-align:right;font-weight:600;">' + fmtVND(c.total_final_price) + '</td>' +
                     '<td style="text-align:right;color:#16a34a;font-weight:600;">' + fmtVND(c.total_repaid) + '</td>' +
                     '<td style="text-align:right;font-weight:800;color:' + (Number(c.net_debt) > 0 ? '#e11d48' : '#16a34a') + ';">' + fmtVND(c.net_debt) + '</td>' +
+                    '<td style="text-align:right;">' + (Number(c.net_debt) > 0 ? '<button type="button" class="dm-repay-btn" data-person="' + g.person_name + '" data-cycle="' + c.debt_cycle_tag + '" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>' : '✅') + '</td>' +
                   '</tr>'
                 ).join("") +
               '</tbody>' +
             '</table>' +
           '</details>'
         ).join("");
+      bodyDiv.querySelectorAll(".dm-repay-btn").forEach(btn => {
+        btn.onclick = async () => {
+          const p = btn.getAttribute("data-person");
+          const cyc = btn.getAttribute("data-cycle");
+          const cmd = 'python3 scripts/neon_cli.py repay-debt --person "' + p + '" --cycle "' + cyc + '"';
+          try { await navigator.clipboard.writeText(cmd); new Notice("💸 Đã copy lệnh Repay " + cyc + " cho " + p + "!"); }
+          catch (e) { new Notice(cmd); }
+        };
+      });
     } else {
       bodyDiv.innerHTML =
         '<div style="margin-bottom:10px;font-weight:800;">📌 Tổng Dư Nợ Đang Lọc: <span style="color:#e11d48;">' + fmtVND(totalNet) + '</span></div>' +
