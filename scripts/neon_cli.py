@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -122,6 +123,139 @@ def generate_vault_snapshot():
     return snapshot
 
 
+def sync_person_sheet(person_query, cycle_tag=None):
+    """Push FULL_SYNC for a person's cycle to their Google Apps Script Web App (`sheet_url`)."""
+    p_rows = run_sql("""
+        SELECT
+            p.id, p.name, p.label,
+            COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
+            COALESCE(NULLIF(dc.spreadsheet_url, ''), p.sheet_url) AS spreadsheet_url,
+            p.sheet_receipt_info,
+            COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
+            COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
+        FROM public.people p
+        LEFT JOIN public.deploy_configs dc
+          ON dc.person_id = p.id AND dc.type = 'people_sync'
+        WHERE LOWER(p.name) = LOWER(TRIM($1))
+           OR LOWER(COALESCE(p.label, '')) = LOWER(TRIM($1))
+           OR p.id::text = TRIM($1)
+        LIMIT 1
+    """, [person_query]).get("rows", [])
+
+    if not p_rows:
+        return {"status": "error", "message": f"Person not found: {person_query}"}
+
+    person = p_rows[0]
+    sheet_url = person.get("gas_url")
+    if not sheet_url:
+        return {"status": "skipped", "person": person["name"], "message": "No GAS Web App URL configured in deploy_configs"}
+
+    if not cycle_tag:
+        cycle_tag = datetime.now(timezone.utc).strftime("%Y-%m")
+
+    txns = run_sql("""
+        SELECT
+            t.id,
+            t.type,
+            t.subtype,
+            to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at,
+            t.notes,
+            ROUND(COALESCE(t.amount, 0))::bigint AS amount,
+            COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
+            ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
+            COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
+            COALESCE(t.recon, '') AS recon,
+            COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) AS cycle_tag
+        FROM public.transactions t
+        LEFT JOIN public.accounts a ON a.id = t.account_id
+        LEFT JOIN public.shops s ON s.id = t.shop_id
+        WHERE t.person_id = $1::uuid
+          AND t.status = 'posted'
+          AND COALESCE(t.is_sync_sheet, true) = true
+          AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+        ORDER BY t.occurred_at ASC, t.created_at ASC
+    """, [person["id"], cycle_tag]).get("rows", [])
+
+    records = []
+    for r in txns:
+        pct = float(r.get("cashback_share_percent") or 0)
+        fix = int(r.get("cashback_share_fixed") or 0)
+        records.append({
+            "id": r["id"],
+            "type": r["type"],
+            "subtype": r.get("subtype"),
+            "occurred_at": r["occurred_at"],
+            "notes": r.get("notes") or "",
+            "amount": int(r.get("amount") or 0),
+            "cashback_share_percent": pct if pct > 0 else "",
+            "cashback_share_fixed": fix if fix > 0 else "",
+            "shop_source": r.get("shop_source") or "",
+            "recon": r.get("recon") or "",
+            "cycle_tag": cycle_tag,
+        })
+
+    receipt_info = person.get("sheet_receipt_info") or {}
+    if isinstance(receipt_info, str):
+        try:
+            receipt_info = json.loads(receipt_info)
+        except Exception:
+            receipt_info = {}
+
+    bank_info_str = ""
+    if receipt_info.get("bank_receive") and receipt_info.get("account_number") and receipt_info.get("receiver_name"):
+        bank_info_str = f"{receipt_info['bank_receive']} {receipt_info['account_number']} {receipt_info['receiver_name']}"
+
+    payload = {
+        "type": "FULL_SYNC",
+        "table": "transactions",
+        "record": {
+            "cycle_tag": cycle_tag,
+            "records": records,
+            "sheet_bank_info": bank_info_str,
+            "sheet_full_img": receipt_info.get("sheet_full_img") or "",
+            "sheet_show_bank_account": bool(person.get("sheet_show_bank_account", False)),
+            "sheet_show_qr_image": bool(person.get("sheet_show_qr_image", False)),
+        },
+    }
+
+    class GASRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return urllib.request.Request(newurl, method="GET")
+
+    opener = urllib.request.build_opener(GASRedirectHandler)
+    req = urllib.request.Request(
+        sheet_url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                gas_resp = json.loads(raw)
+            except Exception:
+                gas_resp = {"raw": raw[:300]}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        return {
+            "status": "error",
+            "person": person["name"],
+            "cycle_tag": cycle_tag,
+            "http_code": e.code,
+            "error": err_body[:400],
+        }
+
+    return {
+        "status": "ok",
+        "person": person["name"],
+        "cycle_tag": cycle_tag,
+        "synced_count": len(records),
+        "spreadsheet_url": person.get("spreadsheet_url"),
+        "gas_response": gas_resp,
+    }
+
+
 def cmd_sql(args):
     params = json.loads(args.params) if args.params else []
     res = run_sql(args.query, params)
@@ -201,6 +335,11 @@ def cmd_sync_snapshot(args):
     }, ensure_ascii=False, indent=2))
 
 
+def cmd_sync_sheet(args):
+    res = sync_person_sheet(args.person, args.cycle)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
     sql = """
@@ -235,12 +374,26 @@ def cmd_submit_txn(args):
     ]
     res = run_sql(sql, params)
     rows = res.get("rows", [])
+    txn_result = rows[0].get("result", {}) if rows else {}
+
+    sheet_sync_result = None
+    if args.person and not args.no_sync_sheet:
+        cycle_tag = txn_result.get("debt_cycle_tag") or txn_result.get("persisted_cycle_tag")
+        try:
+            sheet_sync_result = sync_person_sheet(args.person, cycle_tag)
+        except Exception as e:
+            sheet_sync_result = {"status": "error", "error": str(e)}
+
     # Auto-refresh Vault snapshot so Obsidian on Mac & iPad reflects the new transaction immediately
     try:
         generate_vault_snapshot()
     except Exception as e:
         sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
-    print(json.dumps(rows, ensure_ascii=False, indent=2))
+
+    print(json.dumps({
+        "transaction": txn_result,
+        "sheet_sync": sheet_sync_result,
+    }, ensure_ascii=False, indent=2))
 
 
 def main():
@@ -249,40 +402,46 @@ def main():
 
     p_sql = sub.add_parser("sql", help="Run parameterized SQL query")
     p_sql.add_argument("query", help="SQL query string")
-    p_sql.add_argument("--params", help="JSON array of parameters")
+    p_sql.add_argument("--params", help="JSON array of parameters", default=None)
     p_sql.set_defaults(func=cmd_sql)
 
-    p_bal = sub.add_parser("balances", help="Query v_account_available_balance")
-    p_bal.add_argument("--type", help="Filter by account type (credit_card, bank, savings, investment)")
+    p_bal = sub.add_parser("balances", help="Get real-time account balances")
+    p_bal.add_argument("--type", choices=["bank", "credit_card", "savings", "investment"], default=None)
     p_bal.set_defaults(func=cmd_balances)
 
-    p_debt = sub.add_parser("debts", help="Query v_person_cycle_debt")
-    p_debt.add_argument("--person", help="Filter by person name or label")
+    p_debt = sub.add_parser("debts", help="Get person cycle debt ledger")
+    p_debt.add_argument("--person", default=None, help="Filter by person name/label")
     p_debt.set_defaults(func=cmd_debts)
 
-    p_cb = sub.add_parser("cashback", help="Query v_card_cycle_cashback")
-    p_cb.add_argument("--card", help="Filter by card name")
+    p_cb = sub.add_parser("cashback", help="Get credit card cycle cashback & min-spend tracker")
+    p_cb.add_argument("--card", default=None, help="Filter by card name")
     p_cb.set_defaults(func=cmd_cashback)
 
-    p_pb = sub.add_parser("pending-batches", help="Query v_batch_pending_clear")
-    p_pb.set_defaults(func=cmd_pending_batches)
+    p_batch = sub.add_parser("pending-batches", help="Get batch items waiting for card auto-debit clear")
+    p_batch.set_defaults(func=cmd_pending_batches)
 
-    p_snap = sub.add_parser("sync-snapshot", help="Refresh dashboards/_data/neon_snapshot.json for Mac & iPad Obsidian")
+    p_snap = sub.add_parser("sync-snapshot", help="Refresh dashboards/_data/neon_snapshot.json for Mac/iPad Obsidian")
     p_snap.set_defaults(func=cmd_sync_snapshot)
 
-    p_sub = sub.add_parser("submit-txn", help="Submit an atomic transaction via submit_agent_txn RPC")
-    p_sub.add_argument("--amount", required=True, type=float, help="Positive numeric amount in VND")
-    p_sub.add_argument("--type", required=True, choices=["expense", "income", "transfer"], help="Transaction type")
-    p_sub.add_argument("--account", required=True, help="Account name (e.g. 'Shinhan Supreme' or 'MBB Bank')")
-    p_sub.add_argument("--person", help="Optional Person name or label (e.g. 'Tuấn')")
-    p_sub.add_argument("--note", required=True, help="Transaction note")
-    p_sub.add_argument("--occurred-at", help="ISO timestamp (defaults to now)")
-    p_sub.add_argument("--subtype", help="Optional subtype (e.g. 'repayment')")
-    p_sub.add_argument("--shop", help="Optional shop/merchant source")
-    p_sub.add_argument("--cashback-share-percent", type=float, default=0, help="Percent e.g. 5 for 5%%")
-    p_sub.add_argument("--cashback-share-fixed", type=float, default=0, help="Fixed VND cashback shared")
-    p_sub.add_argument("--persisted-cycle-tag", help="Override card cycle tag (e.g. 2026-11)")
-    p_sub.add_argument("--debt-cycle-tag", help="Override person debt cycle tag (e.g. 2026-11)")
+    p_sheet = sub.add_parser("sync-sheet", help="Sync a person's cycle transactions to Google Sheets via GAS Web App")
+    p_sheet.add_argument("--person", required=True, help="Person name or label (e.g. 'Tuấn')")
+    p_sheet.add_argument("--cycle", default=None, help="Cycle tag YYYY-MM (defaults to current month)")
+    p_sheet.set_defaults(func=cmd_sync_sheet)
+
+    p_sub = sub.add_parser("submit-txn", help="Submit a transaction via submit_agent_txn RPC + auto-sync Sheet + refresh Snapshot")
+    p_sub.add_argument("--amount", type=float, required=True, help="Positive amount in VND")
+    p_sub.add_argument("--type", choices=["expense", "income", "transfer"], required=True)
+    p_sub.add_argument("--account", required=True, help="Account or Card name (or Yield Pocket like 'Vpbank Premier')")
+    p_sub.add_argument("--person", default=None, help="Person name (optional)")
+    p_sub.add_argument("--note", default=None, help="Transaction note")
+    p_sub.add_argument("--occurred-at", default=None, help="ISO timestamp (defaults to now)")
+    p_sub.add_argument("--subtype", default=None, help="e.g. repayment, lent")
+    p_sub.add_argument("--shop", default=None, help="Shop or bank source")
+    p_sub.add_argument("--cashback-share-percent", type=float, default=0)
+    p_sub.add_argument("--cashback-share-fixed", type=float, default=0)
+    p_sub.add_argument("--persisted-cycle-tag", default=None)
+    p_sub.add_argument("--debt-cycle-tag", default=None)
+    p_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_sub.set_defaults(func=cmd_submit_txn)
 
     args = parser.parse_args()

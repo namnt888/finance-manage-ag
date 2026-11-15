@@ -4,8 +4,10 @@
  * Endpoints:
  * 1. GET  /ui                -> Mobile & iPadOS Web Dashboard (Alternate UI, zero .env.local needed on iOS!)
  * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 Neon Views (requires ?token=<BRIDGE_API_TOKEN> or Header)
- * 3. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> Mistral/Pixtral -> Neon RPC)
- * 4. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Neon RPC)
+ * 3. POST /api/submit-txn    -> Direct JSON transaction submission + auto Yield-Pocket routing + auto Google Sheet Sync (for Mistral Agent Function Calling)
+ * 4. GET  /openapi.json      -> OpenAPI 3.1 spec for Mistral AI Studio / Le Chat Custom Connector
+ * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> Mistral/Pixtral -> Neon RPC + Sheet Sync)
+ * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Neon RPC + Sheet Sync)
  */
 
 async function queryNeon(env, sql, params = []) {
@@ -28,17 +30,98 @@ async function queryNeon(env, sql, params = []) {
   return data.rows || [];
 }
 
+async function syncPersonSheetFromWorker(env, personName, cycleTag) {
+  if (!personName) return null;
+  const pRows = await queryNeon(
+    env,
+    `SELECT
+       p.id, p.name,
+       COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
+       p.sheet_receipt_info,
+       COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
+       COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
+     FROM public.people p
+     LEFT JOIN public.deploy_configs dc ON dc.person_id = p.id AND dc.type = 'people_sync'
+     WHERE LOWER(p.name) = LOWER(TRIM($1)) OR LOWER(COALESCE(p.label, '')) = LOWER(TRIM($1))
+     LIMIT 1`,
+    [personName]
+  );
+  if (!pRows.length || !pRows[0].gas_url) return { status: "skipped" };
+  const person = pRows[0];
+  const txns = await queryNeon(
+    env,
+    `SELECT
+       t.id, t.type, t.subtype,
+       to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at,
+       t.notes,
+       ROUND(COALESCE(t.amount, 0))::bigint AS amount,
+       COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
+       ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
+       COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
+       COALESCE(t.recon, '') AS recon
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.shops s ON s.id = t.shop_id
+     WHERE t.person_id = $1::uuid
+       AND t.status = 'posted'
+       AND COALESCE(t.is_sync_sheet, true) = true
+       AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+     ORDER BY t.occurred_at ASC, t.created_at ASC`,
+    [person.id, cycleTag]
+  );
+
+  const records = txns.map((r) => ({
+    id: r.id,
+    type: r.type,
+    subtype: r.subtype,
+    occurred_at: r.occurred_at,
+    notes: r.notes || "",
+    amount: Number(r.amount || 0),
+    cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
+    cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Number(r.cashback_share_fixed) : "",
+    shop_source: r.shop_source || "",
+    recon: r.recon || "",
+    cycle_tag: cycleTag,
+  }));
+
+  const receipt = person.sheet_receipt_info || {};
+  const bankInfoStr =
+    receipt.bank_receive && receipt.account_number && receipt.receiver_name
+      ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
+      : "";
+
+  const gasRes = await fetch(person.gas_url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "FULL_SYNC",
+      table: "transactions",
+      record: {
+        cycle_tag: cycleTag,
+        records,
+        sheet_bank_info: bankInfoStr,
+        sheet_full_img: receipt.sheet_full_img || "",
+        sheet_show_bank_account: Boolean(person.sheet_show_bank_account),
+        sheet_show_qr_image: Boolean(person.sheet_show_qr_image),
+      },
+    }),
+    redirect: "follow",
+  });
+  const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
+  return { status: "ok", count: records.length, gas: gasJson };
+}
+
 async function parseWithMistral(env, { text, imageBase64, imageUrl }) {
   const systemPrompt = `Bạn là trợ lý tài chính cho hệ thống finance-manage-ag.
 Hãy bóc tách giao dịch từ tin nhắn hoặc ảnh chụp màn hình ngân hàng thành JSON duy nhất theo cấu trúc:
 {
   "amount": <số tiền VND nguyên dương, ví dụ 30000000>,
   "type": "<expense | income | transfer>",
-  "subtype": "<repayment | null>",
-  "account_name": "<tên thẻ hoặc tài khoản, ví dụ: Shinhan Supreme, Shinhan Cashback 365, Vib Max, VPBank Diamond World, Vpbank Lady, MBB Bank, VIB, VPBank, MSB>",
-  "person_name": "<tên người nợ nếu có, ví dụ: Tuấn, Mom, Thái, hoặc null>",
+  "subtype": "<repayment | lent | null>",
+  "account_name": "<tên thẻ, tài khoản hoặc hũ sinh lời, ví dụ: Vpbank Premier, VPBank, MSB Saving, MSB, Shinhan Premier, Shinhan, Shinhan Supreme, Shinhan Cashback 365, Vib Max, VPBank Diamond World, Vpbank Lady, MBB Bank, VIB>",
+  "person_name": "<tên người nợ nếu có, ví dụ: Tuấn, Mom, Thái, Lâm, hoặc null>",
   "notes": "<nội dung giao dịch ngắn gọn>",
-  "shop_source": "<tên merchant nếu có hoặc null>",
+  "shop_source": "<tên merchant hoặc ngân hàng nếu có hoặc null>",
   "cashback_share_percent": <phần trăm chia cashback nếu có, mặc định 0>
 }
 Chỉ trả về JSON hợp lệ.`;
@@ -91,7 +174,65 @@ async function submitParsedTxnToNeon(env, parsed) {
       Number(parsed.cashback_share_percent || 0),
     ]
   );
-  return rows[0]?.result || rows[0];
+  const txnResult = rows[0]?.result || rows[0];
+  let sheetSync = null;
+  if (parsed.person_name) {
+    const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
+    sheetSync = await syncPersonSheetFromWorker(env, parsed.person_name, cycleTag).catch((e) => ({
+      status: "error",
+      error: e.message,
+    }));
+  }
+  return { ...txnResult, sheet_sync: sheetSync };
+}
+
+function renderOpenApiSpec(origin) {
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Finance OS — Mistral & Agent Bridge API",
+      version: "1.0.0",
+      description: "Zero-VPS API for Mistral Agents to query Neon balances/cashback/debts and submit transactions (with automatic Yield-Pocket routing and Google Sheet sync).",
+    },
+    servers: [{ url: origin }],
+    paths: {
+      "/api/snapshot": {
+        get: {
+          operationId: "getFinanceSnapshot",
+          summary: "Get live balances, credit card cashback caps, and person cycle debts",
+          responses: { "200": { description: "Live JSON snapshot" } },
+        },
+      },
+      "/api/submit-txn": {
+        post: {
+          operationId: "submitFinanceTransaction",
+          summary: "Submit a transaction to Neon DB (automatically routes Yield Pockets like Vpbank Premier to parent VPBank and syncs Google Sheets)",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["amount", "type", "account_name"],
+                  properties: {
+                    amount: { type: "number", description: "Positive amount in VND" },
+                    type: { type: "string", enum: ["expense", "income", "transfer"] },
+                    account_name: { type: "string", description: "Account, Card, or Yield Pocket name (e.g. Vpbank Premier, Shinhan Supreme)" },
+                    person_name: { type: "string", description: "Person name for debt/repayment (e.g. Tuấn, Mom, Thái)" },
+                    notes: { type: "string", description: "Transaction note" },
+                    subtype: { type: "string", description: "lent or repayment" },
+                    shop_source: { type: "string", description: "Shop or bank name" },
+                    cashback_share_percent: { type: "number", default: 0 },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Inserted transaction and Google Sheet sync status" } },
+        },
+      },
+    },
+  };
 }
 
 function renderMobileWebUI() {
@@ -173,9 +314,16 @@ export default {
         });
       }
 
-      // 2. Authenticated Live Snapshot API (for iPad Web UI & Obsidian Remote Fetch)
+      // 2. OpenAPI 3.1 Schema for Mistral AI Studio / Le Chat Custom Tools
+      if (url.pathname === "/openapi.json") {
+        return new Response(JSON.stringify(renderOpenApiSpec(url.origin), null, 2), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
+      // 3. Authenticated Live Snapshot API (for iPad Web UI, Mistral Agent & Obsidian Remote Fetch)
       if (url.pathname === "/api/snapshot") {
-        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
         if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
@@ -189,7 +337,20 @@ export default {
         });
       }
 
-      // 3. Samsung Modes & Routines / Mobile Shortcut Webhook
+      // 4. Direct JSON Transaction Submit Endpoint (for Mistral Agent Function Calling)
+      if (url.pathname === "/api/submit-txn" && request.method === "POST") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const body = await request.json();
+        const inserted = await submitParsedTxnToNeon(env, body);
+        return new Response(JSON.stringify({ status: "ok", result: inserted }), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
+      // 5. Samsung Modes & Routines / Mobile Shortcut Webhook
       if (url.pathname === "/webhook/samsung" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
         if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
@@ -207,7 +368,7 @@ export default {
         });
       }
 
-      // 4. Telegram Bot Webhook
+      // 6. Telegram Bot Webhook
       if (url.pathname === "/webhook/telegram" && request.method === "POST") {
         const update = await request.json();
         const msg = update.message;
@@ -228,7 +389,13 @@ export default {
         const parsed = await parseWithMistral(env, { text, imageUrl });
         const inserted = await submitParsedTxnToNeon(env, parsed);
 
-        const replyText = `✅ Đã ghi nhận giao dịch:\n• Thẻ/TK: ${parsed.account_name}\n• Số tiền: ${new Intl.NumberFormat("vi-VN").format(parsed.amount)} đ\n• Người nợ: ${parsed.person_name || "Cá nhân"}\n• Kỳ SK: ${inserted.persisted_cycle_tag || "—"}`;
+        const routeNote = inserted.yield_pocket_routed
+          ? `\n• Tự động rút hũ: ${inserted.requested_account} ➔ ${inserted.executed_account}`
+          : "";
+        const sheetNote = inserted.sheet_sync?.status === "ok"
+          ? `\n• Đã sync Google Sheet (${inserted.sheet_sync.count} dòng)`
+          : "";
+        const replyText = `✅ Đã ghi nhận giao dịch:\n• Thẻ/TK: ${inserted.executed_account || parsed.account_name}${routeNote}\n• Số tiền: ${new Intl.NumberFormat("vi-VN").format(parsed.amount)} đ\n• Người nợ: ${parsed.person_name || "Cá nhân"}\n• Kỳ SK: ${inserted.persisted_cycle_tag || "—"}${sheetNote}`;
         await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -237,7 +404,7 @@ export default {
         return new Response("OK");
       }
 
-      return new Response(JSON.stringify({ service: "finance-manage-ag-bridge", ui: "/ui" }), {
+      return new Response(JSON.stringify({ service: "finance-manage-ag-bridge", ui: "/ui", openapi: "/openapi.json" }), {
         headers: { ...cors, "Content-Type": "application/json" },
       });
     } catch (err) {

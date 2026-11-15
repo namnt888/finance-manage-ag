@@ -1,0 +1,86 @@
+# ☁️ Hướng Dẫn Cài Đặt Cloudflare Worker & Kết Nối Repo Vào Mistral AI
+
+> 🔗 **Đi tới nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank & Batch]] • [[PLAN|🗺️ Kế hoạch Dự án (PLAN.md)]]
+
+---
+
+## Phần 1: Cài Đặt & Deploy Cloudflare Worker (`bridges/cloudflare-worker`)
+
+Cloudflare Worker đóng vai trò **Zero-VPS Online Bridge** miễn phí (100,000 requests/ngày), cung cấp:
+1. **`GET /ui`**: Giao diện Web PWA cho iPad / iPhone (không cần sync `.env.local`).
+2. **`GET /api/snapshot`**: API đọc trực tiếp 5 Views từ Neon DB.
+3. **`POST /api/submit-txn`**: API ghi nhận giao dịch (tự động rút Hũ Sinh Lời `Vpbank Premier` ➔ `VPBank` và tự động đồng bộ Google Sheet).
+4. **`GET /openapi.json`**: OpenAPI 3.1 Schema để import trực tiếp vào Mistral Agent / Custom GPT.
+5. **`POST /webhook/telegram`** & **`POST /webhook/samsung`**: Nhận tin nhắn / ảnh chụp màn hình ngân hàng tự động.
+
+### Bước 1: Đăng nhập & Deploy lên Cloudflare (Chỉ 2 phút trên Mac)
+Mở Terminal tại thư mục dự án và chạy:
+```bash
+cd /Users/rei/Github/finance-manage-ag/bridges/cloudflare-worker
+
+# 1. Đăng nhập tài khoản Cloudflare miễn phí (sẽ mở trình duyệt xác nhận)
+npx wrangler login
+
+# 2. Deploy Worker lên Cloudflare
+npx wrangler deploy
+```
+Sau khi chạy xong, Cloudflare sẽ cấp cho bạn 1 đường dẫn dạng:
+`https://finance-manage-ag-bridge.<ten-subdomain-cua-ban>.workers.dev`
+
+### Bước 2: Cài đặt 4 biến môi trường bảo mật (Secrets) trên Cloudflare
+Chạy lần lượt 4 lệnh dưới đây (dữ liệu được mã hóa trên Cloudflare, không bao giờ nằm trên Git):
+```bash
+# 1. Chuỗi kết nối Neon DB (copy từ file .env.local của bạn)
+npx wrangler secret put NEON_DATABASE_URL
+
+# 2. Mã PIN bảo vệ trang /ui và API (tự đặt, ví dụ: 88889999)
+npx wrangler secret put BRIDGE_API_TOKEN
+
+# 3. (Tuỳ chọn) Mistral API Key từ https://console.mistral.ai/api-keys
+npx wrangler secret put MISTRAL_API_KEY
+
+# 4. (Tuỳ chọn) Telegram Bot Token từ @BotFather
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+```
+
+---
+
+## Phần 2: Chúng Ta Có Import Cả Repo Vào Mistral Được Không? (CÓ — 2 Cách Cực Mạnh)
+
+Bạn **HOÀN TOÀN** có thể đưa toàn bộ tri thức của repo `https://github.com/namnt888/finance-manage-ag` vào **Mistral AI** (cả trên **Le Chat** lẫn **Mistral La Plateforme / AI Studio**).
+
+### Cách 1: Tạo "Finance OS Agent" trên Mistral AI Studio + Gắn OpenAPI Tool (Khuyên dùng)
+Cách này giúp Mistral vừa thuộc lòng quy tắc 26 thẻ & Cheat Sheet Bank, vừa **tự gọi API ghi giao dịch vào Neon DB + Sync Google Sheet**:
+1. Truy cập **[Mistral Console — Agents](https://console.mistral.ai/build/agents)** và bấm **Create Agent**.
+2. **Model:** Chọn `Mistral Large 2` (hoặc `Pixtral Large` để đọc được cả ảnh chụp màn hình chuyển khoản).
+3. **System Prompt (Instructions):** Copy nội dung từ file [`AGENTS.md`](../AGENTS.md) và [`accounts/banks/_INDEX.md`](../accounts/banks/_INDEX.md) dán vào ô Instructions.
+4. **Function Calling / Tools (Kết nối trực tiếp tới Cloudflare Worker):**
+   - Mở `https://finance-manage-ag-bridge.<subdomain>.workers.dev/openapi.json` để lấy định nghĩa hàm `submitFinanceTransaction` và `getFinanceSnapshot`, hoặc khai báo Function `submitFinanceTransaction` với cấu trúc:
+   ```json
+   {
+     "name": "submitFinanceTransaction",
+     "description": "Ghi nhận giao dịch vào Neon DB, tự động rút Hũ Sinh Lời (Vpbank Premier -> VPBank) và tự động đồng bộ Google Sheet của người nợ.",
+     "parameters": {
+       "type": "object",
+       "required": ["amount", "type", "account_name"],
+       "properties": {
+         "amount": { "type": "number", "description": "Số tiền VND dương" },
+         "type": { "type": "string", "enum": ["expense", "income", "transfer"] },
+         "account_name": { "type": "string", "description": "Tên TK, Thẻ hoặc Hũ Sinh Lời (vd: Vpbank Premier, Shinhan Supreme)" },
+         "person_name": { "type": "string", "description": "Tên người nợ (vd: Tuấn, Mom, Thái)" },
+         "notes": { "type": "string", "description": "Ghi chú giao dịch" },
+         "shop_source": { "type": "string", "description": "Nguồn shop hoặc ngân hàng" },
+         "cashback_share_percent": { "type": "number", "default": 0 }
+       }
+     }
+   }
+   ```
+
+### Cách 2: Import Repo / Knowledge Base vào Mistral Le Chat (Libraries)
+Trên **[Mistral Le Chat](https://chat.mistral.ai/)**:
+1. Vào mục **Libraries (Knowledge Base)** ➔ Tạo Library tên **`Finance-Manage-AG`**.
+2. Upload các file Markdown cốt lõi trong repo (vì toàn bộ repo của chúng ta được thiết kế chuẩn Markdown thuần nên Mistral index cực kỳ chính xác):
+   - [`accounts/banks/_INDEX.md`](../accounts/banks/_INDEX.md) (Master Cheat Sheet Bank, Hũ Sinh Lời & Batch Transfer)
+   - [`accounts/cards/_INDEX.md`](../accounts/cards/_INDEX.md) và các file trong `accounts/cards/*.md` (Rule 26 thẻ tín dụng từ `rcgv.vn`)
+   - [`batches/templates/_TEMPLATE_SCHEMAS.md`](../batches/templates/_TEMPLATE_SCHEMAS.md) (Cấu trúc xuất file Excel Batch MBB & VIB)
+3. Gắn Library **`Finance-Manage-AG`** vào Agent trên Le Chat ➔ Từ đó bạn hỏi bất kỳ câu nào trên điện thoại/iPad (*" Đang cần quẹt 15tr bảo hiểm hoặc siêu thị thì dùng thẻ nào tối ưu?"*), Mistral sẽ tra cứu chính xác từng MCC và hạn mức từ repo của bạn!

@@ -1,34 +1,49 @@
----
-title: "Danh Sách Tài Khoản Ngân Hàng, Ví & Linked Cards"
+# 🗺️ Master Cheat Sheet: Hệ Thống Ngân Hàng, Hũ Sinh Lời & Định Tuyến Batch Transfer
+
+> 🔗 **Đi tới nhanh:** [[dashboards/00-Command-Center|🏠 00-Command-Center Dashboard]] • [[accounts/cards/_INDEX|💳 Danh mục 26 Thẻ Tín Dụng]] • [[batches/templates/_TEMPLATE_SCHEMAS|📐 Schema Batch Excel (MBB / VIB)]]
+
 ---
 
-#🏦 Tài Khoản Ngân Hàng & Ví (`accounts/banks/_INDEX.md`)
+## 1. Bảng Cheat Sheet Tổng Hợp (Bank ⇄ Hũ Sinh Lời ⇄ Thẻ Liên Kết ⇄ Batch Transfer)
 
-| Tên Tài Khoản | Loại | Số Tài Khoản (`account_number`) | Thẻ Tín Dụng Liên Kết (Chờ cắt nợ `/batch`) | UUID |
-| :--- | :---: | :---: | :--- | :--- |
-| **BATCH_CLEARING** | `wallet` | `—` | — | `88888888-9999-9999-9999-888888888888` |
-| **Cake** | `bank` | `—` | — | `96091af6-67cf-4a95-b6c9-860ab22569d9` |
-| **MBB Bank** | `bank` | `005779999` | — | `4c029c6e-9185-4618-ae48-3b82cf13ad15` |
-| **MBB JCB Platinum (Test)** | `bank` | `—` | — | `8b2dde59-3169-4c7d-9d4a-dac466cc53f8` |
-| **MSB** | `bank` | `04201012971663` | MSB mDigi - Rei, MSB Online - Rei | `c8b34479-d085-4144-a473-f6978ea89a65` |
-| **MSB Mom** | `bank` | `0362790199` | MSB mDigi - Mom, MSB Online - Mom | `197ee58b-0e39-4da3-8192-951924fc1771` |
-| **SERVICE_PENDING** | `wallet` | `—` | — | `77777777-8888-8888-8888-777777777777` |
-| **Sacombank** | `bank` | `—` | — | `4c78467a-f166-4708-89a2-18923b604bfe` |
-| **Shinhan** | `bank` | `0389191959` | Shinhan Cashback 365, Shinhan Supreme | `e0000000-0000-0000-0000-000000000101` |
-| **Shopcash Techcombank** | `bank` | `—` | — | `12500b8e-3c22-46df-b5de-b8b8f9945726` |
-| **TPBank** | `bank` | `—` | — | `e3000000-0000-4000-a000-000000000003` |
-| **Techcombank** | `bank` | `—` | — | `5cc446b8-4e14-4f57-9c76-42c62c56f51b` |
-| **Techcombank - Mom** | `bank` | `7555667799` | Techcombank Everyday Mom, Techcombank Spark Mom | `75016de8-693f-4105-bc50-9ff1e8d4e0d7` |
-| **Techcombank - Nam** | `bank` | `8699869986` | Techcombank Everyday #Rei | `861aa9be-3d4d-4c2a-b40a-af4dfea1684f` |
-| **Tiền mặt** | `cash` | `—` | — | `f7d88106-3f2e-4c3f-9f41-a76d7d230b04` |
-| **Uob** | `bank` | `—` | — | `930a54d5-2002-4a9c-b4fd-2e57d1fcf9f9` |
-| **VIB** | `bank` | `322338` | VIB Super Card, Vib Max, VIB Online 2in1, VIB Travel Elite | `f99ff221-3db4-4219-8b11-baab682317c6` |
-| **VIB mom** | `bank` | `383874` | VIB Online 2in1 - Mom | `7e8ae130-ec82-4336-97c3-1d0190833afe` |
-| **VPBank** | `bank` | `8668668899` | VPBank Diamond World, Vpbank Lady | `e72f7b1a-d7ea-4c0b-9d90-90309c03d6fc` |
-| **Vcb Digi** | `bank` | `0441000804422` | — | `80f93443-44d3-479f-8d35-f94ced10f087` |
-| **Vcb Salad** | `bank` | `9389191959` | VCB Visa Signature | `e220a018-2ef4-4b89-b451-6bac2dc8a473` |
-| **Vietin** | `bank` | `—` | — | `1a819524-e7d1-4b79-ab3a-8f0924f1b367` |
-| **Volunteer Account** | `bank` | `—` | — | `33109a1f-d9b8-464c-b600-8ef791b980fc` |
-| **Vpbank Debit** | `bank` | `—` | — | `ed7f2ca3-9c3d-4a43-96b3-76eff66813af` |
-| **Zalo Pay** | `wallet` | `—` | — | `17d627b6-cf80-4814-b014-b4045089ddfc` |
-| **test-account** | `bank` | `—` | — | `434af02c-5e18-48fb-a786-9d8f54757e55` |
+| Ngân hàng Gốc (File riêng) | Số TK | Số dư riêng (`Own`) | Tổng khả dụng (`Consolidated`) | Hũ Sinh Lời Liên Kết | Thẻ Tín Dụng Liên Kết (Backlinks) | Cơ chế Batch Transfer |
+| :--- | :--- | ---: | ---: | :--- | :--- | :--- |
+| [[accounts/banks/cake\|🏦 Cake]] | `—` | 14.177.274 đ | **14.177.274 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/mbb-bank\|🏦 MBB Bank]] | `005779999` | 2.052.689 đ | **2.052.689 đ** | — | [[accounts/cards/mbb-jcb-ultimate\|MBB JCB Ultimate]], [[accounts/cards/mbb-visa-modern-youth\|MBB Visa Modern Youth]] | `SOURCE_BATCH_BANK` |
+| [[accounts/banks/msb\|🏦 MSB]] | `04201012971663` | -4.014 đ | **10.005.352 đ** | [[accounts/yield-pockets/msb-saving\|MSB Saving]] | [[accounts/cards/msb-visa-online\|MSB Visa Online]], [[accounts/cards/msb-mastercard-mdigi\|MSB Mastercard mDigi]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/msb-mom\|🏦 MSB Mom]] | `0362790199` | 5.166.000 đ | **5.166.000 đ** | — | [[accounts/cards/msb-visa-online-mom\|MSB Visa Online - Mom]], [[accounts/cards/msb-mdigi-mom\|MSB mDigi - Mom]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/sacombank\|🏦 Sacombank]] | `—` | 7.571.344 đ | **7.571.344 đ** | — | [[accounts/cards/sacombank-visa-platinum-cashback\|Sacombank Visa Platinum Cashback]] | `DIRECT_CARD_PAY` |
+| [[accounts/banks/shinhan\|🏦 Shinhan]] | `0389191959` | 4.160.960 đ | **19.804.451 đ** | [[accounts/yield-pockets/shinhan-premier\|Shinhan Premier]] | [[accounts/cards/shinhan-supreme\|Shinhan Supreme]], [[accounts/cards/shinhan-cashback-365\|Shinhan Cashback 365]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/shopcash-techcombank\|🏦 Shopcash Techcombank]] | `—` | 0 đ | **0 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/tpbank\|🏦 TPBank]] | `—` | 11.583.444 đ | **11.583.444 đ** | — | [[accounts/cards/tpbank-evo-visa\|TPBank EVO Visa]] | `DIRECT_CARD_PAY` |
+| [[accounts/banks/techcombank\|🏦 Techcombank]] | `—` | 75.178.032 đ | **75.178.032 đ** | — | [[accounts/cards/techcombank-spark\|Techcombank Spark]], [[accounts/cards/techcombank-visa-eco\|Techcombank Visa Eco]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/techcombank-mom\|🏦 Techcombank - Mom]] | `7555667799` | 30.523.183 đ | **30.523.183 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/techcombank-nam\|🏦 Techcombank - Nam]] | `8699869986` | 265.956 đ | **265.956 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/uob\|🏦 Uob]] | `—` | -4.416.354 đ | **-4.416.354 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/vib\|🏦 VIB]] | `322338` | 24.246.548 đ | **24.246.548 đ** | — | [[accounts/cards/vib-max\|Vib Max]], [[accounts/cards/vib-supercard\|VIB SuperCard]], [[accounts/cards/vib-family-link\|VIB Family Link]], [[accounts/cards/vib-financial-free\|VIB Financial Free]], [[accounts/cards/vib-lazcard\|VIB LazCard]] | `LINKED_BANK_WAIT_DEBIT / DIRECT_CARD_PAY` |
+| [[accounts/banks/vib-mom\|🏦 VIB mom]] | `383874` | 49.654.603 đ | **49.654.603 đ** | — | [[accounts/cards/vib-super-card-mom\|VIB Super Card - Mom]], [[accounts/cards/vib-family-link-mom\|VIB Family Link - Mom]], [[accounts/cards/vib-cash-back-mom\|VIB Cash Back - Mom]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/vpbank\|🏦 VPBank]] | `8668668899` | 127.418.291 đ | **605.431.558 đ** | [[accounts/yield-pockets/vpbank-premier\|Vpbank Premier]] | [[accounts/cards/vpbank-diamond-world\|VPBank Diamond World]], [[accounts/cards/vpbank-lady\|Vpbank Lady]], [[accounts/cards/vpbank-stepup\|VPBank StepUP]], [[accounts/cards/vpbank-shopee-platinum\|VPBank Shopee Platinum]], [[accounts/cards/vpbank-z-jcb\|VPBank Z JCB]], [[accounts/cards/vpbank-mom\|Vpbank - Mom]] | `LINKED_BANK_WAIT_DEBIT` |
+| [[accounts/banks/vcb-digi\|🏦 Vcb Digi]] | `0441000804422` | 1.710.870 đ | **1.710.870 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/vcb-salad\|🏦 Vcb Salad]] | `9389191959` | 23.749.611 đ | **23.749.611 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/vietin\|🏦 Vietin]] | `—` | 67.034.515 đ | **67.034.515 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/volunteer-account\|🏦 Volunteer Account]] | `—` | 285.000 đ | **285.000 đ** | — | — | `STANDARD_BANK` |
+| [[accounts/banks/vpbank-debit\|🏦 Vpbank Debit]] | `—` | -1.608.120 đ | **-1.608.120 đ** | — | — | `STANDARD_BANK` |
+
+---
+
+## 2. Quy Tắc Vàng Khi Chuyển Khoản & Chạy Batch (`/batch` & `/submit`)
+
+### A. Quy tắc 1 — Hũ Sinh Lời Không Chuyển Trực Tiếp (`Yield Pocket ➔ Parent Bank ➔ Target`)
+- Các tài khoản **Hũ Sinh Lời**:
+  - [[accounts/yield-pockets/vpbank-premier|🌱 Vpbank Premier]] ➔ Gắn vào TK gốc [[accounts/banks/vpbank|🏦 VPBank (8668668899)]]
+  - [[accounts/yield-pockets/msb-saving|🌱 MSB Saving]] ➔ Gắn vào TK gốc [[accounts/banks/msb|🏦 MSB (04201012971663)]]
+  - [[accounts/yield-pockets/shinhan-premier|🌱 Shinhan Premier]] ➔ Gắn vào TK gốc [[accounts/banks/shinhan|🏦 Shinhan (0389191959)]]
+- **Cơ chế tự động:** Bất kỳ lệnh `expense` / `lent` nào chỉ định nguồn tiền từ Hũ Sinh Lời đều được hàm `public.submit_agent_txn` tự động rút về TK gốc trước rồi mới chuyển đi từ TK gốc.
+
+### B. Quy tắc 2 — Phân Biệt 2 Nhóm Thanh Toán Thẻ Qua Batch (`/batch`)
+1. **Nhóm `LINKED_BANK_WAIT_DEBIT` (Chuyển về TK Bank Gốc chờ trích nợ tự động):**
+   - Áp dụng cho: [[accounts/banks/vpbank|VPBank]], [[accounts/banks/shinhan|Shinhan]], [[accounts/banks/msb|MSB]], [[accounts/banks/msb-mom|MSB Mom]], [[accounts/banks/vib-mom|VIB mom]], [[accounts/banks/techcombank|Techcombank]].
+   - Khi chạy Batch từ [[accounts/banks/mbb-bank|MBB Bank]] hoặc [[accounts/banks/vib|VIB]], tiền được chuyển vào **Số tài khoản thanh toán của Bank đó**, trạng thái giữ ở `pending_auto_debit` cho tới ngày trích nợ thẻ mới tất toán vào thẻ tín dụng.
+2. **Nhóm `DIRECT_CARD_PAY` (Trả thẳng vào Số Thẻ / TK Thẻ):**
+   - Áp dụng cho: [[accounts/banks/sacombank|Sacombank]] ([[accounts/cards/sacombank-visa-platinum-cashback|Sacombank Visa Platinum Cashback]]), [[accounts/banks/tpbank|TPBank]] ([[accounts/cards/tpbank-evo-visa|TPBank EVO Visa]]).
+   - Khi chạy Batch, tiền nạp thẳng vào thẻ tín dụng và khôi phục hạn mức ngay lập tức.
