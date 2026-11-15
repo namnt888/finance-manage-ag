@@ -99,21 +99,34 @@ if (!snap) {
   const targetLower = targetName.toLowerCase();
 
   const acctByName = {};
-  for (const b of (snap.balances || [])) acctByName[String(b.account_name || "").toLowerCase()] = b;
+  for (const b of (snap.balances || [])) {
+    if (b.account_name) acctByName[String(b.account_name).toLowerCase()] = b;
+    if (b.account_id) acctByName[String(b.account_id).toLowerCase()] = b;
+    if (b.wiki_path) {
+      const slug = String(b.wiki_path).split("/").pop().toLowerCase();
+      if (slug) acctByName[slug] = b;
+    }
+  }
   const personByName = {};
   for (const p of (snap.people || [])) {
-    personByName[String(p.person_name || "").toLowerCase()] = p;
+    if (p.person_name) personByName[String(p.person_name).toLowerCase()] = p;
     if (p.person_label) personByName[String(p.person_label).toLowerCase()] = p;
+    if (p.wiki_path) {
+      const slug = String(p.wiki_path).split("/").pop().toLowerCase();
+      if (slug) personByName[slug] = p;
+    }
   }
 
   const acct = acctByName[targetLower];
   const person = personByName[targetLower];
+  const resolvedAcctLower = (acct ? acct.account_name : targetName).toLowerCase();
+  const resolvedPersonLower = (person ? person.person_name : targetName).toLowerCase();
 
   const baseTxns = (snap.recent_txns || []).filter(t => {
-    if (mode === "person") return String(t.person_name || "").toLowerCase() === targetLower;
+    if (mode === "person") return String(t.person_name || "").toLowerCase() === resolvedPersonLower;
     const aName = String(t.account_name || "").toLowerCase();
-    if (aName === targetLower) return true;
-    if (acct && acct.is_yield_pocket && String(t.notes || "").toLowerCase().includes(targetLower)) return true;
+    if (aName === resolvedAcctLower) return true;
+    if (acct && acct.is_yield_pocket && String(t.notes || "").toLowerCase().includes(resolvedAcctLower)) return true;
     return false;
   });
 

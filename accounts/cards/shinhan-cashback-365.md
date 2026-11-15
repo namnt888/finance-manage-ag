@@ -26,7 +26,7 @@ rule_status: "verified_rcgv_2026"
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
 const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
-await render(dv, app, Notice, { mode: "card", name: "shinhan-cashback-365" });
+await render(dv, app, Notice, { mode: "card", name: "Shinhan Cashback 365" });
 ```
 
 ---

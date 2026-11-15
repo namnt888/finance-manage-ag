@@ -27,7 +27,7 @@ rcgv_url: "https://rcgv.vn/vib-online-plus-2in1/"
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
 const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
-await render(dv, app, Notice, { mode: "card", name: "vib-online-2in1" });
+await render(dv, app, Notice, { mode: "card", name: "VIB Online 2in1" });
 ```
 
 ---

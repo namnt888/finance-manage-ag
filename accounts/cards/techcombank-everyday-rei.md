@@ -27,7 +27,7 @@ rcgv_url: "https://rcgv.vn/techcombank-everyday/"
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
 const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
-await render(dv, app, Notice, { mode: "card", name: "techcombank-everyday-rei" });
+await render(dv, app, Notice, { mode: "card", name: "Techcombank Everyday #Rei" });
 ```
 
 ---

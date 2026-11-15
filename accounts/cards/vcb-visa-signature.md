@@ -27,7 +27,7 @@ rcgv_url: "https://rcgv.vn/article/review-vietcombank-visa-signature-2026/"
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
 const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
-await render(dv, app, Notice, { mode: "card", name: "vcb-visa-signature" });
+await render(dv, app, Notice, { mode: "card", name: "VCB Visa Signature" });
 ```
 
 ---
