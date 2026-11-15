@@ -336,57 +336,62 @@ async function executeBridgeTool(env, toolName, args = {}) {
   throw new Error(`Unknown tool: ${toolName}`);
 }
 
-async function runTelegramAgent(env, { text, imageUrl }) {
-  const apiKey = (env.AI_API_KEY || env.MISTRAL_API_KEY || "").trim();
-  if (!apiKey) throw new Error("Missing AI_API_KEY or MISTRAL_API_KEY secret");
-  const baseUrl = (env.AI_BASE_URL || "https://api.mistral.ai/v1/chat/completions").trim();
-  const hasImage = Boolean(imageUrl);
-  const model = (env.AI_MODEL || (hasImage ? "pixtral-12b-2409" : "mistral-small-latest")).trim();
+function buildTelegramProviderList(env, hasImage) {
+  const providers = [];
+  if (env.AI_PROVIDERS_JSON) {
+    try {
+      const parsed = JSON.parse(env.AI_PROVIDERS_JSON);
+      if (Array.isArray(parsed)) {
+        for (const p of parsed) {
+          if (p && p.key && p.url && p.model) providers.push(p);
+        }
+      }
+    } catch (e) {}
+  }
+  if (env.AI_API_KEY && env.AI_BASE_URL && env.AI_MODEL) {
+    providers.push({ name: "custom", url: env.AI_BASE_URL.trim(), key: env.AI_API_KEY.trim(), model: env.AI_MODEL.trim() });
+  }
+  if (env.GITHUB_TOKEN) {
+    providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: env.GITHUB_TOKEN.trim(), model: (env.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
+  }
+  if (env.OPENROUTER_API_KEY) {
+    providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: (env.OPENROUTER_MODEL || "deepseek/deepseek-chat-v3-0324:free").trim() });
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    providers.push({ name: "deepseek", url: "https://api.deepseek.com/chat/completions", key: env.DEEPSEEK_API_KEY.trim(), model: (env.DEEPSEEK_MODEL || "deepseek-chat").trim() });
+  }
+  if (env.GROQ_API_KEY) {
+    providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key: env.GROQ_API_KEY.trim(), model: (env.GROQ_MODEL || "llama-3.3-70b-versatile").trim() });
+  }
+  if (env.MISTRAL_API_KEY) {
+    providers.push({ name: "mistral", url: "https://api.mistral.ai/v1/chat/completions", key: env.MISTRAL_API_KEY.trim(), model: (env.MISTRAL_MODEL || (hasImage ? "pixtral-12b-2409" : "mistral-small-latest")).trim() });
+  }
+  if (env.GEMINI_API_KEY) {
+    providers.push({ name: "gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: env.GEMINI_API_KEY.trim(), model: (env.GEMINI_MODEL || "gemini-2.5-flash").trim() });
+  }
+  return providers;
+}
 
-  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
-Bạn có 4 tools: get_finance_snapshot, submit_finance_transaction, delete_finance_transaction, sync_person_sheet.
-Quy tắc:
-1. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> gọi get_finance_snapshot để lấy số liệu thật, TUYỆT ĐỐI không bịa số.
-2. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
-3. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận; chỉ gọi confirm=true khi user đồng ý, và luôn trả về bản backup JSON.
-4. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
-   💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
-   • Khả dụng: ... | Dư nợ: ... | HM: ...
-   • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
-   🧾 *Người nợ (Kỳ ...)*: Tổng nợ ... | Đã trả ... | Còn lại ...`;
-
-  const userContent = [];
-  if (text) userContent.push({ type: "text", text });
-  if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });
-
-  const messages = [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userContent.length === 1 && text ? text : userContent },
-  ];
-
-  const tools = BRIDGE_TOOLS.map((t) => ({
-    type: "function",
-    function: { name: t.name, description: t.description, parameters: t.inputSchema },
-  }));
-
+async function runTelegramAgentWithProvider(env, provider, baseMessages, tools) {
+  const messages = baseMessages.map((m) => ({ ...m }));
   for (let round = 0; round < 4; round++) {
-    const res = await fetch(baseUrl, {
+    const res = await fetch(provider.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${provider.key}`,
       },
-      body: JSON.stringify({ model, messages, tools, tool_choice: "auto" }),
+      body: JSON.stringify({ model: provider.model, messages, tools, tool_choice: "auto" }),
     });
-    if (!res.ok) throw new Error(`AI API HTTP ${res.status}: ${await res.text()}`);
+    if (!res.ok) throw new Error(`${provider.name} HTTP ${res.status}: ${(await res.text()).slice(0, 220)}`);
     const data = await res.json();
     const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error("Empty AI response");
+    if (!msg) throw new Error(`${provider.name}: Empty AI response`);
     messages.push(msg);
 
     const toolCalls = msg.tool_calls || [];
     if (!toolCalls.length) {
-      return msg.content || "Đã xử lý xong.";
+      return `${msg.content || "Đã xử lý xong."}\n\n_⚡ ${provider.name} (${provider.model})_`;
     }
 
     for (const tc of toolCalls) {
@@ -408,7 +413,50 @@ Quy tắc:
       });
     }
   }
-  return "⚠️ Đã vượt quá số vòng gọi tool.";
+  return `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`;
+}
+
+async function runTelegramAgent(env, { text, imageUrl }) {
+  const providers = buildTelegramProviderList(env, Boolean(imageUrl));
+  if (!providers.length) {
+    throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY).");
+  }
+
+  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
+Bạn có 4 tools: get_finance_snapshot, submit_finance_transaction, delete_finance_transaction, sync_person_sheet.
+Quy tắc:
+1. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> gọi get_finance_snapshot để lấy số liệu thật, TUYỆT ĐỐI không bịa số.
+2. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
+3. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận; chỉ gọi confirm=true khi user đồng ý, và luôn trả về bản backup JSON.
+4. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
+   💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
+   • Khả dụng: ... | Dư nợ: ... | HM: ...
+   • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
+   🧾 *Người nợ (Kỳ ...)*: Tổng nợ ... | Đã trả ... | Còn lại ...`;
+
+  const userContent = [];
+  if (text) userContent.push({ type: "text", text });
+  if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });
+
+  const baseMessages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userContent.length === 1 && text ? text : userContent },
+  ];
+
+  const tools = BRIDGE_TOOLS.map((t) => ({
+    type: "function",
+    function: { name: t.name, description: t.description, parameters: t.inputSchema },
+  }));
+
+  const errors = [];
+  for (const provider of providers) {
+    try {
+      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools);
+    } catch (err) {
+      errors.push(`• ${provider.name}: ${err.message}`);
+    }
+  }
+  throw new Error(`Tất cả ${providers.length} AI provider đều lỗi:\n${errors.join("\n")}`);
 }
 
 async function handleMcpRequest(request, env, cors) {
