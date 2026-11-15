@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/msb-mastercard-mdigi/"
 
 # 💳 MSB mDigi - Mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "msb-mdigi-mom" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền 20% MSB Mastercard mDigi (#Mom) (RCGV.vn 2026)
 - **Tỷ lệ hoàn nổi bật:** **20%** cho nhóm **Ẩm thực, Du lịch, Giải trí (Dịch vụ số), ShopeeFood** đúng mã MCC.
 - **Trần hoàn tối đa:** **`300.000 đ / kỳ sao kê`** (Chạm trần ở mức chi `1.500.000 đ/kỳ`).

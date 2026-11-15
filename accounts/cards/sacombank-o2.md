@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/sacombank-visa-platinum-o2/"
 
 # 💳 Sacombank O2
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "sacombank-o2" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Xanh Sacombank Visa Platinum O2 (RCGV.vn 2026)
 - **Nhóm mạnh nhất:** Di chuyển xanh (**Xanh SM, Grab, Be**), **Siêu thị**, Mua sắm xanh.
 - **Trần hoàn:** Tối đa **`300.000 đ / kỳ sao kê`** theo danh mục đối tác Xanh của Sacombank.

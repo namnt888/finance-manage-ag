@@ -55,49 +55,77 @@ def run_sql(query, params=None):
         raise RuntimeError(f"Neon SQL HTTP {e.code}: {err_msg}")
 
 
+def fmt_vnd(val):
+    if val is None:
+        return "0 đ"
+    return f"{int(round(float(val))):,}".replace(",", ".") + " đ"
+
+
 def generate_vault_snapshot():
     """Fetch deterministic views from Neon and write dashboards/_data/neon_snapshot.json for iPad/Mac instant render."""
     os.makedirs(os.path.dirname(SNAPSHOT_PATH), exist_ok=True)
     balances = run_sql("""
         SELECT
-            account_id, account_name, type, is_active, family_root_name, is_family,
-            account_number, billing_day, payment_due_day, cashback_type,
-            own_credit_limit, effective_credit_limit, own_balance, available_balance,
-            (effective_credit_limit - available_balance) AS utilized_debt
-        FROM public.v_account_available_balance
-        WHERE is_active = true
-        ORDER BY type, account_name
+            v.account_id, v.account_name, v.type, v.is_active, v.family_root_name, v.is_family,
+            v.account_number, v.billing_day, v.payment_due_day, v.cashback_type,
+            v.own_credit_limit, v.effective_credit_limit, v.own_balance, v.available_balance,
+            (v.effective_credit_limit - v.available_balance) AS utilized_debt,
+            a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name
+        FROM public.v_account_available_balance v
+        JOIN public.accounts a ON a.id = v.account_id
+        LEFT JOIN public.accounts p ON p.id = a.parent_id
+        WHERE v.is_active = true
+        ORDER BY v.type, v.account_name
+    """).get("rows", [])
+
+    people = run_sql("""
+        SELECT
+            p.id AS person_id, p.name AS person_name, p.label AS person_label,
+            p.image_url, p.sheet_url, p.is_favorite, p.repay_account_id,
+            a.name AS repay_account_name, a.account_number AS repay_account_number
+        FROM public.people p
+        LEFT JOIN public.accounts a ON a.id = p.repay_account_id
+        WHERE p.is_active = true
+        ORDER BY p.is_favorite DESC NULLS LAST, p.name ASC
     """).get("rows", [])
 
     recent_txns = run_sql("""
         SELECT
-            id,
-            to_char(occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
-            type, subtype, account_name, person_name, category_name, shop_name,
-            amount, final_price, computed_sum_back, notes, persisted_cycle_tag, effective_debt_cycle AS debt_cycle_tag
-        FROM public.v_transactions_enriched
-        WHERE status = 'posted'
-        ORDER BY occurred_at DESC
-        LIMIT 250
+            t.id,
+            to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
+            t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
+            t.category_name, t.shop_name,
+            t.amount, t.final_price, t.computed_sum_back, t.notes,
+            t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
+            a.image_url AS account_image_url
+        FROM public.v_transactions_enriched t
+        LEFT JOIN public.accounts a ON a.id = t.account_id
+        WHERE t.status = 'posted'
+        ORDER BY t.occurred_at DESC
+        LIMIT 1200
     """).get("rows", [])
 
     cashback = run_sql("""
         SELECT
-            account_id, account_name, billing_day, cashback_type, cycle_tag,
-            spent_amount, min_spend_required, is_min_spend_met, min_spend_needed,
-            est_cashback, max_cashback_cap, remaining_cb_cap, shared_cashback, net_vol_profit, real_awarded
-        FROM public.v_card_cycle_cashback
-        WHERE cycle_tag IS NOT NULL
-        ORDER BY cycle_tag DESC, spent_amount DESC
-        LIMIT 150
+            c.account_id, c.account_name, c.billing_day, c.cashback_type, c.cycle_tag,
+            c.spent_amount, c.min_spend_required, c.is_min_spend_met, c.min_spend_needed,
+            c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap, c.shared_cashback,
+            c.net_vol_profit, c.real_awarded, a.image_url
+        FROM public.v_card_cycle_cashback c
+        LEFT JOIN public.accounts a ON a.id = c.account_id
+        WHERE c.cycle_tag IS NOT NULL
+        ORDER BY c.cycle_tag DESC, c.spent_amount DESC
+        LIMIT 200
     """).get("rows", [])
 
     debts = run_sql("""
         SELECT
-            person_id, person_name, person_label, debt_cycle_tag,
-            total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count, sheet_url
-        FROM public.v_person_cycle_debt
-        ORDER BY debt_cycle_tag DESC, net_debt DESC
+            d.person_id, d.person_name, d.person_label, d.debt_cycle_tag,
+            d.total_original, d.total_cashback, d.total_final_price, d.total_repaid,
+            d.net_debt, d.txn_count, d.sheet_url, p.image_url
+        FROM public.v_person_cycle_debt d
+        LEFT JOIN public.people p ON p.id = d.person_id
+        ORDER BY d.debt_cycle_tag DESC, d.net_debt DESC
     """).get("rows", [])
 
     batches = run_sql("""
@@ -107,12 +135,13 @@ def generate_vault_snapshot():
             amount, item_status, target_card_name, cleared_linked_bank_name, transfer_mode, note, created_at
         FROM public.v_batch_pending_clear
         ORDER BY created_at DESC
-        LIMIT 100
+        LIMIT 150
     """).get("rows", [])
 
     snapshot = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "balances": balances,
+        "people": people,
         "recent_txns": recent_txns,
         "cashback": cashback,
         "debts": debts,
@@ -256,6 +285,58 @@ def sync_person_sheet(person_query, cycle_tag=None):
     }
 
 
+def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None):
+    """Build a ready-to-paste Markdown Balance Receipt Card for chat responses after submitting a transaction."""
+    req_acct = txn_result.get("requested_account")
+    exec_acct = txn_result.get("executed_account")
+    names = list({n for n in [req_acct, exec_acct] if n})
+    acct_rows = []
+    if names:
+        acct_rows = run_sql("""
+            SELECT v.account_name, v.type, v.account_number, v.own_balance, v.available_balance,
+                   v.effective_credit_limit, a.image_url
+            FROM public.v_account_available_balance v
+            JOIN public.accounts a ON a.id = v.account_id
+            WHERE v.account_name = ANY($1::text[])
+            ORDER BY v.account_name
+        """, [names]).get("rows", [])
+
+    debt_row = None
+    cycle_tag = txn_result.get("debt_cycle_tag") or txn_result.get("persisted_cycle_tag")
+    if person_name:
+        d_rows = run_sql("""
+            SELECT person_name, debt_cycle_tag, total_final_price, total_repaid, net_debt, txn_count
+            FROM public.v_person_cycle_debt
+            WHERE (LOWER(person_name) = LOWER(TRIM($1)) OR LOWER(COALESCE(person_label,'')) = LOWER(TRIM($1)))
+              AND debt_cycle_tag = $2
+            LIMIT 1
+        """, [person_name, cycle_tag]).get("rows", [])
+        if d_rows:
+            debt_row = d_rows[0]
+
+    lines = [
+        "### 💳 Biên Lai Giao Dịch & Số Dư Tức Thời (Live Balance Card)",
+        f"- **Giao dịch:** `{txn_result.get('notes') or '—'}` • **Số tiền:** **`{fmt_vnd(txn_result.get('amount'))}`** (`{txn_result.get('type')}` / `{txn_result.get('subtype') or 'standard'}`)",
+    ]
+    if txn_result.get("yield_pocket_routed"):
+        lines.append(f"- **Luồng Hũ Sinh Lời (2-Hop):** 🌱 `{req_acct}` ➔ 🏦 `{exec_acct}` ➔ 👤 `{person_name or 'Đích'}`")
+    lines.append("")
+    lines.append("| Tài khoản / Thẻ | Loại | Số TK | Số dư riêng (`Own`) | Khả dụng hợp nhất (`Available`) |")
+    lines.append("| :--- | :--- | :--- | ---: | ---: |")
+    for a in acct_rows:
+        lines.append(
+            f"| **{a['account_name']}** | `{a['type']}` | `{a.get('account_number') or '—'}` | **{fmt_vnd(a.get('own_balance'))}** | **{fmt_vnd(a.get('available_balance'))}** |"
+        )
+    if debt_row:
+        lines.append("")
+        lines.append(
+            f"- 🤝 **Công nợ `{debt_row['person_name']}` (Kỳ `{debt_row['debt_cycle_tag']}`):** Tổng phải thu `{fmt_vnd(debt_row['total_final_price'])}` • Đã trả `{fmt_vnd(debt_row['total_repaid'])}` • **Còn nợ ròng: `{fmt_vnd(debt_row['net_debt'])}`** ({debt_row['txn_count']} GD)"
+        )
+    if sheet_sync_result and sheet_sync_result.get("status") == "ok":
+        lines.append(f"- 📊 **Google Sheet Sync:** ✅ Đã đồng bộ `{sheet_sync_result.get('synced_count')}` dòng lên Sheet kỳ `{cycle_tag}`.")
+    return "\n".join(lines)
+
+
 def cmd_sql(args):
     params = json.loads(args.params) if args.params else []
     res = run_sql(args.query, params)
@@ -265,17 +346,18 @@ def cmd_sql(args):
 def cmd_balances(args):
     q = """
     SELECT
-        account_id, account_name, type, is_active, family_root_name, is_family,
-        account_number, billing_day, payment_due_day, own_credit_limit,
-        effective_credit_limit, own_balance, available_balance
-    FROM public.v_account_available_balance
-    WHERE is_active = true
+        v.account_id, v.account_name, v.type, v.is_active, v.family_root_name, v.is_family,
+        v.account_number, v.billing_day, v.payment_due_day, v.own_credit_limit,
+        v.effective_credit_limit, v.own_balance, v.available_balance, a.image_url
+    FROM public.v_account_available_balance v
+    JOIN public.accounts a ON a.id = v.account_id
+    WHERE v.is_active = true
     """
     params = []
     if args.type:
-        q += " AND type = $1"
+        q += " AND v.type = $1"
         params.append(args.type)
-    q += " ORDER BY type, account_name"
+    q += " ORDER BY v.type, v.account_name"
     res = run_sql(q, params)
     print(json.dumps(res.get("rows", []), ensure_ascii=False, indent=2))
 
@@ -327,6 +409,7 @@ def cmd_sync_snapshot(args):
         "updated_at": snap["updated_at"],
         "counts": {
             "balances": len(snap["balances"]),
+            "people": len(snap["people"]),
             "recent_txns": len(snap["recent_txns"]),
             "cashback": len(snap["cashback"]),
             "debts": len(snap["debts"]),
@@ -384,15 +467,17 @@ def cmd_submit_txn(args):
         except Exception as e:
             sheet_sync_result = {"status": "error", "error": str(e)}
 
-    # Auto-refresh Vault snapshot so Obsidian on Mac & iPad reflects the new transaction immediately
     try:
         generate_vault_snapshot()
     except Exception as e:
         sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
 
+    chat_card = build_chat_balance_card(txn_result, args.person, sheet_sync_result)
+
     print(json.dumps({
         "transaction": txn_result,
         "sheet_sync": sheet_sync_result,
+        "chat_balance_card_markdown": chat_card,
     }, ensure_ascii=False, indent=2))
 
 

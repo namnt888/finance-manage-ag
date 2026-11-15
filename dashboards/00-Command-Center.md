@@ -1,35 +1,12 @@
 # 🏛️ Trung Tâm Điều Hành Tài Chính Cá Nhân (Pro Edition — Mac & iPadOS)
 
-> **Kiến trúc Dual-Mode (Zero-Plugin Charts + iPadOS Ready):**
-> - **Không cần cài thêm Plugin biểu đồ:** Toàn bộ biểu đồ cột (Cashflow In/Out/Debt), thanh tiến độ Cashback Cap và phân bổ công nợ được vẽ bằng **Pure SVG/HTML5** ngay trong DataviewJS (chạy mượt 100% trên cả Mac & iPad).
-> - **Đa nền tảng:** Tự động đọc `dashboards/_data/neon_snapshot.json` (`0ms` trên iPad/Mac) hoặc bấm **⚡ Live Neon Refresh** trên Mac.
-> - 🔗 **Cheat Sheet & Danh mục:** [[accounts/banks/_INDEX|🗺️ Master Cheat Sheet Bank & Batch]] • [[accounts/cards/_INDEX|💳 26 Thẻ Tín Dụng]] • [[batches/templates/_TEMPLATE_SCHEMAS|📐 Schema Batch Excel]]
+> **Kiến trúc Dual-Mode (Zero-Plugin Charts + Thumbnail Images + iPadOS Ready):**
+> - **Hiển thị Hình Thẻ & Avatar (`image_url`):** Giữ nguyên tỷ lệ gốc (original aspect ratio, không bo góc/crop đối với thẻ tín dụng).
+> - **Click Xem Chi Tiết Giao Dịch Ở Mọi Nơi:** Bấm vào tên **Ngân hàng**, **Thẻ tín dụng**, **Hũ Sinh Lời** hoặc **Người nợ (`👤 Tuấn`, `👤 Lâm`, `👤 Ashley`...)** để mở trang chi tiết có sẵn bảng lọc/tìm kiếm/sắp xếp giao dịch.
+> - 🔗 **Đi tới nhanh:** [[dashboards/04-Personal-Spending-Analytics|🍕 Phân Tích Chi Tiêu Cá Nhân (Grab/Shop)]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank & Batch]] • [[accounts/cards/_INDEX|💳 26 Thẻ Tín Dụng]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]]
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
-
-const BANK_SLUGS = {
-  "VPBank": "accounts/banks/vpbank",
-  "MSB": "accounts/banks/msb",
-  "MSB Mom": "accounts/banks/msb-mom",
-  "Shinhan": "accounts/banks/shinhan",
-  "VIB": "accounts/banks/vib",
-  "VIB mom": "accounts/banks/vib-mom",
-  "MBB Bank": "accounts/banks/mbb-bank",
-  "Techcombank": "accounts/banks/techcombank",
-  "Techcombank - Mom": "accounts/banks/techcombank-mom",
-  "Techcombank - Nam": "accounts/banks/techcombank-nam",
-  "Cake": "accounts/banks/cake",
-  "TPBank": "accounts/banks/tpbank",
-  "Sacombank": "accounts/banks/sacombank",
-  "Vcb Salad": "accounts/banks/vcb-salad",
-  "Vcb Digi": "accounts/banks/vcb-digi",
-  "Vietin": "accounts/banks/vietin",
-  "Uob": "accounts/banks/uob",
-  "Vpbank Premier": "accounts/yield-pockets/vpbank-premier",
-  "MSB Saving": "accounts/yield-pockets/msb-saving",
-  "Shinhan Premier": "accounts/yield-pockets/shinhan-premier"
-};
 
 const YIELD_POCKET_META = {
   "Vpbank Premier": { parent: "VPBank", mode: "YIELD_POCKET" },
@@ -40,31 +17,45 @@ const YIELD_POCKET_META = {
 const BANK_BATCH_META = {
   "VPBank": { pocket: "Vpbank Premier", mode: "LINKED_BANK_WAIT_DEBIT", cards: "VPBank Diamond World, Vpbank Lady, StepUP, Shopee, Z JCB" },
   "Shinhan": { pocket: "Shinhan Premier", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Shinhan Supreme, Shinhan Cashback 365" },
-  "MSB": { pocket: "MSB Saving", mode: "LINKED_BANK_WAIT_DEBIT", cards: "MSB Visa Online, MSB Mastercard mDigi" },
-  "MSB Mom": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "MSB Visa Online - Mom, MSB mDigi - Mom" },
-  "VIB": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Vib Max, VIB SuperCard, Family Link, LazCard" },
-  "VIB mom": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "VIB Super Card - Mom, Family Link - Mom, Cash Back - Mom" },
-  "MBB Bank": { pocket: "—", mode: "SOURCE_BATCH_BANK", cards: "MBB JCB Ultimate, MBB Visa Modern Youth" },
-  "Techcombank": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Techcombank Spark, Visa Eco" },
-  "Sacombank": { pocket: "—", mode: "DIRECT_CARD_PAY", cards: "Sacombank Visa Platinum Cashback" },
-  "TPBank": { pocket: "—", mode: "DIRECT_CARD_PAY", cards: "TPBank EVO Visa" }
+  "MSB": { pocket: "MSB Saving", mode: "LINKED_BANK_WAIT_DEBIT", cards: "MSB Online - Rei, MSB mDigi - Rei" },
+  "MSB Mom": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "MSB Online - Mom, MSB mDigi - Mom" },
+  "VIB": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Vib Max, VIB Super Card, VIB Travel Elite, VIB Online 2in1" },
+  "VIB mom": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "VIB Online 2in1 - Mom" },
+  "MBB Bank": { pocket: "—", mode: "SOURCE_BATCH_BANK", cards: "Mbb JCB Ultimate, Mbb JCB Platinum" },
+  "Techcombank": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Techcombank Spark" },
+  "Techcombank - Nam": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Techcombank Everyday #Rei" },
+  "Techcombank - Mom": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "Techcombank Everyday Mom" },
+  "Sacombank": { pocket: "—", mode: "DIRECT_CARD_PAY", cards: "Sacombank Cashback, Sacombank O2" },
+  "TPBank": { pocket: "—", mode: "DIRECT_CARD_PAY", cards: "TPBank EVO Visa" },
+  "Vcb Salad": { pocket: "—", mode: "LINKED_BANK_WAIT_DEBIT", cards: "VCB Visa Signature" }
 };
 
-function slugifyCard(name) {
-  return String(name || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function slugify(name) {
+  const map = {
+    "à":"a","á":"a","ạ":"a","ả":"a","ã":"a","â":"a","ầ":"a","ấ":"a","ậ":"a","ẩ":"a","ẫ":"a","ă":"a","ằ":"a","ắ":"a","ặ":"a","ẳ":"a","ẵ":"a",
+    "è":"e","é":"e","ẹ":"e","ẻ":"e","ẽ":"e","ê":"e","ề":"e","ế":"e","ệ":"e","ể":"e","ễ":"e",
+    "ì":"i","í":"i","ị":"i","ỉ":"i","ĩ":"i",
+    "ò":"o","ó":"o","ọ":"o","ỏ":"o","õ":"o","ô":"o","ồ":"o","ố":"o","ộ":"o","ổ":"o","ỗ":"o","ơ":"o","ờ":"o","ớ":"o","ợ":"o","ở":"o","ỡ":"o",
+    "ù":"u","ú":"u","ụ":"u","ủ":"u","ũ":"u","ư":"u","ừ":"u","ứ":"u","ự":"u","ử":"u","ữ":"u",
+    "ỳ":"y","ý":"y","ỵ":"y","ỷ":"y","ỹ":"y","đ":"d"
+  };
+  return String(name || "").toLowerCase().split("").map(c => map[c] || c).join("").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
 function getAccountWikiLink(name, type) {
-  if (BANK_SLUGS[name]) return BANK_SLUGS[name];
-  if (type === "credit_card") return "accounts/cards/" + slugifyCard(name);
-  return null;
+  if (!name) return null;
+  if (YIELD_POCKET_META[name]) return "accounts/yield-pockets/" + slugify(name);
+  if (type === "credit_card") return "accounts/cards/" + slugify(name);
+  if (type === "bank" || type === "savings") return "accounts/banks/" + slugify(name);
+  return "accounts/banks/" + slugify(name);
 }
 
-const fmtVND = (n) => {
-  const val = Number(n || 0);
-  return new Intl.NumberFormat("vi-VN").format(Math.round(val)) + " đ";
-};
+function getPersonWikiLink(name) {
+  if (!name) return null;
+  return "people/" + slugify(name);
+}
 
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) + " đ";
 const fmtShortVND = (n) => {
   const val = Number(n || 0);
   const abs = Math.abs(val);
@@ -82,53 +73,16 @@ async function loadSnapshotFromVault() {
       const raw = await adapter.read(SNAPSHOT_REL_PATH);
       return { source: "Vault Snapshot (Mac & iPad Ready)", data: JSON.parse(raw) };
     }
-  } catch (e) {
-    console.warn("Vault snapshot read error:", e);
-  }
+  } catch (e) {}
   return null;
-}
-
-async function fetchLiveFromNeon() {
-  const adapter = app.vault.adapter;
-  if (!(await adapter.exists(".env.local"))) {
-    throw new Error("Không tìm thấy .env.local trên thiết bị này.");
-  }
-  const envText = await adapter.read(".env.local");
-  const m = envText.match(/NEON_DATABASE_URL=["']?([^"'\r\n]+)["']?/);
-  if (!m) throw new Error("Thiếu NEON_DATABASE_URL trong .env.local");
-  const dbUrl = m[1].trim();
-  const hostMatch = dbUrl.match(/@([^:/?]+)/);
-  const endpoint = "https://" + hostMatch[1] + "/sql";
-
-  const q = async (sql) => {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Neon-Connection-String": dbUrl },
-      body: JSON.stringify({ query: sql, params: [] })
-    });
-    if (!res.ok) throw new Error("Neon HTTP " + res.status);
-    return (await res.json()).rows || [];
-  };
-
-  const [balances, cashback, debts, batches, recent_txns] = await Promise.all([
-    q("SELECT account_id, account_name, type, is_active, family_root_name, is_family, account_number, billing_day, payment_due_day, cashback_type, own_credit_limit, effective_credit_limit, own_balance, available_balance, (effective_credit_limit - available_balance) AS utilized_debt FROM public.v_account_available_balance WHERE is_active = true ORDER BY type, account_name"),
-    q("SELECT account_id, account_name, billing_day, cashback_type, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, min_spend_needed, est_cashback, max_cashback_cap, remaining_cb_cap, shared_cashback, net_vol_profit, real_awarded FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 150"),
-    q("SELECT person_id, person_name, person_label, debt_cycle_tag, total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count, sheet_url FROM public.v_person_cycle_debt ORDER BY debt_cycle_tag DESC, net_debt DESC"),
-    q("SELECT batch_item_id, batch_id, batch_name, month_year, phase_name, source_bank_type, source_account_name, receiver_name, bank_code, bank_number, amount, item_status, target_card_name, cleared_linked_bank_name, transfer_mode, note, created_at FROM public.v_batch_pending_clear ORDER BY created_at DESC LIMIT 100"),
-    q("SELECT id, to_char(occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay, type, subtype, account_name, person_name, category_name, shop_name, amount, final_price, computed_sum_back, notes, persisted_cycle_tag, effective_debt_cycle AS debt_cycle_tag FROM public.v_transactions_enriched WHERE status = 'posted' ORDER BY occurred_at DESC LIMIT 250")
-  ]);
-
-  const snap = { updated_at: new Date().toISOString(), balances, cashback, debts, batches, recent_txns };
-  await adapter.write(SNAPSHOT_REL_PATH, JSON.stringify(snap, null, 2));
-  return { source: "Live Neon HTTP SQL (Đã lưu Snapshot)", data: snap };
 }
 
 function classifyTxn(t) {
   const note = String(t.notes || "");
-  if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->")) {
+  if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
     return {
       code: "pocket_transfer",
-      badge: "🔄 HŨ SINH LỜI ⇄ TK GỐC",
+      badge: "🔵 🔄 LUÂN CHUYỂN HŨ / NỘI BỘ",
       bg: "rgba(56,189,248,0.16)",
       fg: "#38bdf8",
       border: "rgba(56,189,248,0.4)",
@@ -165,21 +119,40 @@ function classifyTxn(t) {
   };
 }
 
-const root = dv.el("div", "", { cls: "finance-pro-root" });
+const BRAND_RULES = [
+  { key: "Grab (Di chuyển / GrabFood)", rx: /grab/i, color: "#22c55e" },
+  { key: "Shopee / ShopeePay", rx: /shopee/i, color: "#f97316" },
+  { key: "Lazada / Tiktok Shop", rx: /lazada|tiktok/i, color: "#ec4899" },
+  { key: "Vật tư & Xây dựng (Materials / Construction)", rx: /material|construction|vật tư|xây dựng|sơn|gạch/i, color: "#6366f1" },
+  { key: "Mua Vàng & Tích sản (Gold / Saving)", rx: /gold|vàng|saving|tiết kiệm/i, color: "#eab308" },
+  { key: "Golf & Thể thao / Giải trí", rx: /golf|sport|gym|movie|netflix/i, color: "#14b8a6" },
+  { key: "Thuê nhà / Điện / Nước / Viễn thông", rx: /rent|thuê|điện|nước|internet|viettel|fpt/i, color: "#38bdf8" }
+];
 
+function detectPersonalBrand(t) {
+  const hay = `${t.shop_name || ""} ${t.notes || ""} ${t.category_name || ""}`;
+  for (const r of BRAND_RULES) {
+    if (r.rx.test(hay)) return { name: r.key, color: r.color };
+  }
+  if (t.shop_name && t.shop_name.trim() !== "") return { name: "🛍️ " + t.shop_name.trim(), color: "#94a3b8" };
+  if (t.category_name && t.category_name.trim() !== "") return { name: "📂 " + t.category_name.trim(), color: "#64748b" };
+  return { name: "📦 Chi tiêu cá nhân khác", color: "#475569" };
+}
+
+const root = dv.el("div", "", { cls: "finance-pro-root" });
 const styleEl = document.createElement("style");
 styleEl.textContent = `
   .finance-pro-root { font-family: var(--font-interface); color: var(--text-normal); }
   .f-topbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 14px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: 10px; margin-bottom: 12px; }
   .f-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-  .f-tab-btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); cursor: pointer; font-weight: 600; font-size: 12.5px; transition: all 0.15s ease; }
+  .f-tab-btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); cursor: pointer; font-weight: 600; font-size: 12.5px; }
   .f-tab-btn.active { background: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
   .f-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; background: var(--background-secondary-alt); border: 1px solid var(--background-modifier-border); border-radius: 10px; margin-bottom: 12px; }
   .f-filters label { font-size: 12px; color: var(--text-muted); font-weight: 600; display: flex; align-items: center; gap: 6px; }
   .f-select, .f-input { padding: 5px 10px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); font-size: 12.5px; }
   .f-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .f-kpi { padding: 12px 14px; border-radius: 10px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); }
-  .f-kpi .k-title { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .f-kpi .k-title { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; }
   .f-kpi .k-val { font-size: 18px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .f-kpi .k-sub { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
   .f-card-box { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; overflow-x: auto; }
@@ -188,23 +161,32 @@ styleEl.textContent = `
   .f-table th, .f-table td { padding: 7px 9px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; }
   .f-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
   .f-table td.num, .f-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .f-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.2px; }
+  .f-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
   .f-bar-wrap { width: 100%; height: 8px; background: rgba(148,163,184,0.2); border-radius: 999px; overflow: hidden; margin-top: 4px; }
   .f-bar-fill { height: 100%; border-radius: 999px; }
   .f-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .f-thumb-card { height: 28px; width: auto; object-fit: contain; vertical-align: middle; margin-right: 8px; }
+  .f-thumb-icon { height: 24px; width: 24px; object-fit: contain; vertical-align: middle; margin-right: 8px; }
 `;
 root.appendChild(styleEl);
 
 let loaded = await loadSnapshotFromVault();
-if (!loaded) {
-  try { loaded = await fetchLiveFromNeon(); } catch (e) {}
-}
-
 if (!loaded || !loaded.data) {
   root.innerHTML += "<p>⚠️ Không tìm thấy dữ liệu. Hãy chạy <code>python3 scripts/neon_cli.py sync-snapshot</code>.</p>";
 } else {
   let currentSource = loaded.source;
   let snap = loaded.data;
+
+  const acctImgMap = {};
+  const acctTypeMap = {};
+  for (const b of (snap.balances || [])) {
+    if (b.image_url) acctImgMap[b.account_name] = b.image_url;
+    acctTypeMap[b.account_name] = b.type;
+  }
+  const personImgMap = {};
+  for (const p of (snap.people || [])) {
+    if (p.image_url) personImgMap[p.person_name] = p.image_url;
+  }
 
   const allCycles = Array.from(new Set([
     ...(snap.debts || []).map(d => d.debt_cycle_tag),
@@ -224,7 +206,8 @@ if (!loaded || !loaded.data) {
     acctGroup: "ALL",
     acctSearch: "",
     txnColorFilter: "ALL",
-    txnSearch: ""
+    txnSearch: "",
+    personalKeyword: ""
   };
 
   const topbar = document.createElement("div");
@@ -234,41 +217,18 @@ if (!loaded || !loaded.data) {
 
   const tabDefs = [
     { id: "overview", label: "🏠 Tổng Quan & Biểu Đồ" },
+    { id: "personal", label: "🍕 Chi Tiêu Cá Nhân (Grab/Shop)" },
     { id: "accounts", label: "🏦 Tài Khoản & Cheat Sheet Bank" },
-    { id: "debts", label: "🤝 Công Nợ (Gộp Theo Người)" },
+    { id: "debts", label: "🤝 Công Nợ (Click Xem Từng Người)" },
     { id: "cards", label: "💳 Thẻ & Cashback Cap" },
-    { id: "txns", label: "🧾 Giao Dịch (In/Out/Nợ Màu Mè)" }
+    { id: "txns", label: "🧾 Sổ Cái Giao Dịch (Màu Mè)" }
   ];
 
-  const statusWrap = document.createElement("div");
-  statusWrap.style.display = "flex";
-  statusWrap.style.alignItems = "center";
-  statusWrap.style.gap = "8px";
-  statusWrap.style.fontSize = "11.5px";
-  statusWrap.style.color = "var(--text-muted)";
-
   const statusText = document.createElement("span");
-  const refreshBtn = document.createElement("button");
-  refreshBtn.className = "f-tab-btn";
-  refreshBtn.textContent = "⚡ Live Neon Refresh";
-  refreshBtn.onclick = async () => {
-    refreshBtn.textContent = "⏳ Đang đồng bộ...";
-    try {
-      const res = await fetchLiveFromNeon();
-      currentSource = res.source;
-      snap = res.data;
-      renderContent();
-    } catch (e) {
-      new Notice("Chỉ hỗ trợ Live Refresh trên Mac có .env.local. Trên iPad dùng Vault Snapshot: " + e.message);
-    } finally {
-      refreshBtn.textContent = "⚡ Live Neon Refresh";
-    }
-  };
-
-  statusWrap.appendChild(statusText);
-  statusWrap.appendChild(refreshBtn);
+  statusText.style.fontSize = "11.5px";
+  statusText.style.color = "var(--text-muted)";
   topbar.appendChild(tabsWrap);
-  topbar.appendChild(statusWrap);
+  topbar.appendChild(statusText);
   root.appendChild(topbar);
 
   const filterBar = document.createElement("div");
@@ -278,13 +238,32 @@ if (!loaded || !loaded.data) {
   const contentArea = document.createElement("div");
   root.appendChild(contentArea);
 
+  function renderAcctBadge(name, explicitType) {
+    const t = explicitType || acctTypeMap[name] || "bank";
+    const wiki = getAccountWikiLink(name, t);
+    const img = acctImgMap[name];
+    const imgHtml = img
+      ? `<img src="${img}" class="${t === 'credit_card' ? 'f-thumb-card' : 'f-thumb-icon'}" alt="" />`
+      : "";
+    return wiki
+      ? `<a class="internal-link" data-href="${wiki}" href="${wiki}">${imgHtml}<b>${name}</b></a>`
+      : `${imgHtml}<b>${name || "—"}</b>`;
+  }
+
+  function renderPersonBadge(name) {
+    if (!name) return "—";
+    const wiki = getPersonWikiLink(name);
+    const img = personImgMap[name];
+    const imgHtml = img ? `<img src="${img}" class="f-thumb-icon" style="border-radius:50%;" alt="" />` : "👤 ";
+    return `<a class="internal-link" data-href="${wiki}" href="${wiki}"><span class="f-badge" style="background:rgba(245,158,11,0.16);color:#fbbf24;">${imgHtml}${name}</span></a>`;
+  }
+
   function renderFilterBar() {
     filterBar.innerHTML = "";
 
-    // Common Cycle & Person filters for Overview, Debts, Cards, Txns
-    if (["overview", "debts", "cards", "txns"].includes(state.tab)) {
+    if (["overview", "personal", "debts", "cards", "txns"].includes(state.tab)) {
       const lblCycle = document.createElement("label");
-      lblCycle.textContent = "📅 Kỳ:";
+      lblCycle.textContent = "📅 Kỳ / Tháng:";
       const selCycle = document.createElement("select");
       selCycle.className = "f-select";
       selCycle.innerHTML = `<option value="ALL">Tất cả các kỳ (${allCycles.length})</option>` +
@@ -306,7 +285,18 @@ if (!loaded || !loaded.data) {
       filterBar.appendChild(lblPerson);
     }
 
-    // Specialized Account Filters when on Accounts & Cheat Sheet tab
+    if (state.tab === "personal") {
+      const lblKw = document.createElement("label");
+      lblKw.textContent = "🔍 Lọc dịch vụ (Grab, Shopee, Vàng...):";
+      const inpKw = document.createElement("input");
+      inpKw.className = "f-input";
+      inpKw.placeholder = "Gõ grab, shopee, golf, điện...";
+      inpKw.value = state.personalKeyword;
+      inpKw.oninput = (e) => { state.personalKeyword = e.target.value; renderContent(); };
+      lblKw.appendChild(inpKw);
+      filterBar.appendChild(lblKw);
+    }
+
     if (state.tab === "accounts") {
       const lblType = document.createElement("label");
       lblType.textContent = "🏦 Loại TK:";
@@ -350,7 +340,6 @@ if (!loaded || !loaded.data) {
       filterBar.appendChild(lblSearch);
     }
 
-    // Specialized Transaction Color Filter when on Txns tab
     if (state.tab === "txns") {
       const lblCol = document.createElement("label");
       lblCol.textContent = "🎨 Phân loại màu:";
@@ -380,8 +369,7 @@ if (!loaded || !loaded.data) {
     }
   }
 
-  function buildChartsHTML(txnsFiltered, peopleList, cardsFiltered) {
-    // 1. Aggregate Cashflow by Category Color
+  function buildChartsHTML(txnsFiltered, peopleList) {
     let sumIn = 0, sumDebtOut = 0, sumPersonalOut = 0, sumPocketMove = 0;
     for (const t of txnsFiltered) {
       const c = classifyTxn(t);
@@ -409,7 +397,6 @@ if (!loaded || !loaded.data) {
       </div>`;
     }).join("");
 
-    // 2. Top Debtors Visual Stacked Bars
     const topDebtors = peopleList.filter(p => p.net_debt > 0 || p.total_final_price > 0).slice(0, 6);
     const debtBars = topDebtors.map(p => {
       const total = Math.max(p.total_final_price, p.net_debt, 1);
@@ -417,7 +404,7 @@ if (!loaded || !loaded.data) {
       const remainPct = Math.max(0, 100 - repaidPct);
       return `<div style="margin-bottom:10px;">
         <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">
-          <span><b>👤 ${p.person_name}</b> <span style="color:var(--text-muted)">(${p.cycles.size} kỳ)</span></span>
+          <span>${renderPersonBadge(p.person_name)} <span style="color:var(--text-muted)">(${p.cycles.size} kỳ)</span></span>
           <span>Đã trả: <b style="color:#4ade80">${fmtShortVND(p.total_repaid)}</b> | Còn nợ: <b style="color:#fbbf24">${fmtVND(p.net_debt)}</b></span>
         </div>
         <div class="f-bar-wrap" style="display:flex;">
@@ -433,7 +420,7 @@ if (!loaded || !loaded.data) {
         ${flowBars}
       </div>
       <div class="f-card-box" style="margin-bottom:0;">
-        <h3>🤝 Biểu Đồ Tỷ Trọng Công Nợ & Tiến Độ Trả Nợ</h3>
+        <h3>🤝 Biểu Đồ Tỷ Trọng Công Nợ (Click Tên Để Xem Giao Dịch)</h3>
         ${debtBars || "<p style='color:var(--text-muted);font-size:12px;'>Không có khoản nợ nào.</p>"}
       </div>
     </div>`;
@@ -501,7 +488,6 @@ if (!loaded || !loaded.data) {
       return true;
     });
 
-    // Compute KPIs (avoid double counting child yield pockets in total liquid)
     const bankAndSavings = balances.filter(b => ["bank", "savings", "ewallet"].includes(b.type));
     const totalLiquid = bankAndSavings
       .filter(b => !YIELD_POCKET_META[b.account_name])
@@ -532,18 +518,17 @@ if (!loaded || !loaded.data) {
       </div>
     `;
 
-    // TAB 1: OVERVIEW + CHARTS
+    // TAB 1: OVERVIEW
     if (state.tab === "overview") {
-      html += buildChartsHTML(txnsFiltered, peopleList, cardsFiltered);
-
+      html += buildChartsHTML(txnsFiltered, peopleList);
       html += `<div class="f-card-box">
-        <h3><span>🤝 Bảng Tóm Tắt Công Nợ Gộp Theo Người</span><span style="font-size:12px;color:var(--text-muted)">Bấm tab 🏦 Tài Khoản hoặc 🧾 Giao Dịch để xem chi tiết</span></h3>
+        <h3><span>🤝 Bảng Tóm Tắt Công Nợ Gộp Theo Người (Click Tên Để Mở Sổ Cái Chi Tiết)</span></h3>
         <table class="f-table">
-          <thead><tr><th>Người nợ</th><th>Các kỳ</th><th class="num">Số GD</th><th class="num">Tổng sau CB</th><th class="num">Đã trả</th><th class="num">Còn nợ ròng</th></tr></thead>
+          <thead><tr><th>Người nợ (Click xem chi tiết)</th><th>Các kỳ</th><th class="num">Số GD</th><th class="num">Tổng sau CB</th><th class="num">Đã trả</th><th class="num">Còn nợ ròng</th></tr></thead>
           <tbody>
-            ${peopleList.slice(0, 10).map(p => `
+            ${peopleList.slice(0, 12).map(p => `
               <tr>
-                <td><b>👤 ${p.person_name}</b></td>
+                <td>${renderPersonBadge(p.person_name)}</td>
                 <td><span class="f-badge" style="background:rgba(56,189,248,0.15);color:#38bdf8">${Array.from(p.cycles).slice(0, 4).join(", ")}</span></td>
                 <td class="num">${p.txn_count}</td>
                 <td class="num">${fmtVND(p.total_final_price)}</td>
@@ -556,12 +541,80 @@ if (!loaded || !loaded.data) {
       </div>`;
     }
 
-    // TAB 2: ACCOUNTS & BANK CHEAT SHEET (WITH DROPDOWN FILTERS & SEARCH + BACKLINKS)
+    // TAB 2: PERSONAL SPENDING ANALYTICS (GRAB, SHOPEE, GOLD, CATEGORIES...)
+    if (state.tab === "personal") {
+      const personalBase = (snap.recent_txns || []).filter(t => {
+        if (t.type !== "expense" || t.person_name) return false;
+        if (["Internal Transfer", "Credit Pay", "Create Initial"].includes(t.category_name || "")) return false;
+        const note = String(t.notes || "");
+        if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || /batch/i.test(note)) return false;
+        const cTag = t.debt_cycle_tag || t.persisted_cycle_tag || (t.ngay || "").slice(0, 7);
+        if (state.cycle !== "ALL" && cTag !== state.cycle) return false;
+        return true;
+      });
+      const totalMonthPersonal = personalBase.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const kwFiltered = personalBase.filter(t => {
+        if (state.personalKeyword.trim() === "") return true;
+        const q = state.personalKeyword.toLowerCase().trim();
+        return `${t.shop_name || ""} ${t.notes || ""} ${t.category_name || ""}`.toLowerCase().includes(q);
+      });
+      const kwTotal = kwFiltered.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const kwPct = totalMonthPersonal > 0 ? ((kwTotal / totalMonthPersonal) * 100).toFixed(1) : "0.0";
+
+      const byBrand = {};
+      for (const t of kwFiltered) {
+        const b = detectPersonalBrand(t);
+        if (!byBrand[b.name]) byBrand[b.name] = { name: b.name, color: b.color, total: 0, count: 0 };
+        byBrand[b.name].total += Number(t.amount || 0);
+        byBrand[b.name].count += 1;
+      }
+      const brandList = Object.values(byBrand).sort((a, b) => b.total - a.total);
+
+      html += `<div class="f-card-box">
+        <h3>
+          <span>🍕 Phân Tích Chi Tiêu Cá Nhân Thực Thụ (${state.cycle === "ALL" ? "Tất cả kỳ" : "Kỳ " + state.cycle})</span>
+          <span style="font-size:12px;color:#fbbf24;">Bộ lọc hiện tại: <b>${fmtVND(kwTotal)}</b> (${kwPct}% tổng chi cá nhân)</span>
+        </h3>
+        ${brandList.slice(0, 8).map(b => {
+          const pct = totalMonthPersonal > 0 ? ((b.total / totalMonthPersonal) * 100).toFixed(1) : "0.0";
+          return `<div style="margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span><b>${b.name}</b> (${b.count} đơn)</span>
+              <span><b>${fmtVND(b.total)}</b> <b style="color:${b.color}">(${pct}%)</b></span>
+            </div>
+            <div class="f-bar-wrap"><div class="f-bar-fill" style="width:${Math.min(100, Number(pct))}%;background:${b.color};"></div></div>
+          </div>`;
+        }).join("")}
+      </div>
+      <div class="f-card-box">
+        <h3>🧾 Danh Sách Giao Dịch Chi Tiêu Cá Nhân (${kwFiltered.length} đơn)</h3>
+        <table class="f-table">
+          <thead><tr><th>Thời gian</th><th>Dịch vụ / Shop</th><th>Danh mục</th><th>Tài khoản / Thẻ</th><th>Nội dung</th><th class="num">Số tiền</th><th class="num">% Tổng</th></tr></thead>
+          <tbody>
+            ${kwFiltered.slice(0, 80).map(t => {
+              const b = detectPersonalBrand(t);
+              const pct = totalMonthPersonal > 0 ? ((Number(t.amount || 0) / totalMonthPersonal) * 100).toFixed(2) : "0.00";
+              return `<tr>
+                <td style="font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>
+                <td><b style="color:${b.color}">${b.name}</b></td>
+                <td><code>${t.category_name || "—"}</code></td>
+                <td>${renderAcctBadge(t.account_name, "")}</td>
+                <td>${t.notes || "—"}</td>
+                <td class="num" style="color:#fb7185;font-weight:700;">-${fmtVND(t.amount)}</td>
+                <td class="num">${pct}%</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`;
+    }
+
+    // TAB 3: ACCOUNTS & BANK CHEAT SHEET (WITH IMAGES & BACKLINKS)
     if (state.tab === "accounts") {
       const acctFiltered = balances.filter(b => {
         if (state.acctType === "bank" && !["bank", "savings"].includes(b.type)) return false;
         if (state.acctType === "credit_card" && b.type !== "credit_card") return false;
-        if (state.acctType === "savings_invest" && !["savings", "investment"].includes(b.type)) return false;
+        if (state.acctType === "savings_invest" && !["savings", "investment", "invest"].includes(b.type)) return false;
 
         const name = b.account_name || "";
         const bMeta = BANK_BATCH_META[name];
@@ -588,10 +641,10 @@ if (!loaded || !loaded.data) {
         <table class="f-table">
           <thead>
             <tr>
-              <th>Tài khoản / Thẻ (Click mở Note)</th>
+              <th>Tài khoản / Thẻ (Click mở Sổ Cái GD)</th>
               <th>Phân loại</th>
               <th>Số TK / Chu kỳ</th>
-              <th>Hũ Sinh Lời / TK Gốc</th>
+              <th>Hũ Sinh Lời / TK Gốc (Backlink)</th>
               <th>Luồng Batch Transfer</th>
               <th class="num">Số dư riêng (Own)</th>
               <th class="num">Khả dụng (Available)</th>
@@ -600,10 +653,6 @@ if (!loaded || !loaded.data) {
           <tbody>
             ${acctFiltered.map(a => {
               const name = a.account_name;
-              const wiki = getAccountWikiLink(name, a.type);
-              const linkHtml = wiki
-                ? `<a class="internal-link" data-href="${wiki}" href="${wiki}"><b>${name}</b></a>`
-                : `<b>${name}</b>`;
               const yMeta = YIELD_POCKET_META[name];
               const bMeta = BANK_BATCH_META[name];
 
@@ -614,10 +663,10 @@ if (!loaded || !loaded.data) {
 
               let pocketCol = "—";
               if (yMeta) {
-                const pWiki = BANK_SLUGS[yMeta.parent];
-                pocketCol = `⚠️ Rút về <a class="internal-link" data-href="${pWiki}" href="${pWiki}"><b>${yMeta.parent}</b></a> trước khi CK`;
+                const pWiki = getAccountWikiLink(yMeta.parent, "bank");
+                pocketCol = `⚠️ Rút về <a class="internal-link" data-href="${pWiki}" href="${pWiki}"><b>🏦 ${yMeta.parent}</b></a> trước khi CK`;
               } else if (bMeta && bMeta.pocket !== "—") {
-                const ypWiki = BANK_SLUGS[bMeta.pocket];
+                const ypWiki = getAccountWikiLink(bMeta.pocket, "bank");
                 pocketCol = `🌱 Có hũ <a class="internal-link" data-href="${ypWiki}" href="${ypWiki}"><b>${bMeta.pocket}</b></a>`;
               }
 
@@ -629,11 +678,11 @@ if (!loaded || !loaded.data) {
               }
 
               const numOrCycle = a.type === "credit_card"
-                ? `SK ngày ${a.billing_day || "—"}`
+                ? `SK ngày ${a.billing_day ?? "—"} • Hạn ${a.payment_due_day ?? "—"}`
                 : `<code>${a.account_number || "—"}</code>`;
 
               return `<tr>
-                <td>${linkHtml}</td>
+                <td>${renderAcctBadge(name, a.type)}</td>
                 <td>${typeBadge}</td>
                 <td>${numOrCycle}</td>
                 <td>${pocketCol}</td>
@@ -647,16 +696,16 @@ if (!loaded || !loaded.data) {
       </div>`;
     }
 
-    // TAB 3: DEBTS GROUPED BY PERSON
+    // TAB 4: DEBTS (WITH CLICKABLE PERSON LINKS)
     if (state.tab === "debts") {
       html += `<div class="f-card-box">
-        <h3>🤝 Chi Tiết Công Nợ Theo Người (${state.cycle === "ALL" ? "Gộp Tất Cả Kỳ" : "Kỳ " + state.cycle})</h3>
+        <h3>🤝 Chi Tiết Công Nợ Theo Người (${state.cycle === "ALL" ? "Gộp Tất Cả Kỳ" : "Kỳ " + state.cycle}) — Click Tên Để Mở Lịch Sử GD</h3>
         <table class="f-table">
-          <thead><tr><th>Người nợ</th><th>Kỳ</th><th class="num">Số GD</th><th class="num">Gốc</th><th class="num">Chia CB</th><th class="num">Phải thu</th><th class="num">Đã trả</th><th class="num">Còn nợ</th></tr></thead>
+          <thead><tr><th>Người nợ (Click xem chi tiết)</th><th>Kỳ</th><th class="num">Số GD</th><th class="num">Gốc</th><th class="num">Chia CB</th><th class="num">Phải thu</th><th class="num">Đã trả</th><th class="num">Còn nợ</th></tr></thead>
           <tbody>
             ${debtsRaw.map(d => `
               <tr>
-                <td><b>👤 ${d.person_name}</b></td>
+                <td>${renderPersonBadge(d.person_name)}</td>
                 <td><code>${d.debt_cycle_tag}</code></td>
                 <td class="num">${d.txn_count}</td>
                 <td class="num">${fmtVND(d.total_original)}</td>
@@ -671,20 +720,19 @@ if (!loaded || !loaded.data) {
       </div>`;
     }
 
-    // TAB 4: CREDIT CARDS & VISUAL CAP PROGRESS BARS
+    // TAB 5: CREDIT CARDS (WITH CARD THUMBNAILS & CAP PROGRESS)
     if (state.tab === "cards") {
       html += `<div class="f-card-box">
         <h3>💳 Tiến Độ Min-Spend & Hạn Mức Cashback (${state.cycle === "ALL" ? "Kỳ Mới Nhất " + (allCycles[0] || "") : "Kỳ " + state.cycle})</h3>
         <table class="f-table">
-          <thead><tr><th>Thẻ Tín Dụng (Click mở Rule)</th><th>Kỳ SK</th><th class="num">Đã chi tiêu</th><th>Tiến độ Min-Spend</th><th class="num">CB Ước tính</th><th>Cap còn lại</th><th class="num">Lời ròng</th></tr></thead>
+          <thead><tr><th>Thẻ Tín Dụng (Click mở Rule & GD)</th><th>Kỳ SK</th><th class="num">Đã chi tiêu</th><th>Tiến độ Min-Spend</th><th class="num">CB Ước tính</th><th>Cap còn lại</th><th class="num">Lời ròng</th></tr></thead>
           <tbody>
             ${cardsFiltered.map(c => {
-              const wiki = getAccountWikiLink(c.account_name, "credit_card");
               const maxCap = Number(c.max_cashback_cap || 0);
               const estCb = Number(c.est_cashback || 0);
               const capPct = maxCap > 0 ? Math.min(100, Math.round((estCb / maxCap) * 100)) : 0;
               return `<tr>
-                <td><a class="internal-link" data-href="${wiki}" href="${wiki}"><b>💳 ${c.account_name}</b></a></td>
+                <td>${renderAcctBadge(c.account_name, "credit_card")}</td>
                 <td><code>${c.cycle_tag}</code></td>
                 <td class="num">${fmtVND(c.spent_amount)}</td>
                 <td>${c.is_min_spend_met
@@ -706,24 +754,20 @@ if (!loaded || !loaded.data) {
       </div>`;
     }
 
-    // TAB 5: COLOR-CODED TRANSACTIONS LEDGER (IN / OUT / DEBT / YIELD POCKET)
+    // TAB 6: TRANSACTIONS LEDGER
     if (state.tab === "txns") {
       html += `<div class="f-card-box">
         <h3>🧾 Sổ Cái Giao Dịch Phân Màu In / Out / Nợ (${txnsFiltered.length} dòng)</h3>
         <table class="f-table">
           <thead><tr><th>Thời gian</th><th>Phân loại (Màu)</th><th>Tài khoản / Thẻ</th><th>Người nợ</th><th>Ghi chú & Luồng chảy</th><th class="num">Số tiền</th><th class="num">Sau CB</th></tr></thead>
           <tbody>
-            ${txnsFiltered.slice(0, 100).map(t => {
+            ${txnsFiltered.slice(0, 120).map(t => {
               const cls = classifyTxn(t);
-              const wiki = getAccountWikiLink(t.account_name, "");
-              const acctCell = wiki
-                ? `<a class="internal-link" data-href="${wiki}" href="${wiki}"><b>${t.account_name}</b></a>`
-                : `<b>${t.account_name || "—"}</b>`;
               return `<tr>
                 <td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>
                 <td><span class="f-badge" style="background:${cls.bg};color:${cls.fg};border:1px solid ${cls.border};">${cls.badge}</span></td>
-                <td>${acctCell}</td>
-                <td>${t.person_name ? `<span class="f-badge" style="background:rgba(245,158,11,0.15);color:#fbbf24">👤 ${t.person_name}</span>` : "—"}</td>
+                <td>${renderAcctBadge(t.account_name, "")}</td>
+                <td>${renderPersonBadge(t.person_name)}</td>
                 <td>${t.notes || t.shop_name || "—"}</td>
                 <td class="num" style="color:${cls.fg};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>
                 <td class="num">${fmtVND(t.final_price)}</td>

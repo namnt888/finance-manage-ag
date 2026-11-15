@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/article/review-vietcombank-visa-signature-2026/"
 
 # 💳 VCB Visa Signature
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "vcb-visa-signature" });
+```
+
+---
+
 ## 1. Cấu Trúc Hoàn Tiền & Quyền Lợi VCB Priority (RCGV.vn 2026)
 - **Phí thường niên:** `3.000.000 đ/năm` (**Miễn phí 100%** cho khách hàng **VCB Priority**) + Phòng chờ sân bay không giới hạn lượt.
 - **Nhóm 1 — Hoàn 10% Y tế & Giáo dục (Trần `300.000 đ / kỳ sao kê`):**

@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/article/review-sacombank-visa-platinum-cashback/"
 
 # 💳 Sacombank Cashback
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "sacombank-cashback" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Sacombank Visa Platinum Cashback (RCGV.vn 2026)
 - **Trần hoàn tổng cộng:** Tối đa **`600.000 đ / kỳ sao kê`** (tự động hoàn từ ngày 10–15 tháng kế tiếp).
 - **Phí thường niên:** `599.000 đ/năm` (Thẻ phụ miễn phí).

@@ -1,24 +1,22 @@
----
-title: "Danh Sách People & Cấu Hình Đồng Bộ Google Sheets"
----
+# 🤝 Danh Bạ Công Nợ Cá Nhân & Sổ Cái Chi Tiết (`people/_INDEX.md`)
 
-# 👥 Danh Sách People (`people/_INDEX.md`)
+> 🔗 **Đi tới nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[dashboards/02-People-Debt-Matrix|🤝 Ma Trận Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
 
-| Hiển Thị (`label`) | Tên Khoá (`name`) | Yêu Thích | Đồng Bộ Sheet | UUID |
-| :--- | :---: | :---: | :---: | :--- |
-| [[ashley\|Ashley]] | `Ashley` | ⭐ | ✅ Có | `2905b832-912c-4af4-a824-9cc57133f4f8` |
-| [[lam\|Lâm]] | `Lam` | ⭐ | ✅ Có | `228cac56-bff8-4ff0-ab39-ce71409828d2` |
-| [[tu-n\|Tuấn]] | `Tuấn` | ⭐ | ✅ Có | `31898cb0-d2bf-45c8-bd1c-2124f38a22c6` |
-| [[tam\|Tâm]] | `tam` | ⭐ | — | `b0bf3361-585f-4c7e-a2ff-231e683f3736` |
-| [[huong\|Zoe]] | `Huong` | — | — | `264777f1-c35d-4f53-b7b1-25644e3c6c53` |
-| [[khoa\|Khoa]] | `Khoa` | — | — | `c6f5921c-8999-423a-90a1-3e704be11f44` |
-| [[minh\|Minh]] | `Minh` | — | — | `58ebab12-0c77-42e1-9ed5-59153964b266` |
-| [[my\|My]] | `My` | — | ✅ Có | `6db46f7d-1e57-475e-ba62-d8ab47a64e05` |
-| [[nam\|Riddle]] | `Nam` | — | — | `982e871e-fb70-4081-993f-8476ea7e92cd` |
-| [[ngoc\|Kannie]] | `Ngoc` | — | — | `9eacab21-c5fc-4885-ab9a-55103733923f` |
-| [[nhi\|Nhi]] | `Nhi` | — | — | `530933a0-9954-4b43-a310-1f44c1c17562` |
-| [[rei\|Me]] | `Rei` | — | — | `8e5cc5d9-ba46-4d5e-9303-151e7e985a8f` |
-| [[test-user\|Test User]] | `Test User` | — | ✅ Có | `164ad372-852a-4bbb-a28c-da54b382ef7b` |
-| [[th-o\|Thảo]] | `Thảo` | — | — | `d8bb0ad9-9be0-41bf-b9ec-40c696fde84a` |
-| [[th-m\|t]] | `Thắm` | — | — | `aeec512a-9478-4c17-9154-b4fc80f8e02b` |
-| [[nhu-le\|Như Lê]] | `nhu-le` | — | ✅ Có | `57f5aa4a-0f4d-4c21-a8af-1c6e3f83a571` |
+| Người nợ (Click mở Sổ cái chi tiết) | Tên hiển thị | TK Nhận Trả Nợ Mặc Định | Tổng Phải Thu (Sau CB) | Đã Trả | Còn Nợ Ròng | Google Sheet |
+| :--- | :--- | :--- | ---: | ---: | ---: | :--- |
+| [[people/ashley\|👤 Ashley]] | `Ashley` | [[accounts/banks/vib\|🏦 VIB]] | 56.523.219 đ | 69.971.181 đ | **-13.447.962 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/160f2vROaDSfex56bAaACOnLIp0vWRbdSCSSIzlG1dJA/edit?usp=sharing) |
+| [[people/lam\|👤 Lam]] | `Lâm` | [[accounts/banks/vib\|🏦 VIB]] | 37.069.322 đ | 26.296.286 đ | **10.773.036 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/1ZbrVMs4-HmDXpgrC6_NMicIwlVN5j5RLP4LqE-62y_Q) |
+| [[people/tuan\|👤 Tuấn]] | `Tuấn` | [[accounts/banks/vpbank\|🏦 VPBank]] | 1.336.565.584 đ | 1.161.088.380 đ | **175.477.204 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/1VuAzJYvoybqqyA8pHWGKfatNkVXZoeALqTY8Kf9ADs8/) |
+| [[people/tam\|👤 tam]] | `Tâm` | — | 60.415.672 đ | 63.760.385 đ | **-3.344.713 đ** | — |
+| [[people/huong\|👤 Huong]] | `Zoe` | — | 29.243 đ | 3.683.000 đ | **-3.653.757 đ** | — |
+| [[people/khoa\|👤 Khoa]] | `Khoa` | — | 22.167 đ | 500.000 đ | **-477.833 đ** | — |
+| [[people/minh\|👤 Minh]] | `Minh` | — | 22.167 đ | 500.000 đ | **-477.833 đ** | — |
+| [[people/my\|👤 My]] | `My` | — | 36.377.782 đ | 36.300.000 đ | **77.782 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/1-56IPBtp_DPiThKZYv026uQAKx5X4hAX5rB9zPyR1z4/edit) |
+| [[people/nam\|👤 Nam]] | `Riddle` | — | 675.458 đ | 500.000 đ | **175.458 đ** | — |
+| [[people/ngoc\|👤 Ngoc]] | `Kannie` | — | 277.598 đ | 0 đ | **277.598 đ** | — |
+| [[people/nhi\|👤 Nhi]] | `Nhi` | — | 0 đ | 738.000 đ | **-738.000 đ** | — |
+| [[people/rei\|👤 Rei]] | `Me` | — | 33.752.544 đ | 32.243.600 đ | **1.508.944 đ** | — |
+| [[people/test-user\|👤 Test User]] | `Test User` | [[accounts/banks/batch-clearing\|🏦 BATCH_CLEARING]] | 14.600.680 đ | 4.020.000 đ | **10.580.680 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/1cUv2shQl3WnLl1VmgpAY59P2ZU2syCYcujXJ5PGiTmk/edit?pli=1&gid=1252164137#gid=1252164137) |
+| [[people/thao\|👤 Thảo]] | `Thảo` | [[accounts/banks/vpbank\|🏦 VPBank]] | 859.532 đ | 573.900 đ | **285.632 đ** | — |
+| [[people/tham\|👤 Thắm]] | `t` | — | 6.000.000 đ | 0 đ | **6.000.000 đ** | — |
+| [[people/nhu-le\|👤 nhu-le]] | `Như Lê` | — | 266.934 đ | 0 đ | **266.934 đ** | [🔗 Mở Sheet](https://docs.google.com/spreadsheets/d/1-56IPBtp_DPiThKZYv026uQAKx5X4hAX5rB9zPyR1z4/edit) |

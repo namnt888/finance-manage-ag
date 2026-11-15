@@ -26,6 +26,15 @@ rule_status: "verified_rcgv_2026"
 
 # 💳 Shinhan Supreme Visa
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "shinhan-supreme" });
+```
+
+---
+
 ## 1. Thông Tin Hạn Mức & Chu Kỳ Sao Kê
 - **Hạn mức dùng chung (`Shinhan Family`):** `103.200.000 đ` (Dùng chung với `Shinhan Cashback 365`).
 - **Kỳ sao kê:** Ngày `26` hàng tháng | **Hạn thanh toán:** Ngày `10`.

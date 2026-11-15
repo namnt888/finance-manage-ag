@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/msb-mastercard-mdigi/"
 
 # 💳 MSB Online - Mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "msb-online-mom" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền MSB Visa Online (#Mom)
 - **Hạn mức dùng chung:** Thuộc nhóm `MSB Mom Family` (`50.000.000 đ` cùng `MSB mDigi - Mom`).
 - **Tỷ lệ hoàn tiền:** **10%–20%** cho giao dịch **Mua sắm trực tuyến (Online Shopping / TMĐT)** khi đạt chi tiêu tối thiểu `3.000.000 đ/kỳ`.

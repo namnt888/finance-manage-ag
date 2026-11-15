@@ -26,6 +26,15 @@ rule_status: "verified_rcgv_2026"
 
 # 💳 VPBank Lady Mastercard
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "vpbank-lady" });
+```
+
+---
+
 ## 1. Thông Tin Hạn Mức & Chu Kỳ Sao Kê
 - **Hạn mức tín dụng:** `54.000.000 đ`.
 - **Phí thường niên:** `599.000 đ/năm` (Miễn phí năm tiếp theo khi tổng chi tiêu thẻ chính + phụ đạt `>= 120.000.000 đ/năm` ~ 10tr/tháng).

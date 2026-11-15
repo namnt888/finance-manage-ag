@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/hdbank-jcb-ultimate/"
 
 # 💳 HDBank EzCard #mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "hdbank-ezcard-mom" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền HDBank EzCard (#Mom)
 - **Hạn mức tín dụng:** `70.000.000 đ` | **Kỳ sao kê:** Ngày `20` | **Hạn thanh toán:** Ngày `10`.
 - **Bảng Tỷ Lệ Hoàn Theo Mốc Doanh Số Kỳ Sao Kê:**

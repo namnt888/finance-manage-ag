@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/mb-jcb-ultimate/"
 
 # 💳 Mbb JCB Ultimate
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "mbb-jcb-ultimate" });
+```
+
+---
+
 ## 1. Điểm Nổi Bật & Quyền Lợi Hoàn Tiền (RCGV.vn 2026)
 - **Tỷ lệ hoàn tiền:** **10%** cho 3 lĩnh vực: **Y tế, Giáo dục, Bảo hiểm**.
 - **Trần hoàn theo lĩnh vực:** Tối đa **`400.000 đ / lĩnh vực / kỳ sao kê`** (Y tế, Giáo dục, Bảo hiểm tính trần riêng).

@@ -450,6 +450,171 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
     }
 
 
+def create_period_batch(period_slug, bank_type, items_override=None, save_db=True):
+    """
+    Create a period batch (e.g. '2026-11-after-20' for 'VIB'), save to Neon DB (batches + batch_items),
+    export to batches/exports/<slug>_<BANK>.xlsx, and generate an Obsidian note in batches/<slug>-<bank>.md.
+    """
+    bt = bank_type.upper()
+    m = re.match(r"^(\d{4}-\d{2})-(.+)$", period_slug.strip())
+    if m:
+        month_year = m.group(1)
+        raw_phase = m.group(2).replace("-", " ").title()
+    else:
+        month_year = datetime.now().strftime("%Y-%m")
+        raw_phase = period_slug.replace("-", " ").title()
+
+    batch_name = f"Batch {bt} - {raw_phase} - {month_year}"
+
+    # Resolve source bank account ID (MBB Bank or VIB)
+    src_acct_rows = neon_query(
+        "SELECT id, name FROM public.accounts WHERE is_active = true AND (LOWER(name) = LOWER($1) OR LOWER(name) LIKE LOWER($2)) ORDER BY name LIMIT 1",
+        [bt, f"{bt}%"],
+    )
+    src_acct_id = src_acct_rows[0]["id"] if src_acct_rows else None
+
+    if items_override:
+        items = items_override
+    else:
+        # Determine due-day filter based on phase name
+        phase_lower = raw_phase.lower()
+        if "after 20" in phase_lower or "end" in phase_lower:
+            due_cond = "v.payment_due_day >= 20"
+        elif "before 5" in phase_lower:
+            due_cond = "v.payment_due_day <= 10"
+        elif "after 15" in phase_lower:
+            due_cond = "v.payment_due_day BETWEEN 15 AND 22"
+        elif "after 5" in phase_lower:
+            due_cond = "v.payment_due_day BETWEEN 6 AND 19"
+        else:
+            due_cond = "v.payment_due_day IS NOT NULL"
+
+        # Query matching cards + latest historical routing from batch_items + current utilized debt
+        rows = neon_query(f"""
+            SELECT
+                v.account_id AS target_account_id,
+                v.account_name AS target_account_name,
+                v.payment_due_day,
+                GREATEST(0, -ROUND(COALESCE(v.own_balance, 0)))::bigint AS current_debt,
+                COALESCE(hist.receiver_name, a.receiver_name, 'NGUYEN THANH NAM') AS receiver_name,
+                COALESCE(NULLIF(hist.bank_number, ''), a.account_number, '') AS bank_number,
+                COALESCE(NULLIF(hist.bank_code, ''), 'VIB') AS bank_code,
+                hist.cleared_account_id
+            FROM public.v_account_available_balance v
+            JOIN public.accounts a ON a.id = v.account_id
+            LEFT JOIN LATERAL (
+                SELECT bi.receiver_name, bi.bank_number, bi.bank_code, bi.cleared_account_id
+                FROM public.batch_items bi
+                WHERE bi.target_account_id = v.account_id
+                ORDER BY bi.created_at DESC
+                LIMIT 1
+            ) hist ON true
+            WHERE v.is_active = true AND v.type = 'credit_card' AND ({due_cond})
+            ORDER BY v.payment_due_day ASC NULLS LAST, v.account_name ASC
+        """)
+        items = []
+        for r in rows:
+            debt_amt = int(r.get("current_debt") or 0)
+            if debt_amt <= 0:
+                continue
+            items.append({
+                "target_account_id": r["target_account_id"],
+                "target_account_name": r["target_account_name"],
+                "receiver_name": r["receiver_name"],
+                "bank_number": r["bank_number"],
+                "bank_code": r["bank_code"],
+                "amount": debt_amt,
+                "note": f"{r['target_account_name']} {raw_phase} {month_year}",
+                "cleared_account_id": r.get("cleared_account_id"),
+            })
+
+    batch_id = None
+    if save_db:
+        existing = neon_query(
+            "SELECT id FROM public.batches WHERE name = $1 LIMIT 1",
+            [batch_name],
+        )
+        if existing:
+            batch_id = existing[0]["id"]
+            neon_query("DELETE FROM public.batch_items WHERE batch_id = $1::uuid AND status = 'pending'", [batch_id])
+        else:
+            ins = neon_query(
+                """
+                INSERT INTO public.batches (name, bank_type, status, source_account_id, month_year, phase_name)
+                VALUES ($1, $2, 'draft', $3::uuid, $4, $5)
+                RETURNING id
+                """,
+                [batch_name, bt, src_acct_id, month_year, raw_phase],
+            )
+            batch_id = ins[0]["id"]
+
+        for it in items:
+            neon_query(
+                """
+                INSERT INTO public.batch_items (
+                    batch_id, receiver_name, bank_number, bank_code, amount, note,
+                    status, target_account_id, cleared_account_id
+                ) VALUES ($1::uuid, $2, $3, $4, $5::numeric, $6, 'pending', $7::uuid, $8::uuid)
+                """,
+                [
+                    batch_id,
+                    it.get("receiver_name") or "NGUYEN THANH NAM",
+                    it.get("bank_number") or "",
+                    it.get("bank_code") or bt,
+                    it.get("amount") or 0,
+                    it.get("note") or "",
+                    it.get("target_account_id"),
+                    it.get("cleared_account_id"),
+                ],
+            )
+
+    safe_slug = re.sub(r"[^a-z0-9-]+", "-", f"{period_slug.lower()}-{bt.lower()}").strip("-")
+    xlsx_out = os.path.join(REPO_ROOT, "batches", "exports", f"{safe_slug}.xlsx")
+    xlsx_res = generate_batch_xlsx(bt, items, xlsx_out)
+
+    # Also write Obsidian Markdown summary page in batches/<safe_slug>.md
+    md_out = os.path.join(REPO_ROOT, "batches", f"{safe_slug}.md")
+    total_amt = xlsx_res["total_amount"]
+    fmt_vnd = lambda v: f"{int(round(float(v or 0))):,}".replace(",", ".") + " đ"
+    md_lines = [
+        "---",
+        f'batch_id: "{batch_id or ""}"',
+        f'batch_name: "{batch_name}"',
+        f'bank_type: "{bt}"',
+        f'month_year: "{month_year}"',
+        f'phase_name: "{raw_phase}"',
+        f'xlsx_export: "batches/exports/{safe_slug}.xlsx"',
+        "---",
+        "",
+        f"# 📦 {batch_name}",
+        "",
+        "> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[batches/_INDEX|📦 Danh Sách Batch]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]",
+        f"> - **File Excel đã xuất (Upload lên Internet Banking {bt}):** `batches/exports/{safe_slug}.xlsx`",
+        f"> - **Tổng số lệnh:** `{len(items)}` lệnh • **Tổng tiền:** **`{fmt_vnd(total_amt)}`**",
+        "",
+        "## Danh Sách Lệnh Chuyển Khoản Trong Batch",
+        "| STT | Thẻ Đích | Người Nhận | Số TK Nhận | Mã Bank | Số Tiền | Nội Dung Chuyển Khoản |",
+        "| ---: | :--- | :--- | :--- | :--- | ---: | :--- |",
+    ]
+    for i, it in enumerate(items, start=1):
+        md_lines.append(
+            f"| {i} | **{it.get('target_account_name') or '—'}** | `{it.get('receiver_name')}` | `{it.get('bank_number')}` | `{it.get('bank_code')}` | **{fmt_vnd(it.get('amount'))}** | {it.get('note')} |"
+        )
+    with open(md_out, "w", encoding="utf-8") as f:
+        f.write("\n".join(md_lines) + "\n")
+
+    return {
+        "status": "ok",
+        "batch_id": batch_id,
+        "batch_name": batch_name,
+        "xlsx_file": xlsx_out,
+        "markdown_note": md_out,
+        "items_count": len(items),
+        "total_amount": total_amt,
+        "items": items,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Universal Batch Excel Inspector & Generator")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -465,10 +630,22 @@ def main():
     p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
     p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
 
+    p_period = sub.add_parser("create-period", help="Create a period batch (e.g. 2026-11-after-20) in Neon DB + export .xlsx + create Obsidian .md")
+    p_period.add_argument("--period", required=True, help="Period slug, e.g. 2026-11-after-20 or 2026-11-before-5")
+    p_period.add_argument("--bank", required=True, help="Source bank template (VIB or MBB)")
+    p_period.add_argument("--items-json", default=None, help="Optional JSON override of items")
+    p_period.add_argument("--no-db", action="store_true", help="Generate Excel & MD only without inserting into Neon DB")
+
     args = parser.parse_args()
 
     if args.cmd == "inspect":
         res = inspect_xlsx(args.xlsx_path)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "create-period":
+        override = None
+        if args.items_json:
+            override = json.load(open(args.items_json, "r", encoding="utf-8")) if os.path.exists(args.items_json) else json.loads(args.items_json)
+        res = create_period_batch(args.period, args.bank, items_override=override, save_db=(not args.no_db))
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "generate":
         if args.items_json:

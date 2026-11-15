@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/techcombank-spark/"
 
 # 💳 Techcombank Spark Mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "techcombank-spark-mom" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Techcombank Spark (#Mom) (RCGV.vn 2026)
 - **Hạn mức dùng chung:** `57.000.000 đ` (Dùng chung hạn mức với `Techcombank Everyday Mom`).
 - **Nhóm hoàn chính:** Hoàn tiền/điểm Techcombank Rewards lên đến **8%** cho các danh mục tự chọn (**Du lịch, Mua sắm, Giải trí, Ẩm thực**).

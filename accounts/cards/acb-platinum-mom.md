@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/acb-visa-platinum/"
 
 # 💳 Acb Platinum #mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "acb-platinum-mom" });
+```
+
+---
+
 ## 1. Quyền Lợi ACB Visa Platinum (#Mom) (RCGV.vn 2026)
 - **Hạn mức tín dụng:** `100.000.000 đ` | **Số tài khoản nhận Batch:** `121933299` (`NGUYEN THI THAO TRANG`).
 - **Ưu thế:** Miễn lãi đến 55 ngày, phí giao dịch ngoại tệ thấp (`1.2%–1.9%`), tích điểm ACB Rewards cho chi tiêu Mua sắm.

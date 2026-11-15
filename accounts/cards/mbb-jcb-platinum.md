@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/article/review-mb-jcb-platinum/"
 
 # 💳 Mbb JCB Platinum
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "mbb-jcb-platinum" });
+```
+
+---
+
 ## 1. Cấu Trúc Hoàn Tiền Shopee & TikTok Shop (RCGV.vn 2026)
 - **Tỷ lệ hoàn tiền:** **10%** khi mua hàng hóa tại **Shopee** và **TikTok Shop**.
 - **Trần hoàn tổng 2 sàn:** Tối đa **`500.000 đ / kỳ sao kê`**.

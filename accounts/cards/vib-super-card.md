@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/vib-super-card-american-express-platinum/"
 
 # 💳 VIB Super Card
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "vib-super-card" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Linh Hoạt VIB Super Card Amex (RCGV.vn 2026)
 - **Hạn mức dùng chung (`VIB Family`):** `400.000.000 đ` (Chung hạn mức với `VIB Max`, `VIB Online 2in1`, `VIB Travel Elite`).
 - **Tỷ lệ hoàn tiền theo danh mục tự chọn:**

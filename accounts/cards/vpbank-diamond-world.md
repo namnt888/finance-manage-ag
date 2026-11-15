@@ -26,6 +26,15 @@ rule_status: "verified_rcgv_2026"
 
 # 💳 VPBank Diamond World Mastercard
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "vpbank-diamond-world" });
+```
+
+---
+
 ## 1. Thông Tin Hạn Mức & Ưu Thế Đặc Biệt
 - **Hạn mức tín dụng:** `270.000.000 đ` | **Kỳ sao kê:** Ngày `28` | **Hạn thanh toán:** Ngày `14`.
 - **Tài khoản liên kết:** `VPBank` (`8668668899` — Kết hợp hũ [VPBank Super Sinh Lời](../yield-pockets/vpbank-premier.md)).

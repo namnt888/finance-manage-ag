@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/techcombank-everyday/"
 
 # 💳 Techcombank Everyday #Rei
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "techcombank-everyday-rei" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Techcombank Everyday (#Rei) (RCGV.vn 2026)
 - **Nhóm hoàn chính:**
   - **8%** cho chi tiêu **Ngoại tệ / Quốc tế** và đối tác trọng điểm (Lazada, Shopee, Mua sắm).

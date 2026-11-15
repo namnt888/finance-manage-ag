@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/vib-travel-elite/"
 
 # 💳 VIB Travel Elite
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "vib-travel-elite" });
+```
+
+---
+
 ## 1. Quyền Lợi Ngoại Tệ & Phòng Chờ VIB Travel Élite (RCGV.vn 2026)
 - **Hạn mức dùng chung (`VIB Family`):** `400.000.000 đ`.
 - **Ưu thế số 1 — Phí giao dịch ngoại tệ siêu thấp:** Chỉ **1.0%** (tối thiểu `10.000 đ`), thuộc nhóm thẻ quẹt ngoại tệ/du lịch quốc tế rẻ nhất thị trường cùng VPBank Diamond World.

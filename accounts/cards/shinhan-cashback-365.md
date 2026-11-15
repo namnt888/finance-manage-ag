@@ -23,6 +23,15 @@ rule_status: "verified_rcgv_2026"
 
 # 💳 Shinhan 365 Cashback Platinum
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "shinhan-cashback-365" });
+```
+
+---
+
 ## 1. Thông Tin Hạn Mức & Chu Kỳ Sao Kê
 - **Hạn mức gốc (`Shinhan Family Root`):** `103.200.000 đ` (Chia sẻ cùng `Shinhan Supreme`).
 - **Vai trò chiến lược:** Thẻ chuyên **Siêu thị / Cửa hàng thực phẩm (`MCC 5411`)** và chi tiêu ngoại tệ.

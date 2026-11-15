@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/acb-visa-platinum/"
 
 # 💳 ACB Platinum
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "acb-platinum" });
+```
+
+---
+
 ## 1. Quyền Lợi ACB Visa Platinum (#Rei) (RCGV.vn 2026)
 - **Hạn mức tín dụng:** `50.000.000 đ` | **Miễn lãi tối đa:** `55 ngày`.
 - **Ưu thế phí ngoại tệ:** Phí giao dịch ngoại tệ rất thấp chỉ **1.2% – 1.9%** (tối thiểu `10.000 đ`).

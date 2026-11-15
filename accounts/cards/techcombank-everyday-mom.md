@@ -24,6 +24,15 @@ rcgv_url: "https://rcgv.vn/techcombank-everyday/"
 
 # 💳 Techcombank Everyday Mom
 
+## 📊 Bảng Điều Khiển Hạn Mức & Lịch Sử Giao Dịch (Live Filter / Search / Sort)
+```dataviewjs
+const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
+const render = new (Object.getPrototypeOf(async function(){}).constructor)("dv", "app", "Notice", "cfg", code);
+await render(dv, app, Notice, { mode: "card", name: "techcombank-everyday-mom" });
+```
+
+---
+
 ## 1. Cơ Chế Hoàn Tiền Techcombank Everyday (#Mom) (RCGV.vn 2026)
 - **Hạn mức dùng chung:** `57.000.000 đ` (Chia sẻ cùng `Techcombank Spark Mom`).
 - **Tỷ lệ hoàn:** **5% Online Shopping**, **8% Ngoại tệ / Lazada / Mua sắm**.
