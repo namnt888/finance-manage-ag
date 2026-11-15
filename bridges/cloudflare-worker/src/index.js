@@ -590,6 +590,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         Authorization: `Bearer ${provider.key}`,
       },
       body: JSON.stringify({ model: provider.model, messages, tools, tool_choice: "auto" }),
+      signal: AbortSignal.timeout(18000),
     });
     if (!res.ok) throw new Error(`${provider.name} HTTP ${res.status}: ${(await res.text()).slice(0, 220)}`);
     const data = await res.json();
@@ -1021,56 +1022,92 @@ export default {
         const placeholderMsgId = await sendTgText(env, chatId, "⏳ Chờ chút nhé, đang xử lý...");
 
         const processWork = (async () => {
-          let imageUrl = null;
-          if (msg.photo && msg.photo.length > 0) {
-            const fileId = msg.photo[msg.photo.length - 1].file_id;
-            const fRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${fileId}`);
-            const fData = await fRes.json();
-            if (fData.ok) {
-              imageUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${fData.result.file_path}`;
-            }
-          }
-
-          const session = await loadTgSession(env, chatId);
-          const pending = session.pending_action;
-          const norm = text.toLowerCase();
-
-          // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
-          if (pending && pending.type === "delete_txn" && pending.txn_id && !imageUrl) {
-            if (/^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|xoá đi|xoa di|xoá|xoa)$/i.test(norm)) {
-              let replyText;
-              try {
-                const delRes = await deleteTxnFromNeon(env, pending.txn_id, true);
-                replyText = formatDeleteResultMessage(delRes);
-              } catch (err) {
-                replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
-              }
-              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-              await editTgText(env, chatId, placeholderMsgId, replyText);
-              return;
-            }
-            if (/^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)) {
-              const replyText = "❎ Đã huỷ thao tác xoá giao dịch.";
-              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-              await editTgText(env, chatId, placeholderMsgId, replyText);
-              return;
-            }
-          }
-
-          let agentOut = { text: "", pendingAction: null, replyMarkup: null };
           try {
-            agentOut = await runTelegramAgent(env, { text, imageUrl, history: session.history });
-          } catch (agentErr) {
-            agentOut = { text: `⚠️ Lỗi AI Agent: ${agentErr.message}`, pendingAction: null, replyMarkup: null };
-          }
+            let imageUrl = null;
+            if (msg.photo && msg.photo.length > 0) {
+              const fileId = msg.photo[msg.photo.length - 1].file_id;
+              const fRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${fileId}`);
+              const fData = await fRes.json();
+              if (fData.ok) {
+                imageUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${fData.result.file_path}`;
+              }
+            }
 
-          const nextHistory = [
-            ...session.history,
-            { role: "user", content: text || (imageUrl ? "[Đã gửi ảnh bill]" : "") },
-            { role: "assistant", content: agentOut.text },
-          ];
-          await saveTgSession(env, chatId, nextHistory, agentOut.pendingAction || null);
-          await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
+            const session = await loadTgSession(env, chatId);
+            const pending = session.pending_action;
+            const norm = text.toLowerCase();
+
+            // Deterministic fast-path for explicit "xóa txn <uuid>"
+            const delMatch = !imageUrl && text.match(/^(?:xo[aá]|delete)\s+(?:txn\s+|giao\s*d[iị]ch\s+)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+            if (delMatch) {
+              const txnId = delMatch[1];
+              const res = await deleteTxnFromNeon(env, txnId, false);
+              if (res.status === "not_found") {
+                const replyText = `⚠️ Không tìm thấy giao dịch \`${txnId}\`.`;
+                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+                await editTgText(env, chatId, placeholderMsgId, replyText);
+                return;
+              }
+              const b = res.backup || {};
+              const replyText = [
+                `🧾 *Xác nhận xoá giao dịch*`,
+                `• ID: \`${b.id}\``,
+                `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""}${b.subtype ? " / " + b.subtype : ""})`,
+                `• Thẻ/TK: *${b.account_name || "-"}*${b.person_name ? " • Người: *" + b.person_name + "*" : ""}${b.debt_cycle_tag ? " • Kỳ: `" + b.debt_cycle_tag + "`" : ""}`,
+                `• Nguồn: ${b.shop_name || b.shop_source || "-"} • Ghi chú: ${b.notes || "-"}`,
+                ``,
+                `⚠️ Thao tác này sẽ xoá vĩnh viễn trên Neon DB và sync lại Google Sheet.`,
+              ].join("\n");
+              const markup = {
+                inline_keyboard: [[
+                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
+                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
+                ]],
+              };
+              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], { type: "delete_txn", txn_id: b.id, backup: b });
+              await editTgText(env, chatId, placeholderMsgId, replyText, markup);
+              return;
+            }
+
+            // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
+            if (pending && pending.type === "delete_txn" && pending.txn_id && !imageUrl) {
+              if (/^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|xoá đi|xoa di|xoá|xoa)$/i.test(norm)) {
+                let replyText;
+                try {
+                  const delRes = await deleteTxnFromNeon(env, pending.txn_id, true);
+                  replyText = formatDeleteResultMessage(delRes);
+                } catch (err) {
+                  replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
+                }
+                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+                await editTgText(env, chatId, placeholderMsgId, replyText);
+                return;
+              }
+              if (/^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)) {
+                const replyText = "❎ Đã huỷ thao tác xoá giao dịch.";
+                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+                await editTgText(env, chatId, placeholderMsgId, replyText);
+                return;
+              }
+            }
+
+            let agentOut = { text: "", pendingAction: null, replyMarkup: null };
+            try {
+              agentOut = await runTelegramAgent(env, { text, imageUrl, history: session.history });
+            } catch (agentErr) {
+              agentOut = { text: `⚠️ Lỗi AI Agent: ${agentErr.message}`, pendingAction: null, replyMarkup: null };
+            }
+
+            const nextHistory = [
+              ...session.history,
+              { role: "user", content: text || (imageUrl ? "[Đã gửi ảnh bill]" : "") },
+              { role: "assistant", content: agentOut.text },
+            ];
+            await saveTgSession(env, chatId, nextHistory, agentOut.pendingAction || null);
+            await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
+          } catch (fatalErr) {
+            await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi hệ thống: ${fatalErr?.message || String(fatalErr)}`).catch(() => {});
+          }
         })();
 
         if (ctx && typeof ctx.waitUntil === "function") {
