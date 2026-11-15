@@ -188,7 +188,9 @@ async function submitParsedTxnToNeon(env, parsed) {
   if (targetAcct) {
     const balRows = await queryNeon(
       env,
-      `SELECT b.account_name, b.type, b.own_balance, b.available_balance, b.utilized_debt, b.effective_credit_limit, b.billing_day, b.payment_due_day,
+      `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
+              (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0)) AS utilized_debt,
+              b.effective_credit_limit, b.billing_day, b.payment_due_day,
               cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
        FROM public.v_account_available_balance b
        LEFT JOIN LATERAL (
@@ -289,8 +291,8 @@ async function handleMcpRequest(request, env, cors) {
       const acctFilter = args.account_name ? String(args.account_name).trim() : null;
       const [balances, cashback, debts] = await Promise.all([
         acctFilter
-          ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
-          : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
+          ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
+          : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
         acctFilter
           ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
           : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
