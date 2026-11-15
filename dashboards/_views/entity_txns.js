@@ -48,7 +48,7 @@ class EntityPageView {
     this.personByName = {};
     this.baseTxns = [];
     this.state = {
-      periodScope: "ALL",
+      periodScope: "CURRENT_CYCLE",
       color: "ALL",
       topN: "5",
       sort: "DATE_DESC",
@@ -129,6 +129,14 @@ class EntityPageView {
       .ep-filter-grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
       .ep-search-box { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 6px; background: var(--background-primary); border: 1.5px solid var(--interactive-accent); border-radius: 8px; padding: 4px 10px; }
       .ep-search-box input { border: none !important; background: transparent !important; width: 100%; font-size: 12.5px; color: var(--text-normal); outline: none; box-shadow: none !important; }
+      .ep-clear-btn { display: none; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 12px; padding: 0 3px; line-height: 1; }
+      .ep-clear-btn.visible { display: inline-flex; align-items: center; }
+      .ep-clear-btn:hover { color: #e11d48; }
+      .ep-reset-btn { display: none; align-items: center; gap: 4px; padding: 5px 9px; border-radius: 6px; border: 1px solid #f59e0b; background: rgba(245,158,11,0.12); color: #d97706; font-size: 12px; font-weight: 700; cursor: pointer; }
+      .ep-reset-btn.visible { display: inline-flex; }
+      .ep-reset-btn:hover { background: rgba(245,158,11,0.22); }
+      .ep-th-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+      .ep-th-sort:hover { color: var(--text-normal); }
       .ep-select { padding: 5px 8px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); font-size: 12px; font-weight: 600; }
       .ep-col-panel { display: none; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; margin-top: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; font-size: 12px; }
       .ep-col-panel.open { display: flex; }
@@ -370,60 +378,107 @@ class EntityPageView {
     const searchBox = document.createElement("div");
     searchBox.className = "ep-search-box";
     searchBox.innerHTML = `<span>🔍</span>`;
-    const inp = document.createElement("input");
-    inp.type = "text";
-    inp.placeholder = "Tìm giao dịch: ghi chú, shop, người nợ, số tiền...";
-    inp.oninput = (e) => { this.state.search = e.target.value; this.renderReportAndTxns(); };
-    searchBox.appendChild(inp);
+    this.searchInput = document.createElement("input");
+    this.searchInput.type = "text";
+    this.searchInput.placeholder = "Tìm theo ID, ghi chú, shop, người nợ, số tiền...";
+    this.clearSearchBtn = document.createElement("button");
+    this.clearSearchBtn.type = "button";
+    this.clearSearchBtn.className = "ep-clear-btn";
+    this.clearSearchBtn.title = "Xoá từ khoá tìm kiếm";
+    this.clearSearchBtn.textContent = "✖";
+    this.searchInput.oninput = (e) => {
+      this.state.search = e.target.value;
+      this.renderReportAndTxns();
+    };
+    this.clearSearchBtn.onclick = () => {
+      this.searchInput.value = "";
+      this.state.search = "";
+      this.renderReportAndTxns();
+      this.searchInput.focus();
+    };
+    searchBox.appendChild(this.searchInput);
+    searchBox.appendChild(this.clearSearchBtn);
     grid.appendChild(searchBox);
 
     const billingDay = this.acct ? this.acct.billing_day : null;
     this.selScope = document.createElement("select");
     this.selScope.className = "ep-select";
     this.selScope.innerHTML = `
+      <option value="CURRENT_CYCLE" selected>📅 Kỳ mới nhất (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
       <option value="ALL">♾️ Thời gian: Toàn bộ (${this.baseTxns.length} GD)</option>
-      <option value="CURRENT_CYCLE">📅 Kỳ mới nhất (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
       ${this.allYears.map((y) => `<option value="YEAR_${y}">🗓️ Cả năm ${y}</option>`).join("")}
       <optgroup label="Chọn từng kỳ">
         ${this.allCycles.map((c) => `<option value="CYCLE_${c}">Kỳ ${this.formatCycleRange(c, billingDay)}</option>`).join("")}
       </optgroup>
     `;
+    this.selScope.value = this.state.periodScope;
     this.selScope.onchange = (e) => { this.state.periodScope = e.target.value; this.renderReportAndTxns(); };
     grid.appendChild(this.selScope);
 
-    const selColor = document.createElement("select");
-    selColor.className = "ep-select";
-    selColor.innerHTML = `
+    this.selColor = document.createElement("select");
+    this.selColor.className = "ep-select";
+    this.selColor.innerHTML = `
       <option value="ALL">🎨 Loại: Tất cả</option>
       <option value="in_repay">🟢 +Thu nợ</option>
       <option value="out_debt">🟠 🤝 Quẹt hộ</option>
       <option value="out_personal">🔴 💸 Chi tiêu</option>
       <option value="pocket_transfer">🔵 🔄 Nội bộ</option>
+      <option value="waiting_refund">⏳ Chờ hoàn</option>
     `;
-    selColor.onchange = (e) => { this.state.color = e.target.value; this.renderReportAndTxns(); };
-    grid.appendChild(selColor);
+    this.selColor.onchange = (e) => { this.state.color = e.target.value; this.renderReportAndTxns(); };
+    grid.appendChild(this.selColor);
 
-    const selTopN = document.createElement("select");
-    selTopN.className = "ep-select";
-    selTopN.innerHTML = `
+    this.selTopN = document.createElement("select");
+    this.selTopN.className = "ep-select";
+    this.selTopN.innerHTML = `
       <option value="3">📊 Report: Top 3</option>
       <option value="5" selected>📊 Report: Top 5</option>
       <option value="10">📊 Report: Top 10</option>
       <option value="ALL">📊 Report: Tất cả</option>
     `;
-    selTopN.onchange = (e) => { this.state.topN = e.target.value; this.renderReportAndTxns(); };
-    grid.appendChild(selTopN);
+    this.selTopN.onchange = (e) => { this.state.topN = e.target.value; this.renderReportAndTxns(); };
+    grid.appendChild(this.selTopN);
 
-    const selSort = document.createElement("select");
-    selSort.className = "ep-select";
-    selSort.innerHTML = `
+    this.selSort = document.createElement("select");
+    this.selSort.className = "ep-select";
+    this.selSort.innerHTML = `
       <option value="DATE_DESC">↕️ Mới nhất</option>
       <option value="DATE_ASC">↕️ Cũ nhất</option>
-      <option value="AMT_DESC">↕️ Tiền giảm dần</option>
-      <option value="AMT_ASC">↕️ Tiền tăng dần</option>
+      <option value="AMT_DESC">↕️ Số tiền ↓</option>
+      <option value="AMT_ASC">↕️ Số tiền ↑</option>
+      <option value="BACK_DESC">↕️ Back ↓</option>
+      <option value="BACK_ASC">↕️ Back ↑</option>
+      <option value="TOTAL_BACK_DESC">↕️ Total Back ↓</option>
+      <option value="TOTAL_BACK_ASC">↕️ Total Back ↑</option>
+      <option value="PROFIT_DESC">↕️ Profit ↓</option>
+      <option value="PROFIT_ASC">↕️ Profit ↑</option>
+      <option value="FINAL_DESC">↕️ Final Price ↓</option>
+      <option value="FINAL_ASC">↕️ Final Price ↑</option>
     `;
-    selSort.onchange = (e) => { this.state.sort = e.target.value; this.renderReportAndTxns(); };
-    grid.appendChild(selSort);
+    this.selSort.onchange = (e) => { this.state.sort = e.target.value; this.renderReportAndTxns(); };
+    grid.appendChild(this.selSort);
+
+    this.resetBtn = document.createElement("button");
+    this.resetBtn.type = "button";
+    this.resetBtn.className = "ep-reset-btn";
+    this.resetBtn.title = "Khôi phục bộ lọc về mặc định";
+    this.resetBtn.textContent = "↺ Mặc định";
+    this.resetBtn.onclick = () => {
+      this.state = {
+        periodScope: "CURRENT_CYCLE",
+        color: "ALL",
+        topN: "5",
+        sort: "DATE_DESC",
+        search: "",
+      };
+      this.searchInput.value = "";
+      this.selScope.value = "CURRENT_CYCLE";
+      this.selColor.value = "ALL";
+      this.selTopN.value = "5";
+      this.selSort.value = "DATE_DESC";
+      this.renderReportAndTxns();
+    };
+    grid.appendChild(this.resetBtn);
 
     const btnCols = document.createElement("button");
     btnCols.type = "button";
@@ -462,17 +517,27 @@ class EntityPageView {
       if (this.state.color !== "ALL" && cls.code !== this.state.color) return false;
       if (this.state.search.trim() !== "") {
         const q = this.state.search.toLowerCase().trim();
-        const hay = `${t.notes || ""} ${t.shop_name || ""} ${t.category_name || ""} ${t.person_name || ""} ${t.account_name || ""} ${t.amount || ""}`.toLowerCase();
+        const hay = `${t.id || ""} ${t.notes || ""} ${t.shop_name || ""} ${t.category_name || ""} ${t.person_name || ""} ${t.account_name || ""} ${t.amount || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
 
     return rows.slice().sort((a, b) => {
-      if (this.state.sort === "DATE_ASC") return String(a.ngay || "").localeCompare(String(b.ngay || ""));
-      if (this.state.sort === "AMT_DESC") return Number(b.amount || 0) - Number(a.amount || 0);
-      if (this.state.sort === "AMT_ASC") return Number(a.amount || 0) - Number(b.amount || 0);
-      return String(b.ngay || "").localeCompare(String(a.ngay || ""));
+      switch (this.state.sort) {
+        case "DATE_ASC": return String(a.ngay || "").localeCompare(String(b.ngay || ""));
+        case "AMT_DESC": return Number(b.amount || 0) - Number(a.amount || 0);
+        case "AMT_ASC": return Number(a.amount || 0) - Number(b.amount || 0);
+        case "BACK_DESC": return Number(b.computed_sum_back || 0) - Number(a.computed_sum_back || 0);
+        case "BACK_ASC": return Number(a.computed_sum_back || 0) - Number(b.computed_sum_back || 0);
+        case "TOTAL_BACK_DESC": return Number(b.total_back || 0) - Number(a.total_back || 0);
+        case "TOTAL_BACK_ASC": return Number(a.total_back || 0) - Number(b.total_back || 0);
+        case "PROFIT_DESC": return Number(b.profit || 0) - Number(a.profit || 0);
+        case "PROFIT_ASC": return Number(a.profit || 0) - Number(b.profit || 0);
+        case "FINAL_DESC": return Number(b.final_price || 0) - Number(a.final_price || 0);
+        case "FINAL_ASC": return Number(a.final_price || 0) - Number(b.final_price || 0);
+        default: return String(b.ngay || "").localeCompare(String(a.ngay || ""));
+      }
     });
   }
 
@@ -526,7 +591,23 @@ class EntityPageView {
     </div>`;
   }
 
+  updateFilterControlsUI() {
+    if (this.clearSearchBtn) {
+      this.clearSearchBtn.classList.toggle("visible", this.state.search.trim() !== "");
+    }
+    if (this.resetBtn) {
+      const isDirty =
+        this.state.periodScope !== "CURRENT_CYCLE" ||
+        this.state.color !== "ALL" ||
+        this.state.topN !== "5" ||
+        this.state.sort !== "DATE_DESC" ||
+        this.state.search.trim() !== "";
+      this.resetBtn.classList.toggle("visible", isDirty);
+    }
+  }
+
   renderReportAndTxns() {
+    this.updateFilterControlsUI();
     const rows = this.getFilteredRows();
     let sumIn = 0, sumPersonalOut = 0, sumDebtOut = 0, sumCb = 0;
     const groupMap = {};
@@ -617,11 +698,18 @@ class EntityPageView {
       return `${tagStr}<span style="color:#16a34a;font-weight:700;">${fmtVND(sumBack)}</span>`;
     };
 
+    const sortTh = (prefix, label, isNum = true) => {
+      const desc = `${prefix}_DESC`;
+      const asc = `${prefix}_ASC`;
+      const arrow = this.state.sort === desc ? " ▾" : (this.state.sort === asc ? " ▴" : " ⇅");
+      return `<th class="${isNum ? "num " : ""}ep-th-sort" data-sort="${prefix}" title="Click sắp xếp theo ${label}">${label}<span style="opacity:0.7;font-size:10px;">${arrow}</span></th>`;
+    };
+
     this.secTxns.innerHTML = `
-      <div class="ep-sec-title">
+      <summary class="ep-sec-title">
         <span>🧾 4. Danh Sách Giao Dịch</span>
         <span>Hiển thị <b>${Math.min(rows.length, 150)} / ${rows.length}</b> GD</span>
-      </div>
+      </summary>
       <div class="ep-bulk-bar" id="ep-bulk-bar">
         <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ Đã chọn 0 GD</div>
         <div style="display:flex;gap:8px;align-items:center;">
@@ -636,7 +724,7 @@ class EntityPageView {
             <tr>
               <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="Chọn tất cả" /></th>
               ${this.colVis.id ? "<th>ID</th>" : ""}
-              ${this.colVis.time ? "<th>Ngày</th>" : ""}
+              ${this.colVis.time ? sortTh("DATE", "Ngày", false) : ""}
               ${this.colVis.cycle ? "<th>Kỳ</th>" : ""}
               ${this.colVis.type ? "<th>Loại</th>" : ""}
               ${this.colVis.account ? "<th>Tài khoản</th>" : ""}
@@ -644,11 +732,11 @@ class EntityPageView {
               ${this.colVis.shop ? "<th>Shop</th>" : ""}
               ${this.colVis.category ? "<th>Category</th>" : ""}
               ${this.colVis.notes ? "<th>Ghi chú</th>" : ""}
-              ${this.colVis.amount ? '<th class="num">Số tiền</th>' : ""}
-              ${this.colVis.back_share ? '<th class="num">Back</th>' : ""}
-              ${this.colVis.total_back ? '<th class="num">Total Back</th>' : ""}
-              ${this.colVis.profit ? '<th class="num">Profit</th>' : ""}
-              <th class="num">Final Price</th>
+              ${this.colVis.amount ? sortTh("AMT", "Số tiền") : ""}
+              ${this.colVis.back_share ? sortTh("BACK", "Back") : ""}
+              ${this.colVis.total_back ? sortTh("TOTAL_BACK", "Total Back") : ""}
+              ${this.colVis.profit ? sortTh("PROFIT", "Profit") : ""}
+              ${sortTh("FINAL", "Final Price")}
             </tr>
           </thead>
           <tbody>
@@ -812,6 +900,17 @@ class EntityPageView {
         updateBulkUI();
       };
     }
+
+    this.secTxns.querySelectorAll(".ep-th-sort").forEach((th) => {
+      th.onclick = () => {
+        const prefix = th.getAttribute("data-sort");
+        const desc = `${prefix}_DESC`;
+        const asc = `${prefix}_ASC`;
+        this.state.sort = this.state.sort === desc ? asc : desc;
+        if (this.selSort) this.selSort.value = this.state.sort;
+        this.renderReportAndTxns();
+      };
+    });
   }
 
   async mount() {
@@ -837,7 +936,12 @@ class EntityPageView {
     btnCollapse13.type = "button";
     btnCollapse13.className = "ep-toggle-all";
     btnCollapse13.textContent = "⊟ Thu gọn Tổng quan (1-3)";
+    const btnCollapseAll = document.createElement("button");
+    btnCollapseAll.type = "button";
+    btnCollapseAll.className = "ep-toggle-all";
+    btnCollapseAll.textContent = "⊟ Collapse All";
     topBar.appendChild(btnCollapse13);
+    topBar.appendChild(btnCollapseAll);
     root.appendChild(topBar);
 
     this.secSummary = this.buildSummarySection();
@@ -845,7 +949,8 @@ class EntityPageView {
     this.secReport = document.createElement("details");
     this.secReport.open = true;
     this.secReport.className = "ep-sec";
-    this.secTxns = document.createElement("div");
+    this.secTxns = document.createElement("details");
+    this.secTxns.open = true;
     this.secTxns.className = "ep-sec";
 
     root.appendChild(this.secSummary);
@@ -853,13 +958,29 @@ class EntityPageView {
     root.appendChild(this.secReport);
     root.appendChild(this.secTxns);
 
+    const syncCollapseLabels = () => {
+      const any13 = this.secSummary.open || this.secFilter.open || this.secReport.open;
+      btnCollapse13.textContent = any13 ? "⊟ Thu gọn Tổng quan (1-3)" : "⊞ Mở rộng Tổng quan (1-3)";
+      const allDetails = Array.from(root.querySelectorAll("details"));
+      const anyOpen = allDetails.some((d) => d.open);
+      btnCollapseAll.textContent = anyOpen ? "⊟ Collapse All" : "⊞ Expand All";
+    };
+
     btnCollapse13.onclick = () => {
       const anyOpen = this.secSummary.open || this.secFilter.open || this.secReport.open;
       const nextState = !anyOpen;
       this.secSummary.open = nextState;
       this.secFilter.open = nextState;
       this.secReport.open = nextState;
-      btnCollapse13.textContent = nextState ? "⊟ Thu gọn Tổng quan (1-3)" : "⊞ Mở rộng Tổng quan (1-3)";
+      syncCollapseLabels();
+    };
+
+    btnCollapseAll.onclick = () => {
+      const allDetails = Array.from(root.querySelectorAll("details"));
+      const anyOpen = allDetails.some((d) => d.open);
+      const nextState = !anyOpen;
+      allDetails.forEach((d) => { d.open = nextState; });
+      syncCollapseLabels();
     };
 
     this.renderReportAndTxns();
