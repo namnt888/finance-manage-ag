@@ -9,7 +9,7 @@ repay_account_name: "VPBank"
 
 # 👤 Hồ Sơ Công Nợ & Sổ Cái Giao Dịch: Tuấn (`Tuấn`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [📊 Sheet](https://docs.google.com/spreadsheets/d/1VuAzJYvoybqqyA8pHWGKfatNkVXZoeALqTY8Kf9ADs8/)
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");

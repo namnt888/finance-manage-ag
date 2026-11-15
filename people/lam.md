@@ -8,7 +8,7 @@ repay_account_name: "VIB"
 ---
 # 👤 Hồ Sơ Công Nợ & Sổ Cái Giao Dịch: Lam (`Lâm`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [📊 Sheet](https://docs.google.com/spreadsheets/d/1ZbrVMs4-HmDXpgrC6_NMicIwlVN5j5RLP4LqE-62y_Q)
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");

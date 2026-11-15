@@ -9,7 +9,7 @@ repay_account_name: ""
 
 # 👤 Hồ Sơ Công Nợ & Sổ Cái Giao Dịch: My (`My`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [📊 Sheet](https://docs.google.com/spreadsheets/d/1-56IPBtp_DPiThKZYv026uQAKx5X4hAX5rB9zPyR1z4/edit)
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");

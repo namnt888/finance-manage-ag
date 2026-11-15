@@ -9,7 +9,7 @@ repay_account_name: "BATCH_CLEARING"
 
 # 👤 Hồ Sơ Công Nợ & Sổ Cái Giao Dịch: Test User (`Test User`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [📊 Sheet](https://docs.google.com/spreadsheets/d/1cUv2shQl3WnLl1VmgpAY59P2ZU2syCYcujXJ5PGiTmk/edit?pli=1&gid=1252164137#gid=1252164137)
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
