@@ -355,7 +355,10 @@ function buildTelegramProviderList(env, hasImage) {
     providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: env.GITHUB_TOKEN.trim(), model: (env.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
   }
   if (env.OPENROUTER_API_KEY) {
-    providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: (env.OPENROUTER_MODEL || "deepseek/deepseek-chat-v3-0324:free").trim() });
+    providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: (env.OPENROUTER_MODEL || "openrouter/free").trim() });
+    if (!env.OPENROUTER_MODEL) {
+      providers.push({ name: "openrouter-gemma", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: "google/gemma-4-31b-it:free" });
+    }
   }
   if (env.DEEPSEEK_API_KEY) {
     providers.push({ name: "deepseek", url: "https://api.deepseek.com/chat/completions", key: env.DEEPSEEK_API_KEY.trim(), model: (env.DEEPSEEK_MODEL || "deepseek-chat").trim() });
@@ -653,6 +656,28 @@ export default {
         return new Response(JSON.stringify(renderOpenApiSpec(url.origin), null, 2), {
           headers: { ...cors, "Content-Type": "application/json" },
         });
+      }
+
+      // 2.5 Live AI Models Discovery (no more guessing model slugs!)
+      if (url.pathname === "/api/ai-models") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const out = {};
+        if (env.OPENROUTER_API_KEY) {
+          const r = await fetch("https://openrouter.ai/api/v1/models").then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.openrouter_free_tools = (r.data || []).filter((m) => (m.id.endsWith(":free") || m.id === "openrouter/free") && (m.supported_parameters || []).includes("tools")).map((m) => m.id);
+        }
+        if (env.GROQ_API_KEY) {
+          const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${env.GROQ_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.groq = (r.data || []).map((m) => m.id);
+        }
+        if (env.MISTRAL_API_KEY) {
+          const r = await fetch("https://api.mistral.ai/v1/models", { headers: { Authorization: `Bearer ${env.MISTRAL_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.mistral = (r.data || []).map((m) => m.id);
+        }
+        return new Response(JSON.stringify(out, null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
       }
 
       // 3. Authenticated Live Snapshot API (for iPad Web UI, Mistral Agent & Obsidian Remote Fetch)
