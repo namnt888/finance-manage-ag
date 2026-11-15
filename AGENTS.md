@@ -38,3 +38,4 @@ All application UI and middleware have been replaced by:
 | `/image-txn`, đọc ảnh chụp màn hình bank/VietQR | [skills/samsung-image-to-txn/SKILL.md](skills/samsung-image-to-txn/SKILL.md) | `python3 scripts/neon_cli.py submit-txn` |
 | `/wealth`, `/gold`, vàng SJC/9999, chứng chỉ quỹ | [skills/wealth-gold/SKILL.md](skills/wealth-gold/SKILL.md) | `python3 scripts/neon_cli.py balances --type investment` |
 | `/report`, báo cáo tài chính & cashback hàng tháng | [skills/monthly-report/SKILL.md](skills/monthly-report/SKILL.md) | `python3 scripts/neon_cli.py` |
+| `/card-rule`, thêm thẻ mới / tự tìm rule thẻ trên `rcgv.vn` | [skills/card-rule-fetcher/SKILL.md](skills/card-rule-fetcher/SKILL.md) | `python3 scripts/rcgv_card_rules.py search / fetch` |

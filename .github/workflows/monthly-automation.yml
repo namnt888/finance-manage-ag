@@ -1,0 +1,39 @@
+name: "Finance OS — Snapshot Sync & Monthly Automation"
+
+on:
+  schedule:
+    # Run daily at 00:05 UTC (07:05 AM Vietnam Time) to keep Obsidian iPad/Mac snapshot up-to-date
+    - cron: "5 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-neon-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Refresh Obsidian Vault Snapshot from Neon DB
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$NEON_DATABASE_URL" ]; then
+            echo "NEON_DATABASE_URL secret not configured yet in GitHub Settings -> Secrets; skipping remote sync."
+            exit 0
+          fi
+          python3 scripts/neon_cli.py sync-snapshot
+
+      - name: Commit & Push Updated Snapshot for iPad/iOS Obsidian Sync
+        run: |
+          git config user.name "finance-os-bot"
+          git config user.email "bot@finance-manage-ag.local"
+          git add dashboards/_data/neon_snapshot.json
+          if git diff --staged --quiet; then
+            echo "No snapshot changes to commit."
+          else
+            git commit -m "chore(snapshot): auto-sync neon_snapshot.json for Obsidian Mac/iPad [skip ci]"
+            git push
+          fi

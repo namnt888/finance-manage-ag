@@ -15,29 +15,31 @@ linked_bank_name: "VPBank"
 batch_transfer_mode: "LINKED_BANK_WAIT_DEBIT"
 cashback_engine_type: "vpbank_diamond"
 min_cycle_spend: 4000000
-global_cap: null
-fx_fee_rate: null
-fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+high_tier_cycle_spend: 30000000
+global_cap: 1000000
+fx_fee_rate: 0.01
+annual_fee: 1199000
+annual_fee_waiver_spend: 150000000
+rcgv_url: "https://rcgv.vn/vpbank-diamond-world/"
+rule_status: "verified_rcgv_2026"
 ---
 
-# 💳 VPBank Diamond World
+# 💳 VPBank Diamond World Mastercard
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `270,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `28`
-- **Cơ chế Batch Transfer:** `LINKED_BANK_WAIT_DEBIT` (Chuyển vào TK ngân hàng liên kết **VPBank** (`8668668899`) chờ auto-debit)
+## 1. Thông Tin Hạn Mức & Ưu Thế Đặc Biệt
+- **Hạn mức tín dụng:** `270.000.000 đ` | **Kỳ sao kê:** Ngày `28` | **Hạn thanh toán:** Ngày `14`.
+- **Tài khoản liên kết:** `VPBank` (`8668668899` — Kết hợp hũ [VPBank Super Sinh Lời](../yield-pockets/vpbank-premier.md)).
+- **Ưu thế phí ngoại tệ:** Chỉ **1.0%** cho giao dịch Online/POS ngoại tệ (rất thấp so với mức 2.9%–3.5% của thẻ phổ thông).
+- **Miễn phí thường niên (`1.199.000 đ`):** Khi tổng chi tiêu hợp lệ đạt `>= 150.000.000 đ / 12 tháng` (~12.5tr/tháng).
 
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `food_drink`**: Rate `10%` | Max Budget: `1000000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `fashion`**: Rate `10%` | Max Budget: `1000000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `supermarket`**: Rate `5%` | Max Budget: `1000000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `golf`**: Rate `1%` | Max Budget: `1000000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `ALL`**: Rate `0.3%` | Max Budget: `None` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `bills`**: Rate `0%` | Max Budget: `None` | Min Spend: `0` | Excluded: `True` | Merchant: `None`
+## 2. Bảng Quyền Lợi Hoàn Tiền Theo 2 Mốc Doanh Số Kỳ Sao Kê (RCGV.vn)
+*Điều kiện tối thiểu để được xét hoàn tiền: Tổng chi tiêu kỳ sao kê đạt từ **`4.000.000 đ`** trở lên.*
 
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+| Nhóm chi tiêu | Mốc Cao (`>= 30.000.000 đ / kỳ`) | Mốc Thấp (`4.000.000 đ – < 30.000.000 đ / kỳ`) | Ghi chú tối ưu |
+|---|---:|---:|---|
+| **Ăn uống (Dining)** | **10.0%** | **5.0%** | Quẹt `10.000.000 đ` ở mốc >=30tr là chạm trần `1.000.000 đ` |
+| **Thời trang (Fashion)** | **10.0%** | **5.0%** | Chung trần nhóm ưu đãi |
+| **Siêu thị (Supermarket)** | **5.0%** | **3.0%** | Kết hợp 5tr Ăn uống (500k) + 10tr Siêu thị (500k) = 1tr |
+| **Golf** | **1.0%** | **0.5%** | Chung trần nhóm ưu đãi |
+| **Trần hoàn nhóm ưu đãi / kỳ** | **`1.000.000 đ / kỳ`** | **`500.000 đ / kỳ`** | |
+| **Các giao dịch hợp lệ khác** | **0.3% (Không giới hạn)** | **0.3% (Không giới hạn)** | Cộng thêm ngoài trần 1 triệu |

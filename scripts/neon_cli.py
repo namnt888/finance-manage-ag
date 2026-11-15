@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SNAPSHOT_PATH = os.path.join(REPO_ROOT, "dashboards", "_data", "neon_snapshot.json")
 
 
 def load_neon_url():
@@ -53,6 +54,74 @@ def run_sql(query, params=None):
         raise RuntimeError(f"Neon SQL HTTP {e.code}: {err_msg}")
 
 
+def generate_vault_snapshot():
+    """Fetch deterministic views from Neon and write dashboards/_data/neon_snapshot.json for iPad/Mac instant render."""
+    os.makedirs(os.path.dirname(SNAPSHOT_PATH), exist_ok=True)
+    balances = run_sql("""
+        SELECT
+            account_id, account_name, type, is_active, family_root_name, is_family,
+            account_number, billing_day, payment_due_day, cashback_type,
+            own_credit_limit, effective_credit_limit, own_balance, available_balance,
+            (effective_credit_limit - available_balance) AS utilized_debt
+        FROM public.v_account_available_balance
+        WHERE is_active = true
+        ORDER BY type, account_name
+    """).get("rows", [])
+
+    recent_txns = run_sql("""
+        SELECT
+            id,
+            to_char(occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
+            type, subtype, account_name, person_name, amount, final_price, notes, persisted_cycle_tag, debt_cycle_tag
+        FROM public.v_transactions_enriched
+        WHERE status = 'posted'
+        ORDER BY occurred_at DESC
+        LIMIT 30
+    """).get("rows", [])
+
+    cashback = run_sql("""
+        SELECT
+            account_id, account_name, billing_day, cashback_type, cycle_tag,
+            spent_amount, min_spend_required, is_min_spend_met, min_spend_needed,
+            est_cashback, max_cashback_cap, remaining_cb_cap, shared_cashback, net_vol_profit, real_awarded
+        FROM public.v_card_cycle_cashback
+        WHERE cycle_tag IS NOT NULL
+        ORDER BY cycle_tag DESC, spent_amount DESC
+        LIMIT 50
+    """).get("rows", [])
+
+    debts = run_sql("""
+        SELECT
+            person_id, person_name, person_label, debt_cycle_tag,
+            total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count, sheet_url
+        FROM public.v_person_cycle_debt
+        WHERE net_debt <> 0 OR debt_cycle_tag >= '2026-08'
+        ORDER BY debt_cycle_tag DESC, net_debt DESC
+    """).get("rows", [])
+
+    batches = run_sql("""
+        SELECT
+            batch_item_id, batch_id, batch_name, month_year, phase_name,
+            source_bank_type, source_account_name, receiver_name, bank_code, bank_number,
+            amount, item_status, target_card_name, cleared_linked_bank_name, transfer_mode, note, created_at
+        FROM public.v_batch_pending_clear
+        ORDER BY created_at DESC
+        LIMIT 40
+    """).get("rows", [])
+
+    snapshot = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "balances": balances,
+        "recent_txns": recent_txns,
+        "cashback": cashback,
+        "debts": debts,
+        "batches": batches,
+    }
+    with open(SNAPSHOT_PATH, "w", encoding="utf-8") as f:
+        json.dump(snapshot, f, ensure_ascii=False, indent=2)
+    return snapshot
+
+
 def cmd_sql(args):
     params = json.loads(args.params) if args.params else []
     res = run_sql(args.query, params)
@@ -62,19 +131,9 @@ def cmd_sql(args):
 def cmd_balances(args):
     q = """
     SELECT
-        account_id,
-        account_name,
-        type,
-        is_active,
-        family_root_name,
-        is_family,
-        account_number,
-        billing_day,
-        payment_due_day,
-        own_credit_limit,
-        effective_credit_limit,
-        own_balance,
-        available_balance
+        account_id, account_name, type, is_active, family_root_name, is_family,
+        account_number, billing_day, payment_due_day, own_credit_limit,
+        effective_credit_limit, own_balance, available_balance
     FROM public.v_account_available_balance
     WHERE is_active = true
     """
@@ -90,17 +149,8 @@ def cmd_balances(args):
 def cmd_debts(args):
     q = """
     SELECT
-        person_id,
-        person_name,
-        person_label,
-        debt_cycle_tag,
-        total_original,
-        total_cashback,
-        total_final_price,
-        total_repaid,
-        net_debt,
-        txn_count,
-        sheet_url
+        person_id, person_name, person_label, debt_cycle_tag,
+        total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count, sheet_url
     FROM public.v_person_cycle_debt
     """
     params = []
@@ -115,21 +165,9 @@ def cmd_debts(args):
 def cmd_cashback(args):
     q = """
     SELECT
-        account_id,
-        account_name,
-        billing_day,
-        cashback_type,
-        cycle_tag,
-        spent_amount,
-        min_spend_required,
-        is_min_spend_met,
-        min_spend_needed,
-        est_cashback,
-        max_cashback_cap,
-        remaining_cb_cap,
-        shared_cashback,
-        net_vol_profit,
-        real_awarded
+        account_id, account_name, billing_day, cashback_type, cycle_tag,
+        spent_amount, min_spend_required, is_min_spend_met, min_spend_needed,
+        est_cashback, max_cashback_cap, remaining_cb_cap, shared_cashback, net_vol_profit, real_awarded
     FROM public.v_card_cycle_cashback
     """
     params = []
@@ -145,6 +183,22 @@ def cmd_pending_batches(args):
     q = "SELECT * FROM public.v_batch_pending_clear ORDER BY created_at DESC"
     res = run_sql(q)
     print(json.dumps(res.get("rows", []), ensure_ascii=False, indent=2))
+
+
+def cmd_sync_snapshot(args):
+    snap = generate_vault_snapshot()
+    print(json.dumps({
+        "status": "ok",
+        "snapshot_file": SNAPSHOT_PATH,
+        "updated_at": snap["updated_at"],
+        "counts": {
+            "balances": len(snap["balances"]),
+            "recent_txns": len(snap["recent_txns"]),
+            "cashback": len(snap["cashback"]),
+            "debts": len(snap["debts"]),
+            "batches": len(snap["batches"]),
+        },
+    }, ensure_ascii=False, indent=2))
 
 
 def cmd_submit_txn(args):
@@ -181,6 +235,11 @@ def cmd_submit_txn(args):
     ]
     res = run_sql(sql, params)
     rows = res.get("rows", [])
+    # Auto-refresh Vault snapshot so Obsidian on Mac & iPad reflects the new transaction immediately
+    try:
+        generate_vault_snapshot()
+    except Exception as e:
+        sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
     print(json.dumps(rows, ensure_ascii=False, indent=2))
 
 
@@ -207,6 +266,9 @@ def main():
 
     p_pb = sub.add_parser("pending-batches", help="Query v_batch_pending_clear")
     p_pb.set_defaults(func=cmd_pending_batches)
+
+    p_snap = sub.add_parser("sync-snapshot", help="Refresh dashboards/_data/neon_snapshot.json for Mac & iPad Obsidian")
+    p_snap.set_defaults(func=cmd_sync_snapshot)
 
     p_sub = sub.add_parser("submit-txn", help="Submit an atomic transaction via submit_agent_txn RPC")
     p_sub.add_argument("--amount", required=True, type=float, help="Positive numeric amount in VND")
