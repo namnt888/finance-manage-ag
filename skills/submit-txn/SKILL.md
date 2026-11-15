@@ -14,7 +14,12 @@ triggers:
 ## 1. Zero-Hallucination & Mandatory Category Rules (FORCE)
 - **NEVER** calculate `available_balance`, `net_debt`, or `remaining_cb_cap` mentally.
 - **ALWAYS** call `public.submit_agent_txn(...)` via `scripts/neon_cli.py submit-txn` (or Neon HTTP SQL endpoint) so PostgreSQL computes `persisted_cycle_tag`, `debt_cycle_tag`, and `final_price` deterministically.
-- **FORCE — BẮT BUỘC CÓ CATEGORY:** Mọi giao dịch tạo mới hoặc cập nhật **PHẢI** có `category_id` hợp lệ (khớp bảng `public.categories`, ví dụ `Online Shopping`, `Dining`, `Health`, `Education`, `Insurance`, `Transfer`, `Repayment`, `Refund`). Không được để `category_id IS NULL`. Nếu `submit_agent_txn` chưa tự map được category từ keyword/shop, phải tự suy luận category phù hợp nhất từ `public.categories` và cập nhật `category_id` ngay lập tức.
+- **FORCE — BẮT BUỘC CÓ CATEGORY:** Mọi giao dịch tạo mới hoặc cập nhật **PHẢI** có `category_id` hợp lệ (khớp bảng `public.categories`). Không được để `category_id IS NULL`. Nếu `submit_agent_txn` chưa tự map được category từ keyword/shop, phải tự suy luận category phù hợp nhất từ `public.categories` và cập nhật `category_id` ngay lập tức:
+  - **Cho mượn tiền mặt / chuyển khoản ngân hàng (`subtype = lent`, không qua shop):** dùng `Withdraw` (`0f7cc99e-313e-42c8-b481-3403da00b44d`) hoặc `Uncategorized` (`650df87e-4c0a-447a-b7a9-34d258862a51`).
+  - **Thu nợ (`subtype = repayment`):** dùng `Repayment` (`c1000000-0000-0000-0000-000000000012`).
+  - **Hoàn tiền (`Refund`):** dùng `Refund` (`c1000000-0000-0000-0000-000000000011`).
+  - **Chuyển khoản nội bộ / rút hũ (`type = transfer`):** dùng `Internal Transfer` (`e2443534-cf57-4e0b-a8f7-d797af865094`).
+  - **Mượn & trả liền không muốn hiện trên Google Sheet người nợ:** giữ cả 2 giao dịch trong DB để khớp sao kê ngân hàng và đặt `is_sync_sheet = false` (rồi chạy `sync-sheet`).
 
 ## 2. Step-by-Step Execution
 1. **Resolve Entities (if ambiguous):**

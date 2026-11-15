@@ -168,6 +168,7 @@ def generate_vault_snapshot():
                 tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
                 tx.recon, tx.from_account_id, fa.name AS target_account_name,
                 COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
+                COALESCE(tx.is_sync_sheet, true) AS is_sync_sheet,
                 s.image_url AS shop_image_url,
                 c.image_url AS category_image_url,
                 CASE

@@ -255,6 +255,76 @@ async function deleteTxnFromNeon(env, txnId, confirm = false) {
   };
 }
 
+async function updateTxnInNeon(env, args = {}) {
+  const txnId = String(args.txn_id || "").trim();
+  if (!txnId) return { status: "error", message: "Missing txn_id" };
+  const found = await queryNeon(
+    env,
+    `SELECT t.id, t.notes, t.amount, t.shop_source, COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            t.debt_cycle_tag, t.persisted_cycle_tag,
+            a.name AS account_name, p.name AS person_name, c.name AS category_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.people p ON p.id = t.person_id
+     LEFT JOIN public.categories c ON c.id = t.category_id
+     WHERE t.id = $1::uuid
+     LIMIT 1`,
+    [txnId]
+  );
+  if (!found.length) return { status: "not_found", txn_id: txnId };
+  const before = found[0];
+
+  let categoryId = null;
+  if (args.category_name) {
+    const cRows = await queryNeon(
+      env,
+      `SELECT id FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
+      [String(args.category_name)]
+    );
+    if (!cRows.length) return { status: "error", message: `Category not found: ${args.category_name}` };
+    categoryId = cRows[0].id;
+  }
+
+  const sets = [];
+  const params = [];
+  const pushParam = (val) => { params.push(val); return `$${params.length}`; };
+  if (args.notes !== undefined) sets.push(`notes = ${pushParam(String(args.notes))}`);
+  if (args.shop_source !== undefined) sets.push(`shop_source = ${pushParam(String(args.shop_source))}`);
+  if (args.amount !== undefined) {
+    const pAmt = pushParam(Number(args.amount));
+    sets.push(`amount = ${pAmt}, final_price = ${pAmt}`);
+  }
+  if (args.is_sync_sheet !== undefined) sets.push(`is_sync_sheet = ${pushParam(Boolean(args.is_sync_sheet))}`);
+  if (categoryId) sets.push(`category_id = ${pushParam(categoryId)}::uuid`);
+
+  if (!sets.length) {
+    return { status: "no_changes", before };
+  }
+  const idRef = pushParam(txnId);
+  const updated = await queryNeon(
+    env,
+    `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid RETURNING id, notes, amount, shop_source, is_sync_sheet, category_id`,
+    params
+  );
+
+  let sheetSync = null;
+  if (before.person_name) {
+    const cycleTag = before.debt_cycle_tag || before.persisted_cycle_tag;
+    sheetSync = await syncPersonSheetFromWorker(env, before.person_name, cycleTag).catch((e) => ({
+      status: "error",
+      error: e.message,
+    }));
+  }
+  const updatedAccount = await getAccountCardSummary(env, before.account_name);
+  return {
+    status: "updated",
+    before,
+    after: updated[0] || null,
+    sheet_sync: sheetSync,
+    updated_account: updatedAccount,
+  };
+}
+
 const BRIDGE_TOOLS = [
   {
     name: "get_finance_snapshot",
@@ -281,6 +351,22 @@ const BRIDGE_TOOLS = [
         subtype: { type: "string", description: "lent or repayment (optional)" },
         shop_source: { type: "string", description: "Shop or bank name (optional)" },
         cashback_share_percent: { type: "number", default: 0 },
+      },
+    },
+  },
+  {
+    name: "update_finance_transaction",
+    description: "Update an existing transaction by UUID (notes, shop_source, amount, category_name, or is_sync_sheet true/false to show/hide on Google Sheet). Automatically syncs Google Sheet and returns before/after + updated_account.",
+    inputSchema: {
+      type: "object",
+      required: ["txn_id"],
+      properties: {
+        txn_id: { type: "string", description: "Full UUID of the transaction to update" },
+        notes: { type: "string", description: "New transaction note (optional)" },
+        shop_source: { type: "string", description: "New shop/bank source (optional)" },
+        amount: { type: "number", description: "New positive VND amount (optional)" },
+        category_name: { type: "string", description: "Exact category name from public.categories (optional)" },
+        is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
       },
     },
   },
@@ -326,6 +412,9 @@ async function executeBridgeTool(env, toolName, args = {}) {
   }
   if (toolName === "submit_finance_transaction") {
     return await submitParsedTxnToNeon(env, args);
+  }
+  if (toolName === "update_finance_transaction") {
+    return await updateTxnInNeon(env, args);
   }
   if (toolName === "delete_finance_transaction") {
     return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm));
