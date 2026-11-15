@@ -18,23 +18,13 @@ min_cycle_spend: 0
 global_cap: 300000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/msb-mastercard-mdigi/"
 ---
 
 # 💳 MSB mDigi - Rei
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `30,000,000 VND` (Dùng chung hạn mức với thẻ mẹ **MSB Online - Rei**)
-- **Ngày chốt sao kê (`billing_day`):** `25`
-- **Cơ chế Batch Transfer:** `LINKED_BANK_WAIT_DEBIT` (Chuyển vào TK ngân hàng liên kết **MSB** (`04201012971663`) chờ auto-debit)
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `food_drink`**: Rate `20%` | Max Budget: `300000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `food_drink`**: Rate `20%` | Max Budget: `300000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `food_drink`**: Rate `20%` | Max Budget: `300000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền 20% MSB Mastercard mDigi (RCGV.vn 2026)
+- **Tỷ lệ hoàn nổi bật:** **20%** cho nhóm **Ẩm thực, Du lịch, Giải trí (Dịch vụ số), ShopeeFood / Đi chợ online** đúng mã MCC.
+- **Trần hoàn tối đa:** **`300.000 đ / kỳ sao kê`** (Chỉ cần chi `1.500.000 đ/kỳ` đúng MCC 20% là chạm trần `300.000 đ`).
+- **Phí thường niên:** `399.000 đ/năm` (Chỉ cần chi ~`1.995.000 đ/năm` tương đương `166.000 đ/tháng` là hòa vốn phí thường niên).

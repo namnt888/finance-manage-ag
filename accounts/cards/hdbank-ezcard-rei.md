@@ -18,24 +18,14 @@ min_cycle_spend: 0
 global_cap: 400000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/hdbank-jcb-ultimate/"
 ---
 
 # 💳 HDBank EzCard #Rei
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `25,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `Chưa cấu hình`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`014704070009500`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `10%` | Max Budget: `400000` | Min Spend: `10000000` | Excluded: `False` | Merchant: `None`
-- **Category `food_drink`**: Rate `8%` | Max Budget: `200000` | Min Spend: `10000000` | Excluded: `False` | Merchant: `None`
-- **Category `online_shopping`**: Rate `6%` | Max Budget: `200000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `food_drink`**: Rate `4%` | Max Budget: `100000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền HDBank Vietjet / EzCard (#Rei)
+- **Hạn mức tín dụng:** `50.000.000 đ` | **Kỳ sao kê:** Ngày `25` | **Hạn thanh toán:** Ngày `15`.
+- **Bảng Tỷ Lệ Hoàn Theo Mốc Doanh Số Kỳ Sao Kê:**
+  - **Mốc `< 10.000.000 đ/kỳ`:** Hoàn **6%** Online Shopping, **4%** Ẩm thực (`food_drink`), trần **`200.000 đ/kỳ`**.
+  - **Mốc `>= 10.000.000 đ/kỳ`:** Hoàn **10%** Online Shopping, **8%** Ẩm thực (`food_drink`), trần **`400.000 đ/kỳ`**.

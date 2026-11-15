@@ -72,11 +72,12 @@ def generate_vault_snapshot():
         SELECT
             id,
             to_char(occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
-            type, subtype, account_name, person_name, amount, final_price, notes, persisted_cycle_tag, debt_cycle_tag
+            type, subtype, account_name, person_name, category_name, shop_name,
+            amount, final_price, computed_sum_back, notes, persisted_cycle_tag, effective_debt_cycle AS debt_cycle_tag
         FROM public.v_transactions_enriched
         WHERE status = 'posted'
         ORDER BY occurred_at DESC
-        LIMIT 30
+        LIMIT 250
     """).get("rows", [])
 
     cashback = run_sql("""
@@ -87,7 +88,7 @@ def generate_vault_snapshot():
         FROM public.v_card_cycle_cashback
         WHERE cycle_tag IS NOT NULL
         ORDER BY cycle_tag DESC, spent_amount DESC
-        LIMIT 50
+        LIMIT 150
     """).get("rows", [])
 
     debts = run_sql("""
@@ -95,7 +96,6 @@ def generate_vault_snapshot():
             person_id, person_name, person_label, debt_cycle_tag,
             total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count, sheet_url
         FROM public.v_person_cycle_debt
-        WHERE net_debt <> 0 OR debt_cycle_tag >= '2026-08'
         ORDER BY debt_cycle_tag DESC, net_debt DESC
     """).get("rows", [])
 
@@ -106,7 +106,7 @@ def generate_vault_snapshot():
             amount, item_status, target_card_name, cleared_linked_bank_name, transfer_mode, note, created_at
         FROM public.v_batch_pending_clear
         ORDER BY created_at DESC
-        LIMIT 40
+        LIMIT 100
     """).get("rows", [])
 
     snapshot = {

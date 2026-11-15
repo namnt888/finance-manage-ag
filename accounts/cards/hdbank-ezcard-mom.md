@@ -18,21 +18,14 @@ min_cycle_spend: 0
 global_cap: 400000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/hdbank-jcb-ultimate/"
 ---
 
 # 💳 HDBank EzCard #mom
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `30,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `Chưa cấu hình`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`Nội bộ`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- *(Chưa có rule trong DB cũ — chờ bổ sung từ link chi tiết thẻ)*
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền HDBank EzCard (#Mom)
+- **Hạn mức tín dụng:** `70.000.000 đ` | **Kỳ sao kê:** Ngày `20` | **Hạn thanh toán:** Ngày `10`.
+- **Bảng Tỷ Lệ Hoàn Theo Mốc Doanh Số Kỳ Sao Kê:**
+  - **Mốc `< 10.000.000 đ/kỳ`:** Hoàn **6%** Online Shopping, **4%** Ẩm thực (`food_drink`), trần **`200.000 đ/kỳ`**.
+  - **Mốc `>= 10.000.000 đ/kỳ`:** Hoàn **10%** Online Shopping, **8%** Ẩm thực (`food_drink`), trần **`400.000 đ/kỳ`**.

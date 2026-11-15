@@ -15,24 +15,20 @@ linked_bank_name: "Techcombank - Nam"
 batch_transfer_mode: "LINKED_BANK_WAIT_DEBIT"
 cashback_engine_type: "techcom_everyday"
 min_cycle_spend: 0
-global_cap: null
+global_cap: 700000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/techcombank-everyday/"
 ---
 
 # 💳 Techcombank Everyday #Rei
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `85,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `Chưa cấu hình`
-- **Cơ chế Batch Transfer:** `LINKED_BANK_WAIT_DEBIT` (Chuyển vào TK ngân hàng liên kết **Techcombank - Nam** (`8699869986`) chờ auto-debit)
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `10%` | Max Budget: `400000` | Min Spend: `10000000` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền Techcombank Everyday (#Rei) (RCGV.vn 2026)
+- **Nhóm hoàn chính:**
+  - **8%** cho chi tiêu **Ngoại tệ / Quốc tế** và đối tác trọng điểm (Lazada, Shopee, Mua sắm).
+  - **5%** cho giao dịch **Mua sắm trực tuyến (Online Shopping) / Ăn uống / Siêu thị** theo gói ưu đãi Techcombank Rewards.
+- **Trần hoàn theo mốc chi tiêu kỳ sao kê:**
+  - Chi tiêu `< 15.000.000 đ/kỳ`: Trần **`500.000 đ/kỳ`**.
+  - Chi tiêu `>= 15.000.000 đ/kỳ`: Trần **`700.000 đ/kỳ`**.
+- **Phí thường niên:** `599.000 đ/năm` (Miễn phí khi đạt điều kiện chi tiêu hoặc hạng hội viên Techcombank Inspire/Priority).

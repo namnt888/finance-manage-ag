@@ -14,27 +14,27 @@ receiver_name: null
 linked_bank_name: null
 batch_transfer_mode: "DIRECT_CARD_PAY"
 cashback_engine_type: "standard"
-min_cycle_spend: 0
-global_cap: null
+min_cycle_spend: 2000000
+global_cap: 800000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/mb-jcb-ultimate/"
 ---
 
 # 💳 Mbb JCB Ultimate
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `55,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `8`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`Nội bộ`))
+## 1. Điểm Nổi Bật & Quyền Lợi Hoàn Tiền (RCGV.vn 2026)
+- **Tỷ lệ hoàn tiền:** **10%** cho 3 lĩnh vực: **Y tế, Giáo dục, Bảo hiểm**.
+- **Trần hoàn theo lĩnh vực:** Tối đa **`400.000 đ / lĩnh vực / kỳ sao kê`** (Y tế, Giáo dục, Bảo hiểm tính trần riêng).
+- **Trần hoàn tổng cộng:** Tối đa **`800.000 đ / kỳ sao kê`**.
+- **Điều kiện kích hoạt hoàn tiền (áp dụng từ 09/10/2026):** Trong kỳ sao kê phải phát sinh **chi tiêu ở lĩnh vực khác từ `2.000.000 đ` trở lên** (ngoài Y tế, Giáo dục, Bảo hiểm).
+- **Phí thường niên:** `800.000 đ/năm` (Thẻ phụ miễn phí) | **Tổng phí ngoại tệ:** Chỉ `1.5%` (`0.5%` chuyển đổi + `1.0%` xử lý).
 
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `health`**: Rate `10%` | Max Budget: `800000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `education`**: Rate `10%` | Max Budget: `800000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `insurance`**: Rate `10%` | Max Budget: `800000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 2. Công Thức Tối Ưu ("Điểm Rơi" RCGV)
+| Hạng mục chi tiêu trong kỳ | Số tiền tối ưu | Tỷ lệ hoàn | Tiền hoàn nhận được |
+|---|---:|---:|---:|
+| **Lĩnh vực 1 (VD: Bảo hiểm)** | `4.000.000 đ` | **10%** | `400.000 đ` (Max trần nhánh 1) |
+| **Lĩnh vực 2 (VD: Y tế / Giáo dục)** | `4.000.000 đ` | **10%** | `400.000 đ` (Max trần nhánh 2) |
+| **Chi tiêu lĩnh vực khác (ĐK bắt buộc)** | `>= 2.000.000 đ` | — | Kích hoạt điều kiện nhận `800.000 đ` |
+| **Tổng cộng** | **`10.000.000 đ`** | **8.0% ròng** | **`800.000 đ / kỳ`** |

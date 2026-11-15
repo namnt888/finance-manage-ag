@@ -15,25 +15,22 @@ linked_bank_name: null
 batch_transfer_mode: "DIRECT_CARD_PAY"
 cashback_engine_type: "standard"
 min_cycle_spend: 0
-global_cap: null
+global_cap: 600000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/article/review-sacombank-visa-platinum-cashback/"
 ---
 
 # 💳 Sacombank Cashback
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `40,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `Chưa cấu hình`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`060389191959`))
+## 1. Cơ Chế Hoàn Tiền Sacombank Visa Platinum Cashback (RCGV.vn 2026)
+- **Trần hoàn tổng cộng:** Tối đa **`600.000 đ / kỳ sao kê`** (tự động hoàn từ ngày 10–15 tháng kế tiếp).
+- **Phí thường niên:** `599.000 đ/năm` (Thẻ phụ miễn phí).
 
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `supermarket`**: Rate `6.8%` | Max Budget: `600000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `transport`**: Rate `16.8%` | Max Budget: `600000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+| Nhóm giao dịch | Tỷ lệ hoàn | Điểm chạm trần (Max-out) | Lưu ý & Mã MCC loại trừ |
+|---|---:|---:|---|
+| **Chi tiêu Online (Trong & Ngoài nước)** | **5.0%** | `12.000.000 đ / kỳ` | Không áp dụng MCC hàng không (chỉ tính `0.5%`) |
+| **Quẹt POS tại nước ngoài** | **3.0%** | Chung trần `600.000 đ` | Lưu ý phí chuyển đổi ngoại tệ |
+| **Giao dịch hợp lệ khác (Gồm Hàng không)** | **0.5%** | Chung trần `600.000 đ` | |
+| **MCC Loại trừ hoàn tiền** | **0%** | — | `4900` (Điện nước/tiện ích), `5944` (Vàng/trang sức), `6211, 7800, 7801, 7802, 7995, 9406`, và giao dịch trả bằng VND ở merchant quốc tế (Agoda, Amazon) |

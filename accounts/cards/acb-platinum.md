@@ -18,23 +18,13 @@ min_cycle_spend: 0
 global_cap: null
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/acb-visa-platinum/"
 ---
 
 # 💳 ACB Platinum
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `150,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `24`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`77176`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `food_drink`**: Rate `5%` | Max Budget: `100000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `online_shopping`**: Rate `5%` | Max Budget: `100000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `digital_wallet`**: Rate `5%` | Max Budget: `100000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Quyền Lợi ACB Visa Platinum (#Rei) (RCGV.vn 2026)
+- **Hạn mức tín dụng:** `50.000.000 đ` | **Miễn lãi tối đa:** `55 ngày`.
+- **Ưu thế phí ngoại tệ:** Phí giao dịch ngoại tệ rất thấp chỉ **1.2% – 1.9%** (tối thiểu `10.000 đ`).
+- **Cơ chế hoàn tiền / tích điểm:** Tích điểm ACB Rewards / hoàn tiền theo chương trình ưu đãi Mua sắm & Siêu thị định kỳ của ACB.

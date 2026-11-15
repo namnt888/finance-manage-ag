@@ -15,24 +15,16 @@ linked_bank_name: "VIB"
 batch_transfer_mode: "LINKED_BANK_WAIT_DEBIT"
 cashback_engine_type: "standard"
 min_cycle_spend: 0
-global_cap: null
+global_cap: 600000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/vib-online-plus-2in1/"
 ---
 
 # 💳 VIB Online 2in1
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `400,000,000 VND` (Dùng chung hạn mức với thẻ mẹ **Vib Max**)
-- **Ngày chốt sao kê (`billing_day`):** `27`
-- **Cơ chế Batch Transfer:** `LINKED_BANK_WAIT_DEBIT` (Chuyển vào TK ngân hàng liên kết **VIB** (`322338`) chờ auto-debit)
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `3%` | Max Budget: `600000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền VIB Online Plus 2in1 (#Rei) (RCGV.vn 2026)
+- **Hạn mức dùng chung (`VIB Family`):** `400.000.000 đ`.
+- **Nhóm hoàn chính:** Hoàn tiền đến **6%** cho giao dịch **Mua sắm trực tuyến (Online)** trong và ngoài nước (Grab, Shopee, Lazada, dịch vụ trực tuyến), trần hoàn đến **`600.000 đ/kỳ sao kê`**.
+- **Phí thường niên:** `599.000 đ/năm` | **Miễn lãi:** 55 ngày.

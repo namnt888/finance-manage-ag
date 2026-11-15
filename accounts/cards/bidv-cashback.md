@@ -15,25 +15,16 @@ linked_bank_name: null
 batch_transfer_mode: "DIRECT_CARD_PAY"
 cashback_engine_type: "standard"
 min_cycle_spend: 0
-global_cap: null
+global_cap: 600000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/bidv-visa-cashback-360/"
 ---
 
 # 💳 Bidv Cashback
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `45,000,000 VND` (Hạn mức độc lập)
-- **Ngày chốt sao kê (`billing_day`):** `Chưa cấu hình`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`1880352408`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `6%` | Max Budget: `600000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `ALL`**: Rate `3%` | Max Budget: `300000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền BIDV Visa Cashback 360 (RCGV.vn 2026)
+- **Hạn mức tín dụng:** `100.000.000 đ`.
+- **Nhóm chi tiêu mạnh nhất:** **Giáo dục, Siêu thị, Y tế** và giao dịch ngoại tệ (phí ngoại tệ chỉ **1.0% – 2.36%**).
+- **Lãi suất thẻ thấp:** Chỉ `15.6% – 16.5%/năm` | **Phí thường niên:** `1.000.000 đ/năm`.

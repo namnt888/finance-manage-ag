@@ -18,21 +18,17 @@ min_cycle_spend: 2000000
 global_cap: 500000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/article/review-mb-jcb-platinum/"
 ---
 
 # 💳 Mbb JCB Platinum
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `55,000,000 VND` (Dùng chung hạn mức với thẻ mẹ **Mbb JCB Ultimate**)
-- **Ngày chốt sao kê (`billing_day`):** `9`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`Nội bộ`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `10%` | Max Budget: `500000` | Min Spend: `2000000` | Excluded: `False` | Merchant: `TIKTOK`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cấu Trúc Hoàn Tiền Shopee & TikTok Shop (RCGV.vn 2026)
+- **Tỷ lệ hoàn tiền:** **10%** khi mua hàng hóa tại **Shopee** và **TikTok Shop**.
+- **Trần hoàn tổng 2 sàn:** Tối đa **`500.000 đ / kỳ sao kê`**.
+- **Điều kiện bắt buộc (áp dụng từ 09/10/2026):**
+  1. Doanh số tại **Shopee >= `2.000.000 đ/kỳ`** (Merchant name chứa `SHOPEE`, mua hàng hóa thật, không áp dụng nạp thẻ/hóa đơn/dịch vụ).
+  2. Doanh số tại **TikTok Shop >= `2.000.000 đ/kỳ`** (Merchant name chứa `TIKTOK SHOP` và **MCC = `5399`**).
+  3. **Chi tiêu ở lĩnh vực khác trong kỳ sao kê >= `2.000.000 đ`** (ngoài Shopee/TikTok Shop; loại trừ MCC `4111, 4131, 4789, 4829, 6011`).
+- **Điểm rơi tối ưu:** `2.000.000 đ` Shopee (`200k`) + `3.000.000 đ` TikTok Shop (`300k`) + `2.000.000 đ` chi tiêu khác = Nhận trọn **`500.000 đ/kỳ`**.

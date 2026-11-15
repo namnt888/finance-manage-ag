@@ -18,24 +18,16 @@ min_cycle_spend: 0
 global_cap: 1000000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/vib-super-card-american-express-platinum/"
 ---
 
 # 💳 VIB Super Card
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `400,000,000 VND` (Dùng chung hạn mức với thẻ mẹ **Vib Max**)
-- **Ngày chốt sao kê (`billing_day`):** `27`
-- **Cơ chế Batch Transfer:** `LINKED_BANK_WAIT_DEBIT` (Chuyển vào TK ngân hàng liên kết **VIB** (`322338`) chờ auto-debit)
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- **Category `online_shopping`**: Rate `5%` | Max Budget: `500000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `shopping`**: Rate `10%` | Max Budget: `500000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `food_drink`**: Rate `10%` | Max Budget: `500000` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-- **Category `travel`**: Rate `10%` | Max Budget: `None` | Min Spend: `0` | Excluded: `False` | Merchant: `None`
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền Linh Hoạt VIB Super Card Amex (RCGV.vn 2026)
+- **Hạn mức dùng chung (`VIB Family`):** `400.000.000 đ` (Chung hạn mức với `VIB Max`, `VIB Online 2in1`, `VIB Travel Elite`).
+- **Tỷ lệ hoàn tiền theo danh mục tự chọn:**
+  - **Đến 15%:** Cho các danh mục đăng ký trọng tâm (**Ẩm thực, Mua sắm, Du lịch** — đặc biệt mạnh tại hệ thống Golden Gate / nhà hàng chấp nhận Amex).
+  - **Đến 10%:** Cho nhóm **Giao dịch trực tuyến (Online)** hoặc **Giao dịch nước ngoài**.
+- **Trần hoàn tối đa:** **`1.000.000 đ / kỳ sao kê`**.
+- **Phí thường niên:** `999.000 đ/năm` | **Miễn lãi:** Tối đa 55 ngày.

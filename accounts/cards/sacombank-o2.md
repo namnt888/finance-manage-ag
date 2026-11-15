@@ -15,24 +15,16 @@ linked_bank_name: null
 batch_transfer_mode: "DIRECT_CARD_PAY"
 cashback_engine_type: "standard"
 min_cycle_spend: 0
-global_cap: null
+global_cap: 300000
 fx_fee_rate: null
 fx_fee_on_refund: false
-rule_status: "skeleton_prefilled_from_db"
+rule_status: "verified_rcgv_2026"
+rcgv_url: "https://rcgv.vn/sacombank-visa-platinum-o2/"
 ---
 
 # 💳 Sacombank O2
 
-## 1. Thông Tin Hạn Mức & Thanh Toán Batch (`/batch`)
-- **Hạn mức hiệu lực:** `40,000,000 VND` (Dùng chung hạn mức với thẻ mẹ **Sacombank Cashback**)
-- **Ngày chốt sao kê (`billing_day`):** `7`
-- **Cơ chế Batch Transfer:** `DIRECT_CARD_PAY` (Trả thẳng vào TK/Thẻ (`Nội bộ`))
-
-## 2. Cấu Hình Cashback Hiện Tại (Pre-filled từ DB cũ)
-- *(Chưa có rule trong DB cũ — chờ bổ sung từ link chi tiết thẻ)*
-
-## 3. Chi Tiết Điều Khoản & MCC Từ Ngân Hàng (TODO — Điền sau khi có link)
-- **Link điều khoản ngân hàng:** *(Dán link PDF/Web của ngân hàng vào đây)*
-- **MCC hợp lệ (Included MCCs):** `[]`
-- **MCC loại trừ (Excluded MCCs):** `[]`
-- **Ghi chú Edge Cases:** *(Cập nhật sau)*
+## 1. Cơ Chế Hoàn Tiền Xanh Sacombank Visa Platinum O2 (RCGV.vn 2026)
+- **Nhóm mạnh nhất:** Di chuyển xanh (**Xanh SM, Grab, Be**), **Siêu thị**, Mua sắm xanh.
+- **Trần hoàn:** Tối đa **`300.000 đ / kỳ sao kê`** theo danh mục đối tác Xanh của Sacombank.
+- **Phí thường niên:** `599.000 đ/năm` | **Phí ngoại tệ:** `2.99%` | **Miễn lãi:** Tối đa 55 ngày.
