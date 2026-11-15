@@ -166,6 +166,8 @@ def generate_vault_snapshot():
                 t.category_name, t.shop_name,
                 t.amount, t.final_price, t.computed_sum_back, t.notes,
                 tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
+                tx.recon, tx.from_account_id, fa.name AS target_account_name,
+                COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
                 CASE
                     WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
                     WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, false) = false
@@ -178,6 +180,7 @@ def generate_vault_snapshot():
             JOIN public.transactions tx ON tx.id = t.id
             LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
             LEFT JOIN public.accounts a ON a.id = t.account_id
+            LEFT JOIN public.accounts fa ON fa.id = tx.from_account_id
             LEFT JOIN cb_rule_best cr ON cr.account_id = t.account_id AND cr.category_id = tx.category_id
             WHERE t.status = 'posted'
             ORDER BY t.occurred_at DESC
@@ -738,6 +741,57 @@ def cmd_run_services_cron(args):
     }, ensure_ascii=False, indent=2))
 
 
+def cmd_confirm_refund(args):
+    rows = run_sql("""
+        SELECT tx.id, tx.amount, tx.notes, tx.from_account_id, fa.name AS target_account_name, p.name AS person_name
+        FROM public.transactions tx
+        LEFT JOIN public.accounts fa ON fa.id = tx.from_account_id
+        LEFT JOIN public.people p ON p.id = tx.person_id
+        WHERE tx.id = $1::uuid
+        LIMIT 1
+    """, [args.txn_id]).get("rows", [])
+    if not rows:
+        raise RuntimeError(f"Transaction {args.txn_id} not found")
+    tx = rows[0]
+    target_acc_id = tx.get("from_account_id")
+    target_acc_name = args.account or tx.get("target_account_name")
+    if args.account:
+        acc_rows = run_sql("SELECT id, name FROM public.accounts WHERE lower(name) = lower($1) LIMIT 1", [args.account]).get("rows", [])
+        if not acc_rows:
+            raise RuntimeError(f"Target account '{args.account}' not found")
+        target_acc_id = acc_rows[0]["id"]
+        target_acc_name = acc_rows[0]["name"]
+    if not target_acc_id:
+        raise RuntimeError("No target account (from_account_id) set on this waiting_refund transaction. Pass --account.")
+
+    run_sql("""
+        UPDATE public.transactions
+        SET account_id = $2::uuid,
+            from_account_id = NULL,
+            not_calculate_balance = false,
+            recon = 'refunded'
+        WHERE id = $1::uuid
+    """, [args.txn_id, target_acc_id])
+    run_sql("""
+        INSERT INTO public.transaction_events (txn_id, event_type, actor_note)
+        VALUES ($1::uuid, 'refunded', $2)
+    """, [args.txn_id, f"Confirmed refund arrived at {target_acc_name}"])
+
+    try:
+        generate_vault_snapshot()
+    except Exception:
+        pass
+
+    bal = run_sql("SELECT account_name, type, account_number, own_balance, available_balance FROM public.v_account_available_balance WHERE account_id = $1::uuid", [target_acc_id]).get("rows", [])
+    print(json.dumps({
+        "status": "refunded",
+        "txn_id": args.txn_id,
+        "target_account": target_acc_name,
+        "amount": float(tx.get("amount") or 0),
+        "updated_balance": bal[0] if bal else None,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
     sql = """
@@ -852,6 +906,11 @@ def main():
     p_srv.add_argument("--execute", action="store_true", help="Actually create transactions & advance next_due (default is dry-run)")
     p_srv.add_argument("--no-sync-sheet", action="store_true")
     p_srv.set_defaults(func=cmd_run_services_cron)
+
+    p_conf = sub.add_parser("confirm-refund", help="Confirm a waiting_refund transaction parked in SERVICE_PENDING has arrived at target account")
+    p_conf.add_argument("--txn-id", required=True, help="Transaction UUID")
+    p_conf.add_argument("--account", default=None, help="Optional target account override")
+    p_conf.set_defaults(func=cmd_confirm_refund)
 
     p_sub = sub.add_parser("submit-txn", help="Submit a transaction via submit_agent_txn RPC + auto-sync Sheet + refresh Snapshot")
     p_sub.add_argument("--amount", type=float, required=True, help="Positive amount in VND")

@@ -71,6 +71,9 @@ class EntityPageView {
   }
 
   classifyTxn(t) {
+    if (t.recon === "waiting_refund") {
+      return { code: "waiting_refund", badge: "⏳ Chờ hoàn", bg: "#7c3aed", amtColor: "#7c3aed", sign: "+", isWaitingRefund: true };
+    }
     const note = String(t.notes || "");
     if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
       return { code: "pocket_transfer", badge: "🔄 Nội bộ", bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
@@ -185,6 +188,7 @@ class EntityPageView {
       if (this.mode === "person") return String(t.person_name || "").toLowerCase() === this.resolvedPersonLower;
       const aName = String(t.account_name || "").toLowerCase();
       if (aName === this.resolvedAcctLower) return true;
+      if (t.recon === "waiting_refund" && String(t.target_account_name || "").toLowerCase() === this.resolvedAcctLower) return true;
       if (this.acct && this.acct.is_yield_pocket && String(t.notes || "").toLowerCase().includes(this.resolvedAcctLower)) return true;
       return false;
     });
@@ -527,6 +531,7 @@ class EntityPageView {
     for (const r of rows) {
       const cls = this.classifyTxn(r);
       const amt = Math.abs(Number(r.amount || 0));
+      if (cls.isWaitingRefund) continue;
       if (cls.code === "in_repay") sumIn += amt;
       else if (cls.code === "out_debt") sumDebtOut += amt;
       else if (cls.code === "out_personal") sumPersonalOut += amt;
@@ -656,12 +661,16 @@ class EntityPageView {
               const shortId = t.id ? String(t.id).slice(0, 8) : "—";
               const totalBack = Number(t.total_back || 0);
               const profitVal = Number(t.profit || 0);
-              return `<tr>
+              const rowStyle = cls.isWaitingRefund ? ' style="background:rgba(124,58,237,0.09);"' : "";
+              const confirmBtn = cls.isWaitingRefund && t.id
+                ? ` <button type="button" class="ep-confirm-refund-btn" data-id="${t.id}" style="padding:2px 7px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:10.5px;font-weight:700;cursor:pointer;margin-left:4px;">✅ Confirm Hoàn</button>`
+                : "";
+              return `<tr${rowStyle}>
                 <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
                 ${this.colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Copy full ID: ${t.id}"><span>${shortId}</span><span>📋</span></button>` : "—"}</td>` : ""}
                 ${this.colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>` : ""}
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
-                ${this.colVis.type ? `<td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span></td>` : ""}
+                ${this.colVis.type ? `<td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
                 ${this.colVis.person ? `<td>${personCell}</td>` : ""}
                 ${this.colVis.shop ? `<td>${t.shop_name || t.category_name || "—"}</td>` : ""}
@@ -723,6 +732,16 @@ class EntityPageView {
         if (e.target.checked) selectedIds.add(id);
         else selectedIds.delete(id);
         updateBulkUI();
+      };
+    });
+
+    this.secTxns.querySelectorAll(".ep-confirm-refund-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute("data-id");
+        if (!id) return;
+        const cmd = `python3 scripts/neon_cli.py confirm-refund --txn-id "${id}"`;
+        try { await navigator.clipboard.writeText(cmd); this.Notice("✅ Đã copy lệnh Confirm Hoàn tiền! Dán vào Terminal hoặc Agent để cập nhật về thẻ."); }
+        catch (err) { this.Notice(cmd); }
       };
     });
 
