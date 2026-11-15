@@ -183,29 +183,232 @@ async function submitParsedTxnToNeon(env, parsed) {
     }));
   }
   const targetAcct = txnResult?.executed_account || parsed.account_name;
-  let updatedAccount = null;
-  if (targetAcct) {
-    const balRows = await queryNeon(
-      env,
-      `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
-              (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0)) AS utilized_debt,
-              b.effective_credit_limit, b.billing_day, b.payment_due_day,
-              cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
-       FROM public.v_account_available_balance b
-       LEFT JOIN LATERAL (
-         SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap, remaining_cb_cap, is_min_spend_met, min_spend_needed
-         FROM public.v_card_cycle_cashback c
-         WHERE c.account_id = b.account_id
-         ORDER BY c.cycle_tag DESC NULLS LAST
-         LIMIT 1
-       ) cb ON true
-       WHERE LOWER(b.account_name) = LOWER($1)
-       LIMIT 1`,
-      [targetAcct]
-    ).catch(() => []);
-    updatedAccount = balRows[0] || null;
-  }
+  const updatedAccount = await getAccountCardSummary(env, targetAcct);
   return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount };
+}
+
+async function getAccountCardSummary(env, accountName) {
+  if (!accountName) return null;
+  const balRows = await queryNeon(
+    env,
+    `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
+            (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0)) AS utilized_debt,
+            b.effective_credit_limit, b.billing_day, b.payment_due_day,
+            cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
+     FROM public.v_account_available_balance b
+     LEFT JOIN LATERAL (
+       SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap, remaining_cb_cap, is_min_spend_met, min_spend_needed
+       FROM public.v_card_cycle_cashback c
+       WHERE c.account_id = b.account_id
+       ORDER BY c.cycle_tag DESC NULLS LAST
+       LIMIT 1
+     ) cb ON true
+     WHERE LOWER(b.account_name) = LOWER($1)
+     LIMIT 1`,
+    [accountName]
+  ).catch(() => []);
+  return balRows[0] || null;
+}
+
+async function deleteTxnFromNeon(env, txnId, confirm = false) {
+  if (!txnId) return { status: "error", message: "Missing txn_id" };
+  const found = await queryNeon(
+    env,
+    `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.notes,
+            t.cashback_share_percent, t.cashback_share_fixed,
+            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
+            a.name AS account_name, p.name AS person_name, s.name AS shop_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.people p ON p.id = t.person_id
+     LEFT JOIN public.shops s ON s.id = t.shop_id
+     WHERE t.id = $1::uuid
+     LIMIT 1`,
+    [String(txnId).trim()]
+  );
+  if (!found.length) {
+    return { status: "not_found", txn_id: txnId };
+  }
+  const backup = found[0];
+  if (!confirm) {
+    return {
+      status: "confirmation_required",
+      message: "Chưa xoá! Hãy hiển thị bản backup này cho người dùng xác nhận trước khi gọi lại với confirm=true.",
+      backup,
+    };
+  }
+  await queryNeon(env, `DELETE FROM public.transactions WHERE id = $1::uuid RETURNING id`, [backup.id]);
+  let sheetSync = null;
+  if (backup.person_name) {
+    const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
+    sheetSync = await syncPersonSheetFromWorker(env, backup.person_name, cycleTag).catch((e) => ({
+      status: "error",
+      error: e.message,
+    }));
+  }
+  const updatedAccount = await getAccountCardSummary(env, backup.account_name);
+  return {
+    status: "deleted",
+    deleted_backup: backup,
+    sheet_sync: sheetSync,
+    updated_account: updatedAccount,
+  };
+}
+
+const BRIDGE_TOOLS = [
+  {
+    name: "get_finance_snapshot",
+    description: "Get live account/card balances, remaining credit limits, cashback caps, and person cycle debts from Neon DB. Optionally filter by account_name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_name: { type: "string", description: "Optional exact or partial account/card name to filter" },
+      },
+    },
+  },
+  {
+    name: "submit_finance_transaction",
+    description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+    inputSchema: {
+      type: "object",
+      required: ["amount", "type", "account_name"],
+      properties: {
+        amount: { type: "number", description: "Positive amount in VND" },
+        type: { type: "string", enum: ["expense", "income", "transfer"] },
+        account_name: { type: "string", description: "Exact account, card, or yield pocket name (e.g. Shinhan Supreme, Vpbank Premier)" },
+        person_name: { type: "string", description: "Person name for debt/repayment (optional)" },
+        notes: { type: "string", description: "Transaction note" },
+        subtype: { type: "string", description: "lent or repayment (optional)" },
+        shop_source: { type: "string", description: "Shop or bank name (optional)" },
+        cashback_share_percent: { type: "number", default: 0 },
+      },
+    },
+  },
+  {
+    name: "delete_finance_transaction",
+    description: "Safely delete a transaction by UUID. MUST call with confirm=false first to inspect & show full backup JSON to the user, then call with confirm=true only after explicit user confirmation. Automatically syncs Google Sheet and returns updated_account balance.",
+    inputSchema: {
+      type: "object",
+      required: ["txn_id"],
+      properties: {
+        txn_id: { type: "string", description: "Full UUID of the transaction to delete" },
+        confirm: { type: "boolean", default: false, description: "false = dry-run returning backup for user confirmation; true = actually delete and return backup + updated balance" },
+      },
+    },
+  },
+  {
+    name: "sync_person_sheet",
+    description: "Manually trigger Google Sheet FULL_SYNC for a specific person and cycle tag (e.g. 2026-11).",
+    inputSchema: {
+      type: "object",
+      required: ["person_name", "cycle_tag"],
+      properties: {
+        person_name: { type: "string", description: "Person name (e.g. Lam, Tuan, Mom)" },
+        cycle_tag: { type: "string", description: "Cycle tag YYYY-MM (e.g. 2026-11)" },
+      },
+    },
+  },
+];
+
+async function executeBridgeTool(env, toolName, args = {}) {
+  if (toolName === "get_finance_snapshot") {
+    const acctFilter = args.account_name ? String(args.account_name).trim() : null;
+    const [balances, cashback, debts] = await Promise.all([
+      acctFilter
+        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
+        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
+      acctFilter
+        ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
+        : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
+      queryNeon(env, "SELECT person_name, debt_cycle_tag, total_final_price, total_repaid, net_debt FROM public.v_person_cycle_debt WHERE net_debt <> 0 ORDER BY debt_cycle_tag DESC, net_debt DESC"),
+    ]);
+    return { balances, cashback, debts };
+  }
+  if (toolName === "submit_finance_transaction") {
+    return await submitParsedTxnToNeon(env, args);
+  }
+  if (toolName === "delete_finance_transaction") {
+    return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm));
+  }
+  if (toolName === "sync_person_sheet") {
+    return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
+  }
+  throw new Error(`Unknown tool: ${toolName}`);
+}
+
+async function runTelegramAgent(env, { text, imageUrl }) {
+  const apiKey = (env.AI_API_KEY || env.MISTRAL_API_KEY || "").trim();
+  if (!apiKey) throw new Error("Missing AI_API_KEY or MISTRAL_API_KEY secret");
+  const baseUrl = (env.AI_BASE_URL || "https://api.mistral.ai/v1/chat/completions").trim();
+  const hasImage = Boolean(imageUrl);
+  const model = (env.AI_MODEL || (hasImage ? "pixtral-12b-2409" : "mistral-small-latest")).trim();
+
+  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
+Bạn có 4 tools: get_finance_snapshot, submit_finance_transaction, delete_finance_transaction, sync_person_sheet.
+Quy tắc:
+1. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> gọi get_finance_snapshot để lấy số liệu thật, TUYỆT ĐỐI không bịa số.
+2. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
+3. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận; chỉ gọi confirm=true khi user đồng ý, và luôn trả về bản backup JSON.
+4. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
+   💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
+   • Khả dụng: ... | Dư nợ: ... | HM: ...
+   • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
+   🧾 *Người nợ (Kỳ ...)*: Tổng nợ ... | Đã trả ... | Còn lại ...`;
+
+  const userContent = [];
+  if (text) userContent.push({ type: "text", text });
+  if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userContent.length === 1 && text ? text : userContent },
+  ];
+
+  const tools = BRIDGE_TOOLS.map((t) => ({
+    type: "function",
+    function: { name: t.name, description: t.description, parameters: t.inputSchema },
+  }));
+
+  for (let round = 0; round < 4; round++) {
+    const res = await fetch(baseUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ model, messages, tools, tool_choice: "auto" }),
+    });
+    if (!res.ok) throw new Error(`AI API HTTP ${res.status}: ${await res.text()}`);
+    const data = await res.json();
+    const msg = data.choices?.[0]?.message;
+    if (!msg) throw new Error("Empty AI response");
+    messages.push(msg);
+
+    const toolCalls = msg.tool_calls || [];
+    if (!toolCalls.length) {
+      return msg.content || "Đã xử lý xong.";
+    }
+
+    for (const tc of toolCalls) {
+      const fnName = tc.function?.name;
+      let fnArgs = {};
+      try {
+        fnArgs = typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments || "{}") : (tc.function?.arguments || {});
+      } catch (e) {}
+      let out;
+      try {
+        out = await executeBridgeTool(env, fnName, fnArgs);
+      } catch (err) {
+        out = { error: err.message };
+      }
+      messages.push({
+        role: "tool",
+        tool_call_id: tc.id,
+        content: JSON.stringify(out),
+      });
+    }
+  }
+  return "⚠️ Đã vượt quá số vòng gọi tool.";
 }
 
 async function handleMcpRequest(request, env, cors) {
@@ -238,72 +441,15 @@ async function handleMcpRequest(request, env, cors) {
   } else if (method === "ping") {
     result = {};
   } else if (method === "tools/list") {
-    result = {
-      tools: [
-        {
-          name: "get_finance_snapshot",
-          description: "Get live account/card balances, remaining credit limits, cashback caps, and person cycle debts from Neon DB. Optionally filter by account_name.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              account_name: { type: "string", description: "Optional exact or partial account/card name to filter" },
-            },
-          },
-        },
-        {
-          name: "submit_finance_transaction",
-          description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
-          inputSchema: {
-            type: "object",
-            required: ["amount", "type", "account_name"],
-            properties: {
-              amount: { type: "number", description: "Positive amount in VND" },
-              type: { type: "string", enum: ["expense", "income", "transfer"] },
-              account_name: { type: "string", description: "Exact account, card, or yield pocket name (e.g. Shinhan Supreme, Vpbank Premier)" },
-              person_name: { type: "string", description: "Person name for debt/repayment (optional)" },
-              notes: { type: "string", description: "Transaction note" },
-              subtype: { type: "string", description: "lent or repayment (optional)" },
-              shop_source: { type: "string", description: "Shop or bank name (optional)" },
-              cashback_share_percent: { type: "number", default: 0 },
-            },
-          },
-        },
-        {
-          name: "sync_person_sheet",
-          description: "Manually trigger Google Sheet FULL_SYNC for a specific person and cycle tag (e.g. 2026-11).",
-          inputSchema: {
-            type: "object",
-            required: ["person_name", "cycle_tag"],
-            properties: {
-              person_name: { type: "string", description: "Person name (e.g. Lam, Tuan, Mom)" },
-              cycle_tag: { type: "string", description: "Cycle tag YYYY-MM (e.g. 2026-11)" },
-            },
-          },
-        },
-      ],
-    };
+    result = { tools: BRIDGE_TOOLS };
   } else if (method === "tools/call") {
     const toolName = params.name;
     const args = params.arguments || {};
     let payload;
-    if (toolName === "get_finance_snapshot") {
-      const acctFilter = args.account_name ? String(args.account_name).trim() : null;
-      const [balances, cashback, debts] = await Promise.all([
-        acctFilter
-          ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
-          : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
-        acctFilter
-          ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
-          : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
-        queryNeon(env, "SELECT person_name, debt_cycle_tag, total_final_price, total_repaid, net_debt FROM public.v_person_cycle_debt WHERE net_debt <> 0 ORDER BY debt_cycle_tag DESC, net_debt DESC"),
-      ]);
-      payload = { balances, cashback, debts };
-    } else if (toolName === "submit_finance_transaction") {
-      payload = await submitParsedTxnToNeon(env, args);
-    } else if (toolName === "sync_person_sheet") {
-      payload = await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
-    } else {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: `Unknown tool: ${toolName}` }, id }), {
+    try {
+      payload = await executeBridgeTool(env, toolName, args);
+    } catch (err) {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: err.message }, id }), {
         headers: { ...cors, "Content-Type": "application/json" },
       });
     }
@@ -526,21 +672,24 @@ export default {
           }
         }
 
-        const parsed = await parseWithMistral(env, { text, imageUrl });
-        const inserted = await submitParsedTxnToNeon(env, parsed);
-
-        const routeNote = inserted.yield_pocket_routed
-          ? `\n• Tự động rút hũ: ${inserted.requested_account} ➔ ${inserted.executed_account}`
-          : "";
-        const sheetNote = inserted.sheet_sync?.status === "ok"
-          ? `\n• Đã sync Google Sheet (${inserted.sheet_sync.count} dòng)`
-          : "";
-        const replyText = `✅ Đã ghi nhận giao dịch:\n• Thẻ/TK: ${inserted.executed_account || parsed.account_name}${routeNote}\n• Số tiền: ${new Intl.NumberFormat("vi-VN").format(parsed.amount)} đ\n• Người nợ: ${parsed.person_name || "Cá nhân"}\n• Kỳ SK: ${inserted.persisted_cycle_tag || "—"}${sheetNote}`;
-        await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        let replyText;
+        try {
+          replyText = await runTelegramAgent(env, { text, imageUrl });
+        } catch (agentErr) {
+          replyText = `⚠️ Lỗi AI Agent: ${agentErr.message}`;
+        }
+        const tgRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chat_id: chatId, text: replyText }),
+          body: JSON.stringify({ chat_id: chatId, text: replyText, parse_mode: "Markdown" }),
         });
+        if (!tgRes.ok) {
+          await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chat_id: chatId, text: replyText }),
+          });
+        }
         return new Response("OK");
       }
 
