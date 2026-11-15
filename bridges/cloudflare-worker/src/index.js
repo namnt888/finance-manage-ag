@@ -183,7 +183,141 @@ async function submitParsedTxnToNeon(env, parsed) {
       error: e.message,
     }));
   }
-  return { ...txnResult, sheet_sync: sheetSync };
+  const targetAcct = txnResult?.executed_account || parsed.account_name;
+  let updatedAccount = null;
+  if (targetAcct) {
+    const balRows = await queryNeon(
+      env,
+      `SELECT b.account_name, b.type, b.own_balance, b.available_balance, b.utilized_debt, b.effective_credit_limit, b.billing_day, b.payment_due_day,
+              cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
+       FROM public.v_account_available_balance b
+       LEFT JOIN LATERAL (
+         SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap, remaining_cb_cap, is_min_spend_met, min_spend_needed
+         FROM public.v_card_cycle_cashback c
+         WHERE c.account_id = b.account_id
+         ORDER BY c.cycle_tag DESC NULLS LAST
+         LIMIT 1
+       ) cb ON true
+       WHERE LOWER(b.account_name) = LOWER($1)
+       LIMIT 1`,
+      [targetAcct]
+    ).catch(() => []);
+    updatedAccount = balRows[0] || null;
+  }
+  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount };
+}
+
+async function handleMcpRequest(request, env, cors) {
+  const token = new URL(request.url).searchParams.get("token")
+    || request.headers.get("X-Bridge-Token")
+    || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }), {
+      status: 401,
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  }
+
+  const rpc = await request.json();
+  const id = rpc.id ?? null;
+  const method = rpc.method;
+  const params = rpc.params || {};
+
+  if (method === "notifications/initialized" || method === "notifications/cancelled") {
+    return new Response(null, { status: 202, headers: cors });
+  }
+
+  let result;
+  if (method === "initialize") {
+    result = {
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: {} },
+      serverInfo: { name: "finance-manage-ag-bridge", version: "1.0.0" },
+    };
+  } else if (method === "ping") {
+    result = {};
+  } else if (method === "tools/list") {
+    result = {
+      tools: [
+        {
+          name: "get_finance_snapshot",
+          description: "Get live account/card balances, remaining credit limits, cashback caps, and person cycle debts from Neon DB. Optionally filter by account_name.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              account_name: { type: "string", description: "Optional exact or partial account/card name to filter" },
+            },
+          },
+        },
+        {
+          name: "submit_finance_transaction",
+          description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+          inputSchema: {
+            type: "object",
+            required: ["amount", "type", "account_name"],
+            properties: {
+              amount: { type: "number", description: "Positive amount in VND" },
+              type: { type: "string", enum: ["expense", "income", "transfer"] },
+              account_name: { type: "string", description: "Exact account, card, or yield pocket name (e.g. Shinhan Supreme, Vpbank Premier)" },
+              person_name: { type: "string", description: "Person name for debt/repayment (optional)" },
+              notes: { type: "string", description: "Transaction note" },
+              subtype: { type: "string", description: "lent or repayment (optional)" },
+              shop_source: { type: "string", description: "Shop or bank name (optional)" },
+              cashback_share_percent: { type: "number", default: 0 },
+            },
+          },
+        },
+        {
+          name: "sync_person_sheet",
+          description: "Manually trigger Google Sheet FULL_SYNC for a specific person and cycle tag (e.g. 2026-11).",
+          inputSchema: {
+            type: "object",
+            required: ["person_name", "cycle_tag"],
+            properties: {
+              person_name: { type: "string", description: "Person name (e.g. Lam, Tuan, Mom)" },
+              cycle_tag: { type: "string", description: "Cycle tag YYYY-MM (e.g. 2026-11)" },
+            },
+          },
+        },
+      ],
+    };
+  } else if (method === "tools/call") {
+    const toolName = params.name;
+    const args = params.arguments || {};
+    let payload;
+    if (toolName === "get_finance_snapshot") {
+      const acctFilter = args.account_name ? String(args.account_name).trim() : null;
+      const [balances, cashback, debts] = await Promise.all([
+        acctFilter
+          ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
+          : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
+        acctFilter
+          ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
+          : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
+        queryNeon(env, "SELECT person_name, debt_cycle_tag, total_final_price, total_repaid, net_debt FROM public.v_person_cycle_debt WHERE net_debt <> 0 ORDER BY debt_cycle_tag DESC, net_debt DESC"),
+      ]);
+      payload = { balances, cashback, debts };
+    } else if (toolName === "submit_finance_transaction") {
+      payload = await submitParsedTxnToNeon(env, args);
+    } else if (toolName === "sync_person_sheet") {
+      payload = await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
+    } else {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: `Unknown tool: ${toolName}` }, id }), {
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+    result = {
+      content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    };
+  } else {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: `Method not found: ${method}` }, id }), {
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  }
+
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), {
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
 }
 
 function renderOpenApiSpec(origin) {
@@ -307,6 +441,11 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
     try {
+      // 0. Streamable HTTP MCP Endpoint (for Mistral Le Chat Custom Connector)
+      if (url.pathname === "/mcp" && request.method === "POST") {
+        return await handleMcpRequest(request, env, cors);
+      }
+
       // 1. Standalone Mobile / iPad Web UI
       if (url.pathname === "/ui") {
         return new Response(renderMobileWebUI(), {
