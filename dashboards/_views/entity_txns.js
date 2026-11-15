@@ -24,6 +24,7 @@ const ALL_COLS = [
   { key: "account", label: "Tài khoản", defaultOn: true },
   { key: "person", label: "Người nợ", defaultOn: true },
   { key: "shop", label: "Shop", defaultOn: true },
+  { key: "category", label: "Category", defaultOn: true },
   { key: "notes", label: "Ghi chú", defaultOn: true },
   { key: "amount", label: "Số tiền", defaultOn: true },
   { key: "back_share", label: "Back", defaultOn: true },
@@ -158,6 +159,13 @@ class EntityPageView {
       .ep-id-btn:hover { border-color: var(--interactive-accent); color: var(--text-normal); }
       .ep-avatar { width: 17px; height: 17px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
       .ep-acct-ico { height: 15px; width: auto; max-width: 24px; object-fit: contain; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
+      .ep-shop-ico { height: 18px; width: 18px; object-fit: contain; vertical-align: middle; border-radius: 3px; }
+      .ep-ico-btn { padding: 1px 5px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); cursor: pointer; font-size: 11px; line-height: 1.2; margin-left: 4px; vertical-align: middle; }
+      .ep-ico-btn:hover { border-color: #16a34a; background: rgba(22,163,74,0.12); }
+      .ep-modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.58); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; }
+      .ep-modal { background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 12px; padding: 16px 18px; max-width: 460px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.45); font-size: 13px; }
+      .ep-modal h4 { margin: 0 0 10px 0; font-size: 14.5px; }
+      .ep-modal pre { background: var(--background-secondary); padding: 8px 10px; border-radius: 7px; font-size: 11.5px; overflow-x: auto; user-select: all; }
     `;
     root.appendChild(style);
   }
@@ -634,6 +642,7 @@ class EntityPageView {
               ${this.colVis.account ? "<th>Tài khoản</th>" : ""}
               ${this.colVis.person ? "<th>Người nợ</th>" : ""}
               ${this.colVis.shop ? "<th>Shop</th>" : ""}
+              ${this.colVis.category ? "<th>Category</th>" : ""}
               ${this.colVis.notes ? "<th>Ghi chú</th>" : ""}
               ${this.colVis.amount ? '<th class="num">Số tiền</th>' : ""}
               ${this.colVis.back_share ? '<th class="num">Back</th>' : ""}
@@ -658,27 +667,34 @@ class EntityPageView {
               const acctCell = aWiki
                 ? `<a class="internal-link" data-href="${aWiki}" href="${aWiki}" style="white-space:nowrap;">${aImgTag}<b>${t.account_name}</b></a>`
                 : `<span style="white-space:nowrap;">${aImgTag}<b>${t.account_name || "—"}</b></span>`;
-              const shortId = t.id ? String(t.id).slice(0, 8) : "—";
-              const totalBack = Number(t.total_back || 0);
-              const profitVal = Number(t.profit || 0);
+              const shortId = t.id ? String(t.id).slice(0, 2) + "…" : "—";
+              const ddmm = (t.ngay && t.ngay.length >= 10) ? `${t.ngay.slice(8, 10)}-${t.ngay.slice(5, 7)}` : (t.ngay || "—");
+              const shopCell = t.shop_image_url
+                ? `<img src="${t.shop_image_url}" class="ep-shop-ico" title="${t.shop_name || ""}" alt="${t.shop_name || ""}" />`
+                : (t.shop_name || "—");
+              const catImgTag = t.category_image_url ? `<img src="${t.category_image_url}" class="ep-acct-ico" alt="" />` : "";
+              const catCell = t.category_name ? `<span style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
+              const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
+              const profitVal = cls.isWaitingRefund ? 0 : Number(t.profit || 0);
               const rowStyle = cls.isWaitingRefund ? ' style="background:rgba(124,58,237,0.09);"' : "";
               const confirmBtn = cls.isWaitingRefund && t.id
-                ? ` <button type="button" class="ep-confirm-refund-btn" data-id="${t.id}" style="padding:2px 7px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:10.5px;font-weight:700;cursor:pointer;margin-left:4px;">✅ Confirm Hoàn</button>`
+                ? `<button type="button" class="ep-confirm-refund-btn ep-ico-btn" data-id="${t.id}" title="Xác nhận đã hoàn tiền về thẻ (Click mở Modal)">✅</button>`
                 : "";
               return `<tr${rowStyle}>
                 <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
-                ${this.colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Copy full ID: ${t.id}"><span>${shortId}</span><span>📋</span></button>` : "—"}</td>` : ""}
-                ${this.colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>` : ""}
+                ${this.colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Click copy full ID: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>` : ""}
+                ${this.colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);" title="${t.ngay || ""}">${ddmm}</td>` : ""}
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
-                ${this.colVis.type ? `<td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
+                ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
                 ${this.colVis.person ? `<td>${personCell}</td>` : ""}
-                ${this.colVis.shop ? `<td>${t.shop_name || t.category_name || "—"}</td>` : ""}
+                ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
+                ${this.colVis.category ? `<td>${catCell}</td>` : ""}
                 ${this.colVis.notes ? `<td>${t.notes || "—"}</td>` : ""}
                 ${this.colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
-                ${this.colVis.back_share ? `<td class="num" style="white-space:nowrap;">${fmtBackShare(t)}</td>` : ""}
+                ${this.colVis.back_share ? `<td class="num" style="white-space:nowrap;">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>` : ""}
                 ${this.colVis.total_back ? `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>` : ""}
-                ${this.colVis.profit ? `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(totalBack > 0 || Number(t.computed_sum_back || 0) > 0) ? fmtVND(profitVal) : "—"}</td>` : ""}
+                ${this.colVis.profit ? `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>` : ""}
                 <td class="num" style="font-weight:700;">${fmtVND(t.final_price)}</td>
               </tr>`;
             }).join("")}
@@ -691,10 +707,11 @@ class EntityPageView {
     const bulkMetrics = this.secTxns.querySelector("#ep-bulk-metrics");
     const updateBulkUI = () => {
       if (!bulkBar || !bulkMetrics) return;
-      let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0;
+      let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0, skippedWait = 0;
       selectedIds.forEach((id) => {
         const r = rowById[id];
         if (!r) return;
+        if (r.recon === "waiting_refund") { skippedWait += 1; return; }
         sumAmt += Number(r.amount || 0);
         sumShare += Number(r.computed_sum_back || 0);
         sumTotalCb += Number(r.total_back || 0);
@@ -702,7 +719,7 @@ class EntityPageView {
         sumFinal += Number(r.final_price || 0);
       });
       bulkMetrics.innerHTML = `
-        <span>✅ Đã chọn <b>${selectedIds.size}</b> GD</span>
+        <span>✅ Đã chọn <b>${selectedIds.size}</b> GD${skippedWait > 0 ? ` <span style="color:#c4b5fd">(bỏ qua ${skippedWait} chờ hoàn)</span>` : ""}</span>
         <span class="ep-bulk-chip">Gốc: <b>${fmtVND(sumAmt)}</b></span>
         <span class="ep-bulk-chip">Back: <b>${fmtVND(sumShare)}</b></span>
         <span class="ep-bulk-chip">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
@@ -736,12 +753,33 @@ class EntityPageView {
     });
 
     this.secTxns.querySelectorAll(".ep-confirm-refund-btn").forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = () => {
         const id = btn.getAttribute("data-id");
-        if (!id) return;
+        const r = id ? rowById[id] : null;
+        if (!id || !r) return;
         const cmd = `python3 scripts/neon_cli.py confirm-refund --txn-id "${id}"`;
-        try { await navigator.clipboard.writeText(cmd); this.Notice("✅ Đã copy lệnh Confirm Hoàn tiền! Dán vào Terminal hoặc Agent để cập nhật về thẻ."); }
-        catch (err) { this.Notice(cmd); }
+        const backdrop = document.createElement("div");
+        backdrop.className = "ep-modal-backdrop";
+        backdrop.innerHTML = `
+          <div class="ep-modal">
+            <h4>✅ Xác Nhận Hoàn Tiền Về Thẻ</h4>
+            <p style="margin:0 0 8px 0;"><b>Số tiền:</b> ${fmtVND(r.amount)} • <b>Thẻ đích:</b> ${r.target_account_name || "—"}</p>
+            <p style="margin:0 0 8px 0;color:var(--text-muted);">${r.notes || ""}</p>
+            <pre>${cmd}</pre>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+              <button type="button" id="m-close" class="ep-bulk-btn" style="background:#475569;color:#fff;">Đóng</button>
+              <button type="button" id="m-copy" class="ep-bulk-btn" style="background:#15803d;color:#fff;">📋 Copy Lệnh Confirm</button>
+            </div>
+          </div>
+        `;
+        backdrop.querySelector("#m-close").onclick = () => backdrop.remove();
+        backdrop.onclick = (ev) => { if (ev.target === backdrop) backdrop.remove(); };
+        backdrop.querySelector("#m-copy").onclick = async () => {
+          try { await navigator.clipboard.writeText(cmd); this.Notice("✅ Đã copy lệnh Confirm Hoàn tiền!"); }
+          catch (err) { this.Notice(cmd); }
+          backdrop.remove();
+        };
+        document.body.appendChild(backdrop);
       };
     });
 

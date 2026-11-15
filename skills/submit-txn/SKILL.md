@@ -11,9 +11,10 @@ triggers:
 
 # Skill: Submit Transaction (`submit-txn`)
 
-## 1. Zero-Hallucination Rule
+## 1. Zero-Hallucination & Mandatory Category Rules (FORCE)
 - **NEVER** calculate `available_balance`, `net_debt`, or `remaining_cb_cap` mentally.
 - **ALWAYS** call `public.submit_agent_txn(...)` via `scripts/neon_cli.py submit-txn` (or Neon HTTP SQL endpoint) so PostgreSQL computes `persisted_cycle_tag`, `debt_cycle_tag`, and `final_price` deterministically.
+- **FORCE — BẮT BUỘC CÓ CATEGORY:** Mọi giao dịch tạo mới hoặc cập nhật **PHẢI** có `category_id` hợp lệ (khớp bảng `public.categories`, ví dụ `Online Shopping`, `Dining`, `Health`, `Education`, `Insurance`, `Transfer`, `Repayment`, `Refund`). Không được để `category_id IS NULL`. Nếu `submit_agent_txn` chưa tự map được category từ keyword/shop, phải tự suy luận category phù hợp nhất từ `public.categories` và cập nhật `category_id` ngay lập tức.
 
 ## 2. Step-by-Step Execution
 1. **Resolve Entities (if ambiguous):**

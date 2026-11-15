@@ -168,6 +168,8 @@ def generate_vault_snapshot():
                 tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
                 tx.recon, tx.from_account_id, fa.name AS target_account_name,
                 COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
+                s.image_url AS shop_image_url,
+                c.image_url AS category_image_url,
                 CASE
                     WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
                     WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, false) = false
@@ -181,6 +183,8 @@ def generate_vault_snapshot():
             LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
             LEFT JOIN public.accounts a ON a.id = t.account_id
             LEFT JOIN public.accounts fa ON fa.id = tx.from_account_id
+            LEFT JOIN public.shops s ON s.id = tx.shop_id
+            LEFT JOIN public.categories c ON c.id = tx.category_id
             LEFT JOIN cb_rule_best cr ON cr.account_id = t.account_id AND cr.category_id = tx.category_id
             WHERE t.status = 'posted'
             ORDER BY t.occurred_at DESC
