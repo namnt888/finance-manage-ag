@@ -1,0 +1,22 @@
+---
+name: reconcile-statement
+description: Reconcile bank or credit card monthly statements (PDF/CSV/image/text) against Neon DB transactions for a specific persisted_cycle_tag.
+triggers:
+  - /reconcile
+  - đối soát sao kê
+  - kiểm tra sao kê
+---
+
+# Skill: Statement Reconciliation (`reconcile-statement`)
+
+## 1. Reconciliation Steps
+1. **Query Recorded Transactions for Card & Cycle:**
+   ```bash
+   python3 scripts/neon_cli.py sql "SELECT id, occurred_at, amount, final_price, notes, shop_source, person_name FROM public.v_transactions_enriched WHERE LOWER(account_name) = LOWER($1) AND persisted_cycle_tag = $2 AND status = 'posted' ORDER BY occurred_at ASC" --params '["Shinhan Supreme", "2026-11"]'
+   ```
+2. **Compare Against Statement Lines:**
+   - Match by `(Date ± 2 days, Exact Amount)`.
+   - Flag **Missing in DB** (unrecorded transactions or auto FX/annual fees).
+   - Flag **Amount Drift** (FX fee difference or tip).
+   - Flag **Duplicate in DB**.
+3. **Propose Fixes:** Present a clean markdown diff table and ask for user confirmation before inserting missing rows via `scripts/neon_cli.py submit-txn`.

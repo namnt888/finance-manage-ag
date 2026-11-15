@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""
+Universal Zero-Dependency Excel Batch Inspector & Generator (`batch_xlsx.py`)
+=============================================================================
+Designed for `finance-manage-ag` (Zero-Code / Agent-First Personal Finance).
+Uses 100% Python Standard Library (`zipfile`, `xml.etree.ElementTree`, `urllib.request`, `json`)
+so it runs on any macOS / Linux / GitHub Actions runner without `pip install openpyxl`.
+
+Capabilities:
+1. `inspect <path_to_xlsx>`:
+   Auto-discovers sheets, header row, column mappings (STT, Account No, Receiver,
+   Bank Name, Amount, Note), sample dummy rows, cell style IDs (`s="..."`), and
+   embedded Bank Lookup dropdown sheets for ANY new bank `.xlsx` template.
+2. `generate --bank <MBB|VIB|...> [--batch-id <uuid> | --items-json <json_or_path>] [--output <out.xlsx>]`:
+   Clones the original `.xlsx` template byte-for-byte, resolves `mapped_bank_name`
+   via Neon `bank_mappings` (with fallback to the template's embedded bank sheet),
+   removes sample dummy rows (e.g. rows 5..14 in `vib.xlsx`), writes real batch rows
+   preserving exact cell styles (`s="..."`), and updates `xl/sharedStrings.xml`.
+"""
+
+import argparse
+import copy
+import json
+import os
+import re
+import sys
+import urllib.request
+import zipfile
+from datetime import datetime
+from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
+
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+AC_NS = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+ET.register_namespace("", MAIN_NS)
+ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+ET.register_namespace("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006")
+ET.register_namespace("x14ac", AC_NS)
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Built-in verified schemas for MBB and VIB; any new bank template in batches/templates/<bank>.xlsx
+# is either loaded from Neon `batch_settings.export_config` or auto-detected via `inspect_xlsx()`.
+BUILTIN_SCHEMAS = {
+    "MBB": {
+        "bank_type": "MBB",
+        "template_file": os.path.join(REPO_ROOT, "batches", "templates", "mbb.xlsx"),
+        "target_sheet_xml": "xl/worksheets/sheet1.xml",
+        "header_row": 2,
+        "start_row": 3,
+        "bank_name_field": "mbb_name",
+        "row_spans": "1:6",
+        "columns": [
+            {"col": "A", "field": "index", "type": "number", "style": "3"},
+            {"col": "B", "field": "bank_number", "type": "string", "style": "3"},
+            {"col": "C", "field": "receiver_name", "type": "string", "style": "3"},
+            {"col": "D", "field": "mapped_bank_name", "type": "string", "style": "3"},
+            {"col": "E", "field": "amount", "type": "number", "style": "4"},
+            {"col": "F", "field": "note", "type": "string", "style": "3"},
+        ],
+    },
+    "VIB": {
+        "bank_type": "VIB",
+        "template_file": os.path.join(REPO_ROOT, "batches", "templates", "vib.xlsx"),
+        "target_sheet_xml": "xl/worksheets/sheet1.xml",
+        "header_row": 4,
+        "start_row": 5,
+        "bank_name_field": "vib_name",
+        "row_spans": "1:7",
+        "columns": [
+            {"col": "A", "field": "index", "type": "number", "style": "30"},
+            {"col": "B", "field": "receiver_name", "type": "string", "style": "32"},
+            {"col": "C", "field": "bank_number", "type": "string", "style": "31"},
+            {"col": "D", "field": "amount", "type": "number", "style": "33"},
+            {"col": "E", "field": "note", "type": "string", "style": "36"},
+            {"col": "F", "field": "mapped_bank_name", "type": "string", "style": "37"},
+        ],
+    },
+}
+
+
+def load_neon_url():
+    env_url = os.environ.get("NEON_DATABASE_URL")
+    if env_url:
+        return env_url.strip().strip("\"'")
+    env_file = os.path.join(REPO_ROOT, ".env.local")
+    if os.path.exists(env_file):
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("NEON_DATABASE_URL="):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    return None
+
+
+def neon_query(sql, params=None):
+    db_url = load_neon_url()
+    if not db_url:
+        raise RuntimeError("NEON_DATABASE_URL not found in .env.local or environment")
+    u = urlparse(db_url)
+    endpoint = f"https://{u.hostname}/sql"
+    body = json.dumps({"query": sql, "params": params or []}).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Neon-Connection-String": db_url,
+        },
+    )
+    with urllib.request.urlopen(req) as resp:
+        return json.loads(resp.read().decode("utf-8")).get("rows", [])
+
+
+def split_col_row(cell_ref):
+    col = "".join(ch for ch in cell_ref if ch.isalpha())
+    row = int("".join(ch for ch in cell_ref if ch.isdigit()) or "0")
+    return col, row
+
+
+def read_shared_strings(zf):
+    if "xl/sharedStrings.xml" not in zf.namelist():
+        return []
+    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    ns = {"m": MAIN_NS}
+    strings = []
+    for si in root.findall("m:si", ns):
+        texts = [t.text or "" for t in si.findall(".//m:t", ns)]
+        strings.append("".join(texts))
+    return strings
+
+
+def classify_header_field(header_text):
+    h = header_text.lower()
+    if "stt" in h or "ord." in h or h.strip() == "no" or "số thứ tự" in h:
+        return ("index", "number")
+    if "số tài khoản" in h or "account no" in h or "stk" in h or "tài khoản nhận" in h:
+        return ("bank_number", "string")
+    if "người nhận" in h or "thụ hưởng" in h or "beneficiary" in h or "tên tài khoản" in h:
+        if "ngân hàng" not in h and "bank" not in h:
+            return ("receiver_name", "string")
+    if "ngân hàng" in h or "bank" in h or "chi nhánh" in h:
+        return ("mapped_bank_name", "string")
+    if "số tiền" in h or "amount" in h:
+        return ("amount", "number")
+    if "nội dung" in h or "diễn giải" in h or "detail" in h or "description" in h or "remark" in h:
+        return ("note", "string")
+    return ("unknown", "string")
+
+
+def inspect_xlsx(xlsx_path):
+    """Auto-discover structure of any bank .xlsx template."""
+    if not os.path.exists(xlsx_path):
+        raise FileNotFoundError(f"File not found: {xlsx_path}")
+
+    with zipfile.ZipFile(xlsx_path, "r") as zf:
+        strings = read_shared_strings(zf)
+        ns = {"m": MAIN_NS}
+
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheet_names = [
+            s.attrib.get("name")
+            for s in wb_root.findall(".//m:sheets/m:sheet", ns)
+        ]
+
+        sheet_files = sorted(
+            [f for f in zf.namelist() if f.startswith("xl/worksheets/sheet") and f.endswith(".xml")]
+        )
+
+        report = {
+            "file": xlsx_path,
+            "sheet_names": sheet_names,
+            "sheets": {},
+            "detected_schema": None,
+        }
+
+        for sf in sheet_files:
+            s_root = ET.fromstring(zf.read(sf))
+            rows_summary = []
+            for row_el in s_root.findall(".//m:sheetData/m:row", ns):
+                r_num = int(row_el.attrib.get("r", "0"))
+                cells = {}
+                styles = {}
+                for c in row_el.findall("m:c", ns):
+                    col, _ = split_col_row(c.attrib.get("r", ""))
+                    t = c.attrib.get("t")
+                    s = c.attrib.get("s")
+                    v_el = c.find("m:v", ns)
+                    is_el = c.find("m:is", ns)
+                    val = None
+                    if v_el is not None and v_el.text is not None:
+                        val = strings[int(v_el.text)] if t == "s" and int(v_el.text) < len(strings) else v_el.text
+                    elif is_el is not None:
+                        val = "".join(t_el.text or "" for t_el in is_el.findall(".//m:t", ns))
+                    if val is not None:
+                        cells[col] = val
+                    if s is not None:
+                        styles[col] = s
+                if cells:
+                    rows_summary.append({"row": r_num, "cells": cells, "styles": styles})
+            report["sheets"][sf] = {
+                "non_empty_rows": len(rows_summary),
+                "preview_rows": rows_summary[:10],
+            }
+
+            # Auto-detect header row on primary sheet (sheet1.xml)
+            if sf == "xl/worksheets/sheet1.xml":
+                header_row_info = None
+                for r_info in rows_summary[:10]:
+                    joined = " | ".join(str(v) for v in r_info["cells"].values()).lower()
+                    if ("stt" in joined or "số tài khoản" in joined) and ("số tiền" in joined or "amount" in joined):
+                        header_row_info = r_info
+                        break
+                if header_row_info:
+                    h_row = header_row_info["row"]
+                    start_row = h_row + 1
+                    sample_row = next((r for r in rows_summary if r["row"] == start_row), header_row_info)
+                    cols_config = []
+                    for col_letter, h_text in sorted(header_row_info["cells"].items()):
+                        field_name, field_type = classify_header_field(str(h_text))
+                        style_id = sample_row["styles"].get(col_letter) or header_row_info["styles"].get(col_letter) or "0"
+                        cols_config.append({
+                            "col": col_letter,
+                            "field": field_name,
+                            "type": field_type,
+                            "style": style_id,
+                            "header": str(h_text).replace("\n", " "),
+                        })
+                    report["detected_schema"] = {
+                        "bank_type": os.path.splitext(os.path.basename(xlsx_path))[0].upper(),
+                        "template_file": xlsx_path,
+                        "target_sheet_xml": sf,
+                        "header_row": h_row,
+                        "start_row": start_row,
+                        "existing_sample_rows": [r["row"] for r in rows_summary if r["row"] >= start_row],
+                        "columns": cols_config,
+                    }
+
+        return report
+
+
+def resolve_schema(bank_type, custom_template=None):
+    bt = bank_type.upper()
+    if bt in BUILTIN_SCHEMAS and not custom_template:
+        return copy.deepcopy(BUILTIN_SCHEMAS[bt])
+    tpl_path = custom_template or os.path.join(REPO_ROOT, "batches", "templates", f"{bt.lower()}.xlsx")
+    inspected = inspect_xlsx(tpl_path)
+    if not inspected.get("detected_schema"):
+        raise RuntimeError(f"Could not auto-detect header row in {tpl_path}. Please check the sheet layout.")
+    schema = inspected["detected_schema"]
+    schema["bank_name_field"] = f"{bt.lower()}_name"
+    schema["row_spans"] = f"1:{len(schema['columns'])}"
+    return schema
+
+
+def fetch_bank_lookup_map(bank_name_field):
+    """Load bank_code/short_name/aliases -> target bank name from Neon DB."""
+    lookup = {}
+    try:
+        rows = neon_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
+        for r in rows:
+            target_val = r.get(bank_name_field) or r.get("mbb_name") or r.get("short_name")
+            if not target_val:
+                continue
+            for key in [r.get("bank_code"), r.get("short_name")]:
+                if key:
+                    lookup[key.strip().upper()] = target_val
+            aliases = r.get("aliases")
+            if isinstance(aliases, str):
+                try:
+                    aliases = json.loads(aliases)
+                except Exception:
+                    aliases = []
+            if isinstance(aliases, list):
+                for a in aliases:
+                    if a:
+                        lookup[str(a).strip().upper()] = target_val
+    except Exception as e:
+        sys.stderr.write(f"[warn] Could not query bank_mappings from Neon ({e}); using raw bank_name.\n")
+    return lookup
+
+
+def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
+    """Fetch batch items from Neon DB by batch_id or latest batch of bank_type."""
+    if not batch_id:
+        rows = neon_query(
+            "SELECT id, name, bank_type, month_year FROM public.batches WHERE UPPER(bank_type) = $1 ORDER BY created_at DESC LIMIT 1",
+            [bank_type.upper()],
+        )
+        if not rows:
+            raise RuntimeError(f"No batch found in Neon DB for bank_type={bank_type}")
+        batch_id = rows[0]["id"]
+        batch_meta = rows[0]
+    else:
+        rows = neon_query(
+            "SELECT id, name, bank_type, month_year FROM public.batches WHERE id = $1::uuid",
+            [batch_id],
+        )
+        batch_meta = rows[0] if rows else {"id": batch_id, "name": batch_id, "bank_type": bank_type}
+
+    items = neon_query(
+        """
+        SELECT
+            bi.id,
+            bi.receiver_name,
+            bi.bank_number,
+            bi.bank_code,
+            bi.amount,
+            bi.note,
+            a.name AS target_account_name,
+            a.account_number AS account_default_number,
+            a.receiver_name AS account_default_receiver
+        FROM public.batch_items bi
+        LEFT JOIN public.accounts a ON a.id = bi.target_account_id
+        WHERE bi.batch_id = $1::uuid
+        ORDER BY bi.created_at ASC, bi.id ASC
+        """,
+        [batch_id],
+    )
+    return batch_meta, items
+
+
+def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
+    """Clone template .xlsx, clear dummy rows >= start_row, and write batch items preserving styles."""
+    schema = resolve_schema(bank_type, custom_template=custom_template)
+    tpl_path = schema["template_file"]
+    if not os.path.exists(tpl_path):
+        raise FileNotFoundError(f"Template file not found: {tpl_path}")
+
+    bank_lookup = fetch_bank_lookup_map(schema.get("bank_name_field", "mbb_name"))
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+
+    with zipfile.ZipFile(tpl_path, "r") as zin:
+        # 1. Parse sharedStrings.xml so we can append new strings cleanly
+        ss_xml_bytes = zin.read("xl/sharedStrings.xml")
+        ss_root = ET.fromstring(ss_xml_bytes)
+        ns = {"m": MAIN_NS}
+        existing_strings = []
+        string_to_idx = {}
+        for idx, si in enumerate(ss_root.findall("m:si", ns)):
+            text_val = "".join(t.text or "" for t in si.findall(".//m:t", ns))
+            existing_strings.append(text_val)
+            if text_val not in string_to_idx:
+                string_to_idx[text_val] = idx
+
+        def get_or_add_shared_string(val):
+            s_val = str(val if val is not None else "")
+            if s_val in string_to_idx:
+                return string_to_idx[s_val]
+            new_idx = len(existing_strings)
+            existing_strings.append(s_val)
+            string_to_idx[s_val] = new_idx
+            si_el = ET.SubElement(ss_root, f"{{{MAIN_NS}}}si")
+            t_el = ET.SubElement(si_el, f"{{{MAIN_NS}}}t")
+            if s_val.startswith(" ") or s_val.endswith(" ") or "\n" in s_val:
+                t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            t_el.text = s_val
+            return new_idx
+
+        # 2. Parse target worksheet XML (e.g., xl/worksheets/sheet1.xml)
+        sheet_xml_path = schema["target_sheet_xml"]
+        sheet_root = ET.fromstring(zin.read(sheet_xml_path))
+        sheet_data = sheet_root.find("m:sheetData", ns)
+
+        start_row = int(schema["start_row"])
+        # Remove all existing rows >= start_row (clears dummy rows like rows 5..14 in vib.xlsx)
+        for row_el in list(sheet_data.findall("m:row", ns)):
+            r_num = int(row_el.attrib.get("r", "0"))
+            if r_num >= start_row:
+                sheet_data.remove(row_el)
+
+        # 3. Append new data rows starting at start_row
+        for idx, item in enumerate(items, start=1):
+            r_num = start_row + idx - 1
+            row_el = ET.SubElement(sheet_data, f"{{{MAIN_NS}}}row")
+            row_el.set("r", str(r_num))
+            if schema.get("row_spans"):
+                row_el.set("spans", schema["row_spans"])
+            row_el.set(f"{{{AC_NS}}}dyDescent", "0.25")
+
+            # Resolve bank name from bank_code or mapped_bank_name
+            raw_bank_code = str(item.get("bank_code") or item.get("bank_name") or "").strip().upper()
+            mapped_bank = (
+                item.get("mapped_bank_name")
+                or bank_lookup.get(raw_bank_code)
+                or item.get("bank_name")
+                or raw_bank_code
+            )
+
+            row_values = {
+                "index": idx,
+                "receiver_name": item.get("receiver_name") or item.get("account_default_receiver") or "NGUYEN THANH NAM",
+                "bank_number": str(item.get("bank_number") or item.get("account_default_number") or ""),
+                "mapped_bank_name": mapped_bank,
+                "amount": int(round(float(item.get("amount") or 0))),
+                "note": item.get("note") or f"{item.get('target_account_name') or 'Batch Transfer'}",
+            }
+
+            for col_cfg in schema["columns"]:
+                col_letter = col_cfg["col"]
+                field_name = col_cfg["field"]
+                field_type = col_cfg["type"]
+                style_id = col_cfg.get("style")
+                cell_ref = f"{col_letter}{r_num}"
+
+                c_el = ET.SubElement(row_el, f"{{{MAIN_NS}}}c")
+                c_el.set("r", cell_ref)
+                if style_id is not None:
+                    c_el.set("s", str(style_id))
+
+                val = row_values.get(field_name, "")
+                v_el = ET.SubElement(c_el, f"{{{MAIN_NS}}}v")
+                if field_type == "number":
+                    v_el.text = str(val)
+                else:
+                    c_el.set("t", "s")
+                    ss_idx = get_or_add_shared_string(val)
+                    v_el.text = str(ss_idx)
+
+        # Update sharedStrings count attributes
+        ss_root.set("count", str(len(existing_strings)))
+        ss_root.set("uniqueCount", str(len(existing_strings)))
+
+        # Update dimension ref if present
+        dim_el = sheet_root.find("m:dimension", ns)
+        if dim_el is not None and items:
+            last_col = schema["columns"][-1]["col"]
+            last_row = start_row + len(items) - 1
+            dim_el.set("ref", f"A1:{last_col}{last_row}")
+
+        # 4. Write new .xlsx zip preserving every other file untouched
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item_info in zin.infolist():
+                fname = item_info.filename
+                if fname == "xl/sharedStrings.xml":
+                    zout.writestr(item_info, ET.tostring(ss_root, encoding="utf-8", xml_declaration=True))
+                elif fname == sheet_xml_path:
+                    zout.writestr(item_info, ET.tostring(sheet_root, encoding="utf-8", xml_declaration=True))
+                else:
+                    zout.writestr(item_info, zin.read(fname))
+
+    return {
+        "status": "ok",
+        "bank_type": bank_type.upper(),
+        "template_used": tpl_path,
+        "output_file": os.path.abspath(output_path),
+        "rows_written": len(items),
+        "total_amount": sum(int(round(float(i.get("amount") or 0))) for i in items),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Universal Batch Excel Inspector & Generator")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_inspect = sub.add_parser("inspect", help="Inspect any .xlsx template and auto-detect its schema")
+    p_inspect.add_argument("xlsx_path", help="Path to the .xlsx template file")
+
+    p_gen = sub.add_parser("generate", help="Generate a populated batch .xlsx from template")
+    p_gen.add_argument("--bank", required=True, help="Bank type (MBB, VIB, or new bank code)")
+    p_gen.add_argument("--template", help="Optional custom template .xlsx path")
+    p_gen.add_argument("--batch-id", help="Load batch_items from Neon DB by batch UUID")
+    p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Neon DB")
+    p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
+    p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
+
+    args = parser.parse_args()
+
+    if args.cmd == "inspect":
+        res = inspect_xlsx(args.xlsx_path)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "generate":
+        if args.items_json:
+            if os.path.exists(args.items_json):
+                with open(args.items_json, "r", encoding="utf-8") as f:
+                    items = json.load(f)
+            else:
+                items = json.loads(args.items_json)
+        elif args.batch_id or args.latest_batch:
+            _, items = fetch_batch_items_from_neon(batch_id=args.batch_id, bank_type=args.bank)
+        else:
+            raise SystemExit("Must provide --items-json, --batch-id, or --latest-batch")
+
+        out_path = args.output or os.path.join(
+            REPO_ROOT,
+            "batches",
+            "exports",
+            f"{args.bank.upper()}_Batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+        )
+        result = generate_batch_xlsx(args.bank, items, out_path, custom_template=args.template)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

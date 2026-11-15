@@ -2,7 +2,11 @@
 .env
 .env.local
 .env.*.local
+*.local.md
 !.env.example
+
+# Generated Batch Exports
+batches/exports/*.xlsx
 
 # macOS / OS files
 .DS_Store
