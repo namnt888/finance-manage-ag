@@ -81,6 +81,11 @@ style.textContent = `
   .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
   .ep-person-link { text-decoration: none !important; }
+  .ep-id-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: 11px; color: var(--text-muted); cursor: pointer; }
+  .ep-id-btn:hover { border-color: var(--interactive-accent); color: var(--text-normal); }
+  .ep-bulk-bar { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: #1e293b; color: #ffffff; font-size: 12.5px; font-weight: 600; }
+  .ep-bulk-bar.active { display: flex; }
+  .ep-bulk-btn { padding: 4px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: 700; }
 `;
 root.appendChild(style);
 
@@ -407,16 +412,27 @@ if (!snap) {
       ${hiddenHtml}
     `;
 
+    const selectedIds = new Set();
+
     secTxns.innerHTML = `
       <div class="ep-sec-title">
         <span>🧾 4. Danh Sách Giao Dịch Chi Tiết (Transactions)</span>
         <span>Hiển thị <b>${Math.min(rows.length, 150)} / ${rows.length}</b> giao dịch khớp lọc</span>
+      </div>
+      <div class="ep-bulk-bar" id="ep-bulk-bar">
+        <span id="ep-bulk-count">✅ Đã chọn 0 giao dịch</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 Copy IDs (Gửi Agent sửa)</button>
+          <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ Bỏ chọn</button>
+        </div>
       </div>
       ${rows.length === 0 ? "<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>Không tìm thấy giao dịch nào khớp từ khoá / bộ lọc.</p>" : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
           <thead>
             <tr>
+              <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="Chọn tất cả" /></th>
+              <th>ID</th>
               <th>Thời gian</th>
               <th>Kỳ</th>
               <th>Loại GD</th>
@@ -441,7 +457,10 @@ if (!snap) {
               const acctCell = aWiki
                 ? `<a class="internal-link" data-href="${aWiki}" href="${aWiki}"><b>${t.account_name}</b></a>`
                 : `<b>${t.account_name || "—"}</b>`;
+              const shortId = t.id ? String(t.id).slice(0, 8) : "—";
               return `<tr>
+                <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
+                <td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn" data-copy="${t.id}" title="Copy full ID: ${t.id}"><span>${shortId}</span><span>📋</span></button>` : "—"}</td>
                 <td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${t.ngay || "—"}</td>
                 <td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>
                 <td><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span></td>
@@ -457,6 +476,75 @@ if (!snap) {
         </table>
       </div>`}
     `;
+
+    const bulkBar = secTxns.querySelector("#ep-bulk-bar");
+    const bulkCount = secTxns.querySelector("#ep-bulk-count");
+    const updateBulkUI = () => {
+      if (!bulkBar || !bulkCount) return;
+      bulkCount.textContent = `✅ Đã chọn ${selectedIds.size} giao dịch`;
+      bulkBar.classList.toggle("active", selectedIds.size > 0);
+    };
+
+    const checkAll = secTxns.querySelector("#ep-check-all");
+    if (checkAll) {
+      checkAll.onchange = (e) => {
+        const checked = e.target.checked;
+        secTxns.querySelectorAll(".ep-row-check").forEach(cb => {
+          cb.checked = checked;
+          const id = cb.getAttribute("data-id");
+          if (id) { if (checked) selectedIds.add(id); else selectedIds.delete(id); }
+        });
+        updateBulkUI();
+      };
+    }
+
+    secTxns.querySelectorAll(".ep-row-check").forEach(cb => {
+      cb.onchange = (e) => {
+        const id = cb.getAttribute("data-id");
+        if (!id) return;
+        if (e.target.checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+        updateBulkUI();
+      };
+    });
+
+    secTxns.querySelectorAll(".ep-id-btn").forEach(btn => {
+      btn.onclick = async () => {
+        const fullId = btn.getAttribute("data-copy");
+        if (!fullId) return;
+        try {
+          await navigator.clipboard.writeText(fullId);
+          new Notice(`📋 Đã copy ID: ${fullId}`);
+        } catch (err) {
+          new Notice(`ID: ${fullId}`);
+        }
+      };
+    });
+
+    const copyIdsBtn = secTxns.querySelector("#ep-copy-ids");
+    if (copyIdsBtn) {
+      copyIdsBtn.onclick = async () => {
+        const list = Array.from(selectedIds);
+        if (!list.length) return;
+        const payload = `Txn IDs (${list.length}):\n` + list.join("\n");
+        try {
+          await navigator.clipboard.writeText(payload);
+          new Notice(`📋 Đã copy ${list.length} Txn IDs vào clipboard!`);
+        } catch (err) {
+          new Notice(payload);
+        }
+      };
+    }
+
+    const clearIdsBtn = secTxns.querySelector("#ep-clear-ids");
+    if (clearIdsBtn) {
+      clearIdsBtn.onclick = () => {
+        selectedIds.clear();
+        if (checkAll) checkAll.checked = false;
+        secTxns.querySelectorAll(".ep-row-check").forEach(cb => { cb.checked = false; });
+        updateBulkUI();
+      };
+    }
   }
 
   renderReportAndTxns();
