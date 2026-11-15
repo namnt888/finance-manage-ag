@@ -80,7 +80,6 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
     cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
     cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Number(r.cashback_share_fixed) : "",
     shop_source: r.shop_source || "",
-    recon: r.recon || "",
     cycle_tag: cycleTag,
   }));
 

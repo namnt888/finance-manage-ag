@@ -326,7 +326,6 @@ def sync_person_sheet(person_query, cycle_tag=None):
             COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
             ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
             COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
-            COALESCE(t.recon, '') AS recon,
             COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) AS cycle_tag
         FROM public.transactions t
         LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -352,7 +351,6 @@ def sync_person_sheet(person_query, cycle_tag=None):
             "cashback_share_percent": pct if pct > 0 else "",
             "cashback_share_fixed": fix if fix > 0 else "",
             "shop_source": r.get("shop_source") or "",
-            "recon": r.get("recon") or "",
             "cycle_tag": cycle_tag,
         })
 
