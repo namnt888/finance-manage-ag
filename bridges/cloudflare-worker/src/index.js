@@ -355,9 +355,15 @@ function buildTelegramProviderList(env, hasImage) {
     providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: env.GITHUB_TOKEN.trim(), model: (env.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
   }
   if (env.OPENROUTER_API_KEY) {
-    providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: (env.OPENROUTER_MODEL || "openrouter/free").trim() });
-    if (!env.OPENROUTER_MODEL) {
-      providers.push({ name: "openrouter-gemma", url: "https://openrouter.ai/api/v1/chat/completions", key: env.OPENROUTER_API_KEY.trim(), model: "google/gemma-4-31b-it:free" });
+    const orKey = env.OPENROUTER_API_KEY.trim();
+    const orModels = [
+      env.OPENROUTER_MODEL ? env.OPENROUTER_MODEL.trim() : null,
+      "openrouter/free",
+      "google/gemma-4-31b-it:free",
+      "nvidia/nemotron-3.5-lightning:free",
+    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+    for (const m of orModels) {
+      providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: orKey, model: m });
     }
   }
   if (env.DEEPSEEK_API_KEY) {
@@ -658,7 +664,7 @@ export default {
         });
       }
 
-      // 2.5 Live AI Models Discovery (no more guessing model slugs!)
+      // 2b. Live AI Provider Models Discovery (checks which models work with your configured secrets)
       if (url.pathname === "/api/ai-models") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
         if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
@@ -666,8 +672,8 @@ export default {
         }
         const out = {};
         if (env.OPENROUTER_API_KEY) {
-          const r = await fetch("https://openrouter.ai/api/v1/models").then((x) => x.json()).catch((e) => ({ error: e.message }));
-          out.openrouter_free_tools = (r.data || []).filter((m) => (m.id.endsWith(":free") || m.id === "openrouter/free") && (m.supported_parameters || []).includes("tools")).map((m) => m.id);
+          const r = await fetch("https://openrouter.ai/api/v1/models", { headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.openrouter_free_with_tools = (r.data || []).filter((m) => m.id.endsWith(":free") && (m.supported_parameters || []).includes("tools")).map((m) => m.id);
         }
         if (env.GROQ_API_KEY) {
           const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${env.GROQ_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
@@ -676,6 +682,10 @@ export default {
         if (env.MISTRAL_API_KEY) {
           const r = await fetch("https://api.mistral.ai/v1/models", { headers: { Authorization: `Bearer ${env.MISTRAL_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
           out.mistral = (r.data || []).map((m) => m.id);
+        }
+        if (env.GEMINI_API_KEY) {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${env.GEMINI_API_KEY.trim()}`).then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.gemini = (r.models || []).map((m) => m.name);
         }
         return new Response(JSON.stringify(out, null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
       }
