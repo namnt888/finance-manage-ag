@@ -289,7 +289,7 @@ class EntityPageView {
         <div class="ep-kpi"><div class="lbl">👤 Người Nợ</div><div class="val">${displayPerson}</div></div>
         <div class="ep-kpi"><div class="lbl">📅 Nợ ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
         <div class="ep-kpi"><div class="lbl">🟢 Đã Trả ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟠 Tổng Còn Nợ Ròng</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? "✅ Đã trả" : fmtVND(totNet)}</div></div>
+        <div class="ep-kpi"><div class="lbl">🟠 Tổng Còn Nợ (All kỳ)</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? "✅ Đã trả" : fmtVND(totNet)}</div></div>
       `;
     } else if (this.acct && this.acct.type === "credit_card") {
       const cbRows = (this.snap.cashback || []).filter((c) => String(c.account_name || "").toLowerCase() === this.resolvedAcctLower);
@@ -318,9 +318,19 @@ class EntityPageView {
     const imgUrl = this.mode === "person" ? (this.person && this.person.image_url) : (this.acct && this.acct.image_url);
     const imgHtml = imgUrl ? `<img src="${imgUrl}" class="${this.acct && this.acct.type === "credit_card" ? "ep-thumb-card" : "ep-thumb-icon"}" alt="" />` : "";
 
+    const cycleOptsHtml = `
+      <option value="CURRENT_CYCLE">📅 Kỳ mới nhất (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
+      <option value="ALL">♾️ Toàn bộ (${this.baseTxns.length} GD)</option>
+      ${this.allYears.map((y) => `<option value="YEAR_${y}">🗓️ Cả năm ${y}</option>`).join("")}
+      <optgroup label="Chọn từng kỳ">
+        ${this.allCycles.map((c) => `<option value="CYCLE_${c}">Kỳ ${this.formatCycleRange(c, billingDay)}</option>`).join("")}
+      </optgroup>
+    `;
+
     let html = `
       <summary class="ep-sec-title">
         <span>📌 1. Tóm Tắt Thực Thể</span>
+        <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;padding:3px 8px;font-size:11.5px;">${cycleOptsHtml}</select>
         ${collapsedBadge}
         <a class="internal-link" data-href="dashboards/00-Command-Center" href="dashboards/00-Command-Center" style="font-size:11px;">🏠 Command Center</a>
       </summary>
@@ -389,6 +399,17 @@ class EntityPageView {
     }
 
     sec.innerHTML = html;
+    const sumCycle = sec.querySelector("#ep-summary-cycle");
+    if (sumCycle) {
+      sumCycle.value = this.state.periodScope;
+      sumCycle.onclick = (e) => e.stopPropagation();
+      sumCycle.onmousedown = (e) => e.stopPropagation();
+      sumCycle.onchange = (e) => {
+        this.state.periodScope = e.target.value;
+        if (this.selScope) this.selScope.value = e.target.value;
+        this.renderReportAndTxns();
+      };
+    }
     sec.querySelectorAll(".ep-repay-btn").forEach((btn) => {
       btn.onclick = async () => {
         const p = btn.getAttribute("data-person");
@@ -647,6 +668,9 @@ class EntityPageView {
   }
 
   updateFilterControlsUI() {
+    if (this.selScope && this.selScope.value !== this.state.periodScope) {
+      this.selScope.value = this.state.periodScope;
+    }
     if (this.clearSearchBtn) {
       this.clearSearchBtn.classList.toggle("visible", this.state.search.trim() !== "");
     }
@@ -727,7 +751,7 @@ class EntityPageView {
       </summary>
       <div class="ep-report-totals">
         <div class="ep-kpi"><div class="lbl">🟢 Tổng Thu (+In)</div><div class="val" style="color:#16a34a">+${fmtVND(sumIn)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🔴 Chi Tiêu (-Out)</div><div class="val" style="color:#e11d48">-${fmtVND(sumPersonalOut)}</div></div>
+        ${this.mode === "person" ? "" : `<div class="ep-kpi"><div class="lbl">🔴 Chi Tiêu (-Out)</div><div class="val" style="color:#e11d48">-${fmtVND(sumPersonalOut)}</div></div>`}
         <div class="ep-kpi"><div class="lbl">🟠 Quẹt Hộ (Nợ)</div><div class="val" style="color:#d97706">-${fmtVND(sumDebtOut)}</div></div>
         <div class="ep-kpi"><div class="lbl">✨ Cashback Share</div><div class="val" style="color:#0284c7">${fmtVND(sumCb)}</div></div>
       </div>
