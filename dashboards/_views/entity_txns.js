@@ -17,19 +17,20 @@ const fmtShort = (n) => {
 };
 
 const ALL_COLS = [
-  { key: "id", label: "ID", defaultOn: true },
-  { key: "time", label: "Ngày", defaultOn: true },
-  { key: "cycle", label: "Kỳ", defaultOn: true },
-  { key: "type", label: "Loại", defaultOn: true },
-  { key: "account", label: "Tài khoản", defaultOn: true },
-  { key: "person", label: "Người nợ", defaultOn: true },
-  { key: "shop", label: "Shop", defaultOn: true },
-  { key: "category", label: "Category", defaultOn: true },
-  { key: "notes", label: "Ghi chú", defaultOn: true },
-  { key: "amount", label: "Số tiền", defaultOn: true },
-  { key: "back_share", label: "Back", defaultOn: true },
-  { key: "total_back", label: "Total Back", defaultOn: true },
-  { key: "profit", label: "Profit", defaultOn: true },
+  { key: "id", label: "ID", defaultOn: true, type: "text" },
+  { key: "time", label: "Ngày", defaultOn: true, type: "date" },
+  { key: "cycle", label: "Kỳ", defaultOn: true, type: "text" },
+  { key: "type", label: "Loại", defaultOn: true, type: "text" },
+  { key: "account", label: "Tài khoản", defaultOn: true, type: "text" },
+  { key: "notes", label: "Ghi chú", defaultOn: true, type: "text" },
+  { key: "person", label: "Người nợ", defaultOn: true, type: "text" },
+  { key: "shop", label: "Shop", defaultOn: true, type: "text" },
+  { key: "amount", label: "Số tiền", defaultOn: true, type: "number" },
+  { key: "back_share", label: "Back", defaultOn: true, type: "number" },
+  { key: "total_back", label: "Total Back", defaultOn: true, type: "number" },
+  { key: "profit", label: "Profit", defaultOn: true, type: "number" },
+  { key: "final_price", label: "Final Price", defaultOn: true, type: "number", alwaysOn: true },
+  { key: "category", label: "Category", defaultOn: true, type: "text" },
 ];
 
 class EntityPageView {
@@ -53,8 +54,41 @@ class EntityPageView {
       topN: "5",
       sort: "DATE_DESC",
       search: "",
+      chartType: "bar",
+      page: 1,
+      pageSize: 50,
+      colFilters: [],
     };
     this.colVis = this.loadColumnPrefs();
+  }
+
+  getVisibleColsForMode() {
+    return ALL_COLS.filter((c) => !(this.mode === "person" && c.key === "person") && !c.alwaysOn);
+  }
+
+  bindFloatingTooltips(container) {
+    if (!container) return;
+    const hideTip = () => document.querySelectorAll(".ep-float-tip").forEach((el) => el.remove());
+    container.querySelectorAll(".ep-tip[data-tip]").forEach((el) => {
+      el.addEventListener("mouseenter", () => {
+        hideTip();
+        const text = el.getAttribute("data-tip");
+        if (!text) return;
+        const tip = document.createElement("div");
+        tip.className = "ep-float-tip";
+        tip.textContent = text;
+        document.body.appendChild(tip);
+        const r = el.getBoundingClientRect();
+        const tr = tip.getBoundingClientRect();
+        let top = r.top - tr.height - 6;
+        if (top < 6) top = r.bottom + 6;
+        let left = r.left + r.width / 2 - tr.width / 2;
+        left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, left));
+        tip.style.top = `${top}px`;
+        tip.style.left = `${left}px`;
+      });
+      el.addEventListener("mouseleave", hideTip);
+    });
   }
 
   toast(msg) {
@@ -185,8 +219,24 @@ class EntityPageView {
       .ep-sync-btn.hidden-sheet { border-color: #d97706; background: rgba(245,158,11,0.14); color: #d97706; }
       .ep-table tbody tr.ep-row-selected { background: rgba(56,189,248,0.15) !important; }
       .ep-tip { position: relative; }
-      .ep-tip:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%); background: #0f172a; color: #f8fafc; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; white-space: nowrap; z-index: 9999; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
+      .ep-float-tip { position: fixed; background: #0f172a; color: #f8fafc; padding: 5px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; z-index: 99999; pointer-events: none; box-shadow: 0 6px 18px rgba(0,0,0,0.45); border: 1px solid rgba(148,163,184,0.35); }
       .ep-toast { position: fixed; right: 18px; bottom: 18px; z-index: 10000; background: #0f172a; color: #f8fafc; border: 1.5px solid #38bdf8; border-radius: 9px; padding: 8px 14px; font-size: 12.5px; font-weight: 700; box-shadow: 0 10px 28px rgba(0,0,0,0.4); pointer-events: none; }
+      .ep-kpi-green { border: 1.5px solid #16a34a !important; background: rgba(22,163,74,0.13) !important; }
+      .ep-kpi-alert { border: 1.5px solid #e11d48 !important; background: rgba(225,29,72,0.08) !important; }
+      .ep-linked-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin-top: 8px; }
+      .ep-linked-card { padding: 7px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; text-decoration: none !important; }
+      .ep-linked-card:hover { border-color: var(--interactive-accent); }
+      .ep-pager { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); font-size: 12px; }
+      .ep-pager-btns { display: flex; align-items: center; gap: 6px; }
+      .ep-pager-btn { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); font-size: 12px; font-weight: 600; cursor: pointer; }
+      .ep-pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+      .ep-colfilter-panel { display: none; flex-direction: column; gap: 8px; padding: 10px 12px; margin-top: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; font-size: 12px; }
+      .ep-colfilter-panel.open { display: flex; }
+      .ep-cf-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .ep-cf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      .ep-cf-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: rgba(37,99,235,0.14); border: 1px solid rgba(37,99,235,0.35); color: var(--text-normal); font-size: 11.5px; font-weight: 600; }
+      .ep-cf-chip button { border: none; background: transparent; color: #e11d48; cursor: pointer; font-weight: 800; padding: 0 2px; }
+      .ep-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: center; margin-top: 8px; }
       .ep-avatar { width: 17px; height: 17px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
       .ep-acct-ico { height: 15px; width: auto; max-width: 24px; object-fit: contain; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
       .ep-shop-ico { height: 18px; width: 18px; object-fit: contain; vertical-align: middle; border-radius: 3px; }
@@ -285,32 +335,47 @@ class EntityPageView {
       const curDebtHtml = curDebt <= 0 ? "✅ Đã trả" : fmtVND(curDebt);
       const curBadgeVal = curDebt <= 0 ? "Đã trả" : fmtVND(curDebt);
       collapsedBadge = `<span class="ep-pill" style="background:${totNet > 0 ? "#b45309" : "#15803d"};">${scopeLabel}: ${curBadgeVal} • Tổng nợ: ${fmtVND(totNet)}</span>`;
+      const curCardCls = curDebt <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
+      const totCardCls = totNet <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       row1Kpis = `
         <div class="ep-kpi"><div class="lbl">👤 Người Nợ</div><div class="val">${displayPerson}</div></div>
-        <div class="ep-kpi"><div class="lbl">📅 Nợ ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
+        <div class="${curCardCls}"><div class="lbl">📅 Nợ ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
         <div class="ep-kpi"><div class="lbl">🟢 Đã Trả ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟠 Tổng Còn Nợ (All kỳ)</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? "✅ Đã trả" : fmtVND(totNet)}</div></div>
-      `;
-    } else if (this.acct && this.acct.type === "credit_card") {
-      const cbRows = (this.snap.cashback || []).filter((c) => String(c.account_name || "").toLowerCase() === this.resolvedAcctLower);
-      const matchedCb = selCycle ? cbRows.find((c) => c.cycle_tag === selCycle) : cbRows[0];
-      const latestCb = matchedCb || cbRows[0] || {};
-      const cTag = selCycle || latestCb.cycle_tag || this.currentCycle;
-      collapsedBadge = `<span class="ep-pill" style="background:#be123c;">Kỳ ${this.formatCycleRange(cTag, billingDay)} • Dư nợ: ${fmtVND(this.acct.utilized_debt)}</span>`;
-      row1Kpis = `
-        <div class="ep-kpi"><div class="lbl">💳 Hạn Mức & Chu Kỳ</div><div class="val">${fmtShort(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(SK ${billingDay || "—"} • Hạn ${this.acct.payment_due_day || "—"})</span></div></div>
-        <div class="ep-kpi"><div class="lbl">🔴 Dư Nợ Hiện Tại</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Còn Lại</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
-        <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
+        <div class="${totCardCls}"><div class="lbl">🟠 Tổng Còn Nợ (All kỳ)</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? "✅ Đã trả" : fmtVND(totNet)}</div></div>
       `;
     } else if (this.acct) {
-      collapsedBadge = `<span class="ep-pill" style="background:#15803d;">Khả dụng: ${fmtVND(this.acct.available_balance)}</span>`;
-      row1Kpis = `
-        <div class="ep-kpi"><div class="lbl">🏦 Số Tài Khoản</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
-        <div class="ep-kpi"><div class="lbl">💰 Số Dư Riêng</div><div class="val">${fmtVND(this.acct.own_balance)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Gộp</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
-        <div class="ep-kpi"><div class="lbl">🔀 Luồng Tiền</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
-      `;
+      let acctDebtOut = 0, acctDebtIn = 0;
+      for (const t of this.baseTxns) {
+        const cls = this.classifyTxn(t);
+        if (cls.code === "out_debt") acctDebtOut += Math.abs(Number(t.final_price || t.amount || 0));
+        else if (cls.code === "in_repay" && t.person_name) acctDebtIn += Math.abs(Number(t.amount || 0));
+      }
+      const debtCardHtml = (acctDebtOut > 0 || acctDebtIn > 0)
+        ? `<div class="ep-kpi"><div class="lbl">🤝 Quẹt hộ & Đã thu</div><div class="val" style="font-size:12.5px;"><span style="color:#d97706">-${fmtShort(acctDebtOut)}</span> • <span style="color:#16a34a">+${fmtShort(acctDebtIn)}</span></div></div>`
+        : "";
+      if (this.acct.type === "credit_card") {
+        const cbRows = (this.snap.cashback || []).filter((c) => String(c.account_name || "").toLowerCase() === this.resolvedAcctLower);
+        const matchedCb = selCycle ? cbRows.find((c) => c.cycle_tag === selCycle) : cbRows[0];
+        const latestCb = matchedCb || cbRows[0] || {};
+        const cTag = selCycle || latestCb.cycle_tag || this.currentCycle;
+        collapsedBadge = `<span class="ep-pill" style="background:#be123c;">Kỳ ${this.formatCycleRange(cTag, billingDay)} • Dư nợ: ${fmtVND(this.acct.utilized_debt)}</span>`;
+        row1Kpis = `
+          <div class="ep-kpi"><div class="lbl">💳 Hạn Mức & Chu Kỳ</div><div class="val">${fmtShort(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(SK ${billingDay || "—"} • Hạn ${this.acct.payment_due_day || "—"})</span></div></div>
+          <div class="ep-kpi"><div class="lbl">🔴 Dư Nợ Hiện Tại</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Còn Lại</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
+          ${debtCardHtml}
+        `;
+      } else {
+        collapsedBadge = `<span class="ep-pill" style="background:#15803d;">Khả dụng: ${fmtVND(this.acct.available_balance)}</span>`;
+        row1Kpis = `
+          <div class="ep-kpi"><div class="lbl">🏦 Số Tài Khoản</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
+          <div class="ep-kpi"><div class="lbl">💰 Số Dư Riêng</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Gộp</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🔀 Luồng Tiền</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
+          ${debtCardHtml}
+        `;
+      }
     }
 
     const curYrStats = this.computeYearSummary(this.currentYear);
@@ -347,30 +412,28 @@ class EntityPageView {
       </div>
     `;
 
-    const linksParts = [];
+    const linkedCards = [];
+    const pushLinkedCard = (roleLabel, icon, name, fallbackWiki) => {
+      const obj = this.acctByName[String(name).toLowerCase()];
+      const wiki = obj ? obj.wiki_path : fallbackWiki;
+      const bal = obj ? Number(obj.available_balance ?? obj.own_balance ?? 0) : null;
+      const balColor = bal === null ? "var(--text-muted)" : (bal >= 0 ? "#16a34a" : "#e11d48");
+      const balText = bal === null ? "—" : fmtVND(bal);
+      linkedCards.push(`<a class="internal-link ep-linked-card" data-href="${wiki}" href="${wiki}"><span style="color:var(--text-muted);font-size:10.5px;text-transform:uppercase;">${icon} ${roleLabel}</span><b>${name}</b><span style="color:${balColor};font-weight:700;font-variant-numeric:tabular-nums;">Số dư: ${balText}</span></a>`);
+    };
     if (this.acct) {
       if (this.acct.parent_account_name) {
-        const pObj = this.acctByName[String(this.acct.parent_account_name).toLowerCase()];
-        const pWiki = pObj ? pObj.wiki_path : "accounts/banks/_INDEX";
-        linksParts.push(`<span>🏦 <b>TK Gốc:</b> <a class="internal-link" data-href="${pWiki}" href="${pWiki}">${this.acct.parent_account_name}</a></span>`);
+        pushLinkedCard("TK Gốc", "🏦", this.acct.parent_account_name, "accounts/banks/_INDEX");
       }
-      if (Array.isArray(this.acct.child_yield_pockets) && this.acct.child_yield_pockets.length > 0) {
-        const ypLinks = this.acct.child_yield_pockets.map((yp) => {
-          const ypObj = this.acctByName[String(yp).toLowerCase()];
-          const ypWiki = ypObj ? ypObj.wiki_path : "accounts/yield-pockets/" + yp;
-          return `<a class="internal-link" data-href="${ypWiki}" href="${ypWiki}">🌱 ${yp}</a>`;
-        }).join(", ");
-        linksParts.push(`<span><b>Hũ Sinh Lời:</b> ${ypLinks}</span>`);
+      if (Array.isArray(this.acct.child_yield_pockets)) {
+        this.acct.child_yield_pockets.forEach((yp) => pushLinkedCard("Hũ Sinh Lời", "🌱", yp, "accounts/yield-pockets/" + yp));
       }
-      if (Array.isArray(this.acct.linked_cards) && this.acct.linked_cards.length > 0) {
-        const cLinks = this.acct.linked_cards.map((cn) => {
-          const cObj = this.acctByName[String(cn).toLowerCase()];
-          const cWiki = cObj ? cObj.wiki_path : "accounts/cards/_INDEX";
-          return `<a class="internal-link" data-href="${cWiki}" href="${cWiki}">💳 ${cn}</a>`;
-        }).join(", ");
-        linksParts.push(`<span><b>Thẻ Liên Kết:</b> ${cLinks}</span>`);
+      if (Array.isArray(this.acct.linked_cards)) {
+        this.acct.linked_cards.forEach((cn) => pushLinkedCard("Thẻ Liên Kết", "💳", cn, "accounts/cards/_INDEX"));
       }
     }
+    if (linkedCards.length > 0) html += `<div class="ep-linked-cards">${linkedCards.join("")}</div>`;
+    const linksParts = [];
     if (this.person) {
       if (this.person.repay_account_name) {
         const rbObj = this.acctByName[String(this.person.repay_account_name).toLowerCase()];
@@ -416,11 +479,11 @@ class EntityPageView {
         const c = btn.getAttribute("data-cycle");
         const b = btn.getAttribute("data-bank");
         const a = btn.getAttribute("data-amt");
-        const cmd = `python3 scripts/neon_cli.py repay-debt --person "${p}" --cycle "${c}"`;
+        const promptText = `Ghi nhận trả nợ kỳ ${c}: ${p} đã trả ${fmtVND(a)} VND vào tài khoản ${b}, rồi sync Google Sheet cho ${p} kỳ ${c} giúp mình.`;
         try {
-          await navigator.clipboard.writeText(cmd);
-          this.Notice(`💸 Đã copy lệnh Repay ${c} (${fmtVND(a)} về ${b})!`);
-        } catch (e) { this.Notice(cmd); }
+          await navigator.clipboard.writeText(promptText);
+          this.toast(`📋 Đã copy Prompt Repay ${c} — dán vào Claude/Telegram!`);
+        } catch (e) { this.toast(promptText); }
       };
     });
   }
@@ -536,6 +599,10 @@ class EntityPageView {
         topN: "5",
         sort: "DATE_DESC",
         search: "",
+        chartType: "bar",
+        page: 1,
+        pageSize: 50,
+        colFilters: [],
       };
       ALL_COLS.forEach((c) => { this.colVis[c.key] = c.defaultOn; });
       this.saveColumnPrefs();
@@ -550,9 +617,17 @@ class EntityPageView {
       this.selColor.value = "ALL";
       this.selTopN.value = "5";
       this.selSort.value = "DATE_DESC";
+      this.renderColFilterPanel();
       this.renderReportAndTxns();
     };
     grid.appendChild(this.resetBtn);
+
+    this.btnColFilter = document.createElement("button");
+    this.btnColFilter.type = "button";
+    this.btnColFilter.className = "ep-select";
+    this.btnColFilter.style.cursor = "pointer";
+    this.btnColFilter.textContent = "🌪️ Lọc cột";
+    grid.appendChild(this.btnColFilter);
 
     const btnCols = document.createElement("button");
     btnCols.type = "button";
@@ -561,9 +636,14 @@ class EntityPageView {
     btnCols.textContent = "⚙️ Cột";
     grid.appendChild(btnCols);
 
+    this.colFilterPanel = document.createElement("div");
+    this.colFilterPanel.className = "ep-colfilter-panel";
+    this.btnColFilter.onclick = () => this.colFilterPanel.classList.toggle("open");
+    this.renderColFilterPanel();
+
     this.colPanel = document.createElement("div");
     this.colPanel.className = "ep-col-panel";
-    this.colPanel.innerHTML = ALL_COLS.map((c) => `<label><input type="checkbox" data-col="${c.key}" ${this.colVis[c.key] ? "checked" : ""} /> ${c.label}</label>`).join("");
+    this.colPanel.innerHTML = this.getVisibleColsForMode().map((c) => `<label><input type="checkbox" data-col="${c.key}" ${this.colVis[c.key] ? "checked" : ""} /> ${c.label}</label>`).join("");
     btnCols.onclick = () => this.colPanel.classList.toggle("open");
     this.colPanel.querySelectorAll("input[type=checkbox]").forEach((cb) => {
       cb.onchange = (e) => {
@@ -575,9 +655,179 @@ class EntityPageView {
 
     this.txnsBody = document.createElement("div");
     sec.appendChild(grid);
+    sec.appendChild(this.colFilterPanel);
     sec.appendChild(this.colPanel);
     sec.appendChild(this.txnsBody);
     return sec;
+  }
+
+  renderColFilterPanel() {
+    if (!this.colFilterPanel) return;
+    const filterableCols = ALL_COLS.filter((c) => !(this.mode === "person" && c.key === "person"));
+    const count = (this.state.colFilters || []).length;
+    if (this.btnColFilter) {
+      this.btnColFilter.textContent = count > 0 ? `🌪️ Lọc cột (${count})` : "🌪️ Lọc cột";
+    }
+    this.colFilterPanel.innerHTML = `
+      <div class="ep-cf-row">
+        <select id="ep-cf-col" class="ep-select">
+          ${filterableCols.map((c) => `<option value="${c.key}" data-type="${c.type}">${c.label}</option>`).join("")}
+        </select>
+        <select id="ep-cf-op" class="ep-select"></select>
+        <span id="ep-cf-inputs" style="display:inline-flex;gap:6px;align-items:center;"></span>
+        <button type="button" id="ep-cf-add" class="ep-select" style="cursor:pointer;background:#2563eb;color:#fff;border-color:#2563eb;">+ Thêm lọc</button>
+        ${count > 0 ? `<button type="button" id="ep-cf-clear" class="ep-select" style="cursor:pointer;color:#e11d48;">Xoá hết</button>` : ""}
+      </div>
+      <div class="ep-cf-chips" id="ep-cf-chips">
+        ${(this.state.colFilters || []).map((f, idx) => {
+          const colMeta = ALL_COLS.find((c) => c.key === f.col) || { label: f.col };
+          const valStr = f.op === "blank" ? "Trống" : (f.op === "not_blank" ? "Không trống" : (f.op === "range" ? `${f.val} → ${f.val2}` : `${f.op} ${f.val}`));
+          return `<span class="ep-cf-chip"><b>${colMeta.label}:</b> ${valStr} <button type="button" data-idx="${idx}">×</button></span>`;
+        }).join("")}
+      </div>
+    `;
+
+    const selCol = this.colFilterPanel.querySelector("#ep-cf-col");
+    const selOp = this.colFilterPanel.querySelector("#ep-cf-op");
+    const inputsSpan = this.colFilterPanel.querySelector("#ep-cf-inputs");
+
+    const syncOpAndInputs = () => {
+      const colKey = selCol.value;
+      const meta = ALL_COLS.find((c) => c.key === colKey) || { type: "text" };
+      if (meta.type === "number") {
+        selOp.innerHTML = `
+          <option value="gt">&gt; Lớn hơn</option>
+          <option value="gte">&gt;= Lớn/Bằng</option>
+          <option value="lt">&lt; Nhỏ hơn</option>
+          <option value="lte">&lt;= Nhỏ/Bằng</option>
+          <option value="eq">= Bằng</option>
+          <option value="blank">Trống (Blank)</option>
+          <option value="not_blank">Không trống</option>
+        `;
+      } else if (meta.type === "date") {
+        selOp.innerHTML = `
+          <option value="single">Chọn 1 ngày</option>
+          <option value="range">Khoảng ngày (Range)</option>
+          <option value="blank">Trống (Blank)</option>
+          <option value="not_blank">Không trống</option>
+        `;
+      } else {
+        selOp.innerHTML = `
+          <option value="contains">Chứa (Contains)</option>
+          <option value="eq">= Bằng</option>
+          <option value="blank">Trống (Blank)</option>
+          <option value="not_blank">Không trống</option>
+        `;
+      }
+      renderInputs();
+    };
+
+    const renderInputs = () => {
+      const meta = ALL_COLS.find((c) => c.key === selCol.value) || { type: "text" };
+      const op = selOp.value;
+      if (op === "blank" || op === "not_blank") {
+        inputsSpan.innerHTML = "";
+        return;
+      }
+      if (meta.type === "date") {
+        if (op === "range") {
+          inputsSpan.innerHTML = `<input type="date" id="ep-cf-v1" class="ep-select" /> <span>→</span> <input type="date" id="ep-cf-v2" class="ep-select" />`;
+        } else {
+          inputsSpan.innerHTML = `<input type="date" id="ep-cf-v1" class="ep-select" />`;
+        }
+      } else if (meta.type === "number") {
+        inputsSpan.innerHTML = `<input type="number" id="ep-cf-v1" class="ep-select" placeholder="Nhập số..." style="width:130px;" />`;
+      } else {
+        inputsSpan.innerHTML = `<input type="text" id="ep-cf-v1" class="ep-select" placeholder="Nhập từ khoá..." style="width:160px;" />`;
+      }
+    };
+
+    selCol.onchange = syncOpAndInputs;
+    selOp.onchange = renderInputs;
+    syncOpAndInputs();
+
+    const addBtn = this.colFilterPanel.querySelector("#ep-cf-add");
+    if (addBtn) {
+      addBtn.onclick = () => {
+        const col = selCol.value;
+        const op = selOp.value;
+        const v1 = this.colFilterPanel.querySelector("#ep-cf-v1")?.value?.trim() || "";
+        const v2 = this.colFilterPanel.querySelector("#ep-cf-v2")?.value?.trim() || "";
+        if (op !== "blank" && op !== "not_blank" && !v1) return;
+        if (op === "range" && !v2) return;
+        this.state.colFilters = [...(this.state.colFilters || []), { col, op, val: v1, val2: v2 }];
+        this.state.page = 1;
+        this.renderColFilterPanel();
+        this.renderReportAndTxns();
+      };
+    }
+    const clrBtn = this.colFilterPanel.querySelector("#ep-cf-clear");
+    if (clrBtn) {
+      clrBtn.onclick = () => {
+        this.state.colFilters = [];
+        this.state.page = 1;
+        this.renderColFilterPanel();
+        this.renderReportAndTxns();
+      };
+    }
+    this.colFilterPanel.querySelectorAll("#ep-cf-chips button").forEach((b) => {
+      b.onclick = () => {
+        const idx = Number(b.getAttribute("data-idx"));
+        this.state.colFilters = (this.state.colFilters || []).filter((_, i) => i !== idx);
+        this.state.page = 1;
+        this.renderColFilterPanel();
+        this.renderReportAndTxns();
+      };
+    });
+  }
+
+  getColRawValue(t, col) {
+    switch (col) {
+      case "id": return t.id || "";
+      case "time": return (t.ngay || "").slice(0, 10);
+      case "cycle": return t.debt_cycle_tag || t.persisted_cycle_tag || "";
+      case "type": return this.classifyTxn(t).badge;
+      case "account": return t.account_name || "";
+      case "person": return t.person_name || "";
+      case "shop": return t.shop_name || "";
+      case "category": return t.category_name || "";
+      case "notes": return t.notes || "";
+      case "amount": return t.amount;
+      case "back_share": return t.computed_sum_back;
+      case "total_back": return t.recon === "waiting_refund" ? 0 : t.total_back;
+      case "profit": return t.recon === "waiting_refund" ? 0 : t.profit;
+      case "final_price": return t.final_price;
+      default: return "";
+    }
+  }
+
+  matchesColFilter(t, f) {
+    const raw = this.getColRawValue(t, f.col);
+    const str = raw === null || raw === undefined ? "" : String(raw).trim();
+    if (f.op === "blank") return str === "";
+    if (f.op === "not_blank") return str !== "";
+    const meta = ALL_COLS.find((c) => c.key === f.col) || { type: "text" };
+    if (meta.type === "number") {
+      const num = Number(raw);
+      const target = Number(f.val);
+      if (Number.isNaN(num) || Number.isNaN(target)) return false;
+      if (f.op === "gt") return num > target;
+      if (f.op === "gte") return num >= target;
+      if (f.op === "lt") return num < target;
+      if (f.op === "lte") return num <= target;
+      if (f.op === "eq") return num === target;
+      return true;
+    }
+    if (meta.type === "date") {
+      if (!str) return false;
+      if (f.op === "single") return str === f.val;
+      if (f.op === "range") return str >= f.val && str <= f.val2;
+      return true;
+    }
+    const low = str.toLowerCase();
+    const q = String(f.val || "").toLowerCase();
+    if (f.op === "eq") return low === q;
+    return low.includes(q);
   }
 
   getFilteredRows() {
@@ -595,6 +845,9 @@ class EntityPageView {
         const q = this.state.search.toLowerCase().trim();
         const hay = `${t.id || ""} ${t.notes || ""} ${t.shop_name || ""} ${t.category_name || ""} ${t.person_name || ""} ${t.account_name || ""} ${t.amount || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
+      }
+      for (const f of (this.state.colFilters || [])) {
+        if (!this.matchesColFilter(t, f)) return false;
       }
       return true;
     });
@@ -675,9 +928,10 @@ class EntityPageView {
       this.clearSearchBtn.classList.toggle("visible", this.state.search.trim() !== "");
     }
     if (this.resetBtn) {
-      const colsDirty = ALL_COLS.some((c) => Boolean(this.colVis[c.key]) !== Boolean(c.defaultOn));
+      const colsDirty = this.getVisibleColsForMode().some((c) => Boolean(this.colVis[c.key]) !== Boolean(c.defaultOn));
       const isDirty =
         colsDirty ||
+        (this.state.colFilters || []).length > 0 ||
         this.state.periodScope !== "CURRENT_CYCLE" ||
         this.state.color !== "ALL" ||
         this.state.topN !== "5" ||
@@ -729,6 +983,7 @@ class EntityPageView {
     const hiddenTotal = hiddenGroups.reduce((s, g) => s + g.total, 0);
     const hiddenCount = hiddenGroups.reduce((s, g) => s + g.count, 0);
 
+    const chartPalette = ["#2563eb", "#16a34a", "#d97706", "#e11d48", "#7c3aed", "#0891b2", "#ea580c", "#4f46e5", "#059669", "#be185d"];
     const barsHtml = visibleGroups.map((g) => {
       const pct = totalGroupVolume > 0 ? ((g.total / totalGroupVolume) * 100).toFixed(1) : "0.0";
       return `<div class="ep-bar-row">
@@ -740,6 +995,53 @@ class EntityPageView {
       </div>`;
     }).join("");
 
+    let chartVisualHtml = barsHtml;
+    if (visibleGroups.length > 0 && this.state.chartType === "column") {
+      const maxVal = Math.max(...visibleGroups.map((g) => g.total), 1);
+      const w = Math.max(360, visibleGroups.length * 72);
+      const h = 190;
+      const colsSvg = visibleGroups.map((g, i) => {
+        const colH = Math.max(6, Math.round((g.total / maxVal) * 125));
+        const x = 18 + i * 72;
+        const y = 148 - colH;
+        const color = chartPalette[i % chartPalette.length];
+        const lbl = g.name.length > 9 ? g.name.slice(0, 8) + "…" : g.name;
+        return `<g>
+          <rect x="${x}" y="${y}" width="40" height="${colH}" rx="5" fill="${color}"></rect>
+          <text x="${x + 20}" y="${y - 5}" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">${fmtShort(g.total)}</text>
+          <text x="${x + 20}" y="168" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.8">${lbl}</text>
+        </g>`;
+      }).join("");
+      chartVisualHtml = `<div style="overflow-x:auto;"><svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:190px;display:block;">${colsSvg}</svg></div>`;
+    } else if (visibleGroups.length > 0 && this.state.chartType === "donut") {
+      const r = 64, cx = 86, cy = 86, circ = 2 * Math.PI * r;
+      let offset = 0;
+      const segs = visibleGroups.map((g, i) => {
+        const frac = totalGroupVolume > 0 ? g.total / totalGroupVolume : 0;
+        const dash = frac * circ;
+        const color = chartPalette[i % chartPalette.length];
+        const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${color}" stroke-width="26" stroke-dasharray="${dash} ${circ - dash}" stroke-dashoffset="${-offset}" transform="rotate(-90 ${cx} ${cy})"></circle>`;
+        offset += dash;
+        return seg;
+      }).join("");
+      const legend = visibleGroups.map((g, i) => {
+        const pct = totalGroupVolume > 0 ? ((g.total / totalGroupVolume) * 100).toFixed(1) : "0.0";
+        const color = chartPalette[i % chartPalette.length];
+        return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;gap:8px;padding:3px 0;">
+          <span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:3px;background:${color};display:inline-block;"></span><b>${g.name}</b></span>
+          <span><b>${fmtShort(g.total)}</b> <span style="color:var(--text-muted)">(${pct}%)</span></span>
+        </div>`;
+      }).join("");
+      chartVisualHtml = `<div class="ep-chart-grid">
+        <svg viewBox="0 0 172 172" style="width:172px;height:172px;margin:0 auto;display:block;">
+          ${segs}
+          <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">Tổng</text>
+          <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${fmtShort(totalGroupVolume)}</text>
+        </svg>
+        <div>${legend}</div>
+      </div>`;
+    }
+
     const hiddenHtml = hiddenGroups.length > 0
       ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">➕ Đã ẩn <b>${hiddenGroups.length} nhóm nhỏ</b> (${hiddenCount} GD • ${fmtVND(hiddenTotal)})</div>`
       : "";
@@ -747,7 +1049,12 @@ class EntityPageView {
     const barScopeLabel = this.state.periodScope === "ALL" ? `Năm ${this.currentYear}` : this.selScope.options[this.selScope.selectedIndex].text;
     this.secReport.innerHTML = `
       <summary class="ep-sec-title">
-        <span>📊 2. Báo Cáo Thu Chi & Tỷ Trọng (${barScopeLabel})</span>
+        <span>📊 4. Báo Cáo & Biểu Đồ (${barScopeLabel})</span>
+        <select id="ep-chart-type" class="ep-select" style="width:auto;padding:3px 8px;font-size:11.5px;">
+          <option value="bar" ${this.state.chartType === "bar" ? "selected" : ""}>📊 Thanh ngang</option>
+          <option value="column" ${this.state.chartType === "column" ? "selected" : ""}>📶 Biểu đồ cột</option>
+          <option value="donut" ${this.state.chartType === "donut" ? "selected" : ""}>🍩 Biểu đồ bánh</option>
+        </select>
       </summary>
       <div class="ep-report-totals">
         <div class="ep-kpi"><div class="lbl">🟢 Tổng Thu (+In)</div><div class="val" style="color:#16a34a">+${fmtVND(sumIn)}</div></div>
@@ -756,17 +1063,33 @@ class EntityPageView {
         <div class="ep-kpi"><div class="lbl">✨ Cashback Share</div><div class="val" style="color:#0284c7">${fmtVND(sumCb)}</div></div>
       </div>
       ${this.renderCardCategoryBars(rows)}
-      ${barsHtml || "<div style='font-size:12px;color:var(--text-muted);'>Không có dữ liệu chi tiêu cho bộ lọc này.</div>"}
+      ${chartVisualHtml || "<div style='font-size:12px;color:var(--text-muted);'>Không có dữ liệu chi tiêu cho bộ lọc này.</div>"}
       ${hiddenHtml}
     `;
+    const chartSel = this.secReport.querySelector("#ep-chart-type");
+    if (chartSel) {
+      chartSel.onclick = (e) => e.stopPropagation();
+      chartSel.onmousedown = (e) => e.stopPropagation();
+      chartSel.onchange = (e) => {
+        this.state.chartType = e.target.value;
+        this.renderReportAndTxns();
+      };
+    }
 
     this.renderTransactionsSection(rows);
   }
 
   renderTransactionsSection(rows) {
     const selectedIds = new Set();
+    const pageSize = Number(this.state.pageSize || 50);
+    const totalRows = rows.length;
+    const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalRows / pageSize)) : 1;
+    if (this.state.page > totalPages) this.state.page = totalPages;
+    if (this.state.page < 1) this.state.page = 1;
+    const startIdx = pageSize > 0 ? (this.state.page - 1) * pageSize : 0;
+    const pageRows = pageSize > 0 ? rows.slice(startIdx, startIdx + pageSize) : rows;
     const rowById = {};
-    rows.slice(0, 150).forEach((r) => { if (r.id) rowById[r.id] = r; });
+    pageRows.forEach((r) => { if (r.id) rowById[r.id] = r; });
 
     const fmtBackShare = (t) => {
       const pct = Number(t.cashback_share_percent || 0);
@@ -788,9 +1111,10 @@ class EntityPageView {
     };
 
     if (this.txnsCountSpan) {
-      this.txnsCountSpan.innerHTML = `Hiển thị <b>${Math.min(rows.length, 150)} / ${rows.length}</b> GD`;
+      this.txnsCountSpan.innerHTML = `Hiển thị <b>${pageRows.length} / ${totalRows}</b> GD (Trang ${this.state.page}/${totalPages})`;
     }
 
+    const showPersonCol = this.mode !== "person" && this.colVis.person;
     this.txnsBody.innerHTML = `
       <div class="ep-bulk-bar" id="ep-bulk-bar">
         <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ Đã chọn 0 GD</div>
@@ -799,7 +1123,7 @@ class EntityPageView {
           <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ Bỏ chọn</button>
         </div>
       </div>
-      ${rows.length === 0 ? "<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>Không có giao dịch khớp bộ lọc.</p>" : `
+      ${totalRows === 0 ? "<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>Không có giao dịch khớp bộ lọc.</p>" : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
           <thead>
@@ -810,19 +1134,19 @@ class EntityPageView {
               ${this.colVis.cycle ? "<th>Kỳ</th>" : ""}
               ${this.colVis.type ? "<th>Loại</th>" : ""}
               ${this.colVis.account ? "<th>Tài khoản</th>" : ""}
-              ${this.colVis.person ? "<th>Người nợ</th>" : ""}
-              ${this.colVis.shop ? "<th>Shop</th>" : ""}
-              ${this.colVis.category ? "<th>Category</th>" : ""}
               ${this.colVis.notes ? "<th>Ghi chú</th>" : ""}
+              ${showPersonCol ? "<th>Người nợ</th>" : ""}
+              ${this.colVis.shop ? "<th>Shop</th>" : ""}
               ${this.colVis.amount ? sortTh("AMT", "Số tiền") : ""}
               ${this.colVis.back_share ? sortTh("BACK", "Back") : ""}
               ${this.colVis.total_back ? sortTh("TOTAL_BACK", "Total Back") : ""}
               ${this.colVis.profit ? sortTh("PROFIT", "Profit") : ""}
               ${sortTh("FINAL", "Final Price")}
+              ${this.colVis.category ? "<th>Category</th>" : ""}
             </tr>
           </thead>
           <tbody>
-            ${rows.slice(0, 150).map((t) => {
+            ${pageRows.map((t) => {
               const cls = this.classifyTxn(t);
               const pObj = t.person_name ? this.personByName[String(t.person_name).toLowerCase()] : null;
               const pWiki = pObj ? pObj.wiki_path : null;
@@ -864,21 +1188,43 @@ class EntityPageView {
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
                 ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
-                ${this.colVis.person ? `<td>${personCell}</td>` : ""}
-                ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
-                ${this.colVis.category ? `<td>${catCell}</td>` : ""}
                 ${this.colVis.notes ? `<td><span>${t.notes || "—"}</span>${syncToggleBtn}</td>` : ""}
+                ${showPersonCol ? `<td>${personCell}</td>` : ""}
+                ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
                 ${this.colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
                 ${this.colVis.back_share ? `<td class="num" style="white-space:nowrap;">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>` : ""}
                 ${this.colVis.total_back ? `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>` : ""}
                 ${this.colVis.profit ? `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>` : ""}
                 <td class="num" style="font-weight:700;">${fmtVND(t.final_price)}</td>
+                ${this.colVis.category ? `<td>${catCell}</td>` : ""}
               </tr>`;
             }).join("")}
           </tbody>
         </table>
+      </div>
+      <div class="ep-pager">
+        <span style="color:var(--text-muted);">Hiển thị <b>${totalRows === 0 ? 0 : startIdx + 1}–${startIdx + pageRows.length}</b> / <b>${totalRows}</b> giao dịch</span>
+        <div class="ep-pager-btns">
+          <select id="ep-page-size" class="ep-select" style="padding:3px 6px;">
+            <option value="50" ${pageSize === 50 ? "selected" : ""}>50 / trang</option>
+            <option value="100" ${pageSize === 100 ? "selected" : ""}>100 / trang</option>
+            <option value="200" ${pageSize === 200 ? "selected" : ""}>200 / trang</option>
+            <option value="0" ${pageSize === 0 ? "selected" : ""}>Tất cả</option>
+          </select>
+          <button type="button" id="ep-page-prev" class="ep-pager-btn" ${this.state.page <= 1 ? "disabled" : ""}>« Trước</button>
+          <span style="font-weight:700;">Trang ${this.state.page} / ${totalPages}</span>
+          <button type="button" id="ep-page-next" class="ep-pager-btn" ${this.state.page >= totalPages ? "disabled" : ""}>Sau »</button>
+        </div>
       </div>`}
     `;
+
+    this.bindFloatingTooltips(this.txnsBody);
+    const pSizeSel = this.txnsBody.querySelector("#ep-page-size");
+    if (pSizeSel) pSizeSel.onchange = (e) => { this.state.pageSize = Number(e.target.value); this.state.page = 1; this.renderTransactionsSection(rows); };
+    const pPrev = this.txnsBody.querySelector("#ep-page-prev");
+    if (pPrev) pPrev.onclick = () => { if (this.state.page > 1) { this.state.page -= 1; this.renderTransactionsSection(rows); } };
+    const pNext = this.txnsBody.querySelector("#ep-page-next");
+    if (pNext) pNext.onclick = () => { if (this.state.page < totalPages) { this.state.page += 1; this.renderTransactionsSection(rows); } };
 
     const bulkBar = this.secTxns.querySelector("#ep-bulk-bar");
     const bulkMetrics = this.secTxns.querySelector("#ep-bulk-metrics");
@@ -1096,8 +1442,8 @@ class EntityPageView {
     this.secTxns = this.buildFilterAndTxnsSection();
 
     root.appendChild(this.secSummary);
-    root.appendChild(this.secReport);
     root.appendChild(this.secTxns);
+    root.appendChild(this.secReport);
 
     const syncCollapseLabels = () => {
       const any12 = this.secSummary.open || this.secReport.open;

@@ -18,13 +18,13 @@ const fmtShort = (n) => {
 function classifyTxn(t) {
   const note = String(t.notes || "");
   if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
-    return { code: "pocket_transfer", badge: "🔄 Nội bộ / Hũ", bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
+    return { code: "pocket_transfer", badge: "🔄 Nội bộ", bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
   }
   if (t.type === "income" || t.subtype === "repayment") {
     return { code: "in_repay", badge: t.person_name ? "+Thu nợ" : "+Thu vào", bg: "#15803d", amtColor: "#16a34a", sign: "+" };
   }
   if (t.person_name || t.subtype === "lent") {
-    return { code: "out_debt", badge: "🤝 Cho vay / Quẹt hộ", bg: "#b45309", amtColor: "#d97706", sign: "-" };
+    return { code: "out_debt", badge: "🤝 Quẹt hộ", bg: "#b45309", amtColor: "#d97706", sign: "-" };
   }
   return { code: "out_personal", badge: "💸 Chi cá nhân", bg: "#be123c", amtColor: "#e11d48", sign: "-" };
 }
@@ -215,10 +215,10 @@ if (!snap) {
       selCol.className = "cc-select";
       selCol.innerHTML = `
         <option value="ALL" ${state.colorType === "ALL" ? "selected" : ""}>🎨 Màu GD: Tất cả</option>
-        <option value="in_repay" ${state.colorType === "in_repay" ? "selected" : ""}>🟢 +Thu vào / Thu nợ</option>
-        <option value="out_debt" ${state.colorType === "out_debt" ? "selected" : ""}>🟠 🤝 Cho vay / Quẹt hộ</option>
-        <option value="out_personal" ${state.colorType === "out_personal" ? "selected" : ""}>🔴 💸 Chi cá nhân</option>
-        <option value="pocket_transfer" ${state.colorType === "pocket_transfer" ? "selected" : ""}>🔵 🔄 Nội bộ / Hũ</option>
+        <option value="in_repay" ${state.colorType === "in_repay" ? "selected" : ""}>🟢 +Thu nợ</option>
+        <option value="out_debt" ${state.colorType === "out_debt" ? "selected" : ""}>🟠 🤝 Quẹt hộ</option>
+        <option value="out_personal" ${state.colorType === "out_personal" ? "selected" : ""}>🔴 💸 Chi tiêu</option>
+        <option value="pocket_transfer" ${state.colorType === "pocket_transfer" ? "selected" : ""}>🔵 🔄 Nội bộ</option>
       `;
       selCol.onchange = (e) => { state.colorType = e.target.value; renderDynamicSections(); };
       grid.appendChild(selCol);
@@ -380,8 +380,8 @@ if (!snap) {
         color: "#b45309"
       }));
       const flowItems = [
-        { labelHtml: "<b>🟢 Tổng Thu vào / Thu nợ (+In)</b>", sub: "Dòng tiền vào", val: sumIn, color: "#15803d" },
-        { labelHtml: "<b>🟠 Cho vay / Quẹt hộ (Debt Out)</b>", sub: "Sẽ thu hồi", val: sumDebtOut, color: "#b45309" },
+        { labelHtml: "<b>🟢 Tổng Thu (+In)</b>", sub: "Dòng tiền vào", val: sumIn, color: "#15803d" },
+        { labelHtml: "<b>🟠 Quẹt hộ (Nợ)</b>", sub: "Sẽ thu hồi", val: sumDebtOut, color: "#b45309" },
         { labelHtml: "<b>🔴 Chi tiêu cá nhân (Personal Out)</b>", sub: "Chi thực thụ", val: sumPersonalOut, color: "#be123c" }
       ];
 
