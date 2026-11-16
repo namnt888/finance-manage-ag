@@ -1542,15 +1542,9 @@ class EntityPageView {
       }
     }
 
+    document.querySelectorAll("#ep-bulk-bar").forEach((el) => el.remove());
+
     this.txnsBody.innerHTML = `
-      <div class="ep-bulk-bar" id="ep-bulk-bar">
-        <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="ep-bulk-btn" id="ep-copy-refund" style="display:none;background:#7c3aed;color:#ffffff;">✅ ${this.tr("Copy Prompt Refund (Hôm nay)", "Copy Refund Prompt (Today)")}</button>
-          <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
-          <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
-        </div>
-      </div>
       ${totalRows === 0 ? (emptyHintHtml || `<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>${this.tr("Không có giao dịch khớp bộ lọc.", "No matching transactions.")}</p>`) : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
@@ -1734,10 +1728,32 @@ class EntityPageView {
       });
     });
 
-    const bulkBar = this.secTxns.querySelector("#ep-bulk-bar");
-    const bulkMetrics = this.secTxns.querySelector("#ep-bulk-metrics");
-    const copyRefundBtn = this.secTxns.querySelector("#ep-copy-refund");
+    const bulkBar = document.createElement("div");
+    bulkBar.id = "ep-bulk-bar";
+    bulkBar.style.cssText = "display:none;position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:min(940px,calc(100vw - 40px));z-index:9990;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);";
+    bulkBar.innerHTML = `
+      <div id="ep-bulk-metrics" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-variant-numeric:tabular-nums;">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" id="ep-copy-refund" style="display:none;padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#7c3aed;color:#ffffff;">✅ ${this.tr("Copy Prompt Refund (Hôm nay)", "Copy Refund Prompt (Today)")}</button>
+        <button type="button" id="ep-copy-ids" style="padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
+        <button type="button" id="ep-clear-ids" style="padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
+      </div>
+    `;
+    document.body.appendChild(bulkBar);
+    if (this.app?.workspace?.on) {
+      const cleanupLeaf = () => {
+        if (!this.secTxns.isConnected) {
+          bulkBar.remove();
+          try { this.app.workspace.off("active-leaf-change", cleanupLeaf); } catch (e) {}
+        }
+      };
+      this.app.workspace.on("active-leaf-change", cleanupLeaf);
+    }
+
+    const bulkMetrics = bulkBar.querySelector("#ep-bulk-metrics");
+    const copyRefundBtn = bulkBar.querySelector("#ep-copy-refund");
     const updateBulkUI = () => {
+      if (!this.secTxns.isConnected) { bulkBar.remove(); return; }
       if (!bulkBar || !bulkMetrics) return;
       let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0, skippedWait = 0;
       const waitingIds = [];
@@ -1754,15 +1770,16 @@ class EntityPageView {
       if (copyRefundBtn) {
         copyRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
       }
+      const chipStyle = "background:rgba(255,255,255,0.1);padding:3px 8px;border-radius:6px;font-size:11.5px;";
       bulkMetrics.innerHTML = `
         <span>✅ ${this.tr("Đã chọn", "Selected")} <b>${selectedIds.size}</b> ${this.tr("GD", "txns")}${skippedWait > 0 ? ` <span style="color:#c4b5fd">(${skippedWait} ${this.tr("chờ hoàn", "refunding")})</span>` : ""}</span>
-        <span class="ep-bulk-chip">${this.tr("Gốc", "Amount")}: <b>${fmtVND(sumAmt)}</b></span>
-        <span class="ep-bulk-chip">Back: <b>${fmtVND(sumShare)}</b></span>
-        <span class="ep-bulk-chip">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
-        <span class="ep-bulk-chip">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
-        <span class="ep-bulk-chip">Final Price: <b>${fmtVND(sumFinal)}</b></span>
+        <span style="${chipStyle}">${this.tr("Gốc", "Amount")}: <b>${fmtVND(sumAmt)}</b></span>
+        <span style="${chipStyle}">Back: <b>${fmtVND(sumShare)}</b></span>
+        <span style="${chipStyle}">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
+        <span style="${chipStyle}">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
+        <span style="${chipStyle}">Final Price: <b>${fmtVND(sumFinal)}</b></span>
       `;
-      bulkBar.classList.toggle("active", selectedIds.size > 0);
+      bulkBar.style.display = selectedIds.size > 0 ? "flex" : "none";
     };
 
     if (copyRefundBtn) {
@@ -1890,7 +1907,7 @@ class EntityPageView {
       };
     });
 
-    const copyIdsBtn = this.txnsBody.querySelector("#ep-copy-ids");
+    const copyIdsBtn = bulkBar.querySelector("#ep-copy-ids");
     if (copyIdsBtn) {
       copyIdsBtn.onclick = async () => {
         const list = Array.from(selectedIds);
@@ -1901,7 +1918,7 @@ class EntityPageView {
       };
     }
 
-    const clearIdsBtn = this.txnsBody.querySelector("#ep-clear-ids");
+    const clearIdsBtn = bulkBar.querySelector("#ep-clear-ids");
     if (clearIdsBtn) {
       clearIdsBtn.onclick = () => {
         selectedIds.clear();
