@@ -4,6 +4,8 @@
  */
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
 const COL_STORAGE_KEY = "ep_visible_cols_v2";
+const COL_ORDER_KEY = "ep_col_order_v1";
+const COL_WIDTH_KEY = "ep_col_widths_v1";
 const LANG_STORAGE_KEY = "ep_ui_lang_v1";
 
 const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0)));
@@ -12,7 +14,6 @@ const escAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&qu
 const ALL_COLS = [
   { key: "id", label: "ID", labelEn: "ID", defaultOn: true, type: "text" },
   { key: "time", label: "Ngày", labelEn: "Date", defaultOn: true, type: "date" },
-  { key: "cycle", label: "Kỳ", labelEn: "Cycle", defaultOn: true, type: "text" },
   { key: "type", label: "Loại", labelEn: "Type", defaultOn: true, type: "text" },
   { key: "account", label: "Tài khoản", labelEn: "Account", defaultOn: true, type: "text" },
   { key: "notes", label: "Ghi chú", labelEn: "Notes", defaultOn: true, type: "text" },
@@ -23,6 +24,7 @@ const ALL_COLS = [
   { key: "total_back", label: "Total Back", labelEn: "Total Back", defaultOn: true, type: "number" },
   { key: "profit", label: "Profit", labelEn: "Profit", defaultOn: true, type: "number" },
   { key: "final_price", label: "Final Price", labelEn: "Final Price", defaultOn: true, type: "number", alwaysOn: true },
+  { key: "cycle", label: "Kỳ", labelEn: "Cycle", defaultOn: true, type: "text" },
   { key: "category", label: "Category", labelEn: "Category", defaultOn: true, type: "text" },
 ];
 
@@ -54,6 +56,33 @@ class EntityPageView {
       colFilters: [],
     };
     this.colVis = this.loadColumnPrefs();
+    this.colOrder = this.loadColOrder();
+    this.colWidths = this.loadColWidths();
+  }
+
+  loadColOrder() {
+    const def = ALL_COLS.map((c) => c.key);
+    try {
+      const saved = JSON.parse(localStorage.getItem(COL_ORDER_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) {
+        const valid = saved.filter((k) => def.includes(k));
+        def.forEach((k) => { if (!valid.includes(k)) valid.push(k); });
+        return valid;
+      }
+    } catch (e) {}
+    return def;
+  }
+
+  saveColOrder() {
+    try { localStorage.setItem(COL_ORDER_KEY, JSON.stringify(this.colOrder)); } catch (e) {}
+  }
+
+  loadColWidths() {
+    try { return JSON.parse(localStorage.getItem(COL_WIDTH_KEY) || "{}") || {}; } catch (e) { return {}; }
+  }
+
+  saveColWidths() {
+    try { localStorage.setItem(COL_WIDTH_KEY, JSON.stringify(this.colWidths)); } catch (e) {}
   }
 
   tr(vi, en) {
@@ -249,8 +278,13 @@ class EntityPageView {
       .ep-colfilter-panel.open { display: flex; }
       .ep-cf-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
       .ep-cf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-      .ep-cf-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: rgba(37,99,235,0.14); border: 1px solid rgba(37,99,235,0.35); color: var(--text-normal); font-size: 11.5px; font-weight: 600; }
-      .ep-cf-chip button { border: none; background: transparent; color: #e11d48; cursor: pointer; font-weight: 800; padding: 0 2px; }
+      .ep-cf-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; padding: 2px 8px; border-radius: 999px; background: rgba(37,99,235,0.14); border: 1px solid rgba(37,99,235,0.35); color: var(--text-normal); font-size: 11.5px; font-weight: 600; }
+      .ep-cf-chip-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ep-cf-chip button { border: none; background: transparent; color: #e11d48; cursor: pointer; font-weight: 800; padding: 0 2px; flex-shrink: 0; }
+      .ep-th-drag { position: relative; cursor: grab; user-select: none; }
+      .ep-th-drag.ep-th-over { box-shadow: inset 3px 0 0 #38bdf8; background: rgba(56,189,248,0.12) !important; }
+      .ep-col-resizer { position: absolute; right: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; user-select: none; }
+      .ep-col-resizer:hover { background: rgba(56,189,248,0.45); }
       .ep-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: center; margin-top: 8px; }
       .ep-avatar { width: 17px; height: 17px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
       .ep-acct-ico { height: 15px; width: auto; max-width: 24px; object-fit: contain; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
@@ -689,6 +723,10 @@ class EntityPageView {
       };
       ALL_COLS.forEach((c) => { this.colVis[c.key] = c.defaultOn; });
       this.saveColumnPrefs();
+      this.colOrder = ALL_COLS.map((c) => c.key);
+      this.saveColOrder();
+      this.colWidths = {};
+      this.saveColWidths();
       if (this.colPanel) {
         this.colPanel.querySelectorAll("input[type=checkbox]").forEach((cb) => {
           const k = cb.getAttribute("data-col");
@@ -762,9 +800,13 @@ class EntityPageView {
         </select>
         <select id="ep-cf-op" class="ep-select"></select>
         <span id="ep-cf-inputs" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;"></span>
-        <button type="button" id="ep-cf-add" class="ep-select" style="cursor:pointer;background:${isEditing ? "#15803d" : "#2563eb"};color:#fff;border-color:${isEditing ? "#15803d" : "#2563eb"};">${isEditing ? `💾 ${this.tr("Cập nhật", "Update")}` : `+ ${this.tr("Thêm lọc", "Add Filter")}`}</button>
-        ${isEditing ? `<button type="button" id="ep-cf-cancel-edit" class="ep-select" style="cursor:pointer;">${this.tr("Huỷ sửa", "Cancel")}</button>` : ""}
-        ${count > 0 ? `<button type="button" id="ep-cf-clear" class="ep-select" style="cursor:pointer;color:#e11d48;">${this.tr("Xoá hết", "Clear All")}</button>` : ""}
+        <button type="button" id="ep-cf-add" class="ep-btn-tool" style="background:${isEditing ? "#15803d" : "#2563eb"};color:#fff;border-color:${isEditing ? "#15803d" : "#2563eb"};">${isEditing ? `💾 ${this.tr("Cập nhật", "Update")}` : `+ ${this.tr("Thêm lọc", "Add Filter")}`}</button>
+        ${isEditing ? `<button type="button" id="ep-cf-cancel-edit" class="ep-btn-tool">${this.tr("Huỷ sửa", "Cancel")}</button>` : ""}
+        ${count > 0 ? `<button type="button" id="ep-cf-clear" class="ep-btn-tool" style="color:#e11d48;">${this.tr("Xoá hết", "Clear All")}</button>` : ""}
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11.5px;font-weight:700;margin-left:auto;">
+          <input type="checkbox" id="ep-cf-all-cycles" ${this.state.periodScope === "ALL" ? "checked" : ""} />
+          <span>♾️ ${this.tr("Tìm toàn bộ các kỳ", "Entire Cycles (All)")}</span>
+        </label>
       </div>
       <div class="ep-cf-chips" id="ep-cf-chips">
         ${filters.map((f, idx) => {
@@ -776,8 +818,9 @@ class EntityPageView {
           else if (colMeta.type === "number") valStr = `${f.op} ${fmtVND(f.val)}`;
           else if (Array.isArray(f.vals) && f.vals.length) valStr = `= [${f.vals.join(", ")}]`;
           else valStr = `${f.op} ${f.val}`;
+          const fullTxt = `${this.colLabel(colMeta)}: ${valStr}`;
           const activeStyle = idx === this.editingFilterIdx ? "border-color:#15803d;background:rgba(22,163,74,0.18);" : "";
-          return `<span class="ep-cf-chip" data-edit-idx="${idx}" title="${this.tr("Click để sửa bộ lọc này", "Click to edit this filter")}" style="cursor:pointer;${activeStyle}"><b>${this.colLabel(colMeta)}:</b> ${valStr} <button type="button" data-idx="${idx}" title="${this.tr("Xoá", "Remove")}">×</button></span>`;
+          return `<span class="ep-cf-chip ep-tip" data-tip="${escAttr(fullTxt)}" data-edit-idx="${idx}" style="cursor:pointer;${activeStyle}"><span class="ep-cf-chip-txt"><b>${this.colLabel(colMeta)}:</b> ${valStr}</span><button type="button" data-idx="${idx}" title="${this.tr("Xoá", "Remove")}">×</button></span>`;
         }).join("")}
       </div>
     `;
@@ -1036,6 +1079,16 @@ class EntityPageView {
         this.renderReportAndTxns();
       };
     });
+    const allCycCb = this.colFilterPanel.querySelector("#ep-cf-all-cycles");
+    if (allCycCb) {
+      allCycCb.onchange = () => {
+        this.state.periodScope = allCycCb.checked ? "ALL" : "CURRENT_CYCLE";
+        if (this.selScope) this.selScope.value = this.state.periodScope;
+        this.state.page = 1;
+        this.renderReportAndTxns();
+      };
+    }
+    this.bindFloatingTooltips(this.colFilterPanel);
   }
 
   getColRawValue(t, col) {
@@ -1096,7 +1149,7 @@ class EntityPageView {
     return low.includes(qRaw);
   }
 
-  getFilteredRows() {
+  getFilteredRows(ignorePeriod = false) {
     const filtersByCol = {};
     for (const f of (this.state.colFilters || [])) {
       if (!filtersByCol[f.col]) filtersByCol[f.col] = [];
@@ -1105,7 +1158,7 @@ class EntityPageView {
     const colGroups = Object.values(filtersByCol);
 
     let rows = this.baseTxns.filter((t) => {
-      if (!this.matchesPeriodScope(t)) return false;
+      if (!ignorePeriod && !this.matchesPeriodScope(t)) return false;
       const cls = this.classifyTxn(t);
       if (this.state.color === "has_cashback") {
         if (!(Number(t.total_back || 0) > 0 || Number(t.computed_sum_back || 0) > 0)) return false;
@@ -1374,11 +1427,11 @@ class EntityPageView {
       return `${tagStr}<span style="color:#16a34a;font-weight:700;">${fmtVND(sumBack)}</span>`;
     };
 
-    const sortTh = (prefix, label, isNum = true) => {
+    const sortTh = (colKey, prefix, label, isNum = true, widthStyle = "") => {
       const desc = `${prefix}_DESC`;
       const asc = `${prefix}_ASC`;
       const arrow = this.state.sort === desc ? " ▾" : (this.state.sort === asc ? " ▴" : " ⇅");
-      return `<th class="${isNum ? "num " : ""}ep-th-sort" data-sort="${prefix}" title="Click sắp xếp theo ${label}">${label}<span style="opacity:0.7;font-size:10px;">${arrow}</span></th>`;
+      return `<th class="${isNum ? "num " : ""}ep-th-sort ep-th-drag" draggable="true" data-col-key="${colKey}" data-sort="${prefix}"${widthStyle} title="Click sắp xếp • Kéo để đổi vị trí cột">${label}<span style="opacity:0.7;font-size:10px;">${arrow}</span><span class="ep-col-resizer" data-resize-col="${colKey}"></span></th>`;
     };
 
     if (this.txnsCountSpan) {
@@ -1388,35 +1441,53 @@ class EntityPageView {
       this.txnsTitleSpan.textContent = `🧾 2-3. ${this.tr("Bộ Lọc & Danh Sách Giao Dịch", "Filters & Transactions")}`;
     }
 
-    const showPersonCol = this.mode !== "person" && this.colVis.person;
+    const activeCols = (this.colOrder || ALL_COLS.map((c) => c.key))
+      .map((k) => ALL_COLS.find((c) => c.key === k))
+      .filter((c) => {
+        if (!c) return false;
+        if (this.mode === "person" && c.key === "person") return false;
+        if (c.alwaysOn) return true;
+        return Boolean(this.colVis[c.key]);
+      });
+
+    const sortMap = { time: "DATE", amount: "AMT", back_share: "BACK", total_back: "TOTAL_BACK", profit: "PROFIT", final_price: "FINAL" };
+    const thHtml = activeCols.map((c) => {
+      const w = this.colWidths[c.key];
+      const wStyle = w ? ` style="width:${w}px;min-width:${w}px;max-width:${w}px;"` : "";
+      const sPrefix = sortMap[c.key];
+      const lbl = this.colLabel(c);
+      if (sPrefix) return sortTh(c.key, sPrefix, lbl, c.type === "number", wStyle);
+      const numCls = c.type === "number" ? "num " : "";
+      return `<th class="${numCls}ep-th-drag" draggable="true" data-col-key="${c.key}"${wStyle} title="${this.tr("Kéo để đổi vị trí cột", "Drag to reorder column")}">${lbl}<span class="ep-col-resizer" data-resize-col="${c.key}"></span></th>`;
+    }).join("");
+
+    let emptyHintHtml = "";
+    if (totalRows === 0 && this.state.periodScope !== "ALL") {
+      const allCyclesCount = this.getFilteredRows(true).length;
+      if (allCyclesCount > 0) {
+        emptyHintHtml = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:rgba(37,99,235,0.1);border:1px solid rgba(37,99,235,0.35);font-size:12.5px;">
+          <span>💡 ${this.tr(`Không thấy trong kỳ đang chọn, nhưng có <b>${allCyclesCount} giao dịch</b> khớp ở các kỳ khác.`, `No matches in selected cycle, but found <b>${allCyclesCount} txns</b> across all cycles.`)}</span>
+          <button type="button" id="ep-switch-all-cycles" class="ep-btn-tool" style="background:#2563eb;color:#fff;border-color:#2563eb;">♾️ ${this.tr("Chuyển sang Toàn bộ các kỳ", "Switch to Entire Cycles (All)")}</button>
+        </div>`;
+      }
+    }
+
     this.txnsBody.innerHTML = `
       <div class="ep-bulk-bar" id="ep-bulk-bar">
         <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="ep-bulk-btn" id="ep-copy-refund" style="display:none;background:#7c3aed;color:#ffffff;">✅ ${this.tr("Copy Prompt Refund (Hôm nay)", "Copy Refund Prompt (Today)")}</button>
           <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
           <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
         </div>
       </div>
-      ${totalRows === 0 ? `<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>${this.tr("Không có giao dịch khớp bộ lọc.", "No matching transactions.")}</p>` : `
+      ${totalRows === 0 ? (emptyHintHtml || `<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>${this.tr("Không có giao dịch khớp bộ lọc.", "No matching transactions.")}</p>`) : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
           <thead>
             <tr>
               <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="${this.tr("Chọn tất cả", "Select all")}" /></th>
-              ${this.colVis.id ? "<th>ID</th>" : ""}
-              ${this.colVis.time ? sortTh("DATE", this.tr("Ngày", "Date"), false) : ""}
-              ${this.colVis.cycle ? `<th>${this.tr("Kỳ", "Cycle")}</th>` : ""}
-              ${this.colVis.type ? `<th>${this.tr("Loại", "Type")}</th>` : ""}
-              ${this.colVis.account ? `<th>${this.tr("Tài khoản", "Account")}</th>` : ""}
-              ${this.colVis.notes ? `<th>${this.tr("Ghi chú", "Notes")}</th>` : ""}
-              ${showPersonCol ? `<th>${this.tr("Người nợ", "Person")}</th>` : ""}
-              ${this.colVis.shop ? "<th>Shop</th>" : ""}
-              ${this.colVis.amount ? sortTh("AMT", this.tr("Số tiền", "Amount")) : ""}
-              ${this.colVis.back_share ? sortTh("BACK", "Back") : ""}
-              ${this.colVis.total_back ? sortTh("TOTAL_BACK", "Total Back") : ""}
-              ${this.colVis.profit ? sortTh("PROFIT", "Profit") : ""}
-              ${sortTh("FINAL", "Final Price")}
-              ${this.colVis.category ? "<th>Category</th>" : ""}
+              ${thHtml}
             </tr>
           </thead>
           <tbody>
@@ -1459,22 +1530,27 @@ class EntityPageView {
               const syncToggleBtn = (t.id && isHiddenSheet)
                 ? `<button type="button" class="ep-sync-btn hidden-sheet ep-tip" data-id="${t.id}" data-tip="${escAttr(this.tr("Not Sync Sheet — Giao dịch đang ẨN khỏi Sheet (Click để bật lại)", "Not Sync Sheet — Hidden from Sheet (Click to re-enable)"))}">🚫</button>`
                 : "";
+
+              const cellByCol = {
+                id: `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>`,
+                time: `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${ddmm}${dateInfo}</td>`,
+                cycle: `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>`,
+                type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>`,
+                account: `<td>${acctCell}</td>`,
+                notes: `<td><div class="ep-notes-wrap">${notesCell}${syncToggleBtn}</div></td>`,
+                person: `<td>${personCell}</td>`,
+                shop: `<td style="text-align:center;">${shopCell}</td>`,
+                amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>`,
+                back_share: `<td class="num" style="white-space:nowrap;">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>`,
+                total_back: `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>`,
+                profit: `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>`,
+                final_price: `<td class="num" style="font-weight:700;">${fmtVND(t.final_price)}</td>`,
+                category: `<td>${catCell}</td>`,
+              };
+
               return `<tr${rowCls}>
                 <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
-                ${this.colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>` : ""}
-                ${this.colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${ddmm}${dateInfo}</td>` : ""}
-                ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
-                ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
-                ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
-                ${this.colVis.notes ? `<td><div class="ep-notes-wrap">${notesCell}${syncToggleBtn}</div></td>` : ""}
-                ${showPersonCol ? `<td>${personCell}</td>` : ""}
-                ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
-                ${this.colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
-                ${this.colVis.back_share ? `<td class="num" style="white-space:nowrap;">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>` : ""}
-                ${this.colVis.total_back ? `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>` : ""}
-                ${this.colVis.profit ? `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>` : ""}
-                <td class="num" style="font-weight:700;">${fmtVND(t.final_price)}</td>
-                ${this.colVis.category ? `<td>${catCell}</td>` : ""}
+                ${activeCols.map((c) => cellByCol[c.key] || "<td>—</td>").join("")}
               </tr>`;
             }).join("")}
           </tbody>
@@ -1504,24 +1580,99 @@ class EntityPageView {
     const pNext = this.txnsBody.querySelector("#ep-page-next");
     if (pNext) pNext.onclick = () => { if (this.state.page < totalPages) { this.state.page += 1; this.renderTransactionsSection(rows); } };
 
+    const switchAllBtn = this.txnsBody.querySelector("#ep-switch-all-cycles");
+    if (switchAllBtn) {
+      switchAllBtn.onclick = () => {
+        this.state.periodScope = "ALL";
+        if (this.selScope) this.selScope.value = "ALL";
+        this.state.page = 1;
+        this.renderColFilterPanel();
+        this.renderReportAndTxns();
+      };
+    }
+
+    // Drag & Drop column reorder
+    let dragColKey = null;
+    this.txnsBody.querySelectorAll("th.ep-th-drag").forEach((th) => {
+      th.addEventListener("dragstart", (e) => {
+        if (e.target.classList && e.target.classList.contains("ep-col-resizer")) { e.preventDefault(); return; }
+        dragColKey = th.getAttribute("data-col-key");
+        e.dataTransfer.effectAllowed = "move";
+      });
+      th.addEventListener("dragover", (e) => {
+        if (!dragColKey) return;
+        e.preventDefault();
+        th.classList.add("ep-th-over");
+      });
+      th.addEventListener("dragleave", () => th.classList.remove("ep-th-over"));
+      th.addEventListener("drop", (e) => {
+        e.preventDefault();
+        th.classList.remove("ep-th-over");
+        const targetKey = th.getAttribute("data-col-key");
+        if (!dragColKey || !targetKey || dragColKey === targetKey) return;
+        const order = [...(this.colOrder || ALL_COLS.map((c) => c.key))];
+        const fromIdx = order.indexOf(dragColKey);
+        const toIdx = order.indexOf(targetKey);
+        if (fromIdx < 0 || toIdx < 0) return;
+        order.splice(fromIdx, 1);
+        order.splice(toIdx, 0, dragColKey);
+        this.colOrder = order;
+        this.saveColOrder();
+        dragColKey = null;
+        this.renderTransactionsSection(rows);
+      });
+    });
+
+    // Column width resize handle
+    this.txnsBody.querySelectorAll(".ep-col-resizer").forEach((handle) => {
+      handle.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const th = handle.closest("th");
+        const colKey = handle.getAttribute("data-resize-col");
+        if (!th || !colKey) return;
+        const startX = e.clientX;
+        const startW = th.getBoundingClientRect().width;
+        const onMove = (mv) => {
+          const nextW = Math.max(48, Math.round(startW + (mv.clientX - startX)));
+          th.style.width = `${nextW}px`;
+          th.style.minWidth = `${nextW}px`;
+          th.style.maxWidth = `${nextW}px`;
+          this.colWidths[colKey] = nextW;
+        };
+        const onUp = () => {
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+          this.saveColWidths();
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+    });
+
     const bulkBar = this.secTxns.querySelector("#ep-bulk-bar");
     const bulkMetrics = this.secTxns.querySelector("#ep-bulk-metrics");
+    const copyRefundBtn = this.secTxns.querySelector("#ep-copy-refund");
     const updateBulkUI = () => {
       if (!bulkBar || !bulkMetrics) return;
       let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0, skippedWait = 0;
+      const waitingIds = [];
       selectedIds.forEach((id) => {
         const r = rowById[id];
         if (!r) return;
-        if (r.recon === "waiting_refund") { skippedWait += 1; return; }
+        if (r.recon === "waiting_refund") { skippedWait += 1; waitingIds.push(id); return; }
         sumAmt += Number(r.amount || 0);
         sumShare += Number(r.computed_sum_back || 0);
         sumTotalCb += Number(r.total_back || 0);
         sumProfit += Number(r.profit || 0);
         sumFinal += Number(r.final_price || 0);
       });
+      if (copyRefundBtn) {
+        copyRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
+      }
       bulkMetrics.innerHTML = `
-        <span>✅ Đã chọn <b>${selectedIds.size}</b> GD${skippedWait > 0 ? ` <span style="color:#c4b5fd">(bỏ qua ${skippedWait} chờ hoàn)</span>` : ""}</span>
-        <span class="ep-bulk-chip">Gốc: <b>${fmtVND(sumAmt)}</b></span>
+        <span>✅ ${this.tr("Đã chọn", "Selected")} <b>${selectedIds.size}</b> ${this.tr("GD", "txns")}${skippedWait > 0 ? ` <span style="color:#c4b5fd">(${skippedWait} ${this.tr("chờ hoàn", "refunding")})</span>` : ""}</span>
+        <span class="ep-bulk-chip">${this.tr("Gốc", "Amount")}: <b>${fmtVND(sumAmt)}</b></span>
         <span class="ep-bulk-chip">Back: <b>${fmtVND(sumShare)}</b></span>
         <span class="ep-bulk-chip">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
         <span class="ep-bulk-chip">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
@@ -1529,6 +1680,19 @@ class EntityPageView {
       `;
       bulkBar.classList.toggle("active", selectedIds.size > 0);
     };
+
+    if (copyRefundBtn) {
+      copyRefundBtn.onclick = async () => {
+        const waitingIds = Array.from(selectedIds).filter((id) => rowById[id]?.recon === "waiting_refund");
+        if (!waitingIds.length) return;
+        const todayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+        const promptTxt = `Xác nhận đã nhận hoàn tiền về thẻ vào hôm nay (${todayIso}) cho các giao dịch chờ refund: ${waitingIds.join(", ")} theo skill \`refund-flow\`, sau đó chạy sync-sheet & sync-snapshot giúp mình.`;
+        try {
+          await navigator.clipboard.writeText(promptTxt);
+          this.toast(this.tr(`✅ Đã copy Prompt Refund (${todayIso}) cho ${waitingIds.length} GD!`, `✅ Copied Refund prompt (${todayIso}) for ${waitingIds.length} txns!`));
+        } catch (e) { this.toast(promptTxt); }
+      };
+    }
 
     const checkAll = this.secTxns.querySelector("#ep-check-all");
     if (checkAll) {
