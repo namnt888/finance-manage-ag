@@ -1684,9 +1684,14 @@ class EntityPageView {
     btnLang.type = "button";
     btnLang.className = "ep-toggle-all";
     btnLang.textContent = this.lang === "en" ? "🇺🇸 EN → 🇻🇳 VI" : "🇻🇳 VI → 🇺🇸 EN";
+    const btnRefresh = document.createElement("button");
+    btnRefresh.type = "button";
+    btnRefresh.className = "ep-toggle-all";
+    btnRefresh.textContent = "🔄 Refresh";
     topBar.appendChild(btnCollapse12);
     topBar.appendChild(btnCollapseAll);
     topBar.appendChild(btnLang);
+    topBar.appendChild(btnRefresh);
     root.appendChild(topBar);
 
     this.secSummary = document.createElement("details");
@@ -1742,6 +1747,36 @@ class EntityPageView {
       allDetails.forEach((d) => { d.open = nextState; });
       syncCollapseLabels();
     };
+
+    const reloadSnapshot = async (silent = false) => {
+      try {
+        if (!(await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH))) return;
+        const fresh = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
+        this.snap = fresh;
+        this.acctByName = {};
+        this.personByName = {};
+        this.resolveEntity();
+        this.renderReportAndTxns();
+        if (!silent) this.toast(this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
+      } catch (e) {}
+    };
+
+    btnRefresh.onclick = () => reloadSnapshot(false);
+
+    if (this.app?.vault?.on) {
+      let timer = null;
+      const onModify = (file) => {
+        if (!root.isConnected) {
+          try { this.app.vault.off("modify", onModify); } catch (e) {}
+          return;
+        }
+        if (file && file.path === SNAPSHOT_REL_PATH) {
+          clearTimeout(timer);
+          timer = setTimeout(() => reloadSnapshot(false), 350);
+        }
+      };
+      this.app.vault.on("modify", onModify);
+    }
 
     this.renderReportAndTxns();
   }

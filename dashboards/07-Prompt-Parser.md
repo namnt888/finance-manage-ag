@@ -41,21 +41,36 @@ const accounts = (snap?.balances || []).map(b => b.account_name).filter(Boolean)
 const people = (snap?.people || []).map(p => p.person_name).filter(Boolean);
 
 const savedUrl = localStorage.getItem(BRIDGE_URL_KEY) || DEFAULT_BRIDGE_URL;
-const savedToken = localStorage.getItem(BRIDGE_TOKEN_KEY) || "";
+let savedToken = localStorage.getItem(BRIDGE_TOKEN_KEY) || "";
+if (!savedToken) {
+  try {
+    if (await app.vault.adapter.exists("config/neon-connection.local.md")) {
+      const cfgTxt = await app.vault.adapter.read("config/neon-connection.local.md");
+      const m = cfgTxt.match(/BRIDGE_API_TOKEN\s*=\s*["']?([^"'\n\r]+)["']?/);
+      if (m && m[1]) savedToken = m[1].trim();
+    }
+  } catch (e) {}
+}
 
 const card = document.createElement("div");
 card.className = "pp-card";
 card.innerHTML = `
   <div class="pp-row" style="margin-bottom:10px;">
-    <input type="text" id="pp-url" class="pp-input" value="${savedUrl}" placeholder="Worker URL" style="flex:2;min-width:220px;" />
-    <input type="password" id="pp-token" class="pp-input" value="${savedToken}" placeholder="BRIDGE_API_TOKEN (lưu 1 lần trên máy)" style="flex:1.2;min-width:180px;" />
+    <input type="text" id="pp-url" class="pp-input" value="${savedUrl}" placeholder="Worker URL" style="flex:2;min-width:200px;" />
+    <div style="flex:1.3;min-width:190px;display:flex;gap:4px;align-items:center;">
+      <input type="password" id="pp-token" class="pp-input" value="${savedToken}" placeholder="BRIDGE_API_TOKEN (***)" style="width:100%;" />
+      <button type="button" id="pp-eye" class="pp-btn" style="background:#475569;padding:6px 9px;" title="Hiện/Ẩn token">👁️</button>
+    </div>
     <select id="pp-target" class="pp-select">
       <option value="hermes">🤖 Hermes / Claude Local</option>
       <option value="claude">☁️ Claude Web (MCP)</option>
       <option value="telegram">💬 Telegram Bot</option>
     </select>
   </div>
-  <div style="font-size:12px;font-weight:700;margin-bottom:5px;">1️⃣ Dán ghi chú thô ("mớ bòng bong"):</div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+    <span style="font-size:12px;font-weight:700;">1️⃣ Dán ghi chú thô ("mớ bòng bong"):</span>
+    <button type="button" id="pp-paste" class="pp-btn" style="background:#0369a1;padding:4px 10px;font-size:11.5px;">📋 Paste từ Clipboard</button>
+  </div>
   <textarea id="pp-raw" class="pp-textarea" placeholder="Ví dụ:\n3.11 rút 270tr từ pre > shopcash\n5.11 c 15,762,000 từ vp vào pre\n4ca4a53e-... đơn này đã hủy today chờ refund..."></textarea>
   <div class="pp-row" style="margin-top:10px;">
     <button type="button" id="pp-run" class="pp-btn" style="background:#2563eb;">✨ Parse thành Prompt chuẩn (Free AI)</button>
@@ -81,6 +96,19 @@ const runBtn = card.querySelector("#pp-run");
 
 urlInp.onchange = () => localStorage.setItem(BRIDGE_URL_KEY, urlInp.value.trim());
 tokInp.onchange = () => localStorage.setItem(BRIDGE_TOKEN_KEY, tokInp.value.trim());
+card.querySelector("#pp-eye").onclick = () => {
+  tokInp.type = tokInp.type === "password" ? "text" : "password";
+};
+card.querySelector("#pp-paste").onclick = async () => {
+  try {
+    const clip = await navigator.clipboard.readText();
+    if (!clip) { new Notice("⚠️ Clipboard đang trống!"); return; }
+    rawTa.value = clip;
+    new Notice("📋 Đã dán nội dung từ Clipboard!");
+  } catch (e) {
+    new Notice("⚠️ Không đọc được Clipboard, hãy dán bằng Ctrl/Cmd+V.");
+  }
+};
 
 runBtn.onclick = async () => {
   const raw = rawTa.value.trim();
