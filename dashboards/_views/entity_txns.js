@@ -1730,7 +1730,7 @@ class EntityPageView {
 
     const bulkBar = document.createElement("div");
     bulkBar.id = "ep-bulk-bar";
-    bulkBar.style.cssText = "display:none;position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:min(940px,calc(100vw - 40px));z-index:9990;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);";
+    bulkBar.style.cssText = "display:none;position:fixed;bottom:32px;left:50%;transform:translateX(-50%);width:min(920px,calc(100vw - 48px));z-index:99999;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);";
     bulkBar.innerHTML = `
       <div id="ep-bulk-metrics" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-variant-numeric:tabular-nums;">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -1743,8 +1743,7 @@ class EntityPageView {
     if (this.app?.workspace?.on) {
       const cleanupLeaf = () => {
         if (!this.secTxns.isConnected) {
-          bulkBar.remove();
-          try { this.app.workspace.off("active-leaf-change", cleanupLeaf); } catch (e) {}
+          bulkBar.style.display = "none";
         }
       };
       this.app.workspace.on("active-leaf-change", cleanupLeaf);
@@ -1753,8 +1752,10 @@ class EntityPageView {
     const bulkMetrics = bulkBar.querySelector("#ep-bulk-metrics");
     const copyRefundBtn = bulkBar.querySelector("#ep-copy-refund");
     const updateBulkUI = () => {
-      if (!this.secTxns.isConnected) { bulkBar.remove(); return; }
       if (!bulkBar || !bulkMetrics) return;
+      if (selectedIds.size > 0 && !bulkBar.isConnected) {
+        document.body.appendChild(bulkBar);
+      }
       let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0, skippedWait = 0;
       const waitingIds = [];
       selectedIds.forEach((id) => {
