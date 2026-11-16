@@ -7,6 +7,7 @@ const COL_STORAGE_KEY = "ep_visible_cols_v2";
 const LANG_STORAGE_KEY = "ep_ui_lang_v1";
 
 const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0)));
+const escAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 const ALL_COLS = [
   { key: "id", label: "ID", labelEn: "ID", defaultOn: true, type: "text" },
@@ -204,10 +205,12 @@ class EntityPageView {
       .ep-bulk-metrics { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
       .ep-bulk-chip { background: rgba(255,255,255,0.1); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; }
       .ep-bulk-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: 700; }
-      .ep-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-      .ep-table th, .ep-table td { padding: 7px 8px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; }
+      .ep-table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 12.5px; }
+      .ep-table th, .ep-table td { padding: 7px 9px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; white-space: nowrap; }
       .ep-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
       .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      .ep-notes-txt { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+      .ep-acct-txt { display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
       .ep-type-pill { min-width: 92px; display: inline-flex; align-items: center; justify-content: center; text-align: center; box-sizing: border-box; }
       .ep-person-link { text-decoration: none !important; }
@@ -1164,26 +1167,29 @@ class EntityPageView {
               const pWiki = pObj ? pObj.wiki_path : null;
               const pImg = pObj && pObj.image_url ? `<img src="${pObj.image_url}" class="ep-avatar" alt="" />` : "👤";
               const personCell = t.person_name
-                ? `<a class="internal-link ep-person-link" data-href="${pWiki}" href="${pWiki}" style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px;">${pImg}<b>${t.person_name}</b></a>`
+                ? `<a class="internal-link ep-person-link ep-tip" data-tip="${escAttr(t.person_name)}" data-href="${pWiki}" href="${pWiki}" style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px;">${pImg}<b>${t.person_name}</b></a>`
                 : "—";
               const aObj = t.account_name ? this.acctByName[String(t.account_name).toLowerCase()] : null;
               const aWiki = aObj ? aObj.wiki_path : null;
               const aImg = (aObj && aObj.image_url) || t.account_image_url;
               const aImgTag = aImg ? `<img src="${aImg}" class="ep-acct-ico" alt="" />` : "";
+              const acctNameSafe = escAttr(t.account_name || "—");
               const acctCell = aWiki
-                ? `<a class="internal-link" data-href="${aWiki}" href="${aWiki}" style="white-space:nowrap;">${aImgTag}<b>${t.account_name}</b></a>`
-                : `<span style="white-space:nowrap;">${aImgTag}<b>${t.account_name || "—"}</b></span>`;
+                ? `<a class="internal-link ep-tip" data-tip="${acctNameSafe}" data-href="${aWiki}" href="${aWiki}" style="white-space:nowrap;display:inline-flex;align-items:center;">${aImgTag}<b class="ep-acct-txt">${t.account_name}</b></a>`
+                : `<span class="ep-tip" data-tip="${acctNameSafe}" style="white-space:nowrap;display:inline-flex;align-items:center;">${aImgTag}<b class="ep-acct-txt">${t.account_name || "—"}</b></span>`;
               const shortId = t.id ? String(t.id).slice(0, 2) + "…" : "—";
               const ddmm = (t.ngay && t.ngay.length >= 10) ? `${t.ngay.slice(8, 10)}-${t.ngay.slice(5, 7)}` : (t.ngay || "—");
-              const dateInfo = t.ngay ? `<span class="ep-date-info ep-tip" data-time="${t.ngay}" data-tip="${t.ngay}">🕒</span>` : "";
+              const dateInfo = t.ngay ? `<span class="ep-date-info ep-tip" data-time="${t.ngay}" data-tip="${escAttr(t.ngay)}">🕒</span>` : "";
               const shopAcct = t.shop_name ? this.acctByName[String(t.shop_name).toLowerCase()] : null;
               const shopFallbackImg = (shopAcct && shopAcct.image_url) || (!t.shop_name ? aImg : null);
-              const shopFullName = t.shop_name || t.account_name || "";
+              const shopFullName = escAttr(t.shop_name || t.account_name || "");
               const shopCell = t.shop_image_url
                 ? `<img src="${t.shop_image_url}" class="ep-shop-ico ep-tip" data-tip="${shopFullName}" alt="${shopFullName}" />`
                 : (shopFallbackImg ? `<img src="${shopFallbackImg}" class="ep-shop-ico ep-tip" data-tip="${shopFullName}" alt="${shopFullName}" />` : `<span class="ep-tip" data-tip="${shopFullName}">${t.shop_name || "—"}</span>`);
               const catImgTag = t.category_image_url ? `<img src="${t.category_image_url}" class="ep-acct-ico" alt="" />` : "";
-              const catCell = t.category_name ? `<span style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
+              const catCell = t.category_name ? `<span class="ep-tip" data-tip="${escAttr(t.category_name)}" style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
+              const notesTxt = t.notes || "—";
+              const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}">${notesTxt}</span>`;
               const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
               const profitVal = cls.isWaitingRefund ? 0 : Number(t.profit || 0);
               const rowStyle = cls.isWaitingRefund ? ' style="background:rgba(124,58,237,0.09);"' : "";
@@ -1201,7 +1207,7 @@ class EntityPageView {
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
                 ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
-                ${this.colVis.notes ? `<td><span>${t.notes || "—"}</span>${syncToggleBtn}</td>` : ""}
+                ${this.colVis.notes ? `<td>${notesCell}${syncToggleBtn}</td>` : ""}
                 ${showPersonCol ? `<td>${personCell}</td>` : ""}
                 ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
                 ${this.colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
