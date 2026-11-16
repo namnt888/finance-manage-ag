@@ -49,14 +49,15 @@ await render(dv, app, Notice, { mode: "card", name: "Shinhan Supreme" });
 
 ## 3. Tỷ Lệ Tích Điểm & Danh Sách Mã MCC (RCGV.vn)
 
-| Nhóm chi tiêu | Tỷ lệ tích điểm | Mã MCC hợp lệ | Thương hiệu tiêu biểu (cần đúng MCC) |
-|---|---:|---|---|
-| **Thương mại điện tử** | **12%** | `5262` | Shopee |
-| **Điện máy & Công nghệ** | **12%** | `5732, 5722` | Thế Giới Di Động, CellphoneS, FPT Shop, Apple, Samsung, Nguyễn Kim, Dyson |
-| **Giáo dục & Học phí** | **12%** | `8211, 8220, 8241, 8244, 8249, 8299` | Vinschool, VAS, RMIT, Fulbright, Văn Lang, BUV, VUS, Udemy, Pearson |
-| **Nhà sách** | **12%** | `5942, 5192` | Fahasa, Phương Nam, Cá Chép, NXB Kim Đồng, Google Play Books |
-| **Bệnh viện & Y tế** | **6%** | `8011, 8062, 8099` | Vinmec, Việt Pháp, CarePlus, Jio Health, Victoria Healthcare |
-| **Bảo hiểm** | **6%** | `6300, 5960, 6381, 6399` | Dai-ichi, Chubb, FWD, Bảo Việt, PVI, PJICO, AIA |
-| **Subscription định kỳ** | **50%** | Netflix, Spotify, ChatGPT | Trần riêng: tối đa **`50.000 điểm/kỳ sao kê`** |
-| **Thưởng tháng sinh nhật** | **+100.000 điểm** | Chi tiêu hợp lệ >= `3.000.000 đ` trong tháng sinh nhật | Cộng gộp cả thẻ chính và thẻ phụ |
-| **Điểm cơ bản (Mọi GD khác)** | **0.3%** | Tất cả MCC hợp lệ còn lại | **Không giới hạn** |
+| Nhóm chi tiêu                 |   Tỷ lệ tích điểm | Mã MCC hợp lệ                                          | Thương hiệu tiêu biểu (cần đúng MCC)                                      |
+| ----------------------------- | ----------------: | ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| **Thương mại điện tử**        |           **12%** | `5262`                                                 | Shopee                                                                    |
+| **Điện máy & Công nghệ**      |           **12%** | `5732, 5722`                                           | Thế Giới Di Động, CellphoneS, FPT Shop, Apple, Samsung, Nguyễn Kim, Dyson |
+| **Giáo dục & Học phí**        |           **12%** | `8211, 8220, 8241, 8244, 8249, 8299`                   | Vinschool, VAS, RMIT, Fulbright, Văn Lang, BUV, VUS, Udemy, Pearson       |
+| **Nhà sách**                  |           **12%** | `5942, 5192`                                           | Fahasa, Phương Nam, Cá Chép, NXB Kim Đồng, Google Play Books              |
+| **Bệnh viện & Y tế**          |            **6%** | `8011, 8062, 8099`                                     | Vinmec, Việt Pháp, CarePlus, Jio Health, Victoria Healthcare              |
+| **Bảo hiểm**                  |            **6%** | `6300, 5960, 6381, 6399`                               | Dai-ichi, Chubb, FWD, Bảo Việt, PVI, PJICO, AIA                           |
+| **Subscription định kỳ**      |           **50%** | Netflix, Spotify, ChatGPT                              | Trần riêng: tối đa **`50.000 điểm/kỳ sao kê`**                            |
+| **Thưởng tháng sinh nhật**    | **+100.000 điểm** | Chi tiêu hợp lệ >= `3.000.000 đ` trong tháng sinh nhật | Cộng gộp cả thẻ chính và thẻ phụ                                          |
+| **Điểm cơ bản (Mọi GD khác)** |          **0.3%** | Tất cả MCC hợp lệ còn lại                              | **Không giới hạn**                                                        |
+|                               |                   |                                                        |                                                                           |

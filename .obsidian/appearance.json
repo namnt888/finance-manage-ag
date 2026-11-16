@@ -1,4 +1,5 @@
 {
   "showRibbon": false,
-  "cssTheme": "Minimal"
+  "cssTheme": "",
+  "nativeMenus": true
 }
