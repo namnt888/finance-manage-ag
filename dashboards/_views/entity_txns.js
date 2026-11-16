@@ -4,24 +4,25 @@
  */
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
 const COL_STORAGE_KEY = "ep_visible_cols_v2";
+const LANG_STORAGE_KEY = "ep_ui_lang_v1";
 
 const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0)));
 
 const ALL_COLS = [
-  { key: "id", label: "ID", defaultOn: true, type: "text" },
-  { key: "time", label: "Ngày", defaultOn: true, type: "date" },
-  { key: "cycle", label: "Kỳ", defaultOn: true, type: "text" },
-  { key: "type", label: "Loại", defaultOn: true, type: "text" },
-  { key: "account", label: "Tài khoản", defaultOn: true, type: "text" },
-  { key: "notes", label: "Ghi chú", defaultOn: true, type: "text" },
-  { key: "person", label: "Người nợ", defaultOn: true, type: "text" },
-  { key: "shop", label: "Shop", defaultOn: true, type: "text" },
-  { key: "amount", label: "Số tiền", defaultOn: true, type: "number" },
-  { key: "back_share", label: "Back", defaultOn: true, type: "number" },
-  { key: "total_back", label: "Total Back", defaultOn: true, type: "number" },
-  { key: "profit", label: "Profit", defaultOn: true, type: "number" },
-  { key: "final_price", label: "Final Price", defaultOn: true, type: "number", alwaysOn: true },
-  { key: "category", label: "Category", defaultOn: true, type: "text" },
+  { key: "id", label: "ID", labelEn: "ID", defaultOn: true, type: "text" },
+  { key: "time", label: "Ngày", labelEn: "Date", defaultOn: true, type: "date" },
+  { key: "cycle", label: "Kỳ", labelEn: "Cycle", defaultOn: true, type: "text" },
+  { key: "type", label: "Loại", labelEn: "Type", defaultOn: true, type: "text" },
+  { key: "account", label: "Tài khoản", labelEn: "Account", defaultOn: true, type: "text" },
+  { key: "notes", label: "Ghi chú", labelEn: "Notes", defaultOn: true, type: "text" },
+  { key: "person", label: "Người nợ", labelEn: "Debtor", defaultOn: true, type: "text" },
+  { key: "shop", label: "Shop", labelEn: "Shop", defaultOn: true, type: "text" },
+  { key: "amount", label: "Số tiền", labelEn: "Amount", defaultOn: true, type: "number" },
+  { key: "back_share", label: "Back", labelEn: "Back", defaultOn: true, type: "number" },
+  { key: "total_back", label: "Total Back", labelEn: "Total Back", defaultOn: true, type: "number" },
+  { key: "profit", label: "Profit", labelEn: "Profit", defaultOn: true, type: "number" },
+  { key: "final_price", label: "Final Price", labelEn: "Final Price", defaultOn: true, type: "number", alwaysOn: true },
+  { key: "category", label: "Category", labelEn: "Category", defaultOn: true, type: "text" },
 ];
 
 class EntityPageView {
@@ -39,6 +40,7 @@ class EntityPageView {
     this.acctByName = {};
     this.personByName = {};
     this.baseTxns = [];
+    this.lang = (() => { try { return localStorage.getItem(LANG_STORAGE_KEY) || "vi"; } catch (e) { return "vi"; } })();
     this.state = {
       periodScope: "CURRENT_CYCLE",
       color: "ALL",
@@ -51,6 +53,14 @@ class EntityPageView {
       colFilters: [],
     };
     this.colVis = this.loadColumnPrefs();
+  }
+
+  tr(vi, en) {
+    return this.lang === "en" ? en : vi;
+  }
+
+  colLabel(c) {
+    return this.lang === "en" ? (c.labelEn || c.label) : c.label;
   }
 
   getVisibleColsForMode() {
@@ -110,19 +120,19 @@ class EntityPageView {
 
   classifyTxn(t) {
     if (t.recon === "waiting_refund") {
-      return { code: "waiting_refund", badge: "⏳ Chờ hoàn", bg: "#7c3aed", amtColor: "#7c3aed", sign: "+", isWaitingRefund: true };
+      return { code: "waiting_refund", badge: this.tr("⏳ Chờ hoàn", "⏳ Refunding"), bg: "#7c3aed", amtColor: "#7c3aed", sign: "+", isWaitingRefund: true };
     }
     const note = String(t.notes || "");
     if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
-      return { code: "pocket_transfer", badge: "🔄 Nội bộ", bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
+      return { code: "pocket_transfer", badge: this.tr("🔄 Nội bộ", "🔄 Transfer"), bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
     }
     if (t.type === "income" || t.subtype === "repayment") {
-      return { code: "in_repay", badge: t.person_name ? "+Thu nợ" : "+Thu vào", bg: "#15803d", amtColor: "#16a34a", sign: "+" };
+      return { code: "in_repay", badge: t.person_name ? this.tr("+Thu nợ", "+Repay") : this.tr("+Thu vào", "+Income"), bg: "#15803d", amtColor: "#16a34a", sign: "+" };
     }
     if (t.person_name || t.subtype === "lent") {
-      return { code: "out_debt", badge: "🤝 Quẹt hộ", bg: "#b45309", amtColor: "#d97706", sign: "-" };
+      return { code: "out_debt", badge: this.tr("🤝 Quẹt hộ", "🤝 Lent"), bg: "#b45309", amtColor: "#e11d48", sign: "-" };
     }
-    return { code: "out_personal", badge: "💸 Chi tiêu", bg: "#be123c", amtColor: "#e11d48", sign: "-" };
+    return { code: "out_personal", badge: this.tr("💸 Chi tiêu", "💸 Spend"), bg: "#be123c", amtColor: "#e11d48", sign: "-" };
   }
 
   formatCycleRange(cycleTag, billingDay) {
@@ -199,6 +209,7 @@ class EntityPageView {
       .ep-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
       .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
+      .ep-type-pill { min-width: 92px; display: inline-flex; align-items: center; justify-content: center; text-align: center; box-sizing: border-box; }
       .ep-person-link { text-decoration: none !important; }
       .ep-id-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: 11px; color: var(--text-muted); cursor: pointer; }
       .ep-id-btn:hover { border-color: var(--interactive-accent); color: var(--text-normal); }
@@ -317,8 +328,8 @@ class EntityPageView {
     const activeCycle = selCycle || this.currentCycle;
     const cycleDisplay = this.formatCycleRange(activeCycle, billingDay);
     const scopeLabel = this.state.periodScope === "ALL"
-      ? "Toàn bộ"
-      : (this.state.periodScope.startsWith("YEAR_") ? `Năm ${this.state.periodScope.slice(5)}` : `Kỳ ${activeCycle}`);
+      ? this.tr("Toàn bộ", "All Time")
+      : (this.state.periodScope.startsWith("YEAR_") ? `${this.tr("Năm", "Year")} ${this.state.periodScope.slice(5)}` : `${this.tr("Kỳ", "Cycle")} ${activeCycle}`);
 
     let collapsedBadge = `<span class="ep-pill" style="background:#334155;">${scopeLabel}: ${cycleDisplay}</span>`;
 
@@ -334,16 +345,16 @@ class EntityPageView {
       const curRepaid = scopedDebts.reduce((s, d) => s + Number(d.total_repaid || 0), 0);
       const totNet = pDebts.reduce((s, d) => s + Number(d.net_debt || 0), 0);
       const displayPerson = this.person ? this.person.person_name : this.targetName;
-      const curDebtHtml = curDebt <= 0 ? "✅ Đã trả" : fmtVND(curDebt);
-      const curBadgeVal = curDebt <= 0 ? "Đã trả" : fmtVND(curDebt);
-      collapsedBadge = `<span class="ep-pill" style="background:${totNet > 0 ? "#b45309" : "#15803d"};">${scopeLabel}: ${curBadgeVal} • Tổng nợ: ${fmtVND(totNet)}</span>`;
+      const curDebtHtml = curDebt <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(curDebt);
+      const curBadgeVal = curDebt <= 0 ? this.tr("Đã trả", "Paid") : fmtVND(curDebt);
+      collapsedBadge = `<span class="ep-pill" style="background:${totNet > 0 ? "#b45309" : "#15803d"};">${scopeLabel}: ${curBadgeVal} • ${this.tr("Tổng nợ", "Total Debt")}: ${fmtVND(totNet)}</span>`;
       const curCardCls = curDebt <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       const totCardCls = totNet <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       row1Kpis = `
-        <div class="ep-kpi"><div class="lbl">👤 Người Nợ</div><div class="val">${displayPerson}</div></div>
-        <div class="${curCardCls}"><div class="lbl">📅 Nợ ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟢 Đã Trả ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
-        <div class="${totCardCls}"><div class="lbl">🟠 Tổng Còn Nợ (All kỳ)</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? "✅ Đã trả" : fmtVND(totNet)}</div></div>
+        <div class="ep-kpi"><div class="lbl">👤 ${this.tr("Người Nợ", "Debtor")}</div><div class="val">${displayPerson}</div></div>
+        <div class="${curCardCls}"><div class="lbl">📅 ${this.tr("Nợ", "Debt")} ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
+        <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Đã Trả", "Repaid")} ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
+        <div class="${totCardCls}"><div class="lbl">🟠 ${this.tr("Tổng Còn Nợ (All kỳ)", "Total Net Debt (All)")}</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(totNet)}</div></div>
       `;
     } else if (this.acct) {
       let acctDebtOut = 0, acctDebtIn = 0;
@@ -354,28 +365,28 @@ class EntityPageView {
         else if (cls.code === "in_repay" && t.person_name) acctDebtIn += Math.abs(Number(t.amount || 0));
       }
       const debtCardHtml = (acctDebtOut > 0 || acctDebtIn > 0)
-        ? `<div class="ep-kpi"><div class="lbl">🤝 Quẹt hộ & Đã thu (${scopeLabel})</div><div class="val" style="font-size:12.5px;"><span style="color:#d97706">-${fmtVND(acctDebtOut)}</span> • <span style="color:#16a34a">+${fmtVND(acctDebtIn)}</span></div></div>`
+        ? `<div class="ep-kpi"><div class="lbl">🤝 ${this.tr("Quẹt hộ & Đã thu", "Lent & Repaid")} (${scopeLabel})</div><div class="val" style="font-size:12.5px;"><span style="color:#e11d48">-${fmtVND(acctDebtOut)}</span> • <span style="color:#16a34a">+${fmtVND(acctDebtIn)}</span></div></div>`
         : "";
       if (this.acct.type === "credit_card") {
         const cbRows = (this.snap.cashback || []).filter((c) => String(c.account_name || "").toLowerCase() === this.resolvedAcctLower);
         const matchedCb = selCycle ? cbRows.find((c) => c.cycle_tag === selCycle) : cbRows[0];
         const latestCb = matchedCb || cbRows[0] || {};
         const cTag = selCycle || latestCb.cycle_tag || this.currentCycle;
-        collapsedBadge = `<span class="ep-pill" style="background:#be123c;">Kỳ ${this.formatCycleRange(cTag, billingDay)} • Dư nợ: ${fmtVND(this.acct.utilized_debt)}</span>`;
+        collapsedBadge = `<span class="ep-pill" style="background:#be123c;">${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(cTag, billingDay)} • ${this.tr("Dư nợ", "Debt")}: ${fmtVND(this.acct.utilized_debt)}</span>`;
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">💳 Hạn Mức & Chu Kỳ</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(SK ${billingDay || "—"} • Hạn ${this.acct.payment_due_day || "—"})</span></div></div>
-          <div class="ep-kpi"><div class="lbl">🔴 Dư Nợ Hiện Tại</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
-          <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Còn Lại</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">💳 ${this.tr("Hạn Mức & Chu Kỳ", "Limit & Cycle")}</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(${this.tr("SK", "Stmt")} ${billingDay || "—"} • ${this.tr("Hạn", "Due")} ${this.acct.payment_due_day || "—"})</span></div></div>
+          <div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Dư Nợ Hiện Tại", "Current Debt")}</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Khả Dụng Còn Lại", "Available Credit")}</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
           <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
           ${debtCardHtml}
         `;
       } else {
-        collapsedBadge = `<span class="ep-pill" style="background:#15803d;">Khả dụng: ${fmtVND(this.acct.available_balance)}</span>`;
+        collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">🏦 Số Tài Khoản</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
-          <div class="ep-kpi"><div class="lbl">💰 Số Dư Riêng</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
-          <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Gộp</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
-          <div class="ep-kpi"><div class="lbl">🔀 Luồng Tiền</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
+          <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
+          <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
           ${debtCardHtml}
         `;
       }
@@ -387,17 +398,17 @@ class EntityPageView {
     const imgHtml = imgUrl ? `<img src="${imgUrl}" class="${this.acct && this.acct.type === "credit_card" ? "ep-thumb-card" : "ep-thumb-icon"}" alt="" />` : "";
 
     const cycleOptsHtml = `
-      <option value="CURRENT_CYCLE">📅 Kỳ mới nhất (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
-      <option value="ALL">♾️ Toàn bộ (${this.baseTxns.length} GD)</option>
-      ${this.allYears.map((y) => `<option value="YEAR_${y}">🗓️ Cả năm ${y}</option>`).join("")}
-      <optgroup label="Chọn từng kỳ">
-        ${this.allCycles.map((c) => `<option value="CYCLE_${c}">Kỳ ${this.formatCycleRange(c, billingDay)}</option>`).join("")}
+      <option value="CURRENT_CYCLE">📅 ${this.tr("Kỳ mới nhất", "Latest Cycle")} (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
+      <option value="ALL">♾️ ${this.tr("Toàn bộ", "All Time")} (${this.baseTxns.length} ${this.tr("GD", "txns")})</option>
+      ${this.allYears.map((y) => `<option value="YEAR_${y}">🗓️ ${this.tr("Cả năm", "Full Year")} ${y}</option>`).join("")}
+      <optgroup label="${this.tr("Chọn từng kỳ", "Select Cycle")}">
+        ${this.allCycles.map((c) => `<option value="CYCLE_${c}">${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(c, billingDay)}</option>`).join("")}
       </optgroup>
     `;
 
     let html = `
       <summary class="ep-sec-title">
-        <span>📌 1. Tóm Tắt Thực Thể</span>
+        <span>📌 1. ${this.tr("Tóm Tắt Thực Thể", "Entity Summary")}</span>
         <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;padding:3px 8px;font-size:11.5px;">${cycleOptsHtml}</select>
         ${collapsedBadge}
         <a class="internal-link" data-href="dashboards/00-Command-Center" href="dashboards/00-Command-Center" style="font-size:11px;">🏠 Command Center</a>
@@ -405,12 +416,12 @@ class EntityPageView {
       <div class="ep-summary-row">${imgHtml}<div class="ep-kpis">${row1Kpis}</div></div>
       <div class="ep-year-strip">
         <div class="ep-year-box">
-          <span><b>🗓️ Năm ${this.currentYear}</b> <span style="color:var(--text-muted)">(${curYrStats.count} GD)</span></span>
-          <span>Thu: <b style="color:#16a34a">+${fmtVND(curYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtVND(curYrStats.totalOut)}</b></span>
+          <span><b>🗓️ ${this.tr("Năm", "Year")} ${this.currentYear}</b> <span style="color:var(--text-muted)">(${curYrStats.count} ${this.tr("GD", "txns")})</span></span>
+          <span>${this.tr("Thu", "In")}: <b style="color:#16a34a">+${fmtVND(curYrStats.totalIn)}</b> • ${this.tr("Chi", "Out")}: <b style="color:#e11d48">-${fmtVND(curYrStats.totalOut)}</b></span>
         </div>
         <div class="ep-year-box" style="opacity:0.85;">
-          <span><b>📆 Năm ${this.lastYear}</b> <span style="color:var(--text-muted)">(${prevYrStats.count} GD)</span></span>
-          <span>Thu: <b style="color:#16a34a">+${fmtVND(prevYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtVND(prevYrStats.totalOut)}</b></span>
+          <span><b>📆 ${this.tr("Năm", "Year")} ${this.lastYear}</b> <span style="color:var(--text-muted)">(${prevYrStats.count} ${this.tr("GD", "txns")})</span></span>
+          <span>${this.tr("Thu", "In")}: <b style="color:#16a34a">+${fmtVND(prevYrStats.totalIn)}</b> • ${this.tr("Chi", "Out")}: <b style="color:#e11d48">-${fmtVND(prevYrStats.totalOut)}</b></span>
         </div>
       </div>
     `;
@@ -422,17 +433,17 @@ class EntityPageView {
       const bal = obj ? Number(obj.available_balance ?? obj.own_balance ?? 0) : null;
       const balColor = bal === null ? "var(--text-muted)" : (bal >= 0 ? "#16a34a" : "#e11d48");
       const balText = bal === null ? "—" : fmtVND(bal);
-      linkedCards.push(`<a class="internal-link ep-linked-card" data-href="${wiki}" href="${wiki}"><span style="color:var(--text-muted);font-size:10.5px;text-transform:uppercase;">${icon} ${roleLabel}</span><b>${name}</b><span style="color:${balColor};font-weight:700;font-variant-numeric:tabular-nums;">Số dư: ${balText}</span></a>`);
+      linkedCards.push(`<a class="internal-link ep-linked-card" data-href="${wiki}" href="${wiki}"><span style="color:var(--text-muted);font-size:10.5px;text-transform:uppercase;">${icon} ${roleLabel}</span><b>${name}</b><span style="color:${balColor};font-weight:700;font-variant-numeric:tabular-nums;">${this.tr("Số dư", "Balance")}: ${balText}</span></a>`);
     };
     if (this.acct) {
       if (this.acct.parent_account_name) {
-        pushLinkedCard("TK Gốc", "🏦", this.acct.parent_account_name, "accounts/banks/_INDEX");
+        pushLinkedCard(this.tr("TK Gốc", "Parent Account"), "🏦", this.acct.parent_account_name, "accounts/banks/_INDEX");
       }
       if (Array.isArray(this.acct.child_yield_pockets)) {
-        this.acct.child_yield_pockets.forEach((yp) => pushLinkedCard("Hũ Sinh Lời", "🌱", yp, "accounts/yield-pockets/" + yp));
+        this.acct.child_yield_pockets.forEach((yp) => pushLinkedCard(this.tr("Hũ Sinh Lời", "Yield Pocket"), "🌱", yp, "accounts/yield-pockets/" + yp));
       }
       if (Array.isArray(this.acct.linked_cards)) {
-        this.acct.linked_cards.forEach((cn) => pushLinkedCard("Thẻ Liên Kết", "💳", cn, "accounts/cards/_INDEX"));
+        this.acct.linked_cards.forEach((cn) => pushLinkedCard(this.tr("Thẻ Liên Kết", "Linked Card"), "💳", cn, "accounts/cards/_INDEX"));
       }
     }
     if (linkedCards.length > 0) html += `<div class="ep-linked-cards">${linkedCards.join("")}</div>`;
@@ -497,11 +508,12 @@ class EntityPageView {
     sec.className = "ep-sec";
     sec.innerHTML = `
       <summary class="ep-sec-title">
-        <span>🧾 3. Bộ Lọc & Danh Sách Giao Dịch</span>
+        <span id="ep-sec-txns-title">🧾 2-3. ${this.tr("Bộ Lọc & Danh Sách Giao Dịch", "Filters & Transactions")}</span>
         <span id="ep-txns-count"></span>
       </summary>
     `;
     this.txnsCountSpan = sec.querySelector("#ep-txns-count");
+    this.txnsTitleSpan = sec.querySelector("#ep-sec-txns-title");
 
     const grid = document.createElement("div");
     grid.className = "ep-filter-grid";
@@ -1046,17 +1058,17 @@ class EntityPageView {
     const barScopeLabel = this.state.periodScope === "ALL" ? `Năm ${this.currentYear}` : this.selScope.options[this.selScope.selectedIndex].text;
     this.secReport.innerHTML = `
       <summary class="ep-sec-title">
-        <span>📊 4. Báo Cáo & Biểu Đồ (${barScopeLabel})</span>
+        <span>📊 4. ${this.tr("Báo Cáo & Biểu Đồ", "Reports & Charts")} (${barScopeLabel})</span>
         <select id="ep-chart-type" class="ep-select" style="width:auto;padding:3px 8px;font-size:11.5px;">
-          <option value="bar" ${this.state.chartType === "bar" ? "selected" : ""}>📊 Thanh ngang</option>
-          <option value="column" ${this.state.chartType === "column" ? "selected" : ""}>📶 Biểu đồ cột</option>
-          <option value="donut" ${this.state.chartType === "donut" ? "selected" : ""}>🍩 Biểu đồ bánh</option>
+          <option value="bar" ${this.state.chartType === "bar" ? "selected" : ""}>📊 ${this.tr("Thanh ngang", "Bar Chart")}</option>
+          <option value="column" ${this.state.chartType === "column" ? "selected" : ""}>📶 ${this.tr("Biểu đồ cột", "Column Chart")}</option>
+          <option value="donut" ${this.state.chartType === "donut" ? "selected" : ""}>🍩 ${this.tr("Biểu đồ bánh", "Donut Chart")}</option>
         </select>
       </summary>
       <div class="ep-report-totals">
-        <div class="ep-kpi"><div class="lbl">🟢 Tổng Thu (+In)</div><div class="val" style="color:#16a34a">+${fmtVND(sumIn)}</div></div>
-        ${this.mode === "person" ? "" : `<div class="ep-kpi"><div class="lbl">🔴 Chi Tiêu (-Out)</div><div class="val" style="color:#e11d48">-${fmtVND(sumPersonalOut)}</div></div>`}
-        <div class="ep-kpi"><div class="lbl">🟠 Quẹt Hộ (Nợ)</div><div class="val" style="color:#d97706">-${fmtVND(sumDebtOut)}</div></div>
+        <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Tổng Thu (+In)", "Total In (+In)")}</div><div class="val" style="color:#16a34a">+${fmtVND(sumIn)}</div></div>
+        ${this.mode === "person" ? "" : `<div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Chi Tiêu (-Out)", "Personal Spend (-Out)")}</div><div class="val" style="color:#e11d48">-${fmtVND(sumPersonalOut)}</div></div>`}
+        <div class="ep-kpi"><div class="lbl">🟠 ${this.tr("Quẹt Hộ (Nợ)", "Lent (Debt)")}</div><div class="val" style="color:#e11d48">-${fmtVND(sumDebtOut)}</div></div>
         <div class="ep-kpi"><div class="lbl">✨ Cashback Share</div><div class="val" style="color:#0284c7">${fmtVND(sumCb)}</div></div>
       </div>
       ${this.renderCardCategoryBars(rows)}
@@ -1108,33 +1120,36 @@ class EntityPageView {
     };
 
     if (this.txnsCountSpan) {
-      this.txnsCountSpan.innerHTML = `Hiển thị <b>${pageRows.length} / ${totalRows}</b> GD (Trang ${this.state.page}/${totalPages})`;
+      this.txnsCountSpan.innerHTML = `${this.tr("Hiển thị", "Showing")} <b>${pageRows.length} / ${totalRows}</b> ${this.tr("GD", "txns")} (${this.tr("Trang", "Page")} ${this.state.page}/${totalPages})`;
+    }
+    if (this.txnsTitleSpan) {
+      this.txnsTitleSpan.textContent = `🧾 2-3. ${this.tr("Bộ Lọc & Danh Sách Giao Dịch", "Filters & Transactions")}`;
     }
 
     const showPersonCol = this.mode !== "person" && this.colVis.person;
     this.txnsBody.innerHTML = `
       <div class="ep-bulk-bar" id="ep-bulk-bar">
-        <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ Đã chọn 0 GD</div>
+        <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
         <div style="display:flex;gap:8px;align-items:center;">
-          <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 Copy IDs (Gửi Agent)</button>
-          <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ Bỏ chọn</button>
+          <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
+          <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
         </div>
       </div>
-      ${totalRows === 0 ? "<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>Không có giao dịch khớp bộ lọc.</p>" : `
+      ${totalRows === 0 ? `<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>${this.tr("Không có giao dịch khớp bộ lọc.", "No matching transactions.")}</p>` : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
           <thead>
             <tr>
-              <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="Chọn tất cả" /></th>
+              <th style="width:28px;text-align:center;"><input type="checkbox" id="ep-check-all" title="${this.tr("Chọn tất cả", "Select all")}" /></th>
               ${this.colVis.id ? "<th>ID</th>" : ""}
-              ${this.colVis.time ? sortTh("DATE", "Ngày", false) : ""}
-              ${this.colVis.cycle ? "<th>Kỳ</th>" : ""}
-              ${this.colVis.type ? "<th>Loại</th>" : ""}
-              ${this.colVis.account ? "<th>Tài khoản</th>" : ""}
-              ${this.colVis.notes ? "<th>Ghi chú</th>" : ""}
-              ${showPersonCol ? "<th>Người nợ</th>" : ""}
+              ${this.colVis.time ? sortTh("DATE", this.tr("Ngày", "Date"), false) : ""}
+              ${this.colVis.cycle ? `<th>${this.tr("Kỳ", "Cycle")}</th>` : ""}
+              ${this.colVis.type ? `<th>${this.tr("Loại", "Type")}</th>` : ""}
+              ${this.colVis.account ? `<th>${this.tr("Tài khoản", "Account")}</th>` : ""}
+              ${this.colVis.notes ? `<th>${this.tr("Ghi chú", "Notes")}</th>` : ""}
+              ${showPersonCol ? `<th>${this.tr("Người nợ", "Debtor")}</th>` : ""}
               ${this.colVis.shop ? "<th>Shop</th>" : ""}
-              ${this.colVis.amount ? sortTh("AMT", "Số tiền") : ""}
+              ${this.colVis.amount ? sortTh("AMT", this.tr("Số tiền", "Amount")) : ""}
               ${this.colVis.back_share ? sortTh("BACK", "Back") : ""}
               ${this.colVis.total_back ? sortTh("TOTAL_BACK", "Total Back") : ""}
               ${this.colVis.profit ? sortTh("PROFIT", "Profit") : ""}
@@ -1163,9 +1178,10 @@ class EntityPageView {
               const dateInfo = t.ngay ? `<span class="ep-date-info ep-tip" data-time="${t.ngay}" data-tip="${t.ngay}">🕒</span>` : "";
               const shopAcct = t.shop_name ? this.acctByName[String(t.shop_name).toLowerCase()] : null;
               const shopFallbackImg = (shopAcct && shopAcct.image_url) || (!t.shop_name ? aImg : null);
+              const shopFullName = t.shop_name || t.account_name || "";
               const shopCell = t.shop_image_url
-                ? `<img src="${t.shop_image_url}" class="ep-shop-ico" title="${t.shop_name || ""}" alt="${t.shop_name || ""}" />`
-                : (shopFallbackImg ? `<img src="${shopFallbackImg}" class="ep-shop-ico" title="${t.shop_name || t.account_name || ""}" alt="" />` : (t.shop_name || "—"));
+                ? `<img src="${t.shop_image_url}" class="ep-shop-ico ep-tip" data-tip="${shopFullName}" alt="${shopFullName}" />`
+                : (shopFallbackImg ? `<img src="${shopFallbackImg}" class="ep-shop-ico ep-tip" data-tip="${shopFullName}" alt="${shopFullName}" />` : `<span class="ep-tip" data-tip="${shopFullName}">${t.shop_name || "—"}</span>`);
               const catImgTag = t.category_image_url ? `<img src="${t.category_image_url}" class="ep-acct-ico" alt="" />` : "";
               const catCell = t.category_name ? `<span style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
               const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
@@ -1183,7 +1199,7 @@ class EntityPageView {
                 ${this.colVis.id ? `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>` : ""}
                 ${this.colVis.time ? `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${ddmm}${dateInfo}</td>` : ""}
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
-                ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
+                ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
                 ${this.colVis.notes ? `<td><span>${t.notes || "—"}</span>${syncToggleBtn}</td>` : ""}
                 ${showPersonCol ? `<td>${personCell}</td>` : ""}
@@ -1421,13 +1437,18 @@ class EntityPageView {
     const btnCollapse12 = document.createElement("button");
     btnCollapse12.type = "button";
     btnCollapse12.className = "ep-toggle-all";
-    btnCollapse12.textContent = "⊟ Thu gọn Tổng quan (1-2)";
+    btnCollapse12.textContent = this.tr("⊟ Thu gọn Tổng quan (1 & 4)", "⊟ Collapse Summary & Charts");
     const btnCollapseAll = document.createElement("button");
     btnCollapseAll.type = "button";
     btnCollapseAll.className = "ep-toggle-all";
     btnCollapseAll.textContent = "⊟ Collapse All";
+    const btnLang = document.createElement("button");
+    btnLang.type = "button";
+    btnLang.className = "ep-toggle-all";
+    btnLang.textContent = this.lang === "en" ? "🇺🇸 EN → 🇻🇳 VI" : "🇻🇳 VI → 🇺🇸 EN";
     topBar.appendChild(btnCollapse12);
     topBar.appendChild(btnCollapseAll);
+    topBar.appendChild(btnLang);
     root.appendChild(topBar);
 
     this.secSummary = document.createElement("details");
@@ -1444,10 +1465,28 @@ class EntityPageView {
 
     const syncCollapseLabels = () => {
       const any12 = this.secSummary.open || this.secReport.open;
-      btnCollapse12.textContent = any12 ? "⊟ Thu gọn Tổng quan (1-2)" : "⊞ Mở rộng Tổng quan (1-2)";
+      btnCollapse12.textContent = any12
+        ? this.tr("⊟ Thu gọn Tổng quan (1 & 4)", "⊟ Collapse Summary & Charts")
+        : this.tr("⊞ Mở rộng Tổng quan (1 & 4)", "⊞ Expand Summary & Charts");
       const allDetails = Array.from(root.querySelectorAll("details"));
       const anyOpen = allDetails.some((d) => d.open);
       btnCollapseAll.textContent = anyOpen ? "⊟ Collapse All" : "⊞ Expand All";
+      btnLang.textContent = this.lang === "en" ? "🇺🇸 EN → 🇻🇳 VI" : "🇻🇳 VI → 🇺🇸 EN";
+    };
+
+    btnLang.onclick = () => {
+      this.lang = this.lang === "en" ? "vi" : "en";
+      try { localStorage.setItem(LANG_STORAGE_KEY, this.lang); } catch (e) {}
+      const newTxnsSec = this.buildFilterAndTxnsSection();
+      this.secTxns.replaceWith(newTxnsSec);
+      this.secTxns = newTxnsSec;
+      this.searchInput.value = this.state.search || "";
+      this.selScope.value = this.state.periodScope;
+      this.selColor.value = this.state.color;
+      this.selTopN.value = this.state.topN;
+      this.selSort.value = this.state.sort;
+      syncCollapseLabels();
+      this.renderReportAndTxns();
     };
 
     btnCollapse12.onclick = () => {
