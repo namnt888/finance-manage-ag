@@ -16,7 +16,7 @@ const ALL_COLS = [
   { key: "type", label: "Loại", labelEn: "Type", defaultOn: true, type: "text" },
   { key: "account", label: "Tài khoản", labelEn: "Account", defaultOn: true, type: "text" },
   { key: "notes", label: "Ghi chú", labelEn: "Notes", defaultOn: true, type: "text" },
-  { key: "person", label: "Người nợ", labelEn: "Debtor", defaultOn: true, type: "text" },
+  { key: "person", label: "Người nợ", labelEn: "Person", defaultOn: true, type: "text" },
   { key: "shop", label: "Shop", labelEn: "Shop", defaultOn: true, type: "text" },
   { key: "amount", label: "Số tiền", labelEn: "Amount", defaultOn: true, type: "number" },
   { key: "back_share", label: "Back", labelEn: "Back", defaultOn: true, type: "number" },
@@ -354,7 +354,7 @@ class EntityPageView {
       const curCardCls = curDebt <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       const totCardCls = totNet <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       row1Kpis = `
-        <div class="ep-kpi"><div class="lbl">👤 ${this.tr("Người Nợ", "Debtor")}</div><div class="val">${displayPerson}</div></div>
+        <div class="ep-kpi"><div class="lbl">👤 ${this.tr("Người Nợ", "Person")}</div><div class="val">${displayPerson}</div></div>
         <div class="${curCardCls}"><div class="lbl">📅 ${this.tr("Nợ", "Debt")} ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
         <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Đã Trả", "Repaid")} ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
         <div class="${totCardCls}"><div class="lbl">🟠 ${this.tr("Tổng Còn Nợ (All kỳ)", "Total Net Debt (All)")}</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(totNet)}</div></div>
@@ -527,7 +527,7 @@ class EntityPageView {
     searchBox.innerHTML = `<span>🔍</span>`;
     this.searchInput = document.createElement("input");
     this.searchInput.type = "text";
-    this.searchInput.placeholder = this.tr("Tìm theo ID, ghi chú, shop, người nợ, số tiền...", "Search ID, notes, shop, debtor, amount...");
+    this.searchInput.placeholder = this.tr("Tìm theo ID, ghi chú, shop, người nợ, số tiền...", "Search ID, notes, shop, person, amount...");
     this.clearSearchBtn = document.createElement("button");
     this.clearSearchBtn.type = "button";
     this.clearSearchBtn.className = "ep-clear-btn";
@@ -684,7 +684,11 @@ class EntityPageView {
   renderColFilterPanel() {
     if (!this.colFilterPanel) return;
     const filterableCols = ALL_COLS.filter((c) => !(this.mode === "person" && c.key === "person"));
-    const count = (this.state.colFilters || []).length;
+    const filters = this.state.colFilters || [];
+    const count = filters.length;
+    const isEditing = this.editingFilterIdx !== null && this.editingFilterIdx !== undefined && filters[this.editingFilterIdx];
+    const editObj = isEditing ? filters[this.editingFilterIdx] : null;
+
     if (this.btnColFilter) {
       this.btnColFilter.textContent = count > 0
         ? `🌪️ ${this.tr("Lọc cột", "Col Filter")} (${count})`
@@ -697,11 +701,12 @@ class EntityPageView {
         </select>
         <select id="ep-cf-op" class="ep-select"></select>
         <span id="ep-cf-inputs" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;"></span>
-        <button type="button" id="ep-cf-add" class="ep-select" style="cursor:pointer;background:#2563eb;color:#fff;border-color:#2563eb;">+ ${this.tr("Thêm lọc", "Add Filter")}</button>
+        <button type="button" id="ep-cf-add" class="ep-select" style="cursor:pointer;background:${isEditing ? "#15803d" : "#2563eb"};color:#fff;border-color:${isEditing ? "#15803d" : "#2563eb"};">${isEditing ? `💾 ${this.tr("Cập nhật", "Update")}` : `+ ${this.tr("Thêm lọc", "Add Filter")}`}</button>
+        ${isEditing ? `<button type="button" id="ep-cf-cancel-edit" class="ep-select" style="cursor:pointer;">${this.tr("Huỷ sửa", "Cancel")}</button>` : ""}
         ${count > 0 ? `<button type="button" id="ep-cf-clear" class="ep-select" style="cursor:pointer;color:#e11d48;">${this.tr("Xoá hết", "Clear All")}</button>` : ""}
       </div>
       <div class="ep-cf-chips" id="ep-cf-chips">
-        ${(this.state.colFilters || []).map((f, idx) => {
+        ${filters.map((f, idx) => {
           const colMeta = ALL_COLS.find((c) => c.key === f.col) || { label: f.col, labelEn: f.col, type: "text" };
           let valStr = "";
           if (f.op === "blank") valStr = this.tr("Trống", "Blank");
@@ -710,7 +715,8 @@ class EntityPageView {
           else if (colMeta.type === "number") valStr = `${f.op} ${fmtVND(f.val)}`;
           else if (Array.isArray(f.vals) && f.vals.length) valStr = `= [${f.vals.join(", ")}]`;
           else valStr = `${f.op} ${f.val}`;
-          return `<span class="ep-cf-chip"><b>${this.colLabel(colMeta)}:</b> ${valStr} <button type="button" data-idx="${idx}">×</button></span>`;
+          const activeStyle = idx === this.editingFilterIdx ? "border-color:#15803d;background:rgba(22,163,74,0.18);" : "";
+          return `<span class="ep-cf-chip" data-edit-idx="${idx}" title="${this.tr("Click để sửa bộ lọc này", "Click to edit this filter")}" style="cursor:pointer;${activeStyle}"><b>${this.colLabel(colMeta)}:</b> ${valStr} <button type="button" data-idx="${idx}" title="${this.tr("Xoá", "Remove")}">×</button></span>`;
         }).join("")}
       </div>
     `;
@@ -718,9 +724,9 @@ class EntityPageView {
     const selCol = this.colFilterPanel.querySelector("#ep-cf-col");
     const selOp = this.colFilterPanel.querySelector("#ep-cf-op");
     const inputsSpan = this.colFilterPanel.querySelector("#ep-cf-inputs");
-    let pickedMulti = new Set();
+    let pickedMulti = new Set(editObj && Array.isArray(editObj.vals) ? editObj.vals : []);
 
-    const syncOpAndInputs = () => {
+    const syncOpAndInputs = (prefillObj = null) => {
       const colKey = selCol.value;
       const meta = ALL_COLS.find((c) => c.key === colKey) || { type: "text" };
       if (meta.type === "number") {
@@ -748,11 +754,13 @@ class EntityPageView {
           <option value="not_blank">${this.tr("Không trống", "Not Blank")}</option>
         `;
       }
-      renderInputs();
+      if (prefillObj && prefillObj.op) selOp.value = prefillObj.op;
+      renderInputs(prefillObj);
     };
 
-    const renderInputs = () => {
-      pickedMulti = new Set();
+    const renderInputs = (prefillObj = null) => {
+      if (!prefillObj) pickedMulti = new Set();
+      else pickedMulti = new Set(Array.isArray(prefillObj.vals) ? prefillObj.vals : []);
       const colKey = selCol.value;
       const meta = ALL_COLS.find((c) => c.key === colKey) || { type: "text" };
       const op = selOp.value;
@@ -765,14 +773,24 @@ class EntityPageView {
           inputsSpan.innerHTML = `<input type="date" id="ep-cf-v1" class="ep-select" /> <span>→</span> <input type="date" id="ep-cf-v2" class="ep-select" />`;
           const d1 = inputsSpan.querySelector("#ep-cf-v1");
           const d2 = inputsSpan.querySelector("#ep-cf-v2");
+          if (prefillObj) {
+            d1.value = prefillObj.val || "";
+            d2.value = prefillObj.val2 || "";
+            if (d1.value) d2.min = d1.value;
+            if (d2.value) d1.max = d2.value;
+          }
           d1.onchange = () => { if (d1.value) d2.min = d1.value; else d2.removeAttribute("min"); };
           d2.onchange = () => { if (d2.value) d1.max = d2.value; else d1.removeAttribute("max"); };
         } else {
           inputsSpan.innerHTML = `<input type="date" id="ep-cf-v1" class="ep-select" />`;
+          if (prefillObj) inputsSpan.querySelector("#ep-cf-v1").value = prefillObj.val || "";
         }
       } else if (meta.type === "number") {
         inputsSpan.innerHTML = `<input type="text" inputmode="numeric" id="ep-cf-v1" class="ep-select" placeholder="1.000.000" style="width:140px;" />`;
         const numInp = inputsSpan.querySelector("#ep-cf-v1");
+        if (prefillObj && prefillObj.val !== undefined && prefillObj.val !== "") {
+          numInp.value = fmtVND(Number(prefillObj.val));
+        }
         numInp.oninput = () => {
           const raw = numInp.value;
           const neg = raw.trim().startsWith("-") ? "-" : "";
@@ -783,37 +801,90 @@ class EntityPageView {
         const uniq = Array.from(new Set(
           this.baseTxns.map((t) => String(this.getColRawValue(t, colKey) || "").trim()).filter(Boolean)
         )).sort((a, b) => a.localeCompare(b));
+        const syncTriggerTxt = () => {
+          const trig = inputsSpan.querySelector("#ep-cf-multi-trig");
+          if (!trig) return;
+          const selArr = Array.from(pickedMulti);
+          trig.textContent = selArr.length
+            ? `▾ ${this.tr("Đã chọn", "Selected")} ${selArr.length}/${uniq.length}: ${selArr.slice(0, 2).join(", ")}${selArr.length > 2 ? "…" : ""}`
+            : `▾ ${this.tr("Chọn giá trị", "Pick values")} (${uniq.length})`;
+        };
         inputsSpan.innerHTML = `
-          <div style="display:inline-flex;flex-direction:column;gap:4px;min-width:210px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:7px;padding:6px 8px;">
-            <input type="text" id="ep-cf-multi-search" class="ep-select" placeholder="${this.tr("Tìm để chọn nhiều...", "Search to multi-pick...")}" style="padding:3px 7px;font-size:11.5px;" />
-            <div id="ep-cf-multi-list" style="max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
-              ${uniq.map((v) => `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" class="ep-cf-mcb" value="${escAttr(v)}" /> <span>${v}</span></label>`).join("") || `<span style="color:var(--text-muted)">—</span>`}
+          <div style="position:relative;display:inline-block;">
+            <button type="button" id="ep-cf-multi-trig" class="ep-select" style="cursor:pointer;min-width:200px;text-align:left;"></button>
+            <div id="ep-cf-multi-pop" style="display:${prefillObj ? "flex" : "none"};position:absolute;top:calc(100% + 4px);left:0;z-index:9999;min-width:260px;flex-direction:column;gap:6px;background:var(--background-primary);border:1.5px solid var(--interactive-accent);border-radius:8px;padding:8px 10px;box-shadow:0 12px 28px rgba(0,0,0,0.35);">
+              <input type="text" id="ep-cf-multi-search" class="ep-select" placeholder="${this.tr("Tìm nhanh...", "Quick search...")}" style="padding:4px 8px;font-size:12px;" />
+              <div style="display:flex;gap:8px;font-size:11px;">
+                <button type="button" id="ep-cf-ms-all" class="ep-pager-btn" style="padding:2px 7px;font-size:11px;">${this.tr("Chọn tất cả", "Select All")}</button>
+                <button type="button" id="ep-cf-ms-none" class="ep-pager-btn" style="padding:2px 7px;font-size:11px;">${this.tr("Bỏ chọn", "Clear")}</button>
+              </div>
+              <div id="ep-cf-multi-list" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:12px;">
+                ${uniq.map((v) => `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:2px 0;"><input type="checkbox" class="ep-cf-mcb" value="${escAttr(v)}" ${pickedMulti.has(v) ? "checked" : ""} /> <span>${v}</span></label>`).join("") || `<span style="color:var(--text-muted)">—</span>`}
+              </div>
             </div>
           </div>
         `;
+        syncTriggerTxt();
+        const trig = inputsSpan.querySelector("#ep-cf-multi-trig");
+        const pop = inputsSpan.querySelector("#ep-cf-multi-pop");
         const ms = inputsSpan.querySelector("#ep-cf-multi-search");
         const mList = inputsSpan.querySelector("#ep-cf-multi-list");
+        trig.onclick = (e) => {
+          e.stopPropagation();
+          pop.style.display = pop.style.display === "none" ? "flex" : "none";
+          if (pop.style.display === "flex") ms.focus();
+        };
         ms.oninput = () => {
           const q = ms.value.toLowerCase().trim();
           mList.querySelectorAll("label").forEach((lbl) => {
-            const txt = lbl.textContent.toLowerCase();
-            lbl.style.display = txt.includes(q) ? "flex" : "none";
+            lbl.style.display = lbl.textContent.toLowerCase().includes(q) ? "flex" : "none";
           });
+        };
+        inputsSpan.querySelector("#ep-cf-ms-all").onclick = () => {
+          mList.querySelectorAll("label").forEach((lbl) => {
+            if (lbl.style.display !== "none") {
+              const cb = lbl.querySelector(".ep-cf-mcb");
+              cb.checked = true;
+              pickedMulti.add(cb.value);
+            }
+          });
+          syncTriggerTxt();
+        };
+        inputsSpan.querySelector("#ep-cf-ms-none").onclick = () => {
+          mList.querySelectorAll(".ep-cf-mcb").forEach((cb) => { cb.checked = false; });
+          pickedMulti.clear();
+          syncTriggerTxt();
         };
         mList.querySelectorAll(".ep-cf-mcb").forEach((cb) => {
           cb.onchange = () => {
             if (cb.checked) pickedMulti.add(cb.value);
             else pickedMulti.delete(cb.value);
+            syncTriggerTxt();
           };
         });
       } else {
         inputsSpan.innerHTML = `<input type="text" id="ep-cf-v1" class="ep-select" placeholder="${this.tr("Nhập từ khoá...", "Enter keyword...")}" style="width:160px;" />`;
+        if (prefillObj) inputsSpan.querySelector("#ep-cf-v1").value = prefillObj.val || "";
       }
     };
 
-    selCol.onchange = syncOpAndInputs;
-    selOp.onchange = renderInputs;
-    syncOpAndInputs();
+    if (editObj) {
+      selCol.value = editObj.col;
+      syncOpAndInputs(editObj);
+    } else {
+      syncOpAndInputs();
+    }
+
+    selCol.onchange = () => syncOpAndInputs();
+    selOp.onchange = () => renderInputs();
+
+    const cancelEditBtn = this.colFilterPanel.querySelector("#ep-cf-cancel-edit");
+    if (cancelEditBtn) {
+      cancelEditBtn.onclick = () => {
+        this.editingFilterIdx = null;
+        this.renderColFilterPanel();
+      };
+    }
 
     const addBtn = this.colFilterPanel.querySelector("#ep-cf-add");
     if (addBtn) {
@@ -821,15 +892,16 @@ class EntityPageView {
         const col = selCol.value;
         const meta = ALL_COLS.find((c) => c.key === col) || { type: "text" };
         const op = selOp.value;
+        let newFilter = null;
         if (op === "blank" || op === "not_blank") {
-          this.state.colFilters = [...(this.state.colFilters || []), { col, op, val: "", val2: "" }];
+          newFilter = { col, op, val: "", val2: "" };
         } else if (meta.type === "text" && op === "eq") {
           const vals = Array.from(pickedMulti);
           if (!vals.length) {
             this.toast(this.tr("⚠️ Vui lòng chọn ít nhất 1 giá trị!", "⚠️ Please select at least 1 value!"));
             return;
           }
-          this.state.colFilters = [...(this.state.colFilters || []), { col, op: "eq", vals, val: vals.join(", ") }];
+          newFilter = { col, op: "eq", vals, val: vals.join(", ") };
         } else if (meta.type === "number") {
           const raw = this.colFilterPanel.querySelector("#ep-cf-v1")?.value?.trim() || "";
           const neg = raw.startsWith("-") ? "-" : "";
@@ -839,7 +911,7 @@ class EntityPageView {
             return;
           }
           const numVal = Number(neg + digits);
-          this.state.colFilters = [...(this.state.colFilters || []), { col, op, val: String(numVal), val2: "" }];
+          newFilter = { col, op, val: String(numVal), val2: "" };
         } else if (meta.type === "date" && op === "range") {
           const v1 = this.colFilterPanel.querySelector("#ep-cf-v1")?.value?.trim() || "";
           const v2 = this.colFilterPanel.querySelector("#ep-cf-v2")?.value?.trim() || "";
@@ -851,14 +923,23 @@ class EntityPageView {
             this.toast(this.tr("⚠️ Ngày bắt đầu phải <= Ngày kết thúc!", "⚠️ From date must be <= To date!"));
             return;
           }
-          this.state.colFilters = [...(this.state.colFilters || []), { col, op, val: v1, val2: v2 }];
+          newFilter = { col, op, val: v1, val2: v2 };
         } else {
           const v1 = this.colFilterPanel.querySelector("#ep-cf-v1")?.value?.trim() || "";
           if (!v1) {
             this.toast(this.tr("⚠️ Vui lòng nhập giá trị lọc!", "⚠️ Please enter a filter value!"));
             return;
           }
-          this.state.colFilters = [...(this.state.colFilters || []), { col, op, val: v1, val2: "" }];
+          newFilter = { col, op, val: v1, val2: "" };
+        }
+
+        if (isEditing) {
+          const next = [...(this.state.colFilters || [])];
+          next[this.editingFilterIdx] = newFilter;
+          this.state.colFilters = next;
+          this.editingFilterIdx = null;
+        } else {
+          this.state.colFilters = [...(this.state.colFilters || []), newFilter];
         }
         this.state.page = 1;
         this.renderColFilterPanel();
@@ -869,15 +950,26 @@ class EntityPageView {
     if (clrBtn) {
       clrBtn.onclick = () => {
         this.state.colFilters = [];
+        this.editingFilterIdx = null;
         this.state.page = 1;
         this.renderColFilterPanel();
         this.renderReportAndTxns();
       };
     }
+    this.colFilterPanel.querySelectorAll("#ep-cf-chips .ep-cf-chip").forEach((chip) => {
+      chip.onclick = (e) => {
+        if (e.target.tagName === "BUTTON") return;
+        const idx = Number(chip.getAttribute("data-edit-idx"));
+        this.editingFilterIdx = idx;
+        this.renderColFilterPanel();
+      };
+    });
     this.colFilterPanel.querySelectorAll("#ep-cf-chips button").forEach((b) => {
-      b.onclick = () => {
+      b.onclick = (e) => {
+        e.stopPropagation();
         const idx = Number(b.getAttribute("data-idx"));
         this.state.colFilters = (this.state.colFilters || []).filter((_, i) => i !== idx);
+        if (this.editingFilterIdx === idx) this.editingFilterIdx = null;
         this.state.page = 1;
         this.renderColFilterPanel();
         this.renderReportAndTxns();
@@ -1240,7 +1332,7 @@ class EntityPageView {
               ${this.colVis.type ? `<th>${this.tr("Loại", "Type")}</th>` : ""}
               ${this.colVis.account ? `<th>${this.tr("Tài khoản", "Account")}</th>` : ""}
               ${this.colVis.notes ? `<th>${this.tr("Ghi chú", "Notes")}</th>` : ""}
-              ${showPersonCol ? `<th>${this.tr("Người nợ", "Debtor")}</th>` : ""}
+              ${showPersonCol ? `<th>${this.tr("Người nợ", "Person")}</th>` : ""}
               ${this.colVis.shop ? "<th>Shop</th>" : ""}
               ${this.colVis.amount ? sortTh("AMT", this.tr("Số tiền", "Amount")) : ""}
               ${this.colVis.back_share ? sortTh("BACK", "Back") : ""}
