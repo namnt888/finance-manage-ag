@@ -305,7 +305,7 @@ class EntityPageView {
       .ep-cb-pct { display: inline-block; padding: 1px 6px; border-radius: 999px; background: rgba(22,163,74,0.14); color: #16a34a; font-size: 10.5px; font-weight: 800; margin-left: 5px; }
       .ep-cb-quota-ok { display: inline-block; padding: 2px 8px; border-radius: 999px; background: rgba(22,163,74,0.12); color: #16a34a; font-size: 11px; font-weight: 700; white-space: nowrap; }
       .ep-cb-quota-full { display: inline-block; padding: 2px 8px; border-radius: 999px; background: rgba(217,119,6,0.15); color: #d97706; font-size: 11px; font-weight: 700; white-space: nowrap; }
-      .ep-bulk-bar { display: none; position: sticky; top: 8px; z-index: 40; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 10px; border-radius: 10px; background: #0f172a; border: 1.5px solid #38bdf8; box-shadow: 0 10px 26px rgba(0,0,0,0.35); color: #ffffff; font-size: 12.5px; font-weight: 600; }
+      .ep-bulk-bar { display: none; position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); width: min(940px, calc(100vw - 40px)); z-index: 9990; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 12px; background: #0f172a; border: 1.5px solid #38bdf8; box-shadow: 0 14px 36px rgba(0,0,0,0.48); color: #ffffff; font-size: 12.5px; font-weight: 600; }
       .ep-bulk-bar.active { display: flex; }
       .ep-bulk-metrics { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
       .ep-bulk-chip { background: rgba(255,255,255,0.1); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; }
