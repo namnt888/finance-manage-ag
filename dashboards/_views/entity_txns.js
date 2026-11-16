@@ -209,6 +209,7 @@ class EntityPageView {
       .ep-table th, .ep-table td { padding: 7px 9px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; white-space: nowrap; }
       .ep-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
       .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      .ep-notes-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
       .ep-notes-txt { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-acct-txt { display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
@@ -219,7 +220,7 @@ class EntityPageView {
       .ep-id-btn.copied { border-color: #16a34a; color: #16a34a; background: rgba(22,163,74,0.12); }
       .ep-date-info { display: inline-flex; align-items: center; justify-content: center; margin-left: 4px; font-size: 11px; color: var(--text-muted); cursor: pointer; opacity: 0.8; }
       .ep-date-info:hover { color: var(--interactive-accent); opacity: 1; }
-      .ep-sync-btn { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); font-size: 10px; font-weight: 700; cursor: pointer; margin-left: 6px; vertical-align: middle; }
+      .ep-sync-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; border-radius: 999px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); font-size: 11px; font-weight: 700; cursor: pointer; flex-shrink: 0; margin-left: auto; }
       .ep-sync-btn:hover { border-color: var(--interactive-accent); color: var(--text-normal); }
       .ep-sync-btn.hidden-sheet { border-color: #d97706; background: rgba(245,158,11,0.14); color: #d97706; }
       .ep-table tbody tr.ep-row-selected { background: rgba(56,189,248,0.15) !important; }
@@ -1380,7 +1381,7 @@ class EntityPageView {
                 : "";
               const isHiddenSheet = t.is_sync_sheet === false;
               const syncToggleBtn = (t.id && isHiddenSheet)
-                ? `<button type="button" class="ep-sync-btn hidden-sheet ep-tip" data-id="${t.id}" data-tip="Giao dịch này đang ẨN khỏi Sheet — Click để bật sync lại">🚫 Not Sync</button>`
+                ? `<button type="button" class="ep-sync-btn hidden-sheet ep-tip" data-id="${t.id}" data-tip="${escAttr(this.tr("Not Sync Sheet — Giao dịch đang ẨN khỏi Sheet (Click để bật lại)", "Not Sync Sheet — Hidden from Sheet (Click to re-enable)"))}">🚫</button>`
                 : "";
               return `<tr${rowStyle}>
                 <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
@@ -1389,7 +1390,7 @@ class EntityPageView {
                 ${this.colVis.cycle ? `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>` : ""}
                 ${this.colVis.type ? `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>` : ""}
                 ${this.colVis.account ? `<td>${acctCell}</td>` : ""}
-                ${this.colVis.notes ? `<td>${notesCell}${syncToggleBtn}</td>` : ""}
+                ${this.colVis.notes ? `<td><div class="ep-notes-wrap">${notesCell}${syncToggleBtn}</div></td>` : ""}
                 ${showPersonCol ? `<td>${personCell}</td>` : ""}
                 ${this.colVis.shop ? `<td style="text-align:center;">${shopCell}</td>` : ""}
                 ${this.colVis.amount ? `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>` : ""}
