@@ -440,23 +440,16 @@ function buildTelegramProviderList(env, hasImage) {
   if (env.AI_API_KEY && env.AI_BASE_URL && env.AI_MODEL) {
     providers.push({ name: "custom", url: env.AI_BASE_URL.trim(), key: env.AI_API_KEY.trim(), model: env.AI_MODEL.trim() });
   }
-  if (env.GITHUB_TOKEN) {
-    providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: env.GITHUB_TOKEN.trim(), model: (env.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
-  }
   if (env.OPENROUTER_API_KEY) {
     const orKey = env.OPENROUTER_API_KEY.trim();
     const orModels = [
       env.OPENROUTER_MODEL ? env.OPENROUTER_MODEL.trim() : null,
       "openrouter/free",
-      "google/gemma-4-31b-it:free",
-      "nvidia/nemotron-3.5-lightning:free",
+      "meta-llama/llama-3.3-70b-instruct:free",
     ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
     for (const m of orModels) {
       providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: orKey, model: m });
     }
-  }
-  if (env.DEEPSEEK_API_KEY) {
-    providers.push({ name: "deepseek", url: "https://api.deepseek.com/chat/completions", key: env.DEEPSEEK_API_KEY.trim(), model: (env.DEEPSEEK_MODEL || "deepseek-chat").trim() });
   }
   if (env.GROQ_API_KEY) {
     providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key: env.GROQ_API_KEY.trim(), model: (env.GROQ_MODEL || "llama-3.3-70b-versatile").trim() });
@@ -466,6 +459,12 @@ function buildTelegramProviderList(env, hasImage) {
   }
   if (env.GEMINI_API_KEY) {
     providers.push({ name: "gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: env.GEMINI_API_KEY.trim(), model: (env.GEMINI_MODEL || "gemini-2.5-flash").trim() });
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    providers.push({ name: "deepseek", url: "https://api.deepseek.com/chat/completions", key: env.DEEPSEEK_API_KEY.trim(), model: (env.DEEPSEEK_MODEL || "deepseek-chat").trim() });
+  }
+  if (env.GITHUB_TOKEN) {
+    providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: env.GITHUB_TOKEN.trim(), model: (env.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
   }
   return providers;
 }
@@ -1000,7 +999,7 @@ Quy tắc chuẩn hoá:
 3. Nhắc rõ ràng buộc: Mọi giao dịch PHẢI có category_id hợp lệ (không NULL), không tự nhẩm số dư, xong việc chạy sync-snapshot & sync-sheet cho người liên quan, và kiểm tra xác nhận nếu là thao tác nhạy cảm.
 4. CHỈ xuất ra nội dung Prompt sẵn sàng copy-paste (không giải thích lan man bên ngoài).`;
 
-        const providers = buildTelegramProviderList(env, false);
+        const providers = buildTelegramProviderList(env, false).slice(0, 3);
         let parsedPrompt = null;
         let usedProvider = null;
         const errors = [];
@@ -1008,7 +1007,11 @@ Quy tắc chuẩn hoá:
           try {
             const res = await fetch(p.url, {
               method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
+              headers: {
+                "Content-Type": "application/json",
+                "User-Agent": "finance-manage-ag-bridge",
+                Authorization: `Bearer ${p.key}`,
+              },
               body: JSON.stringify({
                 model: p.model,
                 messages: [
@@ -1016,7 +1019,7 @@ Quy tắc chuẩn hoá:
                   { role: "user", content: rawText },
                 ],
               }),
-              signal: AbortSignal.timeout(18000),
+              signal: AbortSignal.timeout(10000),
             });
             if (!res.ok) throw new Error(`${p.name} HTTP ${res.status}`);
             const data = await res.json();
@@ -1030,10 +1033,19 @@ Quy tắc chuẩn hoá:
           }
         }
         if (!parsedPrompt) {
-          return new Response(JSON.stringify({ error: `All AI providers failed: ${errors.join(" | ")}` }), {
-            status: 502,
-            headers: { ...cors, "Content-Type": "application/json" },
-          });
+          // Deterministic fallback so Obsidian Prompt Parser never fails even when free AI APIs rate-limit
+          const normalized = rawText
+            .replace(/\btoday\b/gi, todayIso)
+            .replace(/\b(\d+)\s*tr\s*(\d+)\b/gi, (_, a, b) => `${Number(a) * 1000000 + Number(b.padEnd(3, "0")) * 1000}`)
+            .replace(/\b(\d+(?:[.,]\d+)?)\s*tr\b/gi, (_, a) => `${Math.round(Number(a.replace(",", ".")) * 1000000).toLocaleString("en-US")}`)
+            .replace(/(^|\s)c(?=\s+\d)/gi, "$1chuyển")
+            .replace(/\bvpb?\s*pre\b|\bpre\b/gi, "Vpbank Premier")
+            .replace(/\bvp\b|\bvpb\b/gi, "VPBank");
+          const header = target === "telegram"
+            ? `Thực hiện các giao dịch sau (hôm nay ${todayIso}):`
+            : `Làm việc trong repo \`/Users/rei/Github/finance-manage-ag\` (hôm nay ${todayIso}).\nHãy đọc \`AGENTS.md\` và các skill \`submit-txn\`, \`refund-flow\`, \`yield-interest\`.\nLưu ý: Mọi giao dịch PHẢI có \`category_id\` hợp lệ (không NULL); xong việc chạy \`python3 scripts/neon_cli.py sync-snapshot\` và \`sync-sheet\` cho người liên quan.\n\nDanh sách yêu cầu đã chuẩn hoá sơ bộ:`;
+          parsedPrompt = `${header}\n\n${normalized}`;
+          usedProvider = `rule-fallback (AI busy: ${errors.join(", ")})`;
         }
         return new Response(JSON.stringify({ ok: true, parsed_prompt: parsedPrompt, provider: usedProvider }), {
           headers: { ...cors, "Content-Type": "application/json" },
