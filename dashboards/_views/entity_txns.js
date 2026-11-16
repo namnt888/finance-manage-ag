@@ -213,6 +213,7 @@ class EntityPageView {
       .ep-notes-txt { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-acct-txt { display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
+      .ep-hdr-pill { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; color: #ffffff !important; white-space: nowrap; box-sizing: border-box; }
       .ep-type-pill { min-width: 92px; display: inline-flex; align-items: center; justify-content: center; text-align: center; box-sizing: border-box; }
       .ep-person-link { text-decoration: none !important; }
       .ep-id-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: 11px; color: var(--text-muted); cursor: pointer; }
@@ -350,8 +351,13 @@ class EntityPageView {
       const totNet = pDebts.reduce((s, d) => s + Number(d.net_debt || 0), 0);
       const displayPerson = this.person ? this.person.person_name : this.targetName;
       const curDebtHtml = curDebt <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(curDebt);
-      const curBadgeVal = curDebt <= 0 ? this.tr("Đã trả", "Paid") : fmtVND(curDebt);
-      collapsedBadge = `<span class="ep-pill" style="background:${totNet > 0 ? "#b45309" : "#15803d"};">${scopeLabel}: ${curBadgeVal} • ${this.tr("Tổng nợ", "Total Debt")}: ${fmtVND(totNet)}</span>`;
+      const curHdrBadge = curDebt <= 0
+        ? `<span class="ep-hdr-pill" style="background:#15803d;">✅ ${scopeLabel}: ${this.tr("Đã trả", "Paid")}</span>`
+        : `<span class="ep-hdr-pill" style="background:#be123c;">📅 ${scopeLabel}: ${fmtVND(curDebt)}</span>`;
+      const totHdrBadge = totNet <= 0
+        ? `<span class="ep-hdr-pill" style="background:#15803d;">✅ ${this.tr("Tổng", "Total")}: ${this.tr("Đã trả", "Paid")}</span>`
+        : `<span class="ep-hdr-pill" style="background:#b45309;">🟠 ${this.tr("Tổng nợ", "Total Debt")}: ${fmtVND(totNet)}</span>`;
+      collapsedBadge = `${curHdrBadge}${totHdrBadge}`;
       const curCardCls = curDebt <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       const totCardCls = totNet <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       row1Kpis = `
@@ -376,7 +382,7 @@ class EntityPageView {
         const matchedCb = selCycle ? cbRows.find((c) => c.cycle_tag === selCycle) : cbRows[0];
         const latestCb = matchedCb || cbRows[0] || {};
         const cTag = selCycle || latestCb.cycle_tag || this.currentCycle;
-        collapsedBadge = `<span class="ep-pill" style="background:#be123c;">${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(cTag, billingDay)} • ${this.tr("Dư nợ", "Debt")}: ${fmtVND(this.acct.utilized_debt)}</span>`;
+        collapsedBadge = `<span class="ep-hdr-pill" style="background:#be123c;">${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(cTag, billingDay)} • ${this.tr("Dư nợ", "Debt")}: ${fmtVND(this.acct.utilized_debt)}</span>`;
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">💳 ${this.tr("Hạn Mức & Chu Kỳ", "Limit & Cycle")}</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(${this.tr("SK", "Stmt")} ${billingDay || "—"} • ${this.tr("Hạn", "Due")} ${this.acct.payment_due_day || "—"})</span></div></div>
           <div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Dư Nợ Hiện Tại", "Current Debt")}</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
@@ -419,9 +425,14 @@ class EntityPageView {
             singleBal = Number(pObj?.own_balance || 0);
           }
           const totalBal = Number(this.acct.available_balance || 0);
-          collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Riêng", "Single")}: ${fmtVND(singleBal)} • ${this.tr("Sinh lời", "Yield")}: ${fmtVND(yieldBal)} • ${this.tr("Tổng", "Total")}: ${fmtVND(totalBal)}</span>`;
+          collapsedBadge = [
+            `<span class="ep-hdr-pill" style="background:#0369a1;">${this.tr("Riêng", "Single")}: ${fmtVND(singleBal)}</span>`,
+            `<span class="ep-hdr-pill" style="background:#7c3aed;">${this.tr("Sinh lời", "Yield")}: ${fmtVND(yieldBal)}</span>`,
+            `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Tổng", "Total")}: ${fmtVND(totalBal)}</span>`,
+            `<span class="ep-hdr-pill" style="background:#0f766e;">🌱 ${this.tr("Lãi", "Interest")} ${scopeLabel}: +${fmtVND(yieldInterest)}</span>`,
+          ].join("");
         } else {
-          collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
+          collapsedBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         }
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
@@ -451,7 +462,7 @@ class EntityPageView {
     let html = `
       <summary class="ep-sec-title">
         <span>📌 1. ${this.tr("Tóm Tắt Thực Thể", "Entity Summary")}</span>
-        <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;padding:3px 8px;font-size:11.5px;">${cycleOptsHtml}</select>
+        <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;height:26px;padding:0 8px;font-size:11.5px;box-sizing:border-box;">${cycleOptsHtml}</select>
         ${collapsedBadge}
         <a class="internal-link" data-href="dashboards/00-Command-Center" href="dashboards/00-Command-Center" style="font-size:11px;">🏠 Command Center</a>
       </summary>
