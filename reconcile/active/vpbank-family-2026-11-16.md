@@ -1,14 +1,18 @@
 # Lệch số dư family VPBank — 2026-11-16
 
-Trạng thái: **RÚT GỌN** — số rút Premier đã sửa về 41,524,591, còn lệch 30,841
+Trạng thái: **ĐÃ KHÓA SỔ** — cả 3 account khớp real, lệch 0 (16.11)
 
 ## Số liệu hiện tại
 
 | Account | DB | Thực tế | Lệch |
 | :---- | ---: | ---: | ---: |
 | VPBank | 338 | 338 | 0 |
-| Vpbank Premier | 248,080,236 | 248,049,395 | +30,841 |
-| Family total | 248,080,574 | 248,049,733 | +30,841 |
+| Vpbank Premier | 248,049,395 | 248,049,395 | 0 |
+| VPBank Diamond World | 149,925,910 | 149,925,910 | 0 |
+
+Khoản 30,841 của Premier đã đóng bằng txn expense `6a197434-7705-4a0e-9481-71e1f9fcbe03`
+"Điều chỉnh lệch sao kê Vpbank Premier" (16.11). Diamond World từng sai chiều `Create Initial`
+(income thay vì expense) → đã sửa; chi tiết trong `vpbank-family` lịch sử chat 16.11.
 
 ## Nguyên nhân
 
