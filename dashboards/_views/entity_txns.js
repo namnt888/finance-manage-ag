@@ -148,6 +148,52 @@ class EntityPageView {
     try { localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(this.colVis)); } catch (e) {}
   }
 
+  resolveTransferCounterparty(t) {
+    const curLower = String(t.account_name || "").toLowerCase();
+    const matchAcct = (raw) => {
+      if (!raw) return null;
+      const clean = String(raw).replace(/\(.*$/, "").trim();
+      if (!clean) return null;
+      const direct = this.acctByName[clean.toLowerCase()];
+      if (direct && String(direct.account_name || "").toLowerCase() !== curLower) {
+        return { name: direct.account_name, obj: direct };
+      }
+      const names = (this.snap?.balances || [])
+        .map((b) => b.account_name)
+        .filter((n) => n && n.toLowerCase() !== curLower)
+        .sort((a, b) => b.length - a.length);
+      const lowClean = clean.toLowerCase();
+      for (const n of names) {
+        if (lowClean.includes(n.toLowerCase())) {
+          return { name: n, obj: this.acctByName[n.toLowerCase()] || null };
+        }
+      }
+      return null;
+    };
+
+    if (t.target_account_name && String(t.target_account_name).toLowerCase() !== curLower) {
+      return { name: t.target_account_name, obj: this.acctByName[String(t.target_account_name).toLowerCase()] || null };
+    }
+    if (t.shop_name) {
+      const m = matchAcct(t.shop_name);
+      if (m) return m;
+    }
+    const note = String(t.notes || "");
+    const arrowM = note.match(/->\s*([^\n(]+)/);
+    if (arrowM) {
+      const m = matchAcct(arrowM[1]);
+      if (m) return m;
+      const rawName = arrowM[1].trim();
+      if (rawName && rawName.toLowerCase() !== curLower) return { name: rawName, obj: null };
+    }
+    const fromM = note.match(/(?:Từ|Transfer from|From)\s+([^\n(]+?)(?:\s+chuyển|\s+sang|$)/i);
+    if (fromM) {
+      const m = matchAcct(fromM[1]);
+      if (m) return m;
+    }
+    return matchAcct(note);
+  }
+
   classifyTxn(t) {
     if (t.recon === "waiting_refund") {
       return { code: "waiting_refund", badge: this.tr("⏳ Chờ hoàn", "⏳ Refunding"), bg: "#7c3aed", amtColor: "#7c3aed", sign: (t.type === "income" || t.subtype === "repayment") ? "+" : "-", isWaitingRefund: true };
@@ -155,7 +201,19 @@ class EntityPageView {
     const note = String(t.notes || "");
     const lowTxt = `${note} ${t.category_name || ""}`.toLowerCase();
     if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
-      return { code: "pocket_transfer", badge: this.tr("🔄 Nội bộ", "🔄 Transfer"), bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
+      const curObj = this.acctByName[String(t.account_name || "").toLowerCase()];
+      const cp = this.resolveTransferCounterparty(t);
+      const involvesYield = Boolean(curObj?.is_yield_pocket || cp?.obj?.is_yield_pocket);
+      if (involvesYield) {
+        const isWithdraw = note.startsWith("Rút ")
+          || (t.type === "income" && Boolean(cp?.obj?.is_yield_pocket))
+          || (t.type === "expense" && Boolean(curObj?.is_yield_pocket));
+        if (isWithdraw) {
+          return { code: "yield_withdraw", badge: this.tr("🌱↙️ Rút Yield", "🌱↙️ Yield Out"), bg: "#0d9488", amtColor: t.type === "income" ? "#16a34a" : "#0d9488", sign: t.type === "income" ? "+" : "-", rowCls: "ep-row-yield-out", cp };
+        }
+        return { code: "yield_deposit", badge: this.tr("🌱↗️ Nạp Yield", "🌱↗️ Yield In"), bg: "#0284c7", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-", rowCls: "ep-row-yield-in", cp };
+      }
+      return { code: "pocket_transfer", badge: this.tr("🔄 Nội bộ", "🔄 Transfer"), bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-", cp };
     }
     if (t.type === "income" && !lowTxt.includes("thuc hien super sinh loi") && /(lãi|interest|yield|tiền lời)/i.test(lowTxt)) {
       return { code: "yield_interest", badge: this.tr("🌱 Lãi", "🌱 Interest"), bg: "#059669", amtColor: "#16a34a", sign: "+" };
@@ -223,6 +281,13 @@ class EntityPageView {
       .ep-btn-tool:hover { border-color: var(--interactive-accent); background: var(--background-modifier-hover); }
       .ep-row-waiting td { background: rgba(124,58,237,0.14) !important; }
       .ep-row-waiting td:first-child { box-shadow: inset 3px 0 0 #7c3aed; }
+      .ep-row-yield-out td { background: rgba(13,148,136,0.08) !important; }
+      .ep-row-yield-out td:first-child { box-shadow: inset 3px 0 0 #0d9488; }
+      .ep-row-yield-in td { background: rgba(2,132,199,0.08) !important; }
+      .ep-row-yield-in td:first-child { box-shadow: inset 3px 0 0 #0284c7; }
+      .ep-xfer-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; text-decoration: none !important; white-space: nowrap; flex-shrink: 0; }
+      .ep-xfer-to { background: rgba(3,105,161,0.13); color: #0369a1 !important; border: 1px solid rgba(3,105,161,0.35); }
+      .ep-xfer-from { background: rgba(13,148,136,0.13); color: #0f766e !important; border: 1px solid rgba(13,148,136,0.35); }
       .ep-col-panel { display: none; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; margin-top: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; font-size: 12px; }
       .ep-col-panel.open { display: flex; }
       .ep-col-panel label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600; }
@@ -667,6 +732,8 @@ class EntityPageView {
       <option value="out_debt">🟠 ${this.tr("🤝 Quẹt hộ", "🤝 Lent")}</option>
       <option value="out_personal">🔴 ${this.tr("💸 Chi tiêu", "💸 Spend")}</option>
       <option value="pocket_transfer">🔵 ${this.tr("🔄 Nội bộ", "🔄 Transfer")}</option>
+      ${hasYieldTxns ? `<option value="yield_withdraw">🌱↙️ ${this.tr("Rút Yield", "Yield Out")}</option>` : ""}
+      ${hasYieldTxns ? `<option value="yield_deposit">🌱↗️ ${this.tr("Nạp Yield", "Yield In")}</option>` : ""}
       ${hasYieldTxns ? `<option value="yield_interest">🌱 ${this.tr("Lãi sinh lời", "Yield Interest")}</option>` : ""}
       ${isCard ? `<option value="has_cashback">✨ ${this.tr("Có Cashback", "Has Cashback")}</option>` : ""}
       <option value="waiting_refund">${this.tr("⏳ Chờ hoàn", "⏳ Refunding")}</option>
@@ -1289,7 +1356,7 @@ class EntityPageView {
 
     for (const r of yearBaseRows) {
       const cls = this.classifyTxn(r);
-      if (cls.code === "pocket_transfer" || cls.code === "in_repay") continue;
+      if (cls.code === "pocket_transfer" || cls.code === "yield_withdraw" || cls.code === "yield_deposit" || cls.code === "in_repay" || cls.code === "yield_interest") continue;
       const amt = Math.abs(Number(r.amount || 0));
       const grpKey = this.mode === "person"
         ? (r.shop_name || r.account_name || r.category_name || "Khác")
@@ -1522,7 +1589,18 @@ class EntityPageView {
               const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}">${notesTxt}</span>`;
               const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
               const profitVal = cls.isWaitingRefund ? 0 : Number(t.profit || 0);
-              const rowCls = cls.isWaitingRefund ? ' class="ep-row-waiting"' : "";
+              const rowCls = cls.isWaitingRefund ? ' class="ep-row-waiting"' : (cls.rowCls ? ` class="${cls.rowCls}"` : "");
+              const cp = cls.cp || ((cls.code === "pocket_transfer" || cls.code === "yield_withdraw" || cls.code === "yield_deposit") ? this.resolveTransferCounterparty(t) : null);
+              let xferBadge = "";
+              if (cp && cp.name) {
+                const isFrom = cls.sign === "+";
+                const dirLabel = isFrom ? `⬅️ ${this.tr("Từ", "From")}: ${cp.name}` : `➡️ ${this.tr("Đến", "To")}: ${cp.name}`;
+                const bCls = isFrom ? "ep-xfer-badge ep-xfer-from" : "ep-xfer-badge ep-xfer-to";
+                const cpWiki = cp.obj?.wiki_path;
+                xferBadge = cpWiki
+                  ? `<a class="internal-link ${bCls}" data-href="${cpWiki}" href="${cpWiki}">${dirLabel}</a>`
+                  : `<span class="${bCls}">${dirLabel}</span>`;
+              }
               const confirmBtn = cls.isWaitingRefund && t.id
                 ? `<button type="button" class="ep-confirm-refund-btn ep-ico-btn" data-id="${t.id}" title="Xác nhận đã hoàn tiền về thẻ (Click mở Modal)">✅</button>`
                 : "";
@@ -1537,7 +1615,7 @@ class EntityPageView {
                 cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
                 type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>`,
                 account: `<td>${acctCell}</td>`,
-                notes: `<td><div class="ep-notes-wrap">${notesCell}${syncToggleBtn}</div></td>`,
+                notes: `<td><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
                 person: `<td>${personCell}</td>`,
                 shop: `<td style="text-align:center;">${shopCell}</td>`,
                 amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>`,
