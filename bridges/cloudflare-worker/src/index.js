@@ -1036,9 +1036,9 @@ Quy tắc chuẩn hoá:
           // Deterministic fallback so Obsidian Prompt Parser never fails even when free AI APIs rate-limit
           const normalized = rawText
             .replace(/\btoday\b/gi, todayIso)
-            .replace(/\b(\d+)\s*tr\s*(\d+)\b/gi, (_, a, b) => `${Number(a) * 1000000 + Number(b.padEnd(3, "0")) * 1000}`)
-            .replace(/\b(\d+(?:[.,]\d+)?)\s*tr\b/gi, (_, a) => `${Math.round(Number(a.replace(",", ".")) * 1000000).toLocaleString("en-US")}`)
-            .replace(/(^|\s)c(?=\s+\d)/gi, "$1chuyển")
+            .replace(/\b(\d+)\s*tr\s*(\d+)\b/gi, (_, a, b) => (Number(a) * 1000000 + Number(b.padEnd(3, "0")) * 1000).toLocaleString("en-US"))
+            .replace(/\b(\d+(?:[.,]\d+)?)\s*tr(?![a-zA-ZÀ-ỹ\u00C0-\u024F])/gi, (_, a) => Math.round(Number(a.replace(",", ".")) * 1000000).toLocaleString("en-US"))
+            .replace(/(^|\s|-)c(?=\s+\d)/gi, "$1chuyển")
             .replace(/\bvpb?\s*pre\b|\bpre\b/gi, "Vpbank Premier")
             .replace(/\bvp\b|\bvpb\b/gi, "VPBank");
           const header = target === "telegram"

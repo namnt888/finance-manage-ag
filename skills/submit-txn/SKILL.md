@@ -20,6 +20,7 @@ triggers:
   - **Hoàn tiền (`Refund`):** dùng `Refund` (`c1000000-0000-0000-0000-000000000011`).
   - **Chuyển khoản nội bộ / rút hũ (`type = transfer`):** dùng `Internal Transfer` (`e2443534-cf57-4e0b-a8f7-d797af865094`).
   - **Mượn & trả liền không muốn hiện trên Google Sheet người nợ:** giữ cả 2 giao dịch trong DB để khớp sao kê ngân hàng và đặt `is_sync_sheet = false` (rồi chạy `sync-sheet`).
+  - **Dọn dữ liệu test & file tạm (CRITICAL):** Nếu quá trình kiểm thử có tạo giao dịch test, **PHẢI xoá sạch giao dịch test khỏi Neon DB** (và xoá file tạm/script test) trước khi hoàn tất hoặc `git commit` — **tuyệt đối không để giao dịch test hay commit rác lọt vào PR**.
 
 ## 2. Step-by-Step Execution
 1. **Resolve Entities (if ambiguous):**

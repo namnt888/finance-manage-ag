@@ -121,7 +121,7 @@ class EntityPageView {
 
   classifyTxn(t) {
     if (t.recon === "waiting_refund") {
-      return { code: "waiting_refund", badge: this.tr("⏳ Chờ hoàn", "⏳ Refunding"), bg: "#7c3aed", amtColor: "#7c3aed", sign: "+", isWaitingRefund: true };
+      return { code: "waiting_refund", badge: this.tr("⏳ Chờ hoàn", "⏳ Refunding"), bg: "#7c3aed", amtColor: "#7c3aed", sign: (t.type === "income" || t.subtype === "repayment") ? "+" : "-", isWaitingRefund: true };
     }
     const note = String(t.notes || "");
     if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
@@ -1535,26 +1535,26 @@ class EntityPageView {
         const id = btn.getAttribute("data-id");
         const r = id ? rowById[id] : null;
         if (!id || !r) return;
-        const cmd = `python3 scripts/neon_cli.py confirm-refund --txn-id "${id}"`;
+        const promptTxt = `Xác nhận đã hoàn tiền về thẻ (${r.target_account_name || r.account_name || ""}) cho giao dịch \`${id}\` (${fmtVND(r.amount)} VND, ghi chú: "${r.notes || ""}") theo skill \`refund-flow\`, sau đó chạy sync-sheet & sync-snapshot giúp mình.`;
         const backdrop = document.createElement("div");
         backdrop.className = "ep-modal-backdrop";
         backdrop.innerHTML = `
           <div class="ep-modal">
-            <h4>✅ Xác Nhận Hoàn Tiền Về Thẻ</h4>
-            <p style="margin:0 0 8px 0;"><b>Số tiền:</b> ${fmtVND(r.amount)} • <b>Thẻ đích:</b> ${r.target_account_name || "—"}</p>
+            <h4>✅ ${this.tr("Xác Nhận Hoàn Tiền Về Thẻ", "Confirm Card Refund")}</h4>
+            <p style="margin:0 0 8px 0;"><b>${this.tr("Số tiền", "Amount")}:</b> ${fmtVND(r.amount)} • <b>${this.tr("Thẻ đích", "Target Card")}:</b> ${r.target_account_name || "—"}</p>
             <p style="margin:0 0 8px 0;color:var(--text-muted);">${r.notes || ""}</p>
-            <pre>${cmd}</pre>
+            <pre style="white-space:pre-wrap;">${promptTxt}</pre>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-              <button type="button" id="m-close" class="ep-bulk-btn" style="background:#475569;color:#fff;">Đóng</button>
-              <button type="button" id="m-copy" class="ep-bulk-btn" style="background:#15803d;color:#fff;">📋 Copy Lệnh Confirm</button>
+              <button type="button" id="m-close" class="ep-bulk-btn" style="background:#475569;color:#fff;">${this.tr("Đóng", "Close")}</button>
+              <button type="button" id="m-copy" class="ep-bulk-btn" style="background:#15803d;color:#fff;">📋 ${this.tr("Copy Prompt Confirm", "Copy Confirm Prompt")}</button>
             </div>
           </div>
         `;
         backdrop.querySelector("#m-close").onclick = () => backdrop.remove();
         backdrop.onclick = (ev) => { if (ev.target === backdrop) backdrop.remove(); };
         backdrop.querySelector("#m-copy").onclick = async () => {
-          try { await navigator.clipboard.writeText(cmd); this.Notice("✅ Đã copy lệnh Confirm Hoàn tiền!"); }
-          catch (err) { this.Notice(cmd); }
+          try { await navigator.clipboard.writeText(promptTxt); this.toast(this.tr("✅ Đã copy Prompt Confirm Hoàn tiền!", "✅ Copied Confirm Refund prompt!")); }
+          catch (err) { this.toast(promptTxt); }
           backdrop.remove();
         };
         document.body.appendChild(backdrop);
@@ -1576,27 +1576,26 @@ class EntityPageView {
         const nextVal = r.is_sync_sheet === false;
         const pName = r.person_name || (this.person && this.person.person_name) || "";
         const cTag = r.debt_cycle_tag || r.persisted_cycle_tag || this.currentCycle;
-        const syncPart = pName ? ` && python3 scripts/neon_cli.py sync-sheet --person "${pName}" --cycle "${cTag}"` : "";
-        const cmd = `python3 scripts/neon_cli.py sql "UPDATE public.transactions SET is_sync_sheet = ${nextVal} WHERE id = '${id}'::uuid RETURNING id, is_sync_sheet;"${syncPart} && python3 scripts/neon_cli.py sync-snapshot`;
+        const promptTxt = `${nextVal ? "Bật" : "Tắt"} sync Google Sheet (\`is_sync_sheet = ${nextVal}\`) cho giao dịch \`${id}\` (${fmtVND(r.amount)} VND, "${r.notes || ""}"${pName ? `, người: ${pName}, kỳ: ${cTag}` : ""}), sau đó chạy sync-sheet${pName ? ` cho ${pName} kỳ ${cTag}` : ""} và sync-snapshot giúp mình.`;
         const backdrop = document.createElement("div");
         backdrop.className = "ep-modal-backdrop";
         backdrop.innerHTML = `
           <div class="ep-modal">
             <h4>${nextVal ? "📄 Bật Sync Google Sheet" : "🚫 Ẩn Giao Dịch Khỏi Google Sheet"}</h4>
-            <p style="margin:0 0 8px 0;"><b>Số tiền:</b> ${fmtVND(r.amount)} • <b>Người nợ:</b> ${pName || "—"} • <b>Kỳ:</b> ${cTag}</p>
+            <p style="margin:0 0 8px 0;"><b>Số tiền:</b> ${fmtVND(r.amount)} • <b>Person:</b> ${pName || "—"} • <b>Kỳ:</b> ${cTag}</p>
             <p style="margin:0 0 8px 0;color:var(--text-muted);">${r.notes || ""}</p>
-            <pre>${cmd}</pre>
+            <pre style="white-space:pre-wrap;">${promptTxt}</pre>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-              <button type="button" id="s-close" class="ep-bulk-btn" style="background:#475569;color:#fff;">Đóng</button>
-              <button type="button" id="s-copy" class="ep-bulk-btn" style="background:${nextVal ? "#15803d" : "#d97706"};color:#fff;">📋 Copy Lệnh ${nextVal ? "Bật Sync" : "Not Sync"}</button>
+              <button type="button" id="s-close" class="ep-bulk-btn" style="background:#475569;color:#fff;">${this.tr("Đóng", "Close")}</button>
+              <button type="button" id="s-copy" class="ep-bulk-btn" style="background:${nextVal ? "#15803d" : "#d97706"};color:#fff;">📋 ${this.tr(`Copy Prompt ${nextVal ? "Bật Sync" : "Not Sync"}`, `Copy ${nextVal ? "Sync" : "Not Sync"} Prompt`)}</button>
             </div>
           </div>
         `;
         backdrop.querySelector("#s-close").onclick = () => backdrop.remove();
         backdrop.onclick = (ev) => { if (ev.target === backdrop) backdrop.remove(); };
         backdrop.querySelector("#s-copy").onclick = async () => {
-          try { await navigator.clipboard.writeText(cmd); this.Notice(`📋 Đã copy lệnh ${nextVal ? "bật sync" : "ẩn khỏi"} Sheet!`); }
-          catch (err) { this.Notice(cmd); }
+          try { await navigator.clipboard.writeText(promptTxt); this.toast(this.tr(`📋 Đã copy Prompt ${nextVal ? "bật sync" : "ẩn khỏi"} Sheet!`, `📋 Copied ${nextVal ? "enable sync" : "hide from"} Sheet prompt!`)); }
+          catch (err) { this.toast(promptTxt); }
           backdrop.remove();
         };
         document.body.appendChild(backdrop);

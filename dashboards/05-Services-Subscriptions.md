@@ -71,21 +71,21 @@ if (!snap) {
       <div class="srv-kpi"><div class="lbl">🛡️ Slot Đã Đóng Trước (Prepaid)</div><div class="val" style="color:#16a34a">${prepaidSubs.length} slots</div></div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center;">
-      <button type="button" class="srv-btn" id="btn-cron-dry" style="background:#0369a1;">🔍 Copy Lệnh Preview Cron (Dry-Run)</button>
-      <button type="button" class="srv-btn" id="btn-cron-exec" style="background:#15803d;">⚡ Copy Lệnh Chạy Cron Tháng Mới (--execute)</button>
+      <button type="button" class="srv-btn" id="btn-cron-dry" style="background:#0369a1;">🔍 Copy Prompt Preview Cron</button>
+      <button type="button" class="srv-btn" id="btn-cron-exec" style="background:#15803d;">⚡ Copy Prompt Chạy Cron Tháng Mới</button>
     </div>
   `;
   root.appendChild(secSum);
 
   secSum.querySelector("#btn-cron-dry").onclick = async () => {
-    const cmd = "python3 scripts/neon_cli.py run-services-cron";
-    await navigator.clipboard.writeText(cmd);
-    new Notice("📋 Đã copy lệnh Dry-Run Cron!");
+    const promptTxt = "Chạy preview (dry-run) cron dịch vụ tháng mới theo skill `services-cron` (`run-services-cron` không execute) để kiểm tra danh sách slot sẽ tạo.";
+    await navigator.clipboard.writeText(promptTxt);
+    new Notice("📋 Đã copy Prompt Preview Cron — dán vào Claude/Hermes!");
   };
   secSum.querySelector("#btn-cron-exec").onclick = async () => {
-    const cmd = "python3 scripts/neon_cli.py run-services-cron --execute";
-    await navigator.clipboard.writeText(cmd);
-    new Notice("⚡ Đã copy lệnh Execute Cron! Dán vào Terminal hoặc Agent để chạy.");
+    const promptTxt = "Thực thi cron dịch vụ tháng mới (`run-services-cron --execute`) theo skill `services-cron`, sau đó đồng bộ Google Sheet và `sync-snapshot` giúp mình.";
+    await navigator.clipboard.writeText(promptTxt);
+    new Notice("⚡ Đã copy Prompt Execute Cron — dán vào Claude/Hermes!");
   };
 
   const secMatrix = document.createElement("div");
