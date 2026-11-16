@@ -42,6 +42,7 @@ DECLARE
   v_parent RECORD;
   v_exec_account RECORD;
   v_person RECORD;
+  v_person_id UUID := NULL;
   v_category_id UUID := NULL;
   v_type TEXT;
   v_subtype TEXT;
@@ -79,6 +80,7 @@ BEGIN
     IF v_person.id IS NULL THEN
       RAISE EXCEPTION 'Person not found: %', p_person_name;
     END IF;
+    v_person_id := v_person.id;
   END IF;
 
   -- 3. Normalize Type, Subtype & Category
@@ -86,7 +88,7 @@ BEGIN
   IF p_subtype = 'repayment' THEN
     SELECT id INTO v_category_id FROM public.categories WHERE code = 'repayment' LIMIT 1;
     v_subtype := 'repayment';
-  ELSIF v_type = 'expense' AND v_person.id IS NOT NULL AND p_subtype IS NULL THEN
+  ELSIF v_type = 'expense' AND v_person_id IS NOT NULL AND p_subtype IS NULL THEN
     v_subtype := 'lent';
   ELSE
     v_subtype := p_subtype;
@@ -136,7 +138,7 @@ BEGIN
     public.compute_card_cycle_tag(p_occurred_at, v_exec_account.billing_day)
   );
 
-  IF v_person.id IS NOT NULL THEN
+  IF v_person_id IS NOT NULL THEN
     v_debt_cycle := COALESCE(
       p_debt_cycle_tag,
       v_month_tag
@@ -154,7 +156,7 @@ BEGIN
 
   v_shop_source := CASE
     WHEN v_subtype = 'repayment' THEN COALESCE(p_shop_source, v_exec_account.name)
-    WHEN v_person.id IS NOT NULL AND p_shop_source IS NULL THEN v_exec_account.name
+    WHEN v_person_id IS NOT NULL AND p_shop_source IS NULL THEN v_exec_account.name
     ELSE p_shop_source
   END;
 
@@ -164,7 +166,7 @@ BEGIN
     notes, shop_source, occurred_at, persisted_cycle_tag, debt_cycle_tag,
     cashback_share_percent, cashback_share_fixed, final_price, status, is_sync_sheet
   ) VALUES (
-    p_amount, v_type, v_subtype, v_exec_account.id, v_category_id, v_person.id,
+    p_amount, v_type, v_subtype, v_exec_account.id, v_category_id, v_person_id,
     p_notes, v_shop_source, p_occurred_at, v_persisted_cycle, v_debt_cycle,
     COALESCE(p_cashback_share_percent, 0), COALESCE(p_cashback_share_fixed, 0), v_final_price, 'posted', true
   )
