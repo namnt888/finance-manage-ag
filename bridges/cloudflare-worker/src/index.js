@@ -156,11 +156,12 @@ Chỉ trả về JSON hợp lệ.`;
 }
 
 async function submitParsedTxnToNeon(env, parsed) {
+  const occurredAt = parsed.occurred_at || null;
   const rows = await queryNeon(
     env,
     `SELECT public.submit_agent_txn(
       $1::numeric, $2::text, $3::text, $4::text, $5::text,
-      now(), $6::text, $7::text, $8::numeric, 0, NULL, NULL
+      COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
     ) AS result`,
     [
       Number(parsed.amount),
@@ -168,14 +169,45 @@ async function submitParsedTxnToNeon(env, parsed) {
       parsed.account_name,
       parsed.person_name || null,
       parsed.notes || "Auto-submitted via Online Bridge",
+      occurredAt,
       parsed.subtype || null,
       parsed.shop_source || null,
       Number(parsed.cashback_share_percent || 0),
+      Number(parsed.cashback_share_fixed || 0),
+      parsed.persisted_cycle_tag || null,
+      parsed.debt_cycle_tag || null,
     ]
   );
   const txnResult = rows[0]?.result || rows[0];
+  const txnId = txnResult?.id;
+  const catLookup = parsed.category_name || parsed.category;
+  if (txnId && (catLookup || parsed.is_sync_sheet === false)) {
+    const sets = [];
+    const upParams = [];
+    if (catLookup) {
+      const catRows = await queryNeon(
+        env,
+        `SELECT id FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
+        [String(catLookup).trim()]
+      );
+      if (catRows[0]?.id) {
+        upParams.push(catRows[0].id);
+        sets.push(`category_id = $${upParams.length}::uuid`);
+        txnResult.category_id = catRows[0].id;
+      }
+    }
+    if (parsed.is_sync_sheet === false) {
+      sets.push("is_sync_sheet = false");
+      txnResult.is_sync_sheet = false;
+    }
+    if (sets.length) {
+      upParams.push(txnId);
+      await queryNeon(env, `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = $${upParams.length}::uuid`, upParams);
+    }
+  }
+
   let sheetSync = null;
-  if (parsed.person_name) {
+  if (parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false) {
     const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
     sheetSync = await syncPersonSheetFromWorker(env, parsed.person_name, cycleTag).catch((e) => ({
       status: "error",
@@ -183,8 +215,64 @@ async function submitParsedTxnToNeon(env, parsed) {
     }));
   }
   const targetAcct = txnResult?.executed_account || parsed.account_name;
-  const updatedAccount = await getAccountCardSummary(env, targetAcct);
+  const updatedAccount = parsed.skip_account_summary ? null : await getAccountCardSummary(env, targetAcct);
   return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount };
+}
+
+async function submitBatchTxnsToNeon(env, args = {}) {
+  const items = Array.isArray(args.transactions) ? args.transactions : [];
+  if (!items.length) throw new Error("transactions array is required and must be non-empty");
+  const doSyncSheet = args.sync_sheet !== false;
+
+  const catRows = await queryNeon(env, "SELECT id, name, code FROM public.categories");
+  const catMap = {};
+  for (const c of catRows) {
+    if (c.id) catMap[String(c.id).toLowerCase()] = c.id;
+    if (c.name) catMap[String(c.name).trim().toLowerCase()] = c.id;
+    if (c.code) catMap[String(c.code).trim().toLowerCase()] = c.id;
+  }
+
+  const results = [];
+  const syncTargets = new Set();
+  const touchedAccounts = new Set();
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const catKey = it.category_name || it.category;
+    const catUuid = catKey ? catMap[String(catKey).trim().toLowerCase()] : null;
+    const res = await submitParsedTxnToNeon(env, {
+      ...it,
+      category_name: null,
+      skip_sheet_sync: true,
+      skip_account_summary: true,
+    });
+    if (res?.id && catUuid) {
+      await queryNeon(env, "UPDATE public.transactions SET category_id = $1::uuid WHERE id = $2::uuid", [catUuid, res.id]);
+      res.category_id = catUuid;
+    }
+    if (it.person_name && doSyncSheet && it.is_sync_sheet !== false) {
+      const cyc = res?.debt_cycle_tag || res?.persisted_cycle_tag;
+      if (cyc) syncTargets.add(`${it.person_name}|||${cyc}`);
+    }
+    if (res?.executed_account) touchedAccounts.add(res.executed_account);
+    if (it.account_name) touchedAccounts.add(it.account_name);
+    results.push({ index: i, transaction: res });
+  }
+
+  const sheetSyncs = [];
+  for (const key of syncTargets) {
+    const [pName, cyc] = key.split("|||");
+    const sr = await syncPersonSheetFromWorker(env, pName, cyc).catch((e) => ({ status: "error", error: e.message }));
+    sheetSyncs.push({ person: pName, cycle: cyc, result: sr });
+  }
+
+  const updatedAccounts = [];
+  for (const acctName of touchedAccounts) {
+    const sum = await getAccountCardSummary(env, acctName);
+    if (sum) updatedAccounts.push(sum);
+  }
+
+  return { count: results.length, results, sheet_syncs: sheetSyncs, updated_accounts: updatedAccounts };
 }
 
 async function getAccountCardSummary(env, accountName) {
@@ -327,6 +415,11 @@ async function updateTxnInNeon(env, args = {}) {
 
 const BRIDGE_TOOLS = [
   {
+    name: "get_finance_context",
+    description: "One-shot preflight context: returns all active accounts (with billing_day & parent), people, categories (with UUID), shops, and naming conventions in a single call. Call this ONCE before submitting transactions.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "get_finance_snapshot",
     description: "Get live account/card balances, remaining credit limits, cashback caps, and person cycle debts from Neon DB. Optionally filter by account_name.",
     inputSchema: {
@@ -351,6 +444,38 @@ const BRIDGE_TOOLS = [
         subtype: { type: "string", description: "lent or repayment (optional)" },
         shop_source: { type: "string", description: "Shop or bank name (optional)" },
         cashback_share_percent: { type: "number", default: 0 },
+      },
+    },
+  },
+  {
+    name: "submit_finance_transactions_batch",
+    description: "Submit multiple transactions in ONE fast batch call (supports occurred_at, category_name, is_sync_sheet, auto yield-pocket routing, and consolidated Google Sheet sync).",
+    inputSchema: {
+      type: "object",
+      required: ["transactions"],
+      properties: {
+        transactions: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["amount", "type", "account_name"],
+            properties: {
+              amount: { type: "number" },
+              type: { type: "string", enum: ["expense", "income", "transfer"] },
+              account_name: { type: "string" },
+              person_name: { type: "string" },
+              notes: { type: "string" },
+              occurred_at: { type: "string", description: "ISO timestamp e.g. 2026-11-03T12:00:00+07:00" },
+              category_name: { type: "string", description: "Exact category name or code from get_finance_context" },
+              subtype: { type: "string" },
+              shop_source: { type: "string" },
+              cashback_share_percent: { type: "number", default: 0 },
+              cashback_share_fixed: { type: "number", default: 0 },
+              is_sync_sheet: { type: "boolean", default: true },
+            },
+          },
+        },
+        sync_sheet: { type: "boolean", default: true },
       },
     },
   },
@@ -397,6 +522,26 @@ const BRIDGE_TOOLS = [
 ];
 
 async function executeBridgeTool(env, toolName, args = {}) {
+  if (toolName === "get_finance_context") {
+    const [accounts, people, categories, shops] = await Promise.all([
+      queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
+      queryNeon(env, "SELECT name, label FROM public.people ORDER BY name"),
+      queryNeon(env, "SELECT id, name, code FROM public.categories ORDER BY name"),
+      queryNeon(env, "SELECT id, name FROM public.shops ORDER BY name"),
+    ]);
+    return {
+      accounts,
+      people,
+      categories,
+      shops,
+      conventions: {
+        internal_transfer: "Use type='transfer' (or expense/income legs), category_name='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
+        yield_withdraw: "Submit expense on Yield Pocket (e.g. 'Vpbank Premier') -> RPC auto-creates 2 legs ('Rút ... -> ...' & 'Từ ... chuyển sang')",
+        card_repay: "Transfer from Bank (expense) + Income on Credit Card, category_name='Internal Transfer'",
+        category_required: "Every transaction MUST have a valid category_name (never NULL)",
+      },
+    };
+  }
   if (toolName === "get_finance_snapshot") {
     const acctFilter = args.account_name ? String(args.account_name).trim() : null;
     const [balances, cashback, debts] = await Promise.all([
@@ -412,6 +557,9 @@ async function executeBridgeTool(env, toolName, args = {}) {
   }
   if (toolName === "submit_finance_transaction") {
     return await submitParsedTxnToNeon(env, args);
+  }
+  if (toolName === "submit_finance_transactions_batch") {
+    return await submitBatchTxnsToNeon(env, args);
   }
   if (toolName === "update_finance_transaction") {
     return await updateTxnInNeon(env, args);

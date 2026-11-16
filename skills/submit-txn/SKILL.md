@@ -24,12 +24,15 @@ triggers:
 
 ## 2. Fast-Path Execution (Minimize Tool Calls & Latency)
 1. **One-Shot Context (`1 call` instead of 8+ discovery queries):**
-   - Run `python3 scripts/neon_cli.py context` ONCE to get all active `accounts`, `people`, `categories` (with UUIDs), `shops`, and naming conventions. Do **NOT** re-read `01_rpc.sql`, `02_views.sql`, or query recent transactions unless troubleshooting an error.
+   - **If MCP Bridge (`finance-manage-ag-bridge`) is connected:** Call `get_finance_context` ONCE.
+   - **If using Local CLI:** Run `python3 scripts/neon_cli.py context` ONCE.
+   - This single call returns all active `accounts`, `people`, `categories` (with UUIDs), `shops`, and naming conventions. Do **NOT** re-read `01_rpc.sql`, `02_views.sql`, or query recent transactions unless troubleshooting an error.
 2. **Resolve Entities:**
-   - Match `account_name`, `person_name`, and `category` directly from the `context` JSON output.
+   - Match `account_name`, `person_name`, and `category` directly from the `context` output.
    - Check `accounts/cards/<slug>.md` only if cashback share % is ambiguous.
-3. **Execute Atomic RPC (`submit-batch` for 2+ txns, `submit-txn` for 1 txn):**
-   - **Batch (2+ transactions in 1 call, auto-assigns `category_id` & refreshes snapshot once):**
+3. **Execute Atomic RPC (`batch` for 2+ txns, `single` for 1 txn):**
+   - **MCP Batch (2+ txns, no Python CLI needed):** Call `submit_finance_transactions_batch` with `{ "transactions": [...] }` (supports `occurred_at`, `category_name`, `is_sync_sheet`, auto yield-pocket routing & consolidated Google Sheet sync).
+   - **CLI Batch (2+ txns in 1 call):**
      ```bash
      python3 scripts/neon_cli.py submit-batch --json '[{"amount":177,"type":"income","account":"VPBank","category":"Other Income","note":"Lãi VPBank 31.10","occurred_at":"2026-10-31T12:00:00+07:00"}]'
      ```
