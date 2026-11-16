@@ -1878,10 +1878,16 @@ class EntityPageView {
     btnRefresh.type = "button";
     btnRefresh.className = "ep-toggle-all";
     btnRefresh.textContent = "🔄 Refresh";
+    const btnResetAll = document.createElement("button");
+    btnResetAll.type = "button";
+    btnResetAll.className = "ep-toggle-all";
+    btnResetAll.style.cssText = "border-color:#f59e0b;color:#d97706;";
+    btnResetAll.textContent = this.tr("↺ Reset Tổng", "↺ Reset All");
     topBar.appendChild(btnCollapse12);
     topBar.appendChild(btnCollapseAll);
     topBar.appendChild(btnLang);
     topBar.appendChild(btnRefresh);
+    topBar.appendChild(btnResetAll);
     root.appendChild(topBar);
 
     this.secSummary = document.createElement("details");
@@ -1905,6 +1911,18 @@ class EntityPageView {
       const anyOpen = allDetails.some((d) => d.open);
       btnCollapseAll.textContent = anyOpen ? "⊟ Collapse All" : "⊞ Expand All";
       btnLang.textContent = this.lang === "en" ? "🇺🇸 EN → 🇻🇳 VI" : "🇻🇳 VI → 🇺🇸 EN";
+      btnResetAll.textContent = this.tr("↺ Reset Tổng", "↺ Reset All");
+    };
+
+    btnResetAll.onclick = () => {
+      if (this.resetBtn) this.resetBtn.click();
+      this.secSummary.open = true;
+      this.secTxns.open = true;
+      this.secReport.open = true;
+      if (this.colFilterPanel) this.colFilterPanel.classList.remove("open");
+      if (this.colPanel) this.colPanel.classList.remove("open");
+      syncCollapseLabels();
+      this.toast(this.tr("↺ Đã reset toàn bộ về mặc định!", "↺ Reset all settings to default!"));
     };
 
     btnLang.onclick = () => {
