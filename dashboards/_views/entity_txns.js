@@ -1533,8 +1533,8 @@ class EntityPageView {
 
               const cellByCol = {
                 id: `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>`,
-                time: `<td style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${ddmm}${dateInfo}</td>`,
-                cycle: `<td><code>${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</code></td>`,
+                time: `<td style="white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--text-normal);font-variant-numeric:tabular-nums;">${ddmm}${dateInfo}</td>`,
+                cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
                 type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>`,
                 account: `<td>${acctCell}</td>`,
                 notes: `<td><div class="ep-notes-wrap">${notesCell}${syncToggleBtn}</div></td>`,
