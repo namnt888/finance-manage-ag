@@ -950,6 +950,96 @@ export default {
         });
       }
 
+      // 4b. Structured Prompt Parser (for Obsidian Mac/iPad/Mobile -> Free AI Providers)
+      if (url.pathname === "/api/parse-prompt" && request.method === "POST") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const body = await request.json();
+        const rawText = String(body.raw_text || "").trim();
+        const target = String(body.target || "hermes").toLowerCase();
+        if (!rawText) {
+          return new Response(JSON.stringify({ error: "Missing raw_text" }), { status: 400, headers: cors });
+        }
+
+        let accounts = Array.isArray(body.accounts) ? body.accounts : null;
+        let people = Array.isArray(body.people) ? body.people : null;
+        let categories = Array.isArray(body.categories) ? body.categories : null;
+        if (!accounts || !people || !categories) {
+          const [aRows, pRows, cRows] = await Promise.all([
+            accounts ? Promise.resolve([]) : queryNeon(env, "SELECT name FROM public.accounts WHERE is_active = true ORDER BY name"),
+            people ? Promise.resolve([]) : queryNeon(env, "SELECT name FROM public.people ORDER BY name"),
+            categories ? Promise.resolve([]) : queryNeon(env, "SELECT name FROM public.categories ORDER BY name"),
+          ]);
+          if (!accounts) accounts = aRows.map((r) => r.name);
+          if (!people) people = pRows.map((r) => r.name);
+          if (!categories) categories = cRows.map((r) => r.name);
+        }
+
+        const todayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+        const targetGuide = target === "telegram"
+          ? "Đích: Telegram Bot (ngắn gọn từng dòng lệnh rõ ràng để bot gọi tool trực tiếp)."
+          : (target === "claude"
+            ? "Đích: Claude Web/App (kết nối MCP Bridge `submit_finance_transaction` / `update_finance_transaction` / `sync_person_sheet`)."
+            : "Đích: Agent Hermes / Claude Local tại `/Users/rei/Github/finance-manage-ag` (đọc `AGENTS.md` + skills `submit-txn`, `refund-flow`, `yield-interest`, dùng `scripts/neon_cli.py`).");
+
+        const parserSys = `Bạn là bộ chuẩn hoá Prompt Tài Chính cho hệ thống finance-manage-ag.
+Nhiệm vụ: Chuyển đoạn ghi chú thô, viết tắt, lộn xộn của người dùng thành **1 Prompt hoàn chỉnh, rõ ràng, không mơ hồ** để copy dán cho AI Agent thực thi chính xác 100%.
+Hôm nay (UTC+7): ${todayIso}.
+${targetGuide}
+
+Danh sách thực thể thật trong DB (BẮT BUỘC map về đúng tên chuẩn nếu khớp):
+- Accounts: ${accounts.join(", ")}
+- People: ${people.join(", ")}
+- Categories: ${categories.join(", ")}
+
+Quy tắc chuẩn hoá:
+1. Giải mã viết tắt: "c" = "chuyển", "pre"/"vp pre" = "Vpbank Premier", "vp"/"vpb" = "VPBank", "15tr" = "15,000,000", "1tr1" = "1,100,000", "today" = "${todayIso}", ngày dạng "3.11" = "2026-11-03" (suy năm từ ${todayIso.slice(0, 4)}).
+2. Phân nhóm rõ ràng: (1) Refund / Cập nhật txn cũ nếu có UUID, (2) Tạo tài khoản mới nếu ghi rõ STK/clone, (3) Ghi nhận lãi sinh lời (income), (4) Rút hũ / Chuyển khoản nội bộ (Internal Transfer), (5) Chi tiêu / Quẹt hộ / Trả nợ thẻ.
+3. Nhắc rõ ràng buộc: Mọi giao dịch PHẢI có category_id hợp lệ (không NULL), không tự nhẩm số dư, xong việc chạy sync-snapshot & sync-sheet cho người liên quan, và kiểm tra xác nhận nếu là thao tác nhạy cảm.
+4. CHỈ xuất ra nội dung Prompt sẵn sàng copy-paste (không giải thích lan man bên ngoài).`;
+
+        const providers = buildTelegramProviderList(env, false);
+        let parsedPrompt = null;
+        let usedProvider = null;
+        const errors = [];
+        for (const p of providers) {
+          try {
+            const res = await fetch(p.url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
+              body: JSON.stringify({
+                model: p.model,
+                messages: [
+                  { role: "system", content: parserSys },
+                  { role: "user", content: rawText },
+                ],
+              }),
+              signal: AbortSignal.timeout(18000),
+            });
+            if (!res.ok) throw new Error(`${p.name} HTTP ${res.status}`);
+            const data = await res.json();
+            const content = data.choices?.[0]?.message?.content?.trim();
+            if (!content) throw new Error("Empty response");
+            parsedPrompt = content;
+            usedProvider = `${p.name} (${p.model})`;
+            break;
+          } catch (err) {
+            errors.push(`${p.name}: ${err.message}`);
+          }
+        }
+        if (!parsedPrompt) {
+          return new Response(JSON.stringify({ error: `All AI providers failed: ${errors.join(" | ")}` }), {
+            status: 502,
+            headers: { ...cors, "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, parsed_prompt: parsedPrompt, provider: usedProvider }), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
       // 5. Samsung Modes & Routines / Mobile Shortcut Webhook
       if (url.pathname === "/webhook/samsung" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
