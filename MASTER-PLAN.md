@@ -2,7 +2,7 @@
 doc_type: master_plan
 project: finance-manage-ag
 repo_url: https://github.com/namnt888/finance-manage-ag
-updated_at: 2026-11-15
+updated_at: 2026-11-16
 status: completed
 overall_progress: 100%
 ---
@@ -30,8 +30,9 @@ overall_progress: 100%
 | **M3: Core Agent Skills & Batch** | 10 `SKILL.md` (gồm `card-rule-fetcher`), `neon_cli.py`, `batch_xlsx.py` (`mbb.xlsx`, `vib.xlsx`), `rcgv_card_rules.py` | `██████████` | **100%** | 🟢 **DONE** |
 | **M4: Obsidian & Online Bridge** | `M4-S1` All-in-One Dashboard có Dropdown Filter + Gộp theo Người; `M4-S2` Cloudflare Worker + GitHub Actions | `██████████` | **100%** | 🟢 **DONE** |
 | **M5: Deep Rules & Cutover** | Hoàn tất 100% (**26/26 file thẻ**) với dữ liệu chuẩn RCGV 2026 (`verified_rcgv_2026`) & đồng bộ `cashback_type_configs` | `██████████` | **100%** | 🟢 **DONE** |
+| **M6: Entity UI v2 & Tele Bot** | `entity_txns.js` (VI/EN, filter cột, pagination, SVG charts, linked balance cards, Repay prompt), People Matrix Sheet grouping, `Services` backlinks, Telegram Multi-AI + Inline Confirm | `██████████` | **100%** | 🟢 **DONE** |
 
-**Tổng tiến độ dự án:** `██████████` **100% (11 / 11 Sprints Completed)**
+**Tổng tiến độ dự án:** `██████████` **100% (12 / 12 Sprints Completed)**
 
 ---
 
