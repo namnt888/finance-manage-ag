@@ -45,6 +45,11 @@ if (!snap) {
 } else {
   const services = snap.services || [];
   const subs = snap.subscriptions || [];
+  const personByName = {};
+  (snap.people || []).forEach(p => {
+    if (p.person_name) personByName[String(p.person_name).toLowerCase()] = p;
+    if (p.person_label) personByName[String(p.person_label).toLowerCase()] = p;
+  });
 
   const activeServices = services.filter(s => s.is_active);
   const totalMonthly = activeServices.reduce((s, x) => s + Number(x.price_per_cycle || 0), 0);
@@ -112,7 +117,15 @@ if (!snap) {
                   <b>Slot #${slot.slot_number}</b>
                   <span class="srv-pill" style="background:${badgeBg};">${badgeTxt}</span>
                 </div>
-                <div>👤 <b>${slot.person_label || slot.person_name || "Trống"}</b></div>
+                <div>${(() => {
+                  const pDisplay = slot.person_label || slot.person_name;
+                  if (!pDisplay) return "👤 <b>Trống</b>";
+                  const pObj = personByName[String(slot.person_name || pDisplay).toLowerCase()];
+                  const pWiki = pObj?.wiki_path;
+                  return pWiki
+                    ? `<a class="internal-link" data-href="${pWiki}" href="${pWiki}" style="text-decoration:none;font-weight:700;">👤 ${pDisplay} ↗</a>`
+                    : `👤 <b>${pDisplay}</b>`;
+                })()}</div>
                 <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">🏦 ${slot.account_name || "—"}</div>
               </div>`;
             }).join("")}

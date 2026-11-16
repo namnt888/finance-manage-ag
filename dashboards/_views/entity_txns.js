@@ -6,15 +6,6 @@ const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
 const COL_STORAGE_KEY = "ep_visible_cols_v2";
 
 const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0)));
-const fmtShort = (n) => {
-  const val = Number(n || 0);
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return sign + (abs / 1e9).toFixed(2) + " tỷ";
-  if (abs >= 1e6) return sign + (abs / 1e6).toFixed(1) + " tr";
-  if (abs >= 1e3) return sign + Math.round(abs / 1e3) + "K";
-  return sign + Math.round(abs);
-};
 
 const ALL_COLS = [
   { key: "id", label: "ID", defaultOn: true, type: "text" },
@@ -308,6 +299,17 @@ class EntityPageView {
     return null;
   }
 
+  matchesPeriodScope(t) {
+    const cTag = t.debt_cycle_tag || t.persisted_cycle_tag || (t.ngay || "").slice(0, 7);
+    if (this.state.periodScope === "CURRENT_CYCLE" && cTag !== this.currentCycle) return false;
+    if (this.state.periodScope.startsWith("YEAR_")) {
+      const y = this.state.periodScope.slice(5);
+      if (!String(cTag).startsWith(y) && !String(t.ngay || "").startsWith(y)) return false;
+    }
+    if (this.state.periodScope.startsWith("CYCLE_") && cTag !== this.state.periodScope.slice(6)) return false;
+    return true;
+  }
+
   renderSummarySection() {
     const sec = this.secSummary;
     const billingDay = this.acct ? this.acct.billing_day : null;
@@ -346,12 +348,13 @@ class EntityPageView {
     } else if (this.acct) {
       let acctDebtOut = 0, acctDebtIn = 0;
       for (const t of this.baseTxns) {
+        if (!this.matchesPeriodScope(t)) continue;
         const cls = this.classifyTxn(t);
         if (cls.code === "out_debt") acctDebtOut += Math.abs(Number(t.final_price || t.amount || 0));
         else if (cls.code === "in_repay" && t.person_name) acctDebtIn += Math.abs(Number(t.amount || 0));
       }
       const debtCardHtml = (acctDebtOut > 0 || acctDebtIn > 0)
-        ? `<div class="ep-kpi"><div class="lbl">🤝 Quẹt hộ & Đã thu</div><div class="val" style="font-size:12.5px;"><span style="color:#d97706">-${fmtShort(acctDebtOut)}</span> • <span style="color:#16a34a">+${fmtShort(acctDebtIn)}</span></div></div>`
+        ? `<div class="ep-kpi"><div class="lbl">🤝 Quẹt hộ & Đã thu (${scopeLabel})</div><div class="val" style="font-size:12.5px;"><span style="color:#d97706">-${fmtVND(acctDebtOut)}</span> • <span style="color:#16a34a">+${fmtVND(acctDebtIn)}</span></div></div>`
         : "";
       if (this.acct.type === "credit_card") {
         const cbRows = (this.snap.cashback || []).filter((c) => String(c.account_name || "").toLowerCase() === this.resolvedAcctLower);
@@ -360,7 +363,7 @@ class EntityPageView {
         const cTag = selCycle || latestCb.cycle_tag || this.currentCycle;
         collapsedBadge = `<span class="ep-pill" style="background:#be123c;">Kỳ ${this.formatCycleRange(cTag, billingDay)} • Dư nợ: ${fmtVND(this.acct.utilized_debt)}</span>`;
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">💳 Hạn Mức & Chu Kỳ</div><div class="val">${fmtShort(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(SK ${billingDay || "—"} • Hạn ${this.acct.payment_due_day || "—"})</span></div></div>
+          <div class="ep-kpi"><div class="lbl">💳 Hạn Mức & Chu Kỳ</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(SK ${billingDay || "—"} • Hạn ${this.acct.payment_due_day || "—"})</span></div></div>
           <div class="ep-kpi"><div class="lbl">🔴 Dư Nợ Hiện Tại</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
           <div class="ep-kpi"><div class="lbl">🟢 Khả Dụng Còn Lại</div><div class="val" style="color:#16a34a">${fmtVND(this.acct.available_balance)}</div></div>
           <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
@@ -403,11 +406,11 @@ class EntityPageView {
       <div class="ep-year-strip">
         <div class="ep-year-box">
           <span><b>🗓️ Năm ${this.currentYear}</b> <span style="color:var(--text-muted)">(${curYrStats.count} GD)</span></span>
-          <span>Thu: <b style="color:#16a34a">+${fmtShort(curYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtShort(curYrStats.totalOut)}</b></span>
+          <span>Thu: <b style="color:#16a34a">+${fmtVND(curYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtVND(curYrStats.totalOut)}</b></span>
         </div>
         <div class="ep-year-box" style="opacity:0.85;">
           <span><b>📆 Năm ${this.lastYear}</b> <span style="color:var(--text-muted)">(${prevYrStats.count} GD)</span></span>
-          <span>Thu: <b style="color:#16a34a">+${fmtShort(prevYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtShort(prevYrStats.totalOut)}</b></span>
+          <span>Thu: <b style="color:#16a34a">+${fmtVND(prevYrStats.totalIn)}</b> • Chi: <b style="color:#e11d48">-${fmtVND(prevYrStats.totalOut)}</b></span>
         </div>
       </div>
     `;
@@ -832,13 +835,7 @@ class EntityPageView {
 
   getFilteredRows() {
     let rows = this.baseTxns.filter((t) => {
-      const cTag = t.debt_cycle_tag || t.persisted_cycle_tag || (t.ngay || "").slice(0, 7);
-      if (this.state.periodScope === "CURRENT_CYCLE" && cTag !== this.currentCycle) return false;
-      if (this.state.periodScope.startsWith("YEAR_")) {
-        const y = this.state.periodScope.slice(5);
-        if (!String(cTag).startsWith(y) && !String(t.ngay || "").startsWith(y)) return false;
-      }
-      if (this.state.periodScope.startsWith("CYCLE_") && cTag !== this.state.periodScope.slice(6)) return false;
+      if (!this.matchesPeriodScope(t)) return false;
       const cls = this.classifyTxn(t);
       if (this.state.color !== "ALL" && cls.code !== this.state.color) return false;
       if (this.state.search.trim() !== "") {
@@ -899,11 +896,11 @@ class EntityPageView {
       const fillPct = cap > 0 ? Math.min(100, (earned / cap) * 100) : Math.min(100, earned > 0 ? 35 : 0);
       const needSpend = (remain !== null && remain > 0 && rate > 0) ? Math.ceil(remain / rate) : 0;
       const subText = cap > 0
-        ? `${fmtShort(earned)} / ${fmtShort(cap)}${needSpend > 0 ? " · cần chi " + fmtShort(needSpend) : " · đã nhận đủ"}`
-        : `Đã hoàn ${fmtShort(earned)}`;
+        ? `${fmtVND(earned)} / ${fmtVND(cap)}${needSpend > 0 ? " · cần chi " + fmtVND(needSpend) : " · đã nhận đủ"}`
+        : `Đã hoàn ${fmtVND(earned)}`;
       const rightBadge = isFull
         ? `<span class="ep-cb-quota-full">Hết quota</span>`
-        : `<span class="ep-cb-quota-ok">${remain !== null ? "Còn " + fmtShort(remain) : "Không giới hạn"}</span>`;
+        : `<span class="ep-cb-quota-ok">${remain !== null ? "Còn " + fmtVND(remain) : "Không giới hạn"}</span>`;
       return `<div class="ep-cb-cat-row">
         <div>
           <div style="font-size:12.5px;font-weight:700;">${catName}<span class="ep-cb-pct">${pctLabel}%</span></div>
@@ -1008,7 +1005,7 @@ class EntityPageView {
         const lbl = g.name.length > 9 ? g.name.slice(0, 8) + "…" : g.name;
         return `<g>
           <rect x="${x}" y="${y}" width="40" height="${colH}" rx="5" fill="${color}"></rect>
-          <text x="${x + 20}" y="${y - 5}" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">${fmtShort(g.total)}</text>
+          <text x="${x + 20}" y="${y - 5}" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">${fmtVND(g.total)}</text>
           <text x="${x + 20}" y="168" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.8">${lbl}</text>
         </g>`;
       }).join("");
@@ -1029,14 +1026,14 @@ class EntityPageView {
         const color = chartPalette[i % chartPalette.length];
         return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;gap:8px;padding:3px 0;">
           <span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:3px;background:${color};display:inline-block;"></span><b>${g.name}</b></span>
-          <span><b>${fmtShort(g.total)}</b> <span style="color:var(--text-muted)">(${pct}%)</span></span>
+          <span><b>${fmtVND(g.total)}</b> <span style="color:var(--text-muted)">(${pct}%)</span></span>
         </div>`;
       }).join("");
       chartVisualHtml = `<div class="ep-chart-grid">
         <svg viewBox="0 0 172 172" style="width:172px;height:172px;margin:0 auto;display:block;">
           ${segs}
           <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">Tổng</text>
-          <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${fmtShort(totalGroupVolume)}</text>
+          <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${fmtVND(totalGroupVolume)}</text>
         </svg>
         <div>${legend}</div>
       </div>`;
@@ -1098,7 +1095,7 @@ class EntityPageView {
       if (sumBack <= 0 && pct <= 0 && fix <= 0) return "—";
       const tags = [];
       if (pct > 0) tags.push(`${pct}%`);
-      if (fix > 0) tags.push(`+${fmtShort(fix)}`);
+      if (fix > 0) tags.push(`+${fmtVND(fix)}`);
       const tagStr = tags.length ? `<span style="color:var(--text-muted);font-size:11px;">(${tags.join(" ")})</span> ` : "";
       return `${tagStr}<span style="color:#16a34a;font-weight:700;">${fmtVND(sumBack)}</span>`;
     };
