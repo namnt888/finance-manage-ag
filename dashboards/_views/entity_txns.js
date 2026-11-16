@@ -285,9 +285,12 @@ class EntityPageView {
       .ep-row-yield-out td:first-child { box-shadow: inset 3px 0 0 #0d9488; }
       .ep-row-yield-in td { background: rgba(2,132,199,0.08) !important; }
       .ep-row-yield-in td:first-child { box-shadow: inset 3px 0 0 #0284c7; }
-      .ep-xfer-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; text-decoration: none !important; white-space: nowrap; flex-shrink: 0; }
+      .ep-xfer-dir { display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 20px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
       .ep-xfer-to { background: rgba(3,105,161,0.13); color: #0369a1 !important; border: 1px solid rgba(3,105,161,0.35); }
       .ep-xfer-from { background: rgba(13,148,136,0.13); color: #0f766e !important; border: 1px solid rgba(13,148,136,0.35); }
+      .ep-xfer-acct { display: inline-flex; align-items: center; gap: 4px; width: 145px; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--background-primary); border: 1px solid var(--background-modifier-border); color: var(--text-normal) !important; text-decoration: none !important; overflow: hidden; white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
+      .ep-xfer-acct:hover { border-color: var(--interactive-accent); }
+      .ep-xfer-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .ep-col-panel { display: none; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; margin-top: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; font-size: 12px; }
       .ep-col-panel.open { display: flex; }
       .ep-col-panel label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600; }
@@ -1594,12 +1597,15 @@ class EntityPageView {
               let xferBadge = "";
               if (cp && cp.name) {
                 const isFrom = cls.sign === "+";
-                const dirLabel = isFrom ? `⬅️ ${this.tr("Từ", "From")}: ${cp.name}` : `➡️ ${this.tr("Đến", "To")}: ${cp.name}`;
-                const bCls = isFrom ? "ep-xfer-badge ep-xfer-from" : "ep-xfer-badge ep-xfer-to";
+                const dirText = isFrom ? `⬅️ ${this.tr("Từ", "From")}` : `➡️ ${this.tr("Đến", "To")}`;
+                const dCls = isFrom ? "ep-xfer-dir ep-xfer-from" : "ep-xfer-dir ep-xfer-to";
+                const cpImg = cp.obj?.image_url ? `<img src="${cp.obj.image_url}" class="ep-acct-ico" style="margin-right:0;height:13px;max-width:18px;flex-shrink:0;" alt="" />` : "🏦";
                 const cpWiki = cp.obj?.wiki_path;
-                xferBadge = cpWiki
-                  ? `<a class="internal-link ${bCls}" data-href="${cpWiki}" href="${cpWiki}">${dirLabel}</a>`
-                  : `<span class="${bCls}">${dirLabel}</span>`;
+                const cpSafe = escAttr(cp.name);
+                const acctChip = cpWiki
+                  ? `<a class="internal-link ep-xfer-acct ep-tip" data-tip="${cpSafe}" data-href="${cpWiki}" href="${cpWiki}">${cpImg}<span class="ep-xfer-acct-name">${cp.name}</span></a>`
+                  : `<span class="ep-xfer-acct ep-tip" data-tip="${cpSafe}">${cpImg}<span class="ep-xfer-acct-name">${cp.name}</span></span>`;
+                xferBadge = `<span class="${dCls}">${dirText}</span>${acctChip}`;
               }
               const confirmBtn = cls.isWaitingRefund && t.id
                 ? `<button type="button" class="ep-confirm-refund-btn ep-ico-btn" data-id="${t.id}" title="Xác nhận đã hoàn tiền về thẻ (Click mở Modal)">✅</button>`
