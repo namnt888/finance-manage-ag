@@ -1542,9 +1542,17 @@ class EntityPageView {
       }
     }
 
-    document.querySelectorAll("#ep-bulk-bar").forEach((el) => el.remove());
+    document.querySelectorAll("#ep-float-copy-wrap").forEach((el) => el.remove());
 
     this.txnsBody.innerHTML = `
+      <div class="ep-bulk-bar" id="ep-bulk-bar" style="position:static;transform:none;width:auto;margin-bottom:10px;">
+        <div class="ep-bulk-metrics" id="ep-bulk-metrics">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="ep-bulk-btn" id="ep-copy-refund" style="display:none;background:#7c3aed;color:#ffffff;">✅ ${this.tr("Copy Prompt Refund (Hôm nay)", "Copy Refund Prompt (Today)")}</button>
+          <button type="button" class="ep-bulk-btn" id="ep-copy-ids" style="background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
+          <button type="button" class="ep-bulk-btn" id="ep-clear-ids" style="background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
+        </div>
+      </div>
       ${totalRows === 0 ? (emptyHintHtml || `<p style='font-size:12.5px;color:var(--text-muted);margin:0;'>${this.tr("Không có giao dịch khớp bộ lọc.", "No matching transactions.")}</p>`) : `
       <div style="overflow-x:auto;">
         <table class="ep-table">
@@ -1728,34 +1736,32 @@ class EntityPageView {
       });
     });
 
-    const bulkBar = document.createElement("div");
-    bulkBar.id = "ep-bulk-bar";
-    bulkBar.style.cssText = "display:none;position:fixed;bottom:36px;left:24px;right:24px;margin:0 auto;max-width:920px;z-index:99999;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);pointer-events:auto;";
-    bulkBar.innerHTML = `
-      <div id="ep-bulk-metrics" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-variant-numeric:tabular-nums;">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <button type="button" id="ep-copy-refund" style="display:none;padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#7c3aed;color:#ffffff;">✅ ${this.tr("Copy Prompt Refund (Hôm nay)", "Copy Refund Prompt (Today)")}</button>
-        <button type="button" id="ep-copy-ids" style="padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#2563eb;color:#ffffff;">📋 ${this.tr("Copy IDs (Gửi Agent)", "Copy IDs (For Agent)")}</button>
-        <button type="button" id="ep-clear-ids" style="padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:#475569;color:#ffffff;">✖️ ${this.tr("Bỏ chọn", "Clear")}</button>
-      </div>
+    const bulkBar = this.txnsBody.querySelector("#ep-bulk-bar");
+    const bulkMetrics = this.txnsBody.querySelector("#ep-bulk-metrics");
+    const copyRefundBtn = this.txnsBody.querySelector("#ep-copy-refund");
+
+    const floatWrap = document.createElement("div");
+    floatWrap.id = "ep-float-copy-wrap";
+    floatWrap.style.cssText = "display:none;position:fixed;right:20px;bottom:44px;z-index:99999;gap:6px;align-items:center;";
+    floatWrap.innerHTML = `
+      <button type="button" id="ep-float-refund" style="display:none;padding:7px 12px;border-radius:9px;border:1.5px solid #a78bfa;background:#6d28d9;color:#ffffff;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,0.4);">✅ Refund</button>
+      <button type="button" id="ep-float-copy" style="padding:7px 13px;border-radius:9px;border:1.5px solid #38bdf8;background:#0f172a;color:#ffffff;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,0.4);">📋 Copy IDs (0)</button>
     `;
-    document.body.appendChild(bulkBar);
+    document.body.appendChild(floatWrap);
+    const floatCopyBtn = floatWrap.querySelector("#ep-float-copy");
+    const floatRefundBtn = floatWrap.querySelector("#ep-float-refund");
+
     if (this.app?.workspace?.on) {
       const cleanupLeaf = () => {
         if (!this.secTxns.isConnected) {
-          bulkBar.style.display = "none";
+          floatWrap.style.display = "none";
         }
       };
       this.app.workspace.on("active-leaf-change", cleanupLeaf);
     }
 
-    const bulkMetrics = bulkBar.querySelector("#ep-bulk-metrics");
-    const copyRefundBtn = bulkBar.querySelector("#ep-copy-refund");
     const updateBulkUI = () => {
       if (!bulkBar || !bulkMetrics) return;
-      if (selectedIds.size > 0 && !bulkBar.isConnected) {
-        document.body.appendChild(bulkBar);
-      }
       let sumAmt = 0, sumShare = 0, sumTotalCb = 0, sumProfit = 0, sumFinal = 0, skippedWait = 0;
       const waitingIds = [];
       selectedIds.forEach((id) => {
@@ -1768,33 +1774,33 @@ class EntityPageView {
         sumProfit += Number(r.profit || 0);
         sumFinal += Number(r.final_price || 0);
       });
-      if (copyRefundBtn) {
-        copyRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
-      }
-      const chipStyle = "background:rgba(255,255,255,0.1);padding:3px 8px;border-radius:6px;font-size:11.5px;";
+      if (copyRefundBtn) copyRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
+      if (floatRefundBtn) floatRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
+      if (floatCopyBtn) floatCopyBtn.textContent = `📋 Copy IDs (${selectedIds.size})`;
+      floatWrap.style.display = selectedIds.size > 0 ? "inline-flex" : "none";
       bulkMetrics.innerHTML = `
         <span>✅ ${this.tr("Đã chọn", "Selected")} <b>${selectedIds.size}</b> ${this.tr("GD", "txns")}${skippedWait > 0 ? ` <span style="color:#c4b5fd">(${skippedWait} ${this.tr("chờ hoàn", "refunding")})</span>` : ""}</span>
-        <span style="${chipStyle}">${this.tr("Gốc", "Amount")}: <b>${fmtVND(sumAmt)}</b></span>
-        <span style="${chipStyle}">Back: <b>${fmtVND(sumShare)}</b></span>
-        <span style="${chipStyle}">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
-        <span style="${chipStyle}">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
-        <span style="${chipStyle}">Final Price: <b>${fmtVND(sumFinal)}</b></span>
+        <span class="ep-bulk-chip">${this.tr("Gốc", "Amount")}: <b>${fmtVND(sumAmt)}</b></span>
+        <span class="ep-bulk-chip">Back: <b>${fmtVND(sumShare)}</b></span>
+        <span class="ep-bulk-chip">Total Back: <b>${fmtVND(sumTotalCb)}</b></span>
+        <span class="ep-bulk-chip">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
+        <span class="ep-bulk-chip">Final Price: <b>${fmtVND(sumFinal)}</b></span>
       `;
-      bulkBar.style.setProperty("display", selectedIds.size > 0 ? "flex" : "none", "important");
+      bulkBar.classList.toggle("active", selectedIds.size > 0);
     };
 
-    if (copyRefundBtn) {
-      copyRefundBtn.onclick = async () => {
-        const waitingIds = Array.from(selectedIds).filter((id) => rowById[id]?.recon === "waiting_refund");
-        if (!waitingIds.length) return;
-        const todayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
-        const promptTxt = `Xác nhận đã nhận hoàn tiền về thẻ vào hôm nay (${todayIso}) cho các giao dịch chờ refund: ${waitingIds.join(", ")} theo skill \`refund-flow\`, sau đó chạy sync-sheet & sync-snapshot giúp mình.`;
-        try {
-          await navigator.clipboard.writeText(promptTxt);
-          this.toast(this.tr(`✅ Đã copy Prompt Refund (${todayIso}) cho ${waitingIds.length} GD!`, `✅ Copied Refund prompt (${todayIso}) for ${waitingIds.length} txns!`));
-        } catch (e) { this.toast(promptTxt); }
-      };
-    }
+    const doCopyRefund = async () => {
+      const waitingIds = Array.from(selectedIds).filter((id) => rowById[id]?.recon === "waiting_refund");
+      if (!waitingIds.length) return;
+      const todayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+      const promptTxt = `Xác nhận đã nhận hoàn tiền về thẻ vào hôm nay (${todayIso}) cho các giao dịch chờ refund: ${waitingIds.join(", ")} theo skill \`refund-flow\`, sau đó chạy sync-sheet & sync-snapshot giúp mình.`;
+      try {
+        await navigator.clipboard.writeText(promptTxt);
+        this.toast(this.tr(`✅ Đã copy Prompt Refund (${todayIso}) cho ${waitingIds.length} GD!`, `✅ Copied Refund prompt (${todayIso}) for ${waitingIds.length} txns!`));
+      } catch (e) { this.toast(promptTxt); }
+    };
+    if (copyRefundBtn) copyRefundBtn.onclick = doCopyRefund;
+    if (floatRefundBtn) floatRefundBtn.onclick = doCopyRefund;
 
     const checkAll = this.secTxns.querySelector("#ep-check-all");
     if (checkAll) {
@@ -1908,16 +1914,16 @@ class EntityPageView {
       };
     });
 
+    const doCopyIds = async () => {
+      const list = Array.from(selectedIds);
+      if (!list.length) return;
+      const payload = `Txn IDs (${list.length}):\n` + list.join("\n");
+      try { await navigator.clipboard.writeText(payload); this.toast(`📋 Đã copy ${list.length} Txn IDs!`); }
+      catch (err) { this.toast(payload); }
+    };
     const copyIdsBtn = bulkBar.querySelector("#ep-copy-ids");
-    if (copyIdsBtn) {
-      copyIdsBtn.onclick = async () => {
-        const list = Array.from(selectedIds);
-        if (!list.length) return;
-        const payload = `Txn IDs (${list.length}):\n` + list.join("\n");
-        try { await navigator.clipboard.writeText(payload); this.toast(`📋 Đã copy ${list.length} Txn IDs!`); }
-        catch (err) { this.toast(payload); }
-      };
-    }
+    if (copyIdsBtn) copyIdsBtn.onclick = doCopyIds;
+    if (floatCopyBtn) floatCopyBtn.onclick = doCopyIds;
 
     const clearIdsBtn = bulkBar.querySelector("#ep-clear-ids");
     if (clearIdsBtn) {
