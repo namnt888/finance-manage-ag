@@ -1149,7 +1149,7 @@ class EntityPageView {
               const pWiki = pObj ? pObj.wiki_path : null;
               const pImg = pObj && pObj.image_url ? `<img src="${pObj.image_url}" class="ep-avatar" alt="" />` : "👤";
               const personCell = t.person_name
-                ? `<a class="internal-link ep-person-link" data-href="${pWiki}" href="${pWiki}"><span class="ep-pill" style="background:#b45309;display:inline-flex;align-items:center;gap:4px;">${pImg} ${t.person_name}</span></a>`
+                ? `<a class="internal-link ep-person-link" data-href="${pWiki}" href="${pWiki}" style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px;">${pImg}<b>${t.person_name}</b></a>`
                 : "—";
               const aObj = t.account_name ? this.acctByName[String(t.account_name).toLowerCase()] : null;
               const aWiki = aObj ? aObj.wiki_path : null;
