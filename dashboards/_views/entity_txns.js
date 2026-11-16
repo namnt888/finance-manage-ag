@@ -385,12 +385,50 @@ class EntityPageView {
           ${debtCardHtml}
         `;
       } else {
-        collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
+        const hasYieldLink = (Array.isArray(this.acct.child_yield_pockets) && this.acct.child_yield_pockets.length > 0) || Boolean(this.acct.is_yield_pocket);
+        let yieldCardHtml = "";
+        if (hasYieldLink) {
+          const yieldAccts = new Set([this.resolvedAcctLower]);
+          if (Array.isArray(this.acct.child_yield_pockets)) {
+            this.acct.child_yield_pockets.forEach((yp) => yieldAccts.add(String(yp).toLowerCase()));
+          }
+          if (this.acct.parent_account_name) {
+            yieldAccts.add(String(this.acct.parent_account_name).toLowerCase());
+          }
+          let yieldInterest = 0;
+          for (const t of (this.snap.recent_txns || [])) {
+            const an = String(t.account_name || "").toLowerCase();
+            if (!yieldAccts.has(an)) continue;
+            if (!this.matchesPeriodScope(t)) continue;
+            if (t.type !== "income") continue;
+            const txt = `${t.notes || ""} ${t.category_name || ""}`.toLowerCase();
+            if (txt.includes("internal transfer") || txt.includes("thuc hien super sinh loi")) continue;
+            if (/(lãi|interest|yield|tiền lời)/i.test(txt)) {
+              yieldInterest += Math.abs(Number(t.amount || 0));
+            }
+          }
+          yieldCardHtml = `<div class="ep-kpi"><div class="lbl">🌱 ${this.tr("Lãi Sinh Lời", "Yield Interest")} (${scopeLabel})</div><div class="val" style="color:#16a34a">+${fmtVND(yieldInterest)}</div></div>`;
+
+          let singleBal = Number(this.acct.own_balance || 0);
+          let yieldBal = 0;
+          if (Array.isArray(this.acct.child_yield_pockets) && this.acct.child_yield_pockets.length > 0) {
+            yieldBal = this.acct.child_yield_pockets.reduce((s, yp) => s + Number(this.acctByName[String(yp).toLowerCase()]?.own_balance || 0), 0);
+          } else if (this.acct.is_yield_pocket) {
+            yieldBal = Number(this.acct.own_balance || 0);
+            const pObj = this.acctByName[String(this.acct.parent_account_name || "").toLowerCase()];
+            singleBal = Number(pObj?.own_balance || 0);
+          }
+          const totalBal = Number(this.acct.available_balance || 0);
+          collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Riêng", "Single")}: ${fmtVND(singleBal)} • ${this.tr("Sinh lời", "Yield")}: ${fmtVND(yieldBal)} • ${this.tr("Tổng", "Total")}: ${fmtVND(totalBal)}</span>`;
+        } else {
+          collapsedBadge = `<span class="ep-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
+        }
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
           <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
           <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
           <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
+          ${yieldCardHtml}
           ${debtCardHtml}
         `;
       }
