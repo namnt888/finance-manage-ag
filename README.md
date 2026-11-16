@@ -50,7 +50,8 @@ flowchart LR
    - [01-Cards-Cashback-Cap.md](dashboards/01-Cards-Cashback-Cap.md) — Hạn mức khả dụng 24 thẻ tín dụng, tiến độ `Min-Spend`, `Remaining Cap` và `Vol/Profit`.
    - [02-People-Debt-Matrix.md](dashboards/02-People-Debt-Matrix.md) — Ma trận công nợ 16 người theo từng kỳ (`debt_cycle_tag`) + link Google Sheet.
    - [03-Batch-And-Wealth.md](dashboards/03-Batch-And-Wealth.md) — Trạng thái Batch Transfer (`Trả thẳng thẻ` vs `Chờ trích nợ TK liên kết`) & Danh mục Đầu tư/Vàng.
-4. **Mẹo cho iPadOS:** Vì iCloud/Git bỏ qua file ẩn `.env.local`, trên iPad bạn chỉ cần tạo file `config/neon-connection.local.md` (đã được `.gitignore` bảo vệ) chứa dòng `NEON_DATABASE_URL="postgresql://..."` là toàn bộ bảng DataviewJS trên iPad tự động render live!
+4. **Tính năng trên từng trang Account & People (`dashboards/_views/entity_txns.js`):** Nút chuyển ngôn ngữ `🇻🇳 VI ↔ 🇺🇸 EN`, bộ lọc từng cột (blank/contains/`><=`/date picker), phân trang 50 dòng, biểu đồ Bar / Column / Donut SVG, floating tooltip và nút Repay copy prompt nhanh. Bật Core Plugin **Web viewer** trong Obsidian để mở link Google Sheet ngay bên trong app.
+5. **Sync lên iPad & iPhone:** Có thể đồng bộ toàn bộ vault qua **Git** (dùng plugin **Obsidian Git** hoặc app **Working Copy** trên iOS/iPadOS trỏ về repo này) thay cho Remotely Save — dữ liệu `neon_snapshot.json` và UI `entity_txns.js` luôn tự động cập nhật khi pull. (Hoặc tạo `config/neon-connection.local.md` nếu muốn query trực tiếp).
 
 ### 2. Quản trị bảng trực tiếp trên TablePro
 - Kết nối [TablePro](https://tablepro.app) bằng chuỗi `NEON_DATABASE_URL` trong `.env.local`.
