@@ -22,12 +22,18 @@ triggers:
   - **Mượn & trả liền không muốn hiện trên Google Sheet người nợ:** giữ cả 2 giao dịch trong DB để khớp sao kê ngân hàng và đặt `is_sync_sheet = false` (rồi chạy `sync-sheet`).
   - **Dọn dữ liệu test & file tạm (CRITICAL):** Nếu quá trình kiểm thử có tạo giao dịch test, **PHẢI xoá sạch giao dịch test khỏi Neon DB** (và xoá file tạm/script test) trước khi hoàn tất hoặc `git commit` — **tuyệt đối không để giao dịch test hay commit rác lọt vào PR**.
 
-## 2. Step-by-Step Execution
-1. **Resolve Entities (if ambiguous):**
-   - Check `accounts/cards/_INDEX.md` or `accounts/banks/_INDEX.md` for exact `account_name`.
-   - Check `people/_INDEX.md` for exact `person_name` (e.g., `Tuấn`, `Mom`, `Thái`).
-   - Check the card's `.md` file in `accounts/cards/<slug>.md` if cashback share % is implied.
-2. **Execute Atomic RPC:**
+## 2. Fast-Path Execution (Minimize Tool Calls & Latency)
+1. **One-Shot Context (`1 call` instead of 8+ discovery queries):**
+   - Run `python3 scripts/neon_cli.py context` ONCE to get all active `accounts`, `people`, `categories` (with UUIDs), `shops`, and naming conventions. Do **NOT** re-read `01_rpc.sql`, `02_views.sql`, or query recent transactions unless troubleshooting an error.
+2. **Resolve Entities:**
+   - Match `account_name`, `person_name`, and `category` directly from the `context` JSON output.
+   - Check `accounts/cards/<slug>.md` only if cashback share % is ambiguous.
+3. **Execute Atomic RPC (`submit-batch` for 2+ txns, `submit-txn` for 1 txn):**
+   - **Batch (2+ transactions in 1 call, auto-assigns `category_id` & refreshes snapshot once):**
+     ```bash
+     python3 scripts/neon_cli.py submit-batch --json '[{"amount":177,"type":"income","account":"VPBank","category":"Other Income","note":"Lãi VPBank 31.10","occurred_at":"2026-10-31T12:00:00+07:00"}]'
+     ```
+   - **Single transaction:**
    ```bash
    python3 scripts/neon_cli.py submit-txn \
      --amount 30000000 \

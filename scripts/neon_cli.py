@@ -470,9 +470,39 @@ def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None
 
 
 def cmd_sql(args):
+    q = args.query_opt or args.query
+    if not q:
+        raise SystemExit("Usage: neon_cli.py sql <SQL_QUERY> (or --query <SQL_QUERY>)")
     params = json.loads(args.params) if args.params else []
-    res = run_sql(args.query, params)
+    res = run_sql(q, params)
     print(json.dumps(res.get("rows", []), ensure_ascii=False, indent=2))
+
+
+def cmd_context(_args):
+    accounts = run_sql("""
+        SELECT v.account_name, v.type, v.account_number, v.billing_day,
+               v.own_balance, v.available_balance, pa.name AS parent_account_name
+        FROM public.v_account_available_balance v
+        JOIN public.accounts a ON a.id = v.account_id
+        LEFT JOIN public.accounts pa ON pa.id = a.parent_id
+        WHERE v.is_active = true
+        ORDER BY v.type, v.account_name
+    """).get("rows", [])
+    people = run_sql("SELECT name, label FROM public.people ORDER BY name").get("rows", [])
+    categories = run_sql("SELECT id, name, code FROM public.categories ORDER BY name").get("rows", [])
+    shops = run_sql("SELECT id, name FROM public.shops ORDER BY name").get("rows", [])
+    print(json.dumps({
+        "accounts": accounts,
+        "people": people,
+        "categories": categories,
+        "shops": shops,
+        "conventions": {
+            "internal_transfer": "Use type='transfer' (or expense/income legs), category='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
+            "yield_withdraw": "Submit expense on Yield Pocket (e.g. 'Vpbank Premier') -> RPC auto-creates 2 legs ('Rút ... -> ...' & 'Từ ... chuyển sang')",
+            "card_repay": "Transfer from Bank (expense) + Income on Credit Card, category='Internal Transfer'",
+            "category_required": "Every transaction MUST have a valid category_id (never NULL)"
+        }
+    }, ensure_ascii=False, indent=2))
 
 
 def cmd_balances(args):
@@ -853,14 +883,100 @@ def cmd_submit_txn(args):
     }, ensure_ascii=False, indent=2))
 
 
+def cmd_submit_batch(args):
+    raw_items = open(args.file, "r", encoding="utf-8").read() if args.file else args.json
+    items = json.loads(raw_items)
+    if not isinstance(items, list) or not items:
+        raise SystemExit("submit-batch expects a non-empty JSON array")
+
+    cat_rows = run_sql("SELECT id, name, code FROM public.categories").get("rows", [])
+    cat_map = {}
+    for c in cat_rows:
+        if c.get("id"):
+            cat_map[str(c["id"]).lower()] = c["id"]
+        if c.get("name"):
+            cat_map[str(c["name"]).strip().lower()] = c["id"]
+        if c.get("code"):
+            cat_map[str(c["code"]).strip().lower()] = c["id"]
+
+    results = []
+    sync_targets = set()
+    for idx, it in enumerate(items):
+        occurred = it.get("occurred_at") or datetime.now(timezone.utc).isoformat()
+        sql = """
+        SELECT public.submit_agent_txn(
+            $1::numeric, $2::text, $3::text, $4::text, $5::text, $6::timestamptz,
+            $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
+        ) AS result
+        """
+        params = [
+            it["amount"],
+            it["type"],
+            it["account"],
+            it.get("person"),
+            it.get("note"),
+            occurred,
+            it.get("subtype"),
+            it.get("shop"),
+            it.get("cashback_share_percent", 0),
+            it.get("cashback_share_fixed", 0),
+            it.get("persisted_cycle_tag"),
+            it.get("debt_cycle_tag"),
+        ]
+        res = run_sql(sql, params)
+        txn_res = (res.get("rows") or [{}])[0].get("result", {})
+        txn_id = txn_res.get("id")
+
+        cat_val = it.get("category") or it.get("category_id")
+        cat_uuid = cat_map.get(str(cat_val).strip().lower()) if cat_val else None
+        is_sync = it.get("is_sync_sheet")
+        if txn_id and (cat_uuid or is_sync is False):
+            sets = []
+            up_params = []
+            if cat_uuid:
+                up_params.append(cat_uuid)
+                sets.append(f"category_id = ${len(up_params)}::uuid")
+            if is_sync is False:
+                sets.append("is_sync_sheet = false")
+            up_params.append(txn_id)
+            run_sql(f"UPDATE public.transactions SET {', '.join(sets)} WHERE id = ${len(up_params)}::uuid", up_params)
+            if cat_uuid:
+                txn_res["category_id"] = cat_uuid
+
+        if it.get("person") and not args.no_sync_sheet and is_sync is not False:
+            cyc = txn_res.get("debt_cycle_tag") or txn_res.get("persisted_cycle_tag")
+            if cyc:
+                sync_targets.add((it["person"], cyc))
+        results.append({"index": idx, "transaction": txn_res})
+
+    sheet_syncs = []
+    for p_name, cyc in sorted(sync_targets):
+        try:
+            sheet_syncs.append({"person": p_name, "cycle": cyc, "result": sync_person_sheet(p_name, cyc)})
+        except Exception as e:
+            sheet_syncs.append({"person": p_name, "cycle": cyc, "error": str(e)})
+
+    if not args.no_snapshot:
+        try:
+            generate_vault_snapshot()
+        except Exception as e:
+            sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
+
+    print(json.dumps({"count": len(results), "results": results, "sheet_syncs": sheet_syncs}, ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Zero-Dependency Neon Finance CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_sql = sub.add_parser("sql", help="Run parameterized SQL query")
-    p_sql.add_argument("query", help="SQL query string")
+    p_sql.add_argument("query", nargs="?", default=None, help="SQL query string")
+    p_sql.add_argument("--query", dest="query_opt", default=None, help="SQL query string (flag alias)")
     p_sql.add_argument("--params", help="JSON array of parameters", default=None)
     p_sql.set_defaults(func=cmd_sql)
+
+    p_ctx = sub.add_parser("context", help="One-shot preflight context: active accounts, people, categories, shops & conventions")
+    p_ctx.set_defaults(func=cmd_context)
 
     p_bal = sub.add_parser("balances", help="Get real-time account balances")
     p_bal.add_argument("--type", choices=["bank", "credit_card", "savings", "investment"], default=None)
@@ -930,6 +1046,13 @@ def main():
     p_sub.add_argument("--debt-cycle-tag", default=None)
     p_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_sub.set_defaults(func=cmd_submit_txn)
+
+    p_batch_sub = sub.add_parser("submit-batch", help="Submit multiple transactions in one fast call (JSON array via --json or --file)")
+    p_batch_sub.add_argument("--json", default=None, help="JSON array of transaction objects")
+    p_batch_sub.add_argument("--file", default=None, help="Path to JSON file containing transaction array")
+    p_batch_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
+    p_batch_sub.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
+    p_batch_sub.set_defaults(func=cmd_submit_batch)
 
     args = parser.parse_args()
     args.func(args)
