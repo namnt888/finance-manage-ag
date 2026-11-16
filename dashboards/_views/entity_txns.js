@@ -1730,7 +1730,7 @@ class EntityPageView {
 
     const bulkBar = document.createElement("div");
     bulkBar.id = "ep-bulk-bar";
-    bulkBar.style.cssText = "display:none;position:fixed;bottom:32px;left:50%;transform:translateX(-50%);width:min(920px,calc(100vw - 48px));z-index:99999;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);";
+    bulkBar.style.cssText = "display:none;position:fixed;bottom:36px;left:24px;right:24px;margin:0 auto;max-width:920px;z-index:99999;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:12px;background:#0f172a;border:1.5px solid #38bdf8;box-shadow:0 14px 36px rgba(0,0,0,0.48);color:#ffffff;font-size:12.5px;font-weight:600;font-family:var(--font-interface);pointer-events:auto;";
     bulkBar.innerHTML = `
       <div id="ep-bulk-metrics" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-variant-numeric:tabular-nums;">✅ ${this.tr("Đã chọn 0 GD", "Selected 0 txns")}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -1780,7 +1780,7 @@ class EntityPageView {
         <span style="${chipStyle}">Profit: <b style="color:${sumProfit >= 0 ? "#4ade80" : "#fb7185"}">${fmtVND(sumProfit)}</b></span>
         <span style="${chipStyle}">Final Price: <b>${fmtVND(sumFinal)}</b></span>
       `;
-      bulkBar.style.display = selectedIds.size > 0 ? "flex" : "none";
+      bulkBar.style.setProperty("display", selectedIds.size > 0 ? "flex" : "none", "important");
     };
 
     if (copyRefundBtn) {
@@ -1798,7 +1798,7 @@ class EntityPageView {
 
     const checkAll = this.secTxns.querySelector("#ep-check-all");
     if (checkAll) {
-      checkAll.onchange = (e) => {
+      checkAll.addEventListener("change", (e) => {
         const checked = e.target.checked;
         this.secTxns.querySelectorAll(".ep-row-check").forEach((cb) => {
           cb.checked = checked;
@@ -1808,11 +1808,11 @@ class EntityPageView {
           if (id) { if (checked) selectedIds.add(id); else selectedIds.delete(id); }
         });
         updateBulkUI();
-      };
+      });
     }
 
     this.secTxns.querySelectorAll(".ep-row-check").forEach((cb) => {
-      cb.onchange = (e) => {
+      cb.addEventListener("change", (e) => {
         const id = e.target.getAttribute("data-id");
         if (!id) return;
         const tr = cb.closest("tr");
@@ -1820,7 +1820,7 @@ class EntityPageView {
         if (e.target.checked) selectedIds.add(id);
         else selectedIds.delete(id);
         updateBulkUI();
-      };
+      });
     });
 
     this.secTxns.querySelectorAll(".ep-confirm-refund-btn").forEach((btn) => {
