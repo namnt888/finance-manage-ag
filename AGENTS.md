@@ -22,6 +22,10 @@ All application UI and middleware have been replaced by:
 4. **Universal Batch Excel Generation:**
    - Never build `.xlsx` files from scratch with unstyled tables.
    - Always use `python3 scripts/batch_xlsx.py` which clones `batches/templates/<bank>.xlsx` (`mbb.xlsx`, `vib.xlsx`, or any newly added template) preserving 100% of XML styles, dropdown validations, and bank lookup sheets.
+5. **Anti-Loop & Fast-Path Execution (Áp dụng cho MỌI Skill):**
+   - **1 lần `sync-sheet` / `(person, cycle)` / lượt:** GAS Web App thường mất 30–60s phản hồi. Chỉ gọi `sync-sheet` **tối đa 1 lần**; **TUYỆT ĐỐI KHÔNG** chạy lặp lại lần 2 hoặc tự `curl` probe vào URL GAS trừ khi user yêu cầu debug GAS.
+   - **Không grep/đọc lại source code (`neon_cli.py`, `Code.js`, schema SQL)** khi skill đã ghi rõ quy tắc. Chỉ query 1 lệnh SQL/CLI kiểm tra DB, hoàn thành tác vụ thông thường trong **≤ 3–4 tool calls**.
+   - **Bắt buộc UUID Receipt:** Mọi lệnh tạo/sửa/xoá giao dịch đều phải in ra UUID `id` thật từ Neon DB.
 
 ---
 

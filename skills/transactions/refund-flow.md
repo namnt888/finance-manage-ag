@@ -17,8 +17,9 @@ Dùng skill này khi người dùng gửi **Txn ID** (hoặc danh sách nhiều 
 2. **Bảo toàn số dư & Cashback:**
    - Khi chuyển sang `waiting_refund` hoặc `refunded`: cập nhật `status` trong `public.transactions` và tính lại hạn mức/cashback kỳ sao kê của thẻ (`cashback_cycles`).
    - Nếu thẻ có `fx_fee_on_refund = true` (ví dụ thẻ JCB) và là giao dịch ngoại tệ: tạo thêm giao dịch phí ngoại tệ hoàn tiền (`ROUND(refund_amount * fx_fee_rate)`).
-3. **Đồng bộ Google Sheet & Obsidian:**
-   - Nếu giao dịch có `person_id`: chạy lại `python3 scripts/neon_cli.py sync-sheet --person "<Tên>" --cycle "<YYYY-MM>"` để Google Sheet đối soát bỏ/cập nhật dòng đã hoàn.
+3. **Đồng bộ Google Sheet & Obsidian (Chống lặp):**
+   - Hàm `sync_person_sheet` lọc **`WHERE t.status = 'posted' AND COALESCE(t.is_sync_sheet, true) = true`**, nên mọi giao dịch `waiting_refund` hoặc `refunded` **tự động bị loại khỏi payload `FULL_SYNC`** gửi lên Google Sheet.
+   - Nếu giao dịch có `person_id`: chạy `python3 scripts/neon_cli.py sync-sheet --person "<Tên>" --cycle "<YYYY-MM>"` **tối đa 1 lần** (GAS Web App có thể mất 30–60s; **KHÔNG** chạy lặp lại lần 2 hay `curl` probe GAS URL, và không cần đọc lại `neon_cli.py` / `Code.js`).
    - Luôn chạy `python3 scripts/neon_cli.py sync-snapshot` sau khi cập nhật DB để Obsidian cập nhật tức thì.
 
 ---
