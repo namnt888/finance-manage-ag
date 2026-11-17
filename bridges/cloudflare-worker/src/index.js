@@ -665,10 +665,31 @@ async function discoverGroqModels(apiKey) {
   );
   const list = Array.isArray(data?.data) ? data.data : [];
   const chat = list
-    .filter((m) => m.id && !/(whisper|guard|tts|distil|playai|orpheus)/i.test(m.id))
+    .filter((m) => m.id && !/(whisper|guard|safeguard|tts|distil|playai|orpheus)/i.test(m.id))
     .map((m) => m.id)
     .sort((a, b) => {
-      const score = (id) => (/llama-3\.3|qwen|llama-4|gpt-oss/i.test(id) ? 2 : /llama/i.test(id) ? 1 : 0);
+      const score = (id) => (/qwen|gpt-oss-120b|llama-3\.3|llama-4/i.test(id) ? 3 : /gpt-oss|llama/i.test(id) ? 2 : 0);
+      return score(b) - score(a);
+    });
+  return chat.slice(0, 2);
+}
+
+async function discoverNvidiaModels(apiKey) {
+  const data = await fetchJsonCached(
+    "nvidia_models",
+    "https://integrate.api.nvidia.com/v1/models",
+    { Authorization: `Bearer ${apiKey}` }
+  );
+  const list = Array.isArray(data?.data) ? data.data : [];
+  const chat = list
+    .filter((m) => m.id && !/(embed|rerank|guard|safety|parse|ocr|flux|sdxl|cosmos|audio|riva)/i.test(m.id))
+    .map((m) => m.id)
+    .sort((a, b) => {
+      const score = (id) => {
+        if (/qwen.*(2\.5|3)|llama-3\.3-70b|nemotron.*ultra|nemotron.*super|deepseek-v3/i.test(id)) return 3;
+        if (/llama-3\.1-70b|mistral|nemotron/i.test(id)) return 2;
+        return 1;
+      };
       return score(b) - score(a);
     });
   return chat.slice(0, 2);
@@ -730,8 +751,17 @@ async function buildTelegramProviderList(env, hasImage) {
     const models = env.GROQ_MODEL
       ? [env.GROQ_MODEL.trim()]
       : await discoverGroqModels(key);
-    for (const m of (models.length ? models : ["llama-3.3-70b-versatile"])) {
+    for (const m of (models.length ? models : ["qwen/qwen3.8-27b"])) {
       providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key, model: m });
+    }
+  }
+  if (env.NVIDIA_API_KEY) {
+    const key = env.NVIDIA_API_KEY.trim();
+    const models = env.NVIDIA_MODEL
+      ? [env.NVIDIA_MODEL.trim()]
+      : await discoverNvidiaModels(key);
+    for (const m of (models.length ? models : ["meta/llama-3.3-70b-instruct"])) {
+      providers.push({ name: "nvidia", url: "https://integrate.api.nvidia.com/v1/chat/completions", key, model: m });
     }
   }
   if (env.MISTRAL_API_KEY) {
@@ -1301,6 +1331,12 @@ export default {
         if (env.GEMINI_API_KEY) {
           const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${env.GEMINI_API_KEY.trim()}`).then((x) => x.json()).catch((e) => ({ error: e.message }));
           out.gemini = (r.models || []).map((m) => m.name);
+          if (r.error) out.gemini_error = r.error;
+        }
+        if (env.NVIDIA_API_KEY) {
+          const r = await fetch("https://integrate.api.nvidia.com/v1/models", { headers: { Authorization: `Bearer ${env.NVIDIA_API_KEY.trim()}` } }).then((x) => x.json()).catch((e) => ({ error: e.message }));
+          out.nvidia = (r.data || []).slice(0, 30).map((m) => m.id);
+          if (r.error) out.nvidia_error = r.error;
         }
         return new Response(JSON.stringify(out, null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
       }
