@@ -89,25 +89,34 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
       ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
       : "";
 
-  const gasRes = await fetch(person.gas_url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      type: "FULL_SYNC",
-      table: "transactions",
-      record: {
-        cycle_tag: cycleTag,
-        records,
-        sheet_bank_info: bankInfoStr,
-        sheet_full_img: receipt.sheet_full_img || "",
-        sheet_show_bank_account: Boolean(person.sheet_show_bank_account),
-        sheet_show_qr_image: Boolean(person.sheet_show_qr_image),
-      },
-    }),
-    redirect: "follow",
-  });
-  const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
-  return { status: "ok", count: records.length, gas: gasJson };
+  try {
+    const gasRes = await fetch(person.gas_url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "FULL_SYNC",
+        table: "transactions",
+        record: {
+          cycle_tag: cycleTag,
+          records,
+          sheet_bank_info: bankInfoStr,
+          sheet_full_img: receipt.sheet_full_img || "",
+          sheet_show_bank_account: Boolean(person.sheet_show_bank_account),
+          sheet_show_qr_image: Boolean(person.sheet_show_qr_image),
+        },
+      }),
+      redirect: "follow",
+      signal: AbortSignal.timeout(20000),
+    });
+    const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
+    return { status: "ok", count: records.length, gas: gasJson };
+  } catch (err) {
+    return {
+      status: "timeout",
+      count: records.length,
+      message: `GAS phản hồi chậm (>20s): ${err.message}. Không gọi lại để tránh treo.`,
+    };
+  }
 }
 
 async function parseWithMistral(env, { text, imageBase64, imageUrl }) {
@@ -845,6 +854,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
   let pendingAction = null;
   let replyMarkup = null;
   const writeReceipts = [];
+  const syncedSheetCache = new Map();
 
   for (let round = 0; round < 5; round++) {
     const res = await fetch(provider.url, {
@@ -896,7 +906,17 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       } catch (e) {}
       let out;
       try {
-        out = await executeBridgeTool(env, fnName, fnArgs);
+        if (fnName === "sync_person_sheet") {
+          const sKey = `${String(fnArgs.person_name || "").trim().toLowerCase()}|${String(fnArgs.cycle_tag || "").trim()}`;
+          if (syncedSheetCache.has(sKey)) {
+            out = syncedSheetCache.get(sKey);
+          } else {
+            out = await executeBridgeTool(env, fnName, fnArgs);
+            syncedSheetCache.set(sKey, out);
+          }
+        } else {
+          out = await executeBridgeTool(env, fnName, fnArgs);
+        }
       } catch (err) {
         out = { error: err.message };
       }
@@ -933,7 +953,8 @@ Quy tắc BẮT BUỘC:
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật.
 3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
 4. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
-5. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
+5. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
+6. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
    💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
    • Khả dụng: ... | Dư nợ: ... | HM: ...
    • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
