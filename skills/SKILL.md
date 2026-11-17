@@ -1,0 +1,58 @@
+---
+name: finance-manage-ag
+description: Master Skill for Finance OS (finance-manage-ag) — Neon PostgreSQL + Google Sheets + Obsidian Vault. Use for querying balances/cashback/debts, submitting/updating/deleting transactions, batch transfers, monthly salary (Vcb Salad), monthly shared services (Vcb Digi), refunds, debt rollover, and Learn-by-Me aliases via Finance OS Bridge MCP or neon_cli.py.
+---
+
+# 💎 Finance OS (`finance-manage-ag`) — Master Skill
+
+## 1. Core Invariants (Bắt Buộc Tuân Thủ)
+1. **Zero-Hallucination & Mandatory UUID Receipt:**
+   - **NEVER** calculate `available_balance`, `own_balance`, `net_debt`, or `remaining_cb_cap` mentally. Always read exact numbers from `get_finance_snapshot` / `get_finance_context` / tool output.
+   - **ALWAYS** print the exact Neon DB transaction UUID `id` (and updated balance) after every `submit`, `update`, or `delete`. Never claim success without a real `id`.
+2. **Mandatory Category (`category_id IS NOT NULL`):**
+   - Every transaction MUST have a valid `category_name` from `public.categories`:
+     - Salary (`Vcb Salad`): `Salary`
+     - Bank interest (`Lãi ...`): `Other Income`
+     - Internal transfer / card pay / yield pocket withdraw: `Internal Transfer`
+     - Personal cash/bank lending (`subtype = lent`, no shop): `Withdraw`
+     - Debt repayment (`subtype = repayment`): `Repayment`
+     - Refund: `Refund`
+     - Shared monthly bills paid to Apple/Google (`Vcb Digi`): `Bills & Utilities`
+3. **Anti-Loop & Fast-Path:**
+   - Call `get_finance_context` **ONCE** before submitting transactions to get all active `accounts`, `people`, `categories`, `shops`, and `learned_aliases`.
+   - Use `submit_finance_transactions_batch` whenever submitting **2+ transactions**.
+   - Call `sync_person_sheet` **AT MOST ONCE** per `(person, cycle)` per turn (GAS may take 20–60s; never retry/loop).
+4. **Learn-by-Me (`save_learned_alias`):**
+   - If the user uses an ambiguous abbreviation (e.g. `sh`, `tcb pre`) not in `learned_aliases`, **ask concisely** with matching candidates from `get_finance_context`.
+   - Once the user clarifies (e.g. `"sh pre là Shinhan Premier"`), call `save_learned_alias(alias, target_type, target_name)` to persist it in Neon DB across Gemini, Claude, Mistral, and Telegram.
+5. **Strict Scope & Clean Output:**
+   - Only display the exact account/person requested (if `is_exact_match = true`, do NOT list sibling cards/accounts unless asked `"tất cả"`).
+   - Separate **Bank/Yield** (`Số dư riêng | Hũ | Tổng khả dụng` — never print Dư nợ/HM) from **Credit Cards** (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
+
+---
+
+## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
+- `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
+- `get_finance_snapshot(account_name?)`: Live balances (`own_balance`, `available_balance`, `utilized_debt`, `effective_credit_limit`), cashback caps, and person cycle debts (including `total_original`, `total_cashback`, `total_final_price`, `total_repaid`, `net_debt`).
+- `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set).
+- `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call.
+- `update_finance_transaction(txn_id, ...)`: Edit `notes`, `shop_source`, `amount`, `category_name`, or `is_sync_sheet`.
+- `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
+- `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
+- `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
+
+---
+
+## 3. Domain Workflows (`skills/<domain>/<skill-name>.md`)
+- **Transactions (`skills/transactions/`):**
+  - `submit-txn.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
+  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into transactions.
+  - `refund-flow.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
+- **Banking (`skills/banking/`):**
+  - `salary-flow.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
+  - `services-cron.md` (`Vcb Digi` `0441000804422`): Automated 100% via GitHub Actions (`services-autopay.yml` daily 07:10 VN for `Vcb Salad -> Vcb Digi` + `Bills & Utilities`; `services-member-split.yml` 1st monthly 07:15 VN for `run-services-cron --execute` + Sheet sync).
+  - `batch-transfer.md`: MBB/VIB batch Excel export (`scripts/batch_xlsx.py`).
+  - `yield-interest.md`: Yield Pockets (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`).
+- **Debt (`skills/debt/`):** `repay-debt.md`, `debt-rollover.md`.
+- **Cards (`skills/cards/`):** `card-advisor.md`, `card-rule-fetcher.md`.
+- **Reports & Wealth (`skills/reports/`, `skills/wealth/`):** `monthly-report.md`, `reconcile-statement.md`, `wealth-gold.md`.
