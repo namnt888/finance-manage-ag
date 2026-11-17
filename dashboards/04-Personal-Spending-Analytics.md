@@ -2,7 +2,7 @@
 
 > 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [[accounts/cards/_INDEX|💳 26 Thẻ Tín Dụng]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]]
 >
-> **Cơ chế phân tích 100% Dynamic:** Tự động bóc tách **Chi Tiêu Cá Nhân Thực Thụ (`person_id IS NULL`)** trực tiếp từ DB Snapshot, loại trừ các khoản chuyển khoản nội bộ (`Internal Transfer`, `Credit Pay`, `Create Initial`, rút/nạp Hũ Sinh Lời) và loại trừ các khoản quẹt hộ/cho vay. Chia rõ **4 khu vực độc lập: (1) Summary • (2) Filter & Search • (3) Report (Top-N) • (4) Transactions**.
+> **Cơ chế phân tích 100% Dynamic:** Tự động bóc tách **Chi Tiêu Cá Nhân Thực Thụ (`person_id IS NULL`)** trực tiếp từ DB Snapshot, loại trừ các khoản chuyển khoản nội bộ (`Internal Transfer`, `Credit Pay`, `Create Initial`, `Create Initial (Income)`, rút/nạp Hũ Sinh Lời) và loại trừ các khoản quẹt hộ/cho vay. Chia rõ **4 khu vực độc lập: (1) Summary • (2) Filter & Search • (3) Report (Top-N) • (4) Transactions**.
 
 ```dataviewjs
 const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
@@ -37,7 +37,7 @@ function isTruePersonalExpense(t) {
   if (t.person_name && String(t.person_name).trim() !== "") return false;
   if (t.subtype === "lent" || t.subtype === "repayment") return false;
   const cat = String(t.category_name || "");
-  if (["Internal Transfer", "Credit Pay", "Create Initial"].includes(cat)) return false;
+  if (["Internal Transfer", "Credit Pay", "Create Initial", "Create Initial (Income)"].includes(cat)) return false;
   const note = String(t.notes || "");
   if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || /batch/i.test(note)) return false;
   return true;

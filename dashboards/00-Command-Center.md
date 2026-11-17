@@ -419,7 +419,7 @@ if (!snap) {
     }
 
     if (state.tab === "personal") {
-      const personalTxns = txnsPeriod.filter(t => classifyTxn(t).code === "out_personal" && !["Credit Pay", "Create Initial"].includes(t.category_name || ""));
+      const personalTxns = txnsPeriod.filter(t => classifyTxn(t).code === "out_personal" && !["Credit Pay", "Create Initial", "Create Initial (Income)"].includes(t.category_name || ""));
       const totalPersonal = personalTxns.reduce((s, t) => s + Number(t.amount || 0), 0);
 
       const byCat = {}, byShop = {};
