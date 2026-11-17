@@ -131,7 +131,7 @@ ccLiveBtn.onclick = async () => {
     tok = await new Promise((resolve) => {
       const bd = document.createElement("div");
       bd.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:99999;display:flex;align-items:center;justify-content:center;";
-      bd.innerHTML = `<div style="background:var(--background-primary);border:1px solid var(--background-modifier-border);border-radius:10px;padding:16px;width:min(400px,90vw);color:var(--text-normal);"><h4 style="margin:0 0 8px;">⚡ Kết nối Live Neon DB</h4><p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Nhập <code>BRIDGE_API_TOKEN</code> 1 lần duy nhất:</p><input type="password" id="cc-tok-in" placeholder="Dán BRIDGE_API_TOKEN..." style="width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-secondary);color:var(--text-normal);margin-bottom:10px;box-sizing:border-box;" /><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" id="cc-tok-no" class="cc-tab">Huỷ</button><button type="button" id="cc-tok-ok" class="cc-tab active">Lưu & Sync</button></div></div>`;
+      bd.innerHTML = `<div style="background:var(--background-primary);border:1px solid var(--background-modifier-border);border-radius:10px;padding:16px;width:min(400px,90vw);color:var(--text-normal);"><h4 style="margin:0 0 8px;">⚡ Kết nối Live DB</h4><p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Nhập <code>BRIDGE_API_TOKEN</code> 1 lần duy nhất:</p><input type="password" id="cc-tok-in" placeholder="Dán BRIDGE_API_TOKEN..." style="width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-secondary);color:var(--text-normal);margin-bottom:10px;box-sizing:border-box;" /><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" id="cc-tok-no" class="cc-tab">Huỷ</button><button type="button" id="cc-tok-ok" class="cc-tab active">Lưu & Sync</button></div></div>`;
       const done = (v) => { bd.remove(); resolve(v); };
       bd.querySelector("#cc-tok-no").onclick = () => done("");
       bd.querySelector("#cc-tok-ok").onclick = () => done((bd.querySelector("#cc-tok-in")?.value || "").trim());
@@ -148,7 +148,7 @@ ccLiveBtn.onclick = async () => {
     ccLiveBtn.style.borderColor = "#16a34a";
     ccLiveBtn.style.color = "#16a34a";
     ccLiveBtn.textContent = "⚡ Live DB (ON)";
-    new Notice("⚡ Đã ghi Live Neon DB vào Obsidian! Reload note để xem số mới.");
+    new Notice("⚡ Đã ghi Live DB vào Obsidian! Reload note để xem số mới.");
   } catch (err) {
     if (/HTTP 401/i.test(err.message)) { try { localStorage.removeItem("ep_bridge_token"); } catch (e) {} }
     ccLiveBtn.textContent = "🔄 Live DB";

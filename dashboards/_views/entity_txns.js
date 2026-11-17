@@ -723,7 +723,7 @@ class EntityPageView {
         const ym = (monthInput?.value || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7)).trim();
         const moNum = Number(ym.split("-")[1] || 1);
         const noteTag = `Salad T${moNum}`;
-        const promptText = `Ghi nhận lương tháng ${ym} về tài khoản Vcb Salad theo skill \`skills/banking/salary-flow.md\`: amount ${rawAmt} VND (${fmtVND(rawAmt)}), type income, category Salary, note "${noteTag}", sau đó in ra UUID id thật từ Neon DB và cập nhật snapshot giúp mình.`;
+        const promptText = `Ghi nhận lương tháng ${ym} về tài khoản Vcb Salad theo skill \`skills/banking/salary-flow.md\`: amount ${rawAmt} VND (${fmtVND(rawAmt)}), type income, category Salary, note "${noteTag}", sau đó in ra UUID id thật từ Live DB và cập nhật snapshot giúp mình.`;
         try {
           await navigator.clipboard.writeText(promptText);
           this.toast(`📋 Đã copy Prompt ${noteTag} (${fmtVND(rawAmt)})!`);
@@ -2192,13 +2192,13 @@ class EntityPageView {
     btnLiveDb.style.borderColor = liveSource === "live" ? "#16a34a" : "var(--background-modifier-border)";
     btnLiveDb.style.color = liveSource === "live" ? "#16a34a" : "var(--text-normal)";
     btnLiveDb.textContent = liveSource === "live" ? "⚡ Live DB (ON)" : "🔄 Live DB";
-    btnLiveDb.title = this.tr("Lấy số liệu trực tiếp từ Neon DB qua Bridge", "Fetch live Neon DB via Bridge");
+    btnLiveDb.title = this.tr("Lấy số liệu trực tiếp từ Live DB qua Bridge", "Fetch live DB via Bridge");
     const promptBridgeTokenModal = () => new Promise((resolve) => {
       const backdrop = document.createElement("div");
       backdrop.className = "ep-modal-backdrop";
       backdrop.innerHTML = `
         <div class="ep-modal" style="max-width:420px;">
-          <h4>⚡ Kết nối Live Neon DB (Obsidian ↔ Telegram)</h4>
+          <h4>⚡ Kết nối Live DB (Obsidian ↔ Telegram)</h4>
           <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">Nhập <code>BRIDGE_API_TOKEN</code> 1 lần duy nhất (lưu cục bộ trong Obsidian):</p>
           <input type="password" id="ep-tok-input" placeholder="Dán BRIDGE_API_TOKEN..." style="width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);margin-bottom:10px;box-sizing:border-box;" />
           <div style="display:flex;justify-content:flex-end;gap:8px;">
@@ -2230,7 +2230,7 @@ class EntityPageView {
         btnLiveDb.style.borderColor = "#16a34a";
         btnLiveDb.style.color = "#16a34a";
         btnLiveDb.textContent = "⚡ Live DB (ON)";
-        this.toast("⚡ Đã đồng bộ dữ liệu Live từ Neon DB!");
+        this.toast("⚡ Đã đồng bộ dữ liệu Live từ DB!");
       } catch (err) {
         if (/HTTP 401/i.test(err.message)) { try { localStorage.removeItem("ep_bridge_token"); } catch (e) {} }
         btnLiveDb.textContent = "🔄 Live DB";
@@ -2356,7 +2356,7 @@ class EntityPageView {
         this.renderReportAndTxns();
         if (!silent) {
           if (tok && lastLiveErr) this.toast(`⚠️ Live DB lỗi (${lastLiveErr}) — đang dùng Snapshot local!`);
-          else this.toast(tok ? this.tr("⚡ Đã cập nhật Live Neon DB!", "⚡ Live DB refreshed!") : this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
+          else this.toast(tok ? this.tr("⚡ Đã cập nhật Live DB!", "⚡ Live DB refreshed!") : this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
         }
       } catch (e) {}
     };
