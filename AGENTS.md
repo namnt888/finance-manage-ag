@@ -25,17 +25,21 @@ All application UI and middleware have been replaced by:
 
 ---
 
-## 🧭 Skill Routing Table
+## 🧭 Skill Routing Table (xem danh mục đầy đủ tại [skills/_INDEX.md](skills/_INDEX.md))
 
 | User Intent / Slash Command | Skill File to Read | CLI Tool |
 |---|---|---|
-| `/submit`, ghi giao dịch, chi tiêu, thu nợ | [skills/submit-txn/SKILL.md](skills/submit-txn/SKILL.md) | `python3 scripts/neon_cli.py submit-txn` |
-| `/batch`, xuất file batch MBB/VIB, thêm mẫu batch mới | [skills/batch-transfer/SKILL.md](skills/batch-transfer/SKILL.md) | `python3 scripts/batch_xlsx.py` |
-| `/interest`, số dư sinh lời VPBank/MSB/Shinhan | [skills/yield-interest/SKILL.md](skills/yield-interest/SKILL.md) | `python3 scripts/neon_cli.py balances` |
-| `/advisor`, đi ăn/mua sắm quẹt thẻ gì | [skills/card-advisor/SKILL.md](skills/card-advisor/SKILL.md) | `python3 scripts/neon_cli.py cashback` |
-| `/rollover`, đáo nợ / chuyển kỳ nợ cá nhân | [skills/debt-rollover/SKILL.md](skills/debt-rollover/SKILL.md) | `python3 scripts/neon_cli.py debts` |
-| `/reconcile`, đối soát sao kê thẻ/bank | [skills/reconcile-statement/SKILL.md](skills/reconcile-statement/SKILL.md) | `python3 scripts/neon_cli.py sql` |
-| `/image-txn`, đọc ảnh chụp màn hình bank/VietQR | [skills/samsung-image-to-txn/SKILL.md](skills/samsung-image-to-txn/SKILL.md) | `python3 scripts/neon_cli.py submit-txn` |
-| `/wealth`, `/gold`, vàng SJC/9999, chứng chỉ quỹ | [skills/wealth-gold/SKILL.md](skills/wealth-gold/SKILL.md) | `python3 scripts/neon_cli.py balances --type investment` |
-| `/report`, báo cáo tài chính & cashback hàng tháng | [skills/monthly-report/SKILL.md](skills/monthly-report/SKILL.md) | `python3 scripts/neon_cli.py` |
-| `/card-rule`, thêm thẻ mới / tự tìm rule thẻ trên `rcgv.vn` | [skills/card-rule-fetcher/SKILL.md](skills/card-rule-fetcher/SKILL.md) | `python3 scripts/rcgv_card_rules.py search / fetch` |
+| `/submit`, ghi giao dịch, chi tiêu, thu nợ | [skills/transactions/submit-txn.md](skills/transactions/submit-txn.md) | `python3 scripts/neon_cli.py submit-txn` |
+| `/salary`, nhận lương `Vcb Salad`, trả `VCB Visa Signature` | [skills/banking/salary-flow.md](skills/banking/salary-flow.md) | `python3 scripts/neon_cli.py submit-batch` |
+| `/services-cron`, `Vcb Digi`, Google One / YouTube / iCloud | [skills/banking/services-cron.md](skills/banking/services-cron.md) | `python3 scripts/neon_cli.py run-services-cron` |
+| `/batch`, xuất file batch MBB/VIB, thêm mẫu batch mới | [skills/banking/batch-transfer.md](skills/banking/batch-transfer.md) | `python3 scripts/batch_xlsx.py` |
+| `/interest`, số dư sinh lời VPBank/MSB/Shinhan | [skills/banking/yield-interest.md](skills/banking/yield-interest.md) | `python3 scripts/neon_cli.py balances` |
+| `/repay`, tất toán công nợ theo người & kỳ | [skills/debt/repay-debt.md](skills/debt/repay-debt.md) | `python3 scripts/neon_cli.py repay-debt` |
+| `/rollover`, đáo nợ / chuyển kỳ nợ cá nhân | [skills/debt/debt-rollover.md](skills/debt/debt-rollover.md) | `python3 scripts/neon_cli.py rollover-debt` |
+| `/refund`, hoàn tiền / chờ hoàn | [skills/transactions/refund-flow.md](skills/transactions/refund-flow.md) | `python3 scripts/neon_cli.py submit-txn` |
+| `/advisor`, đi ăn/mua sắm quẹt thẻ gì | [skills/cards/card-advisor.md](skills/cards/card-advisor.md) | `python3 scripts/neon_cli.py cashback` |
+| `/card-rule`, thêm thẻ mới / tự tìm rule thẻ trên `rcgv.vn` | [skills/cards/card-rule-fetcher.md](skills/cards/card-rule-fetcher.md) | `python3 scripts/rcgv_card_rules.py search / fetch` |
+| `/reconcile`, đối soát sao kê thẻ/bank | [skills/reports/reconcile-statement.md](skills/reports/reconcile-statement.md) | `python3 scripts/neon_cli.py sql` |
+| `/image-txn`, đọc ảnh chụp màn hình bank/VietQR | [skills/transactions/samsung-image-to-txn.md](skills/transactions/samsung-image-to-txn.md) | `python3 scripts/neon_cli.py submit-txn` |
+| `/wealth`, `/gold`, vàng SJC/9999, chứng chỉ quỹ | [skills/wealth/wealth-gold.md](skills/wealth/wealth-gold.md) | `python3 scripts/neon_cli.py balances --type investment` |
+| `/report`, báo cáo tài chính & cashback hàng tháng | [skills/reports/monthly-report.md](skills/reports/monthly-report.md) | `python3 scripts/neon_cli.py` |

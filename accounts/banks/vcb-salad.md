@@ -11,7 +11,14 @@ linked_credit_cards: ["VCB Visa Signature"]
 
 # 🏦 Vcb Salad (`9389191959`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Tổng Bank & Batch]] • [[dashboards/04-Personal-Spending-Analytics|🍕 Phân Tích Chi Tiêu Cá Nhân]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Tổng Bank & Batch]] • [[skills/banking/salary-flow|💼 Skill Luồng Lương & Trả Thẻ]] • [[accounts/cards/vcb-visa-signature|💳 VCB Visa Signature]]
+
+## 🔄 Quy Trình Vận Hành Chuẩn
+1. **Nhận lương hàng tháng (ngày 27–30):** ghi `income`, `category = Salary`, `notes = "Salad T<tháng>"`.
+2. **Trả thẻ liên kết `VCB Visa Signature` (sao kê ngày 15 / top-up):** tạo cặp **2 vế `Internal Transfer`** (`expense` trên `Vcb Salad` + `income` trên `VCB Visa Signature`).
+3. **Phân phối tiền hàng tháng:** chuyển sang [[accounts/banks/vcb-digi|Vcb Digi]] để giữ chỗ trả dịch vụ (`Google One`, `YouTube`, `iCloud`) hoặc chuyển sang `VPBank` / `Vpbank Premier` (`Internal Transfer`).
+
+> Chi tiết lệnh & mẫu `submit-batch`: xem [[skills/banking/salary-flow|skills/banking/salary-flow.md]].
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");

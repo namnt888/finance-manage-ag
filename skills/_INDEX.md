@@ -1,0 +1,43 @@
+# 🧭 Danh Mục Agent Skills (`skills/`)
+
+Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file theo tên chức năng (`<skill-name>.md`) để dễ tìm kiếm và quản lý.
+
+---
+
+## 1. Giao Dịch & Chứng Từ (`transactions/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [submit-txn.md](transactions/submit-txn.md) | Ghi giao dịch thu/chi/chuyển khoản chuẩn hoá, bắt buộc `category_id` & trả UUID receipt | `/submit` · `neon_cli.py submit-txn` / `submit-batch` |
+| [samsung-image-to-txn.md](transactions/samsung-image-to-txn.md) | Bóc tách ảnh chụp bill / chuyển khoản / VietQR thành giao dịch | `/image-txn` · `neon_cli.py submit-txn` |
+| [refund-flow.md](transactions/refund-flow.md) | Ghi nhận & đối soát hoàn tiền (`Refund` / chờ hoàn) | `/refund` · `neon_cli.py submit-txn` |
+
+## 2. Ngân Hàng, Lương & Dịch Vụ (`banking/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [salary-flow.md](banking/salary-flow.md) | Luồng nhận lương `Vcb Salad`, trả thẻ `VCB Visa Signature`, phân phối tiền sang `Vcb Digi` / Hũ | `/salary` · `neon_cli.py submit-batch` |
+| [services-cron.md](banking/services-cron.md) | Luồng 3 bước `Vcb Digi` & dịch vụ monthly (Holding -> `run-services-cron` -> `Bills & Utilities`) | `/services-cron` · `neon_cli.py run-services-cron` |
+| [batch-transfer.md](banking/batch-transfer.md) | Tạo file Batch Excel MBB/VIB và quản lý `pending_auto_debit` | `/batch` · `scripts/batch_xlsx.py` |
+| [yield-interest.md](banking/yield-interest.md) | Theo dõi số dư & rút/nạp Hũ sinh lời (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`) | `/interest` · `neon_cli.py balances` |
+
+## 3. Công Nợ Cá Nhân (`debt/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [repay-debt.md](debt/repay-debt.md) | Tất toán công nợ theo người & kỳ (`repayment`) + đồng bộ Google Sheet | `/repay` · `neon_cli.py repay-debt` |
+| [debt-rollover.md](debt/debt-rollover.md) | Đảo nợ / chuyển kỳ nợ cá nhân sang tháng mới | `/rollover` · `neon_cli.py rollover-debt` |
+
+## 4. Thẻ Tín Dụng & Cashback (`cards/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [card-advisor.md](cards/card-advisor.md) | Tư vấn chọn thẻ quẹt tối ưu cashback, kiểm tra min-spend & cap | `/advisor` · `neon_cli.py cashback` |
+| [card-rule-fetcher.md](cards/card-rule-fetcher.md) | Tra cứu & cập nhật rule thẻ mới từ `rcgv.vn` | `/card-rule` · `scripts/rcgv_card_rules.py` |
+
+## 5. Báo Cáo & Đối Soát (`reports/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [monthly-report.md](reports/monthly-report.md) | Tổng hợp báo cáo tài chính, cashback & công nợ cuối tháng | `/report` · `neon_cli.py` |
+| [reconcile-statement.md](reports/reconcile-statement.md) | Đối soát sao kê ngân hàng / thẻ tín dụng với Neon DB | `/reconcile` · `neon_cli.py sql` |
+
+## 6. Tài Sản & Đầu Tư (`wealth/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [wealth-gold.md](wealth/wealth-gold.md) | Quản lý vàng SJC/9999, chứng chỉ quỹ & tài sản đầu tư | `/wealth` · `neon_cli.py balances --type investment` |

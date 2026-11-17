@@ -4,10 +4,10 @@ description: "Bóc tách ảnh chụp màn hình chuyển khoản / biến độ
 
 # /image-txn — Bóc tách ảnh chụp màn hình chuyển khoản / biến động số dư thành giao dịch Neon DB
 
-> 📚 **Skill gốc:** `skills/image-to-txn/SKILL.md`
+> 📚 **Skill gốc:** `skills/transactions/samsung-image-to-txn.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc `skills/image-to-txn/SKILL.md`.
+1. Đọc `skills/transactions/samsung-image-to-txn.md`.
 2. Trích xuất Số tiền, Tài khoản/Thẻ nguồn, Người nhận, Nội dung và gọi `python3 scripts/neon_cli.py submit-txn`.
 
 Sau khi hoàn tất bất kỳ thay đổi dữ liệu nào trên DB, luôn đảm bảo chạy:

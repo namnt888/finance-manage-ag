@@ -4,10 +4,10 @@ description: "Tự động tìm kiếm & cập nhật quy tắc Cashback thẻ t
 
 # /card-rule — Tự động tìm kiếm & cập nhật quy tắc Cashback thẻ tín dụng mới từ rcgv.vn
 
-> 📚 **Skill gốc:** `skills/card-rule-fetcher/SKILL.md`
+> 📚 **Skill gốc:** `skills/cards/card-rule-fetcher.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc `skills/card-rule-fetcher/SKILL.md`.
+1. Đọc `skills/cards/card-rule-fetcher.md`.
 2. Chạy công cụ tự động tra cứu trên `rcgv.vn`:
 ```bash
 python3 scripts/rcgv_card_rules.py fetch --card "<TEN_THE>"

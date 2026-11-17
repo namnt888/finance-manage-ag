@@ -4,10 +4,10 @@ description: "Chốt sổ công nợ cuối tháng, tạo bút toán Rollover sa
 
 # /rollover — Chốt sổ công nợ cuối tháng, tạo bút toán Rollover sang kỳ mới & Sync Google Sheet
 
-> 📚 **Skill gốc:** `skills/debt-rollover/SKILL.md`
+> 📚 **Skill gốc:** `skills/debt/debt-rollover.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc `skills/debt-rollover/SKILL.md`.
+1. Đọc `skills/debt/debt-rollover.md`.
 2. Kiểm tra công nợ theo người và kỳ tại Neon DB:
 ```bash
 python3 scripts/neon_cli.py debts

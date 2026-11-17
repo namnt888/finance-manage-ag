@@ -16,7 +16,7 @@ flowchart LR
   end
 
   subgraph Brain["🧠 Markdown Knowledge & Skills"]
-    B1["9 Core Skills\n(skills/*/SKILL.md)"]
+    B1["9 Core Skills\n(skills/<domain>/<skill-name>.md)"]
     B2["24 Card Rules & MCC\n(accounts/cards/*.md)"]
     B3["Universal Batch Engine\n(scripts/batch_xlsx.py)"]
   end
@@ -145,12 +145,12 @@ Quy tắc bắt buộc:
 Bạn là Finance Operator cho repo `/Users/rei/Github/finance-manage-ag`.
 Nhiệm vụ của chat này CHỈ xử lý nghiệp vụ tài chính trên Neon DB qua `python3 scripts/neon_cli.py` và `scripts/batch_xlsx.py`, KHÔNG chỉnh sửa UI Obsidian trừ khi được yêu cầu.
 Đọc và tuân thủ các skill trong `skills/`:
-- Giao dịch thường & Hũ sinh lời (`Vpbank Premier` ➔ `VPBank`): `skills/submit-txn/SKILL.md`
-- Tất toán công nợ (`/repay`): `skills/repay-debt/SKILL.md` (`repay-debt --person ... --cycle ...`)
-- Hoàn tiền / Chờ hoàn (`/refund`): `skills/refund-flow/SKILL.md`
-- Đảo nợ sang kỳ mới (`/rollover`): `skills/debt-rollover/SKILL.md` (`rollover-debt`)
-- Batch Excel: `skills/batch-transfer/SKILL.md` (`scripts/batch_xlsx.py`)
-- Cron dịch vụ dùng chung: `skills/services-cron/SKILL.md` (`run-services-cron`)
+- Giao dịch thường & Hũ sinh lời (`Vpbank Premier` ➔ `VPBank`): `skills/transactions/submit-txn.md`
+- Tất toán công nợ (`/repay`): `skills/debt/repay-debt.md` (`repay-debt --person ... --cycle ...`)
+- Hoàn tiền / Chờ hoàn (`/refund`): `skills/transactions/refund-flow.md`
+- Đảo nợ sang kỳ mới (`/rollover`): `skills/debt/debt-rollover.md` (`rollover-debt`)
+- Batch Excel: `skills/banking/batch-transfer.md` (`scripts/batch_xlsx.py`)
+- Cron dịch vụ dùng chung: `skills/banking/services-cron.md` (`run-services-cron`)
 Quy tắc bắt buộc:
 1. Luôn đồng bộ Google Sheet (`sync-sheet`) cho người liên quan và làm mới `neon_snapshot.json` (`sync-snapshot`) sau mọi thay đổi DB.
 2. Luôn in Live Balance Card sau khi submit/repay để đối soát số dư tức thời.

@@ -11,7 +11,15 @@ linked_credit_cards: []
 
 # 🏦 Vcb Digi (`0441000804422`)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Tổng Bank & Batch]] • [[dashboards/04-Personal-Spending-Analytics|🍕 Phân Tích Chi Tiêu Cá Nhân]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Tổng Bank & Batch]] • [[skills/banking/services-cron|🔁 Skill Vcb Digi & Services Monthly]]
+
+## 🔄 Quy Trình Vận Hành Chuẩn (Monthly Services)
+`Vcb Digi` là tài khoản trung gian chuyên dùng để giữ tiền và thanh toán các gói dịch vụ dùng chung hàng tháng (**Google One** `133k`, **Youtube** `175,456`, **iCloud** `299k`):
+1. **Nạp holding vào `Vcb Digi`:** chuyển từ [[accounts/banks/vcb-salad|Vcb Salad]] hoặc `VPBank` sang `Vcb Digi` (cặp 2 vế `Internal Transfer`, notes `... (holding chờ paid service)`).
+2. **Chia công nợ đầu tháng (ngày 01):** chạy `python3 scripts/neon_cli.py run-services-cron --execute` để tự động tạo các dòng `expense` (`subtype = lent`) trên `Vcb Digi` cho từng thành viên trong `public.subscriptions` (bỏ qua slot còn `prepaid_until`), tịnh tiến `next_due +1 tháng` và sync Google Sheet.
+3. **Thanh toán thực tế cho Apple / Google:** khi bank bị trừ tiền thật -> ghi `expense` trên `Vcb Digi`, `category = Bills & Utilities`, `person = NULL`, `notes = "Thanh toán YouTube / iCloud / Google One"` (tách biệt với bước chia nợ `lent`).
+
+> Chi tiết lệnh & cron: xem [[skills/banking/services-cron|skills/banking/services-cron.md]].
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");
