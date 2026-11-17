@@ -150,7 +150,7 @@ class AccountsCardGridView {
             ${acctNoBadge || pocketTag}
           </div>
           <div class="acg-metrics" style="grid-template-columns:1fr;">
-            <div class="acg-m-box">
+            <div class="acg-m-box" style="background:${avail >= 0 ? "rgba(22,163,74,0.09)" : "rgba(225,29,72,0.09)"};border-color:${avail >= 0 ? "rgba(22,163,74,0.38)" : "rgba(225,29,72,0.38)"};">
               <div class="acg-m-lbl">Số dư khả dụng</div>
               <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};font-size:15px;">${fmtVND(avail)}</div>
             </div>
@@ -207,9 +207,9 @@ class AccountsCardGridView {
           ${acctNoBadge}
         </div>
         <div class="acg-metrics">
-          <div class="acg-m-box">
+          <div class="acg-m-box" style="background:${avail >= 0 ? "rgba(22,163,74,0.09)" : "rgba(225,29,72,0.09)"};border-color:${avail >= 0 ? "rgba(22,163,74,0.38)" : "rgba(225,29,72,0.38)"};">
             <div class="acg-m-lbl">Khả dụng</div>
-            <div class="acg-m-val" style="color:#16a34a;">${fmtVND(avail)}</div>
+            <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};">${fmtVND(avail)}</div>
           </div>
           <div class="acg-m-box">
             <div class="acg-m-lbl">Dư nợ (${utilPct}%)</div>
