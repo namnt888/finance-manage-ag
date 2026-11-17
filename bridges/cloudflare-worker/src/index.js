@@ -720,7 +720,69 @@ async function saveTgSession(env, chatId, history, pendingAction) {
 }
 
 function needsToolGrounding(text) {
-  return /(xoá|xóa|delete|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|repay|trả nợ|sync|sheet|giao dịch|txn)/i.test(text || "");
+  return /(\d+|xoá|xóa|delete|sửa|update|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|lãi|interest|yield|hũ|bank|card|thẻ|stk|tk|vpbank|vcb|vib|acb|shinhan|mbb|msb|bidv|techcombank|hdbank|sacombank|today|hôm nay|qua|repay|trả nợ|sync|sheet|giao dịch|txn)/i.test(text || "");
+}
+
+function extractWriteReceipts(fnName, fnArgs, out) {
+  if (!out || out.error) return [];
+  if (fnName === "submit_finance_transaction" && out.id) {
+    return [{
+      action: "submit",
+      id: out.id,
+      type: out.type || fnArgs.type,
+      amount: out.amount ?? fnArgs.amount,
+      account: out.executed_account || fnArgs.account_name,
+      cycle: out.persisted_cycle_tag || null,
+      updated_account: out.updated_account || null,
+    }];
+  }
+  if (fnName === "submit_finance_transactions_batch" && Array.isArray(out.results)) {
+    return out.results
+      .filter((r) => r && r.id && !r.error)
+      .map((r) => ({
+        action: "batch_submit",
+        id: r.id,
+        type: r.type,
+        amount: r.amount,
+        account: r.executed_account,
+        cycle: r.persisted_cycle_tag || null,
+        updated_account: null,
+      }));
+  }
+  if (fnName === "update_finance_transaction" && out.after?.id) {
+    return [{
+      action: "update",
+      id: out.after.id,
+      type: out.after.type,
+      amount: out.after.amount,
+      account: out.updated_account?.account_name || null,
+      cycle: out.after.persisted_cycle_tag || null,
+      updated_account: out.updated_account || null,
+    }];
+  }
+  if (fnName === "delete_finance_transaction" && out.status === "deleted") {
+    return [{
+      action: "delete",
+      id: fnArgs.txn_id || out.id || "deleted",
+    }];
+  }
+  return [];
+}
+
+function formatWriteReceiptsBlock(receipts) {
+  if (!receipts.length) return "";
+  const lines = receipts.map((r) => {
+    const amt = r.amount != null ? `${Number(r.amount).toLocaleString("en-US")} ₫` : "";
+    const meta = [r.action, r.type, amt, r.account, r.cycle ? `cycle ${r.cycle}` : null].filter(Boolean).join(" • ");
+    let line = `• \`${r.id}\`${meta ? ` (${meta})` : ""}`;
+    if (r.updated_account && r.updated_account.available_balance != null) {
+      const avail = Number(r.updated_account.available_balance).toLocaleString("en-US");
+      const debt = r.updated_account.utilized_debt != null ? ` | Dư nợ: ${Number(r.updated_account.utilized_debt).toLocaleString("en-US")} ₫` : "";
+      line += `\n  ↳ DB thực tế *${r.updated_account.account_name}*: Khả dụng ${avail} ₫${debt}`;
+    }
+    return line;
+  });
+  return `\n\n🧾 *Neon DB Receipt (verified):*\n${lines.join("\n")}`;
 }
 
 async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false) {
@@ -728,6 +790,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
   let usedTool = false;
   let pendingAction = null;
   let replyMarkup = null;
+  const writeReceipts = [];
 
   for (let round = 0; round < 5; round++) {
     const res = await fetch(provider.url, {
@@ -750,15 +813,21 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       if (requireTool && !usedTool && round === 0) {
         messages.push({
           role: "user",
-          content: "CHÚ Ý: Bạn chưa gọi tool nào! Tuyệt đối không tự bịa số liệu hay tên thẻ/người. Hãy gọi đúng tool (get_finance_snapshot / delete_finance_transaction / submit_finance_transaction / sync_person_sheet) ngay bây giờ.",
+          content: "CHÚ Ý: Bạn chưa gọi tool nào! Tuyệt đối không tự bịa số liệu hay xác nhận đã ghi giao dịch. Hãy gọi đúng tool (get_finance_context / get_finance_snapshot / submit_finance_transaction / delete_finance_transaction / sync_person_sheet) ngay bây giờ.",
         });
         continue;
       }
       if (requireTool && !usedTool) {
         throw new Error(`${provider.name} refused to call required tool`);
       }
+      const replyText = msg.content || "Đã xử lý xong.";
+      const claimsMutation = /(đã ghi nhận|đã thêm|đã lưu|đã cập nhật|đã xoá|đã xóa|ghi nhận giao dịch|recorded|saved successfully)/i.test(replyText);
+      if (claimsMutation && writeReceipts.length === 0) {
+        throw new Error(`${provider.name} hallucinated write confirmation without calling a write tool`);
+      }
+      const receiptBlock = formatWriteReceiptsBlock(writeReceipts);
       return {
-        text: `${msg.content || "Đã xử lý xong."}\n\n_⚡ ${provider.name} (${provider.model})_`,
+        text: `${replyText}${receiptBlock}\n\n_⚡ ${provider.name} (${provider.model})_`,
         pendingAction,
         replyMarkup,
       };
@@ -777,6 +846,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       } catch (err) {
         out = { error: err.message };
       }
+      writeReceipts.push(...extractWriteReceipts(fnName, fnArgs, out));
       if (fnName === "delete_finance_transaction" && out?.status === "confirmation_required" && out.backup?.id) {
         pendingAction = { type: "delete_txn", txn_id: out.backup.id, backup: out.backup };
         replyMarkup = {
@@ -803,11 +873,11 @@ async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
   }
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
-Bạn có 4 tools: get_finance_snapshot, submit_finance_transaction, delete_finance_transaction, sync_person_sheet.
+Bạn có các tools: get_finance_context, get_finance_snapshot, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet.
 Quy tắc BẮT BUỘC:
-1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người (như Lộc...), tên thẻ (như VPBank Neo AI...) hoặc bất kỳ con số nào. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
+1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Neon DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật.
-3. Khi user muốn nhập giao dịch hoặc gửi ảnh bill -> gọi submit_finance_transaction (rút hũ & sync sheet tự động), sau đó hiển thị Card Balance mới từ updated_account.
+3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
 4. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
 5. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
    💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)

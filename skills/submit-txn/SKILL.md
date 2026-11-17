@@ -57,6 +57,7 @@ triggers:
        --note "Tuấn ck trả nợ kỳ 2026-11" \
        --debt-cycle-tag "2026-11"
      ```
-3. **Verify Post-Insert State:**
-   - Query updated balance: `python3 scripts/neon_cli.py balances`
+3. **Verify Post-Insert State & Mandatory DB Receipt (FORCE):**
+   - **ALWAYS** print the exact transaction UUID `id` (and JSON receipt or `id` + `executed_account` + `updated_account.available_balance`) returned directly by `submit_agent_txn` / `submit_finance_transaction` / `submit_finance_transactions_batch` in your final response. NEVER say "Đã ghi nhận" without citing the real Neon DB `id`.
+   - Query updated balance if not returned by the tool: `python3 scripts/neon_cli.py balances`
    - Query updated person debt (if `person` was set): `python3 scripts/neon_cli.py debts --person "<name>"`
