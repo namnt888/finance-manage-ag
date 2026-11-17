@@ -1,0 +1,8 @@
+name = "finance-manage-ag"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "/tmp/finance-pages-site"
+binding = "ASSETS"
+run_worker_first = true

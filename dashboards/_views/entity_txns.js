@@ -2288,14 +2288,26 @@ class EntityPageView {
 
     const reloadSnapshot = async (silent = false) => {
       try {
-        if (!(await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH))) return;
-        const fresh = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
+        let fresh = null;
+        const tok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
+        if (tok) {
+          try {
+            fresh = await fetchLiveSnapshot(tok);
+            btnLiveDb.style.borderColor = "#16a34a";
+            btnLiveDb.style.color = "#16a34a";
+            btnLiveDb.textContent = "⚡ Live DB (ON)";
+          } catch (e) {}
+        }
+        if (!fresh) {
+          if (!(await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH))) return;
+          fresh = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
+        }
         this.snap = fresh;
         this.acctByName = {};
         this.personByName = {};
         this.resolveEntity();
         this.renderReportAndTxns();
-        if (!silent) this.toast(this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
+        if (!silent) this.toast(tok ? this.tr("⚡ Đã cập nhật Live Neon DB!", "⚡ Live DB refreshed!") : this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
       } catch (e) {}
     };
 
