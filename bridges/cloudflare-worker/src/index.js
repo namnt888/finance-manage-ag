@@ -280,7 +280,10 @@ async function getAccountCardSummary(env, accountName) {
   const balRows = await queryNeon(
     env,
     `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
-            (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0)) AS utilized_debt,
+            CASE WHEN b.type = 'credit_card'
+              THEN (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0))
+              ELSE NULL
+            END AS utilized_debt,
             b.effective_credit_limit, b.billing_day, b.payment_due_day,
             cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
      FROM public.v_account_available_balance b
@@ -546,8 +549,8 @@ async function executeBridgeTool(env, toolName, args = {}) {
     const acctFilter = args.account_name ? String(args.account_name).trim() : null;
     const [balances, cashback, debts] = await Promise.all([
       acctFilter
-        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
-        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
+        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
+        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
       acctFilter
         ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
         : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
@@ -738,14 +741,15 @@ function extractWriteReceipts(fnName, fnArgs, out) {
   }
   if (fnName === "submit_finance_transactions_batch" && Array.isArray(out.results)) {
     return out.results
-      .filter((r) => r && r.id && !r.error)
-      .map((r) => ({
+      .map((r) => (r && r.transaction ? r.transaction : r))
+      .filter((tx) => tx && tx.id && !tx.error)
+      .map((tx) => ({
         action: "batch_submit",
-        id: r.id,
-        type: r.type,
-        amount: r.amount,
-        account: r.executed_account,
-        cycle: r.persisted_cycle_tag || null,
+        id: tx.id,
+        type: tx.type,
+        amount: tx.amount,
+        account: tx.executed_account,
+        cycle: tx.persisted_cycle_tag || null,
         updated_account: null,
       }));
   }
@@ -776,9 +780,15 @@ function formatWriteReceiptsBlock(receipts) {
     const meta = [r.action, r.type, amt, r.account, r.cycle ? `cycle ${r.cycle}` : null].filter(Boolean).join(" • ");
     let line = `• \`${r.id}\`${meta ? ` (${meta})` : ""}`;
     if (r.updated_account && r.updated_account.available_balance != null) {
-      const avail = Number(r.updated_account.available_balance).toLocaleString("en-US");
-      const debt = r.updated_account.utilized_debt != null ? ` | Dư nợ: ${Number(r.updated_account.utilized_debt).toLocaleString("en-US")} ₫` : "";
-      line += `\n  ↳ DB thực tế *${r.updated_account.account_name}*: Khả dụng ${avail} ₫${debt}`;
+      const u = r.updated_account;
+      const avail = Number(u.available_balance).toLocaleString("en-US");
+      if (u.type === "credit_card") {
+        const debt = u.utilized_debt != null ? ` | Dư nợ: ${Number(u.utilized_debt).toLocaleString("en-US")} ₫` : "";
+        line += `\n  ↳ DB thực tế *${u.account_name}*: Khả dụng ${avail} ₫${debt}`;
+      } else {
+        const own = u.own_balance != null ? `Số dư riêng ${Number(u.own_balance).toLocaleString("en-US")} ₫ | ` : "";
+        line += `\n  ↳ DB thực tế *${u.account_name}*: ${own}Tổng khả dụng (+Hũ) ${avail} ₫`;
+      }
     }
     return line;
   });
