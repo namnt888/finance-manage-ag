@@ -20,18 +20,17 @@ function translatePgToSqlite(sql, params = []) {
   const outParams = [];
   let outSql = String(sql || "")
     .replace(/\bpublic\./gi, "")
-    .replace(/::(uuid|numeric|text|timestamptz|bigint|jsonb|int|integer|date|boolean)\b/gi, "")
+    .replace(/::[a-z_]+(\[\])?/gi, "")
     .replace(/\bNULLS\s+LAST\b/gi, "")
     .replace(/\bILIKE\b/gi, "LIKE")
-    .replace(/COALESCE\((\w+\.)?([a-z_]+),\s*true\)\s*=\s*true/gi, "COALESCE($1$2, 1) = 1")
-    .replace(/\b(is_active|is_sync_sheet|not_calculate_balance|is_min_spend_met|is_excluded)\s*=\s*true\b/gi, "$1 = 1")
-    .replace(/\b(is_active|is_sync_sheet|not_calculate_balance|is_min_spend_met|is_excluded)\s*=\s*false\b/gi, "$1 = 0")
+    .replace(/COALESCE\(([^,]+),\s*ARRAY\[\]\)/gi, "COALESCE($1, '')")
+    .replace(/\btrue\b/gi, "1")
+    .replace(/\bfalse\b/gi, "0")
     .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD"T"HH24:MI:SS'\)/gi, "strftime('%Y-%m-%dT%H:%M:%S', datetime($1, '+7 hours'))")
     .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI'\)/gi, "strftime('%Y-%m-%d %H:%M', datetime($1, '+7 hours'))")
     .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI:SS'\)/gi, "strftime('%Y-%m-%d %H:%M:%S', datetime($1, '+7 hours'))")
     .replace(/ABS\(EXTRACT\(EPOCH\s+FROM\s+\(([^-]+?)\s*-\s*(\$\d+)\)\)\)\s*<=\s*(\d+)/gi, "(ABS(julianday($1) - julianday($2)) * 86400 <= $3)")
     .replace(/array_agg\((?:DISTINCT\s+)?([^)]+?)\s+ORDER\s+BY\s+[^)]+\)/gi, "GROUP_CONCAT(DISTINCT $1)")
-    .replace(/COALESCE\(([^,]+),\s*ARRAY\[\]\)/gi, "COALESCE($1, '')")
     .replace(/\bnow\(\)/gi, "datetime('now')")
     .replace(/\$\d+/g, (m) => {
       const idx = Number(m.slice(1)) - 1;
@@ -1705,7 +1704,7 @@ export default {
             WHERE p.is_active = true ORDER BY p.is_favorite DESC NULLS LAST, p.name ASC`),
           queryNeon(env, `
             WITH cb_entry AS (SELECT transaction_id, SUM(amount) AS total_back FROM public.cashback_entries GROUP BY transaction_id),
-            cb_rule_best AS (SELECT DISTINCT ON (account_id, category_id) account_id, category_id, rate, is_excluded FROM public.cashback_rules WHERE category_id IS NOT NULL ORDER BY account_id, category_id, rate DESC),
+            cb_rule_best AS (SELECT account_id, category_id, MAX(rate) AS rate, MIN(CASE WHEN is_excluded THEN 1 ELSE 0 END) AS is_excluded FROM public.cashback_rules WHERE category_id IS NOT NULL GROUP BY account_id, category_id),
             enriched_cb AS (
               SELECT t.id, to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
                      t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
@@ -1714,7 +1713,7 @@ export default {
                      fa.name AS target_account_name, COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
                      COALESCE(tx.is_sync_sheet, true) AS is_sync_sheet, s.image_url AS shop_image_url, c.image_url AS category_image_url,
                      CASE WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
-                          WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, false) = false THEN ROUND(ABS(t.amount) * COALESCE(cr.rate, 0))
+                          WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, 0) = 0 THEN ROUND(ABS(t.amount) * COALESCE(cr.rate, 0))
                           ELSE 0 END AS total_back,
                      t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag, a.image_url AS account_image_url
               FROM public.v_transactions_enriched t
