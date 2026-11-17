@@ -596,8 +596,8 @@ async function executeBridgeTool(env, toolName, args = {}) {
     const acctFilter = args.account_name ? String(args.account_name).trim() : null;
     const [balances, cashback, debts] = await Promise.all([
       acctFilter
-        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
-        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
+        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY available_balance DESC", [`%${acctFilter}%`])
+        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
       acctFilter
         ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
         : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
@@ -1076,11 +1076,17 @@ Quy tắc BẮT BUỘC:
 3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
 4. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
 5. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
-6. Trình bày câu trả lời theo **Telegram Card Layout** gọn, dễ đọc:
-   💳 *Tên Thẻ / TK* (SK ngày X • Hạn TT ngày Y)
-   • Khả dụng: ... | Dư nợ: ... | HM: ...
-   • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
-   🧾 *Người nợ (Kỳ ...)*: Tổng nợ ... | Đã trả ... | Còn lại ...`;
+6. Trình bày câu trả lời theo **Telegram Layout** gọn, phân biệt rõ Bank vs Thẻ tín dụng:
+   - Nếu là **Tài khoản Ngân hàng / Ví / Hũ** (\`type !== 'credit_card'\`) — TUYỆT ĐỐI KHÔNG in Dư nợ / HM / SK:
+     🏦 *Tên TK* (TK: ...)
+     • Số dư riêng: <own_balance> ₫  ← luôn ưu tiên đưa lên dòng đầu
+     • Tổng khả dụng (+Hũ): <available_balance> ₫  ← chỉ ghi nếu khác own_balance
+   - Nếu là **Thẻ Tín Dụng** (\`type === 'credit_card'\`):
+     💳 *Tên Thẻ* (SK ngày X • Hạn TT ngày Y)
+     • Khả dụng: ... | Dư nợ: ... | HM: ...
+     • CB Kỳ ...: Đã hoàn ... / Cap ... (Còn ...)
+   - Công nợ:
+     🧾 *Người nợ (Kỳ ...)*: Tổng nợ ... | Đã trả ... | Còn lại ...`;
 
   const userContent = [];
   if (text) userContent.push({ type: "text", text });
