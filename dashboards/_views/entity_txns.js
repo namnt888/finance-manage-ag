@@ -2103,7 +2103,11 @@ class EntityPageView {
         signal: AbortSignal.timeout(6000),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return await r.json();
+      const json = await r.json();
+      if (typeof this.app?.vault?.adapter?.write === "function") {
+        this.app.vault.adapter.write(SNAPSHOT_REL_PATH, JSON.stringify(json)).catch(() => {});
+      }
+      return json;
     };
 
     if (savedBridgeTok) {
