@@ -655,6 +655,22 @@ class EntityPageView {
       }
     }
 
+    if (this.mode !== "person" && (this.resolvedAcctLower === "vcb salad" || this.targetLower === "vcb salad")) {
+      const latestSal = (this.baseTxns || [])
+        .filter((t) => t.type === "income" && (String(t.category_name || "").toLowerCase() === "salary" || /salad\s*t\d+/i.test(String(t.notes || ""))))
+        .sort((a, b) => String(b.ngay || "").localeCompare(String(a.ngay || "")))[0];
+      const defaultSalAmt = latestSal ? Math.round(Number(latestSal.amount || 0)) : 28839750;
+      const defaultYm = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
+      html += `
+        <div class="ep-repay-strip" id="ep-salad-strip">
+          <span style="font-size:12px;font-weight:700;color:var(--text-muted);">💼 ${this.tr("Lương Vcb Salad:", "Salad Monthly:")}</span>
+          <input type="number" id="ep-salad-amt" value="${defaultSalAmt}" step="1000" style="width:130px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;" title="${this.tr("Số tiền lương cố định (có thể chỉnh nếu tháng này thay đổi)", "Fixed salary amount (adjustable if updated)")}" />
+          <input type="month" id="ep-salad-month" value="${defaultYm}" style="height:28px;padding:0 7px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);font-size:12px;font-weight:600;" />
+          <button type="button" id="ep-copy-salad-prompt" class="ep-repay-btn" style="background:#0284c7;height:28px;">📋 Copy Prompt Salad Monthly</button>
+        </div>
+      `;
+    }
+
     sec.innerHTML = html;
     const sumCycle = sec.querySelector("#ep-summary-cycle");
     if (sumCycle) {
@@ -680,7 +696,31 @@ class EntityPageView {
       };
       sumEntire.onmousedown = (e) => e.stopPropagation();
     }
-    sec.querySelectorAll(".ep-repay-btn").forEach((btn) => {
+    const saladCopyBtn = sec.querySelector("#ep-copy-salad-prompt");
+    if (saladCopyBtn) {
+      const amtInput = sec.querySelector("#ep-salad-amt");
+      const monthInput = sec.querySelector("#ep-salad-month");
+      [amtInput, monthInput, saladCopyBtn].forEach((el) => {
+        if (el) el.onmousedown = (e) => e.stopPropagation();
+      });
+      saladCopyBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const rawAmt = Math.round(Number(amtInput?.value || 0));
+        if (!rawAmt || rawAmt <= 0) {
+          this.toast("⚠️ Nhập số tiền lương hợp lệ (> 0).");
+          return;
+        }
+        const ym = (monthInput?.value || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7)).trim();
+        const moNum = Number(ym.split("-")[1] || 1);
+        const noteTag = `Salad T${moNum}`;
+        const promptText = `Ghi nhận lương tháng ${ym} về tài khoản Vcb Salad theo skill \`skills/banking/salary-flow.md\`: amount ${rawAmt} VND (${fmtVND(rawAmt)}), type income, category Salary, note "${noteTag}", sau đó in ra UUID id thật từ Neon DB và cập nhật snapshot giúp mình.`;
+        try {
+          await navigator.clipboard.writeText(promptText);
+          this.toast(`📋 Đã copy Prompt ${noteTag} (${fmtVND(rawAmt)})!`);
+        } catch (err) { this.toast(promptText); }
+      };
+    }
+    sec.querySelectorAll(".ep-repay-btn[data-person]").forEach((btn) => {
       btn.onclick = async () => {
         const p = btn.getAttribute("data-person");
         const c = btn.getAttribute("data-cycle");

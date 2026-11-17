@@ -26,6 +26,7 @@ Dùng skill này hàng tháng khi nhận lương về **Vcb Salad (`9389191959`)
 
 ### Bước 1 — Ghi nhận tiền lương về `Vcb Salad`
 Khi nhận lương cuối tháng (thường ngày 27–30):
+- **Cách nhanh trên Obsidian:** mở trang [vcb-salad.md](../../accounts/banks/vcb-salad.md), nhập số tiền lương (mặc định giữ nguyên lương cố định, có thể chỉnh lại nếu tháng đó có update lương) rồi bấm **`📋 Copy Prompt Salad Monthly`** để dán cho Hermes / Claude / Telegram.
 - **Type:** `income`
 - **Account:** `Vcb Salad`
 - **Category:** `Salary`

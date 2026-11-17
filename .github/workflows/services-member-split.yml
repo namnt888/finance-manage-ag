@@ -1,0 +1,51 @@
+name: "Finance OS — Services Member Split & Sheet Sync (1st Monthly)"
+
+on:
+  schedule:
+    # 00:15 UTC ngày 01 hàng tháng = 07:15 sáng giờ VN ngày 01 hàng tháng
+    - cron: "15 0 1 * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Chỉ xem trước (true = dry-run, false = ghi thật + sync sheet)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  member-split:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Split Monthly Shared Services & Sync Google Sheets
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$NEON_DATABASE_URL" ]; then
+            echo "NEON_DATABASE_URL secret chưa cấu hình (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+          VN_DATE=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          echo "Running services-cron for VN date: $VN_DATE (dry_run=${{ github.event.inputs.dry_run || 'false' }})"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python3 scripts/neon_cli.py run-services-cron --date "$VN_DATE"
+          else
+            python3 scripts/neon_cli.py run-services-cron --execute --date "$VN_DATE"
+          fi
+
+      - name: Commit refreshed snapshot
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        run: |
+          git config user.name "finance-os-bot"
+          git config user.email "bot@finance-manage-ag.local"
+          git add dashboards/_data/neon_snapshot.json
+          if git diff --staged --quiet; then
+            echo "No snapshot changes to commit."
+          else
+            git commit -m "chore(snapshot): services member split $(TZ=Asia/Ho_Chi_Minh date +%F) [skip ci]"
+            git push
+          fi
