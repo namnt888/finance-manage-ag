@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Finance OS — Obsidian Online</title>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    :root {
+      --font-interface: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --background-primary: #0f172a;
+      --background-primary-alt: #1e293b;
+      --background-secondary: #111827;
+      --background-modifier-border: #334155;
+      --background-modifier-hover: rgba(148, 163, 184, 0.12);
+      --text-normal: #f1f5f9;
+      --text-muted: #94a3b8;
+      --interactive-accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-interface);
+      background: var(--background-secondary);
+      color: var(--text-normal);
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 280px;
+      flex-shrink: 0;
+      background: var(--background-primary);
+      border-right: 1px solid var(--background-modifier-border);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      position: sticky;
+      top: 0;
+    }
+    .sb-hdr {
+      padding: 14px 14px 10px;
+      border-bottom: 1px solid var(--background-modifier-border);
+    }
+    .sb-title { font-size: 15px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; }
+    .sb-search {
+      margin-top: 10px;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--background-modifier-border);
+      background: var(--background-secondary);
+      color: var(--text-normal);
+      font-size: 13px;
+      outline: none;
+    }
+    .sb-search:focus { border-color: var(--interactive-accent); }
+    .sb-list { overflow-y: auto; flex: 1; padding: 8px; }
+    .sb-group { font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: var(--text-muted); padding: 10px 8px 4px; letter-spacing: 0.5px; }
+    .sb-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      color: var(--text-normal);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sb-item:hover { background: var(--background-modifier-hover); }
+    .sb-item.active { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .sb-sub { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .main {
+      flex: 1;
+      min-width: 0;
+      padding: 20px 26px 60px;
+      max-width: 1440px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--background-modifier-border);
+    }
+    .crumb { font-size: 12.5px; color: var(--text-muted); font-weight: 600; }
+    .menu-btn {
+      display: none;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--background-modifier-border);
+      background: var(--background-primary);
+      color: var(--text-normal);
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .md-body h1, .md-body h2, .md-body h3 { margin-top: 18px; margin-bottom: 8px; }
+    .md-body table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
+    .md-body th, .md-body td { padding: 7px 10px; border: 1px solid var(--background-modifier-border); text-align: left; }
+    .md-body th { background: var(--background-primary-alt); }
+    .md-body a.internal-link { color: var(--interactive-accent); text-decoration: none; font-weight: 600; }
+    .md-body a.internal-link:hover { text-decoration: underline; }
+    .md-body blockquote {
+      margin: 10px 0;
+      padding: 8px 12px;
+      border-left: 3px solid var(--interactive-accent);
+      background: rgba(56, 189, 248, 0.08);
+      border-radius: 6px;
+    }
+    .dv-mount { margin: 12px 0; }
+    @media (max-width: 900px) {
+      .sidebar { position: fixed; left: -290px; z-index: 9999; transition: left 0.2s ease; }
+      .sidebar.open { left: 0; }
+      .menu-btn { display: inline-flex; }
+      .main { padding: 14px 14px 60px; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-hdr">
+      <div class="sb-title">
+        <span>💎 Finance OS</span>
+        <span id="snap-badge" style="font-size:10.5px;color:var(--text-muted);font-weight:600;">Snapshot</span>
+      </div>
+      <input class="sb-search" id="sb-search" type="search" placeholder="🔍 Tìm thẻ, bank, người nợ..." />
+    </div>
+    <div class="sb-list" id="sb-list"></div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <button class="menu-btn" id="menu-btn">☰ Menu</button>
+        <div class="crumb" id="crumb">dashboards/06-Accounts-Card-Grid</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <a href="#dashboards/06-Accounts-Card-Grid" class="sb-item" style="padding:4px 10px;border:1px solid var(--background-modifier-border);">🗂️ Card Grid</a>
+        <a href="#dashboards/00-Command-Center" class="sb-item" style="padding:4px 10px;border:1px solid var(--background-modifier-border);">🏠 Command Center</a>
+      </div>
+    </div>
+    <div id="content" class="md-body">Đang tải...</div>
+  </main>
+
+  <script>
+    const BASE = new URL("./", window.location.href).href;
+    const textCache = new Map();
+
+    function resolveVaultPath(rel) {
+      let clean = String(rel || "").replace(/^\/+/, "").split("#")[0].split("|")[0].trim();
+      if (!clean) return "dashboards/06-Accounts-Card-Grid.md";
+      if (!/\.(md|js|json|css)$/i.test(clean)) clean += ".md";
+      return clean;
+    }
+
+    window.app = {
+      vault: {
+        adapter: {
+          async exists(rel) {
+            const p = resolveVaultPath(rel);
+            if (textCache.has(p)) return true;
+            try {
+              const r = await fetch(BASE + encodeURI(p), { method: "HEAD" });
+              return r.ok;
+            } catch (e) { return false; }
+          },
+          async read(rel) {
+            const p = resolveVaultPath(rel);
+            if (textCache.has(p)) return textCache.get(p);
+            const r = await fetch(BASE + encodeURI(p));
+            if (!r.ok) throw new Error(`HTTP ${r.status}: ${p}`);
+            const txt = await r.text();
+            textCache.set(p, txt);
+            return txt;
+          }
+        }
+      },
+      workspace: { on() {} }
+    };
+
+    class Notice {
+      constructor(msg) { console.log("[Notice]", msg); }
+    }
+
+    let snapData = null;
+    let navItems = [];
+
+    function fmtShort(n) {
+      const v = Math.round(Number(n || 0));
+      if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+      if (Math.abs(v) >= 1e3) return Math.round(v / 1e3) + "k";
+      return String(v);
+    }
+
+    function renderSidebar(filter = "") {
+      const q = filter.trim().toLowerCase();
+      const box = document.getElementById("sb-list");
+      const current = decodeURIComponent((location.hash || "#dashboards/06-Accounts-Card-Grid").slice(1)).replace(/\.md$/, "");
+      const groups = {};
+      for (const it of navItems) {
+        if (q && !it.label.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) continue;
+        if (!groups[it.group]) groups[it.group] = [];
+        groups[it.group].push(it);
+      }
+      box.innerHTML = Object.entries(groups).map(([g, items]) => `
+        <div class="sb-group">${g}</div>
+        ${items.map((it) => `
+          <a class="sb-item ${current === it.path.replace(/\.md$/, "") ? "active" : ""}" href="#${it.path.replace(/\.md$/, "")}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.label}</span>
+            ${it.sub ? `<span class="sb-sub">${it.sub}</span>` : ""}
+          </a>
+        `).join("")}
+      `).join("");
+    }
+
+    async function loadNav() {
+      navItems = [
+        { group: "Dashboards", label: "🗂️ Accounts & Cards Grid", path: "dashboards/06-Accounts-Card-Grid" },
+        { group: "Dashboards", label: "🏠 Command Center", path: "dashboards/00-Command-Center" },
+        { group: "Dashboards", label: "✨ Cards Cashback Cap", path: "dashboards/01-Cards-Cashback-Cap" },
+        { group: "Dashboards", label: "🧾 People Debt Matrix", path: "dashboards/02-People-Debt-Matrix" },
+        { group: "Dashboards", label: "📦 Batch & Wealth", path: "dashboards/03-Batch-And-Wealth" },
+        { group: "Dashboards", label: "🍕 Spending Analytics", path: "dashboards/04-Personal-Spending-Analytics" },
+        { group: "Dashboards", label: "🔁 Services & Subscriptions", path: "dashboards/05-Services-Subscriptions" },
+        { group: "Tài liệu & Skills", label: "🧭 Danh mục Skills", path: "skills/_INDEX" },
+        { group: "Tài liệu & Skills", label: "💼 Luồng Vcb Salad", path: "skills/banking/salary-flow" },
+        { group: "Tài liệu & Skills", label: "🔁 Luồng Vcb Digi", path: "skills/banking/services-cron" },
+      ];
+      try {
+        snapData = JSON.parse(await window.app.vault.adapter.read("dashboards/_data/neon_snapshot.json"));
+        if (snapData.generated_at) {
+          document.getElementById("snap-badge").textContent = snapData.generated_at.slice(0, 10);
+        }
+        const activeBals = (snapData.balances || []).filter((a) => a.is_active !== false);
+        for (const c of activeBals.filter((a) => a.type === "credit_card")) {
+          if (c.wiki_path) navItems.push({ group: "Thẻ Tín Dụng", label: `💳 ${c.account_name}`, path: c.wiki_path, sub: fmtShort(c.available_balance) });
+        }
+        for (const b of activeBals.filter((a) => a.type !== "credit_card" && !a.is_yield_pocket)) {
+          if (b.wiki_path) navItems.push({ group: "Ngân Hàng", label: `🏦 ${b.account_name}`, path: b.wiki_path, sub: fmtShort(b.own_balance) });
+        }
+        for (const y of activeBals.filter((a) => a.is_yield_pocket)) {
+          if (y.wiki_path) navItems.push({ group: "Hũ Sinh Lời", label: `🌱 ${y.account_name}`, path: y.wiki_path, sub: fmtShort(y.own_balance) });
+        }
+        for (const p of (snapData.people || [])) {
+          if (p.wiki_path) navItems.push({ group: "Người Nợ", label: `👤 ${p.person_name}`, path: p.wiki_path });
+        }
+      } catch (e) {
+        console.warn("Snapshot load warning:", e);
+      }
+      renderSidebar(document.getElementById("sb-search").value);
+    }
+
+    function stripFrontmatter(md) {
+      if (md.startsWith("---\n")) {
+        const end = md.indexOf("\n---\n", 4);
+        if (end !== -1) return md.slice(end + 5);
+      }
+      return md;
+    }
+
+    function convertWikilinks(md) {
+      return md.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
+        const clean = target.trim();
+        const label = (alias || clean.split("/").pop()).trim();
+        return `<a class="internal-link" data-href="${clean}" href="#${clean}">${label}</a>`;
+      });
+    }
+
+    async function renderPage(rawHash) {
+      const target = decodeURIComponent((rawHash || "#dashboards/06-Accounts-Card-Grid").slice(1) || "dashboards/06-Accounts-Card-Grid");
+      const filePath = resolveVaultPath(target);
+      document.getElementById("crumb").textContent = filePath;
+      document.getElementById("sidebar").classList.remove("open");
+      renderSidebar(document.getElementById("sb-search").value);
+
+      const content = document.getElementById("content");
+      content.innerHTML = "<p>⏳ Đang tải...</p>";
+
+      let rawMd;
+      try {
+        rawMd = await window.app.vault.adapter.read(filePath);
+      } catch (e) {
+        content.innerHTML = `<p style="color:#fb7185;">⚠️ Không tìm thấy trang <code>${filePath}</code>.</p>`;
+        return;
+      }
+
+      const body = stripFrontmatter(rawMd);
+      const dvBlocks = [];
+      const mdWithPlaceholders = convertWikilinks(body).replace(/```dataviewjs\s*\n([\s\S]*?)```/g, (_, code) => {
+        const idx = dvBlocks.length;
+        dvBlocks.push(code);
+        return `<div class="dv-mount" id="dv-mount-${idx}"></div>`;
+      });
+
+      content.innerHTML = window.marked ? window.marked.parse(mdWithPlaceholders) : `<pre>${mdWithPlaceholders}</pre>`;
+
+      for (let i = 0; i < dvBlocks.length; i++) {
+        const mountEl = document.getElementById(`dv-mount-${i}`);
+        if (!mountEl) continue;
+        const dv = {
+          el(tag, text = "", opts = {}) {
+            const el = document.createElement(tag);
+            if (opts.cls) el.className = opts.cls;
+            if (text) el.textContent = text;
+            mountEl.appendChild(el);
+            return el;
+          },
+          paragraph(txt) { return this.el("p", txt); },
+          header(lvl, txt) { return this.el(`h${lvl}`, txt); },
+          table(headers, rows) {
+            const tbl = document.createElement("table");
+            tbl.innerHTML = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>`;
+            mountEl.appendChild(tbl);
+          }
+        };
+        try {
+          const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+          const fn = new AsyncFn("dv", "app", "Notice", dvBlocks[i]);
+          await fn(dv, window.app, Notice);
+        } catch (err) {
+          mountEl.innerHTML = `<pre style="color:#fb7185;font-size:12px;">DataviewJS error: ${err.message}</pre>`;
+        }
+      }
+    }
+
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("a.internal-link");
+      if (!a) return;
+      const href = a.getAttribute("data-href") || a.getAttribute("href");
+      if (!href) return;
+      e.preventDefault();
+      const clean = href.replace(/^#/, "").replace(/\.md$/, "");
+      if (location.hash.slice(1) !== clean) location.hash = clean;
+      else renderPage(location.hash);
+    });
+
+    document.getElementById("sb-search").addEventListener("input", (e) => renderSidebar(e.target.value));
+    document.getElementById("menu-btn").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("open"));
+    window.addEventListener("hashchange", () => renderPage(location.hash));
+
+    (async () => {
+      await loadNav();
+      await renderPage(location.hash);
+    })();
+  </script>
+</body>
+</html>
