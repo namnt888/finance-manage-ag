@@ -1,0 +1,39 @@
+name: "Finance OS — Services Autopay (Vcb Digi)"
+
+on:
+  schedule:
+    # 00:10 UTC = 07:10 sáng giờ VN, chạy mỗi ngày; script tự lọc khoản đến hạn và chống ghi trùng
+    - cron: "10 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  autopay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Post due service charges + monthly top-up Vcb Salad -> Vcb Digi
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$NEON_DATABASE_URL" ]; then
+            echo "NEON_DATABASE_URL secret chưa cấu hình (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+          python3 scripts/services_autopay.py --execute
+
+      - name: Commit refreshed snapshot
+        run: |
+          git config user.name "finance-os-bot"
+          git config user.email "bot@finance-manage-ag.local"
+          git add dashboards/_data/neon_snapshot.json
+          if git diff --staged --quiet; then
+            echo "No snapshot changes to commit."
+          else
+            git commit -m "chore(snapshot): services autopay $(date -u +%F) [skip ci]"
+            git push
+          fi

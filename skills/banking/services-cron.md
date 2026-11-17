@@ -29,9 +29,10 @@ Trên Neon DB, mỗi gói dịch vụ dùng chung có **3 luồng giao dịch t�
 
 ## 2. Bước 1 — Nạp Tiền Holding Vào `Vcb Digi`
 Tổng chi phí hiện tại của 3 gói active (6 slot/gói):
-- **Google One:** `133,000 ₫`
-- **Youtube:** `175,456 ₫`
-- **iCloud:** `299,000 ₫` *(hoặc `258,900 ₫` tuỳ chu kỳ cũ)*
+- **Google One:** `145,456 ₫`
+- **YouTube:** `175,456 ₫`
+- **iCloud:** `308,900 ₫` *(chu kỳ cũ `258,900 ₫`)*
+- **Tổng/tháng:** `629,812 ₫` — đây là số tiền auto-transfer ngày 01 từ `Vcb Salad` → `Vcb Digi`
 
 Khi chuyển tiền từ `VPBank` (hoặc `Vcb Salad`) sang `Vcb Digi`, ghi **cặp 2 vế `Internal Transfer`**:
 ```bash
@@ -81,7 +82,30 @@ python3 scripts/neon_cli.py submit-txn \
 
 ---
 
-## 5. Cài Đặt Chạy Tự Động Trên macOS (`crontab`)
+## 5. Auto-pay 3 dịch vụ + top-up tháng (`services_autopay.py`)
+
+`scripts/services_autopay.py` ghi đúng ngày trừ tiền thật, chống trùng theo tháng (chạy lại không nhân đôi):
+
+| Ngày | Txn | Account | Category |
+|---|---|---|---|
+| 01 | `Auto-pay: Google One + YouTube + iCloud (YYYY-MM)` — 2 vế `629,812` | `Vcb Salad` → `Vcb Digi` | `Internal Transfer` |
+| 01 | `Thanh toán Google One` `145,456` | `Vcb Digi` | `Bills & Utilities` |
+| 18 | `Thanh toán iCloud` `308,900` | `Vcb Digi` | `Bills & Utilities` |
+| 20 | `Thanh toán YouTube` `175,456` | `Vcb Digi` | `Bills & Utilities` |
+
+```bash
+python3 scripts/services_autopay.py                 # dry-run hôm nay
+python3 scripts/services_autopay.py --date 2026-12-20   # mô phỏng (luôn dry-run)
+python3 scripts/services_autopay.py --execute       # ghi DB
+python3 scripts/services_autopay.py --self-test      # assert ngày trừ + tổng tiền
+```
+
+Chạy tự động bằng GitHub Action `.github/workflows/services-autopay.yml` (07:10 sáng VN mỗi ngày, cần secret `NEON_DATABASE_URL`).
+`FIRST_MONTH = "2026-12"` — tháng 11/2026 không backfill vì đã gộp vào txn `Create Initial` đưa `Vcb Salad` về `573 ₫` và `Vcb Digi` về `367,780 ₫` ngày 17.11.2026.
+
+---
+
+## 6. Cài Đặt Chạy Tự Động Trên macOS (`crontab`)
 Để máy Mac tự chạy Bước 2 vào **09:00 sáng ngày 01 hàng tháng**:
 ```bash
 0 9 1 * * cd /Users/rei/Github/finance-manage-ag && /usr/bin/python3 scripts/neon_cli.py run-services-cron --execute >> /tmp/finance_services_cron.log 2>&1
