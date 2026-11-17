@@ -140,6 +140,7 @@
         <div class="crumb" id="crumb">dashboards/06-Accounts-Card-Grid</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
+        <button id="live-db-btn" class="sb-item" style="padding:4px 10px;border:1px solid var(--background-modifier-border);background:var(--background-primary);">🔄 Live DB</button>
         <a href="#dashboards/06-Accounts-Card-Grid" class="sb-item" style="padding:4px 10px;border:1px solid var(--background-modifier-border);">🗂️ Card Grid</a>
         <a href="#dashboards/00-Command-Center" class="sb-item" style="padding:4px 10px;border:1px solid var(--background-modifier-border);">🏠 Command Center</a>
       </div>
@@ -218,6 +219,17 @@
       `).join("");
     }
 
+    async function fetchLiveBridgeSnapshot(tok) {
+      const r = await fetch("https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot", {
+        headers: { "X-Bridge-Token": tok },
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const json = await r.json();
+      textCache.set("dashboards/_data/neon_snapshot.json", JSON.stringify(json));
+      return json;
+    }
+
     async function loadNav() {
       navItems = [
         { group: "Dashboards", label: "🗂️ Accounts & Cards Grid", path: "dashboards/06-Accounts-Card-Grid" },
@@ -232,7 +244,17 @@
         { group: "Tài liệu & Skills", label: "🔁 Luồng Vcb Digi", path: "skills/banking/services-cron" },
       ];
       try {
-        snapData = JSON.parse(await window.app.vault.adapter.read("dashboards/_data/neon_snapshot.json"));
+        const tok = localStorage.getItem("ep_bridge_token") || "";
+        if (tok) {
+          try {
+            snapData = await fetchLiveBridgeSnapshot(tok);
+            document.getElementById("live-db-btn").textContent = "⚡ Live DB (ON)";
+            document.getElementById("live-db-btn").style.borderColor = "#16a34a";
+          } catch (e) {}
+        }
+        if (!snapData) {
+          snapData = JSON.parse(await window.app.vault.adapter.read("dashboards/_data/neon_snapshot.json"));
+        }
         if (snapData.generated_at) {
           document.getElementById("snap-badge").textContent = snapData.generated_at.slice(0, 10);
         }
@@ -341,6 +363,26 @@
 
     document.getElementById("sb-search").addEventListener("input", (e) => renderSidebar(e.target.value));
     document.getElementById("menu-btn").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("open"));
+    document.getElementById("live-db-btn").addEventListener("click", async () => {
+      let tok = localStorage.getItem("ep_bridge_token") || "";
+      if (!tok) {
+        tok = (window.prompt("Nhập BRIDGE_API_TOKEN (1 lần để bật Live DB):") || "").trim();
+        if (!tok) return;
+        localStorage.setItem("ep_bridge_token", tok);
+      }
+      const btn = document.getElementById("live-db-btn");
+      btn.textContent = "⏳ Loading...";
+      try {
+        await fetchLiveBridgeSnapshot(tok);
+        btn.textContent = "⚡ Live DB (ON)";
+        btn.style.borderColor = "#16a34a";
+        await loadNav();
+        await renderPage(location.hash);
+      } catch (err) {
+        btn.textContent = "🔄 Live DB";
+        alert("Lỗi Live DB: " + err.message);
+      }
+    });
     window.addEventListener("hashchange", () => renderPage(location.hash));
 
     (async () => {

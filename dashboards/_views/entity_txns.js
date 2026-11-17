@@ -2095,11 +2095,31 @@ class EntityPageView {
     const root = this.dv.el("div", "", { cls: "ep-clean-root" });
     this.injectStyles(root);
 
-    try {
-      if (await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
-        this.snap = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
-      }
-    } catch (e) {}
+    let liveSource = "snapshot";
+    const savedBridgeTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
+    const fetchLiveSnapshot = async (tok) => {
+      const r = await fetch("https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot", {
+        headers: { "X-Bridge-Token": tok },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    };
+
+    if (savedBridgeTok) {
+      try {
+        this.snap = await fetchLiveSnapshot(savedBridgeTok);
+        liveSource = "live";
+      } catch (e) {}
+    }
+
+    if (!this.snap) {
+      try {
+        if (await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
+          this.snap = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
+        }
+      } catch (e) {}
+    }
 
     if (!this.snap) {
       root.innerHTML += "<p>⚠️ Chưa có Snapshot. Chạy <code>python3 scripts/neon_cli.py sync-snapshot</code>.</p>";
@@ -2110,6 +2130,47 @@ class EntityPageView {
 
     const topBar = document.createElement("div");
     topBar.className = "ep-top-bar";
+    const btnLiveDb = document.createElement("button");
+    btnLiveDb.type = "button";
+    btnLiveDb.className = "ep-toggle-all";
+    btnLiveDb.style.borderColor = liveSource === "live" ? "#16a34a" : "var(--background-modifier-border)";
+    btnLiveDb.style.color = liveSource === "live" ? "#16a34a" : "var(--text-normal)";
+    btnLiveDb.textContent = liveSource === "live" ? "⚡ Live DB (ON)" : "🔄 Live DB";
+    btnLiveDb.title = this.tr("Lấy số liệu trực tiếp từ Neon DB qua Bridge", "Fetch live Neon DB via Bridge");
+    btnLiveDb.onclick = async () => {
+      let tok = "";
+      try { tok = localStorage.getItem("ep_bridge_token") || ""; } catch (e) {}
+      if (!tok) {
+        tok = window.prompt("Nhập BRIDGE_API_TOKEN (chỉ nhập 1 lần để Obsidian tự sync live với Telegram):") || "";
+        tok = tok.trim();
+        if (!tok) return;
+        try { localStorage.setItem("ep_bridge_token", tok); } catch (e) {}
+      }
+      btnLiveDb.textContent = "⏳ Đang tải...";
+      try {
+        this.snap = await fetchLiveSnapshot(tok);
+        this.resolveEntity();
+        this.renderReportAndTxns();
+        btnLiveDb.style.borderColor = "#16a34a";
+        btnLiveDb.style.color = "#16a34a";
+        btnLiveDb.textContent = "⚡ Live DB (ON)";
+        this.toast("⚡ Đã đồng bộ dữ liệu Live từ Neon DB!");
+      } catch (err) {
+        btnLiveDb.textContent = "🔄 Live DB";
+        this.toast(`❌ Lỗi Live DB: ${err.message}`);
+      }
+    };
+    topBar.appendChild(btnLiveDb);
+    if (savedBridgeTok) {
+      const liveIv = setInterval(async () => {
+        if (!root.isConnected) { clearInterval(liveIv); return; }
+        try {
+          this.snap = await fetchLiveSnapshot(savedBridgeTok);
+          this.resolveEntity();
+          this.renderReportAndTxns();
+        } catch (e) {}
+      }, 30000);
+    }
     const btnCollapse12 = document.createElement("button");
     btnCollapse12.type = "button";
     btnCollapse12.className = "ep-toggle-all";

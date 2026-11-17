@@ -1410,6 +1410,94 @@ export default {
         return new Response(JSON.stringify(out, null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
       }
 
+      // 3a. Full Live Snapshot API matching neon_snapshot.json (for Obsidian & Cloudflare Pages)
+      if (url.pathname === "/api/full-snapshot") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const slugify = (s) => String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const [balances, people, recent_txns, cashback, debts] = await Promise.all([
+          queryNeon(env, `
+            WITH child_pockets AS (
+              SELECT parent_id, array_agg(name ORDER BY name) AS pocket_names
+              FROM public.accounts WHERE is_active = true AND parent_id IS NOT NULL AND type IN ('bank', 'savings') GROUP BY parent_id
+            ),
+            cleared_cards AS (
+              SELECT bi.cleared_account_id AS bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
+              FROM public.batch_items bi JOIN public.accounts a ON a.id = bi.target_account_id WHERE bi.cleared_account_id IS NOT NULL GROUP BY bi.cleared_account_id
+            ),
+            batch_sources AS (
+              SELECT DISTINCT source_account_id FROM public.batches WHERE source_account_id IS NOT NULL
+            )
+            SELECT v.account_id, v.account_name, v.type, v.is_active, v.family_root_name, v.is_family,
+                   v.account_number, v.billing_day, v.payment_due_day, v.cashback_type,
+                   v.own_credit_limit, v.effective_credit_limit, v.own_balance, v.available_balance,
+                   (v.effective_credit_limit - v.available_balance) AS utilized_debt,
+                   a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name,
+                   (a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings')) AS is_yield_pocket,
+                   COALESCE(cp.pocket_names, ARRAY[]::text[]) AS child_yield_pockets,
+                   COALESCE(cc.card_names, ARRAY[]::text[]) AS linked_cards,
+                   CASE
+                     WHEN a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings') THEN 'YIELD_POCKET'
+                     WHEN bs.source_account_id IS NOT NULL THEN 'SOURCE_BATCH_BANK'
+                     WHEN cc.bank_id IS NOT NULL THEN 'LINKED_BANK_WAIT_DEBIT'
+                     WHEN v.type = 'credit_card' THEN 'CREDIT_CARD'
+                     ELSE 'STANDARD_BANK'
+                   END AS batch_routing_mode
+            FROM public.v_account_available_balance v
+            JOIN public.accounts a ON a.id = v.account_id
+            LEFT JOIN public.accounts p ON p.id = a.parent_id
+            LEFT JOIN child_pockets cp ON cp.parent_id = v.account_id
+            LEFT JOIN cleared_cards cc ON cc.bank_id = v.account_id
+            LEFT JOIN batch_sources bs ON bs.source_account_id = v.account_id
+            WHERE v.is_active = true ORDER BY v.type, v.account_name`),
+          queryNeon(env, `
+            SELECT p.id AS person_id, p.name AS person_name, p.label AS person_label,
+                   p.image_url, p.sheet_url, p.is_favorite, p.repay_account_id,
+                   a.name AS repay_account_name, a.account_number AS repay_account_number
+            FROM public.people p LEFT JOIN public.accounts a ON a.id = p.repay_account_id
+            WHERE p.is_active = true ORDER BY p.is_favorite DESC NULLS LAST, p.name ASC`),
+          queryNeon(env, `
+            WITH cb_entry AS (SELECT transaction_id, SUM(amount) AS total_back FROM public.cashback_entries GROUP BY transaction_id),
+            cb_rule_best AS (SELECT DISTINCT ON (account_id, category_id) account_id, category_id, rate, is_excluded FROM public.cashback_rules WHERE category_id IS NOT NULL ORDER BY account_id, category_id, rate DESC),
+            enriched_cb AS (
+              SELECT t.id, to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS ngay,
+                     t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
+                     t.category_name, t.shop_name, t.amount, t.final_price, t.computed_sum_back, t.notes,
+                     tx.cashback_share_percent, tx.cashback_share_fixed, tx.status, tx.recon, tx.from_account_id,
+                     fa.name AS target_account_name, COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
+                     COALESCE(tx.is_sync_sheet, true) AS is_sync_sheet, s.image_url AS shop_image_url, c.image_url AS category_image_url,
+                     CASE WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
+                          WHEN t.type = 'expense' AND a.type = 'credit_card' AND COALESCE(cr.is_excluded, false) = false THEN ROUND(ABS(t.amount) * COALESCE(cr.rate, 0))
+                          ELSE 0 END AS total_back,
+                     t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag, a.image_url AS account_image_url
+              FROM public.v_transactions_enriched t
+              JOIN public.transactions tx ON tx.id = t.id
+              LEFT JOIN cb_entry ce ON ce.transaction_id = t.id
+              LEFT JOIN public.accounts a ON a.id = t.account_id
+              LEFT JOIN public.accounts fa ON fa.id = tx.from_account_id
+              LEFT JOIN public.shops s ON s.id = tx.shop_id
+              LEFT JOIN public.categories c ON c.id = tx.category_id
+              LEFT JOIN cb_rule_best cr ON cr.account_id = t.account_id AND cr.category_id = tx.category_id
+              WHERE t.status = 'posted' ORDER BY t.occurred_at DESC LIMIT 800
+            )
+            SELECT *, (total_back - COALESCE(computed_sum_back, 0)) AS profit FROM enriched_cb`),
+          queryNeon(env, `SELECT c.account_id, c.account_name, c.billing_day, c.cashback_type, c.cycle_tag, c.spent_amount, c.min_spend_required, c.is_min_spend_met, c.min_spend_needed, c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap, c.shared_cashback, c.net_vol_profit, c.real_awarded, a.image_url FROM public.v_card_cycle_cashback c LEFT JOIN public.accounts a ON a.id = c.account_id WHERE c.cycle_tag IS NOT NULL ORDER BY c.cycle_tag DESC, c.spent_amount DESC LIMIT 200`),
+          queryNeon(env, `SELECT d.person_id, d.person_name, d.person_label, d.debt_cycle_tag, d.total_original, d.total_cashback, d.total_final_price, d.total_repaid, d.net_debt, d.txn_count, d.sheet_url, p.image_url FROM public.v_person_cycle_debt d LEFT JOIN public.people p ON p.id = d.person_id ORDER BY d.debt_cycle_tag DESC, d.net_debt DESC`),
+        ]);
+        for (const b of balances) {
+          const slug = slugify(b.account_name);
+          b.wiki_path = b.is_yield_pocket ? `accounts/yield-pockets/${slug}` : (b.type === "credit_card" ? `accounts/cards/${slug}` : `accounts/banks/${slug}`);
+        }
+        for (const p of people) {
+          p.wiki_path = `people/${slugify(p.person_name)}`;
+        }
+        return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts }), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
       // 3. Authenticated Live Snapshot API (for iPad Web UI, Mistral Agent & Obsidian Remote Fetch)
       if (url.pathname === "/api/snapshot") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");

@@ -365,11 +365,30 @@ class AccountsCardGridView {
     const root = this.dv.el("div", "", { cls: "acg-root" });
     this.injectStyles(root);
 
-    try {
-      if (await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
-        this.snap = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
-      }
-    } catch (e) {}
+    let isLive = false;
+    const savedTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
+    const fetchLive = async (tok) => {
+      const r = await fetch("https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot", {
+        headers: { "X-Bridge-Token": tok },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    };
+    if (savedTok) {
+      try {
+        this.snap = await fetchLive(savedTok);
+        isLive = true;
+      } catch (e) {}
+    }
+
+    if (!this.snap) {
+      try {
+        if (await this.app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
+          this.snap = JSON.parse(await this.app.vault.adapter.read(SNAPSHOT_REL_PATH));
+        }
+      } catch (e) {}
+    }
 
     if (!this.snap) {
       root.innerHTML += "<p>⚠️ Chưa có Snapshot. Chạy <code>python3 scripts/neon_cli.py sync-snapshot</code>.</p>";
@@ -380,6 +399,46 @@ class AccountsCardGridView {
 
     const toolbar = document.createElement("div");
     toolbar.className = "acg-toolbar";
+
+    const btnLive = document.createElement("button");
+    btnLive.type = "button";
+    btnLive.className = "acg-btn";
+    btnLive.style.borderColor = isLive ? "#16a34a" : "var(--background-modifier-border)";
+    btnLive.style.color = isLive ? "#16a34a" : "var(--text-normal)";
+    btnLive.textContent = isLive ? "⚡ Live DB (ON)" : "🔄 Live DB";
+    btnLive.onclick = async () => {
+      let tok = "";
+      try { tok = localStorage.getItem("ep_bridge_token") || ""; } catch (e) {}
+      if (!tok) {
+        tok = (window.prompt("Nhập BRIDGE_API_TOKEN (1 lần để bật Live DB):") || "").trim();
+        if (!tok) return;
+        try { localStorage.setItem("ep_bridge_token", tok); } catch (e) {}
+      }
+      btnLive.textContent = "⏳...";
+      try {
+        this.snap = await fetchLive(tok);
+        this.buildLatestCashbackIndex();
+        this.render();
+        btnLive.style.borderColor = "#16a34a";
+        btnLive.style.color = "#16a34a";
+        btnLive.textContent = "⚡ Live DB (ON)";
+      } catch (err) {
+        btnLive.textContent = "🔄 Live DB";
+        if (typeof this.Notice === "function") new this.Notice(`Lỗi Live DB: ${err.message}`);
+      }
+    };
+    toolbar.appendChild(btnLive);
+
+    if (savedTok) {
+      const iv = setInterval(async () => {
+        if (!root.isConnected) { clearInterval(iv); return; }
+        try {
+          this.snap = await fetchLive(savedTok);
+          this.buildLatestCashbackIndex();
+          this.render();
+        } catch (e) {}
+      }, 30000);
+    }
 
     const searchBox = document.createElement("div");
     searchBox.className = "acg-search-box";

@@ -29,7 +29,9 @@ jobs:
           mkdir -p _site
           cp web/index.html _site/index.html
           touch _site/.nojekyll
-          cp -r dashboards accounts people wealth skills _site/
+          for d in dashboards accounts people wealth skills; do
+            [ -d "$d" ] && cp -r "$d" _site/
+          done
           cp AGENTS.md README.md _site/ 2>/dev/null || true
 
       - name: Setup Pages
