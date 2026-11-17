@@ -2364,7 +2364,7 @@ class EntityPageView {
         }
         if (file && file.path === SNAPSHOT_REL_PATH && !isWritingLocalSnap) {
           clearTimeout(timer);
-          timer = setTimeout(() => reloadSnapshot(false), 350);
+          timer = setTimeout(() => reloadSnapshot(true), 350);
         }
       };
       this.app.vault.on("modify", onModify);
