@@ -58,6 +58,8 @@ class EntityPageView {
     this.colVis = this.loadColumnPrefs();
     this.colOrder = this.loadColOrder();
     this.colWidths = this.loadColWidths();
+    this.selectedIds = new Set();
+    this.showSelectedOnly = false;
   }
 
   loadColOrder() {
@@ -1560,7 +1562,7 @@ class EntityPageView {
   }
 
   renderTransactionsSection(rows) {
-    const selectedIds = new Set();
+    const selectedIds = this.selectedIds;
     const pageSize = Number(this.state.pageSize || 50);
     const totalRows = rows.length;
     const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalRows / pageSize)) : 1;
@@ -1721,8 +1723,10 @@ class EntityPageView {
                 category: `<td>${catCell}</td>`,
               };
 
-              return `<tr${rowCls}>
-                <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" /></td>
+              const isSel = Boolean(t.id && selectedIds.has(t.id));
+              const trCls = isSel ? (rowCls ? rowCls.replace('class="', 'class="ep-row-selected ') : ' class="ep-row-selected"') : rowCls;
+              return `<tr${trCls}>
+                <td style="text-align:center;"><input type="checkbox" class="ep-row-check" data-id="${t.id || ""}" ${isSel ? "checked" : ""} /></td>
                 ${activeCols.map((c) => cellByCol[c.key] || "<td>—</td>").join("")}
               </tr>`;
             }).join("")}
@@ -1835,7 +1839,7 @@ class EntityPageView {
     const bulkMetrics = this.txnsBody.querySelector("#ep-bulk-metrics");
     const copyRefundBtn = this.txnsBody.querySelector("#ep-copy-refund");
     const showSelectedBtn = this.txnsBody.querySelector("#ep-show-selected");
-    let showSelectedOnly = false;
+    let showSelectedOnly = this.showSelectedOnly;
 
     const floatWrap = document.createElement("div");
     floatWrap.id = "ep-float-copy-wrap";
@@ -1881,6 +1885,7 @@ class EntityPageView {
 
     const toggleShowSelected = () => {
       showSelectedOnly = !showSelectedOnly;
+      this.showSelectedOnly = showSelectedOnly;
       applyShowSelectedFilter();
     };
     if (showSelectedBtn) showSelectedBtn.onclick = toggleShowSelected;
@@ -1900,7 +1905,10 @@ class EntityPageView {
         sumProfit += Number(r.profit || 0);
         sumFinal += Number(r.final_price || 0);
       });
-      if (selectedIds.size === 0 && showSelectedOnly) showSelectedOnly = false;
+      if (selectedIds.size === 0 && showSelectedOnly) {
+        showSelectedOnly = false;
+        this.showSelectedOnly = false;
+      }
       if (copyRefundBtn) copyRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
       if (floatRefundBtn) floatRefundBtn.style.display = waitingIds.length > 0 ? "inline-flex" : "none";
       if (floatCopyBtn) floatCopyBtn.textContent = `📋 Copy IDs (${selectedIds.size})`;
@@ -2089,6 +2097,7 @@ class EntityPageView {
         this.renderReportAndTxns();
       };
     });
+    if (selectedIds.size > 0) updateBulkUI();
   }
 
   async mount() {
@@ -2224,6 +2233,7 @@ class EntityPageView {
     if (savedBridgeTok) {
       const liveIv = setInterval(async () => {
         if (!root.isConnected) { clearInterval(liveIv); return; }
+        if (this.selectedIds.size > 0) return;
         try {
           this.snap = await fetchLiveSnapshot(savedBridgeTok);
           this.resolveEntity();
