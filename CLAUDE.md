@@ -18,4 +18,7 @@
 3. **Chống chạy lặp gây chậm (MỌI skill):**
    - Chỉ gọi `sync-sheet` **tối đa 1 lần** cho mỗi `(person, cycle)` trong 1 lượt (GAS thường mất 30–60s; **KHÔNG** chạy lại lần 2 hoặc `curl` probe URL GAS).
    - Không đọc lại `neon_cli.py` / `Code.js` / SQL schema nếu skill đã nêu rõ cơ chế. Ưu tiên xử lý gọn trong **≤ 3–4 tool calls**.
-4. Với `Vcb Salad` (`9389191959`) xem [skills/banking/salary-flow.md](skills/banking/salary-flow.md); với `Vcb Digi` (`0441000804422`) & dịch vụ monthly xem [skills/banking/services-cron.md](skills/banking/services-cron.md).
+4. **Quy tắc hiển thị (Output Format):**
+   - Chỉ trả đúng tài khoản/người được hỏi (không liệt kê lan man các thẻ cùng bank nếu không được yêu cầu).
+   - Luôn trình bày số dư, cashback và công nợ bằng **Markdown Table** gọn gàng (tách riêng bảng **Bank/Hũ** chỉ có `Số dư riêng | Tổng khả dụng (+Hũ)` và bảng **Thẻ tín dụng** có `Khả dụng | Dư nợ | Hạn mức | CB Còn`).
+5. Với `Vcb Salad` (`9389191959`) xem [skills/banking/salary-flow.md](skills/banking/salary-flow.md); với `Vcb Digi` (`0441000804422`) & dịch vụ monthly xem [skills/banking/services-cron.md](skills/banking/services-cron.md).
