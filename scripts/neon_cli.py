@@ -886,6 +886,98 @@ def cmd_submit_txn(args):
     }, ensure_ascii=False, indent=2))
 
 
+def cmd_update_txn(args):
+    found = run_sql("""
+        SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
+               t.from_account_id, fa.name AS target_account_name,
+               COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+               t.debt_cycle_tag, t.persisted_cycle_tag,
+               a.name AS account_name, p.name AS person_name
+        FROM public.transactions t
+        LEFT JOIN public.accounts a ON a.id = t.account_id
+        LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
+        LEFT JOIN public.people p ON p.id = t.person_id
+        WHERE t.id = $1::uuid
+        LIMIT 1
+    """, [args.txn_id]).get("rows", [])
+    if not found:
+        sys.exit(f"Transaction not found: {args.txn_id}")
+    before = found[0]
+
+    sets, params = [], []
+    def p(val):
+        params.append(val)
+        return f"${len(params)}"
+
+    if args.type is not None:
+        sets.append(f"type = {p(args.type)}")
+    if args.subtype is not None:
+        st_val = None if args.subtype.strip().lower() in ("", "null", "none") else args.subtype.strip().lower()
+        sets.append(f"subtype = {p(st_val)}")
+    if args.occurred_at is not None:
+        sets.append(f"occurred_at = {p(args.occurred_at)}::timestamptz")
+    target_name_resolved = before.get("target_account_name")
+    if args.target_account is not None:
+        if args.target_account.strip().lower() in ("", "null", "none"):
+            sets.append(f"from_account_id = {p(None)}::uuid")
+            target_name_resolved = None
+        else:
+            ar = run_sql("SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [args.target_account]).get("rows", [])
+            if not ar:
+                sys.exit(f"Target account not found: {args.target_account}")
+            sets.append(f"from_account_id = {p(ar[0]['id'])}::uuid")
+            target_name_resolved = ar[0]["name"]
+    if args.note is not None:
+        sets.append(f"notes = {p(args.note)}")
+    if args.shop is not None:
+        sets.append(f"shop_source = {p(args.shop)}")
+    if args.amount is not None:
+        ref = p(float(args.amount))
+        sets.append(f"amount = {ref}, final_price = {ref}")
+    if args.is_sync_sheet is not None:
+        sets.append(f"is_sync_sheet = {p(args.is_sync_sheet == 'true')}")
+    if args.category is not None:
+        cr = run_sql("SELECT id FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code,'')) = LOWER(TRIM($1)) LIMIT 1", [args.category]).get("rows", [])
+        if not cr:
+            sys.exit(f"Category not found: {args.category}")
+        sets.append(f"category_id = {p(cr[0]['id'])}::uuid")
+
+    if not sets:
+        print(json.dumps({"status": "no_changes", "before": before}, ensure_ascii=False, indent=2))
+        return
+
+    id_ref = p(args.txn_id)
+    after_rows = run_sql(f"""
+        UPDATE public.transactions SET {', '.join(sets)} WHERE id = {id_ref}::uuid
+        RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag
+    """, params).get("rows", [])
+
+    sheet_sync = None
+    if before.get("person_name") and (before.get("is_sync_sheet") or args.is_sync_sheet is not None) and not args.no_sync_sheet:
+        cyc = before.get("debt_cycle_tag") or before.get("persisted_cycle_tag")
+        try:
+            sheet_sync = sync_person_sheet(before["person_name"], cyc)
+        except Exception as e:
+            sheet_sync = {"status": "error", "error": str(e)}
+
+    if not args.no_snapshot:
+        try:
+            generate_vault_snapshot()
+        except Exception:
+            pass
+
+    bal = run_sql("SELECT account_name, own_balance, available_balance, (COALESCE(effective_credit_limit,0) - COALESCE(available_balance,0)) AS utilized_debt FROM public.v_account_available_balance WHERE LOWER(account_name) = LOWER($1)", [before["account_name"]]).get("rows", [])
+    tbal = run_sql("SELECT account_name, own_balance, available_balance, (COALESCE(effective_credit_limit,0) - COALESCE(available_balance,0)) AS utilized_debt FROM public.v_account_available_balance WHERE LOWER(account_name) = LOWER($1)", [target_name_resolved]).get("rows", []) if target_name_resolved else []
+    print(json.dumps({
+        "status": "updated",
+        "before": before,
+        "after": {**after_rows[0], "target_account_name": target_name_resolved} if after_rows else None,
+        "sheet_sync": sheet_sync,
+        "updated_account": bal[0] if bal else None,
+        "updated_target_account": tbal[0] if tbal else None,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_submit_batch(args):
     raw_items = open(args.file, "r", encoding="utf-8").read() if args.file else args.json
     items = json.loads(raw_items)
@@ -1049,6 +1141,21 @@ def main():
     p_sub.add_argument("--debt-cycle-tag", default=None)
     p_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_sub.set_defaults(func=cmd_submit_txn)
+
+    p_upd = sub.add_parser("update-txn", help="Update an existing transaction (type, subtype, target_account, occurred_at, amount, notes, category, is_sync_sheet)")
+    p_upd.add_argument("--txn-id", required=True, help="Transaction UUID")
+    p_upd.add_argument("--type", choices=["expense", "income", "transfer"], default=None)
+    p_upd.add_argument("--subtype", default=None, help="e.g. lent, repayment, or 'null' to clear")
+    p_upd.add_argument("--target-account", default=None, help="Target/linked account name (from_account_id) or 'null' to clear")
+    p_upd.add_argument("--occurred-at", default=None, help="ISO timestamp")
+    p_upd.add_argument("--amount", type=float, default=None)
+    p_upd.add_argument("--note", default=None)
+    p_upd.add_argument("--shop", default=None)
+    p_upd.add_argument("--category", default=None)
+    p_upd.add_argument("--is-sync-sheet", choices=["true", "false"], default=None)
+    p_upd.add_argument("--no-sync-sheet", action="store_true")
+    p_upd.add_argument("--no-snapshot", action="store_true")
+    p_upd.set_defaults(func=cmd_update_txn)
 
     p_batch_sub = sub.add_parser("submit-batch", help="Submit multiple transactions in one fast call (JSON array via --json or --file)")
     p_batch_sub.add_argument("--json", default=None, help="JSON array of transaction objects")

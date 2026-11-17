@@ -36,7 +36,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Neon PostgreSQL
 - `get_finance_snapshot(account_name?)`: Live balances (`own_balance`, `available_balance`, `utilized_debt`, `effective_credit_limit`), cashback caps, and person cycle debts (including `total_original`, `total_cashback`, `total_final_price`, `total_repaid`, `net_debt`).
 - `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set).
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call.
-- `update_finance_transaction(txn_id, ...)`: Edit `notes`, `shop_source`, `amount`, `category_name`, or `is_sync_sheet`.
+- `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
 - `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.

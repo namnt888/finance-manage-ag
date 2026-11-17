@@ -409,11 +409,14 @@ async function updateTxnInNeon(env, args = {}) {
   if (!txnId) return { status: "error", message: "Missing txn_id" };
   const found = await queryNeon(
     env,
-    `SELECT t.id, t.notes, t.amount, t.shop_source, COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+    `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
+            t.from_account_id, fa.name AS target_account_name,
+            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
             t.debt_cycle_tag, t.persisted_cycle_tag,
             a.name AS account_name, p.name AS person_name, c.name AS category_name
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
      LEFT JOIN public.people p ON p.id = t.person_id
      LEFT JOIN public.categories c ON c.id = t.category_id
      WHERE t.id = $1::uuid
@@ -427,16 +430,66 @@ async function updateTxnInNeon(env, args = {}) {
   if (args.category_name) {
     const cRows = await queryNeon(
       env,
-      `SELECT id FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
+      `SELECT id FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code,'')) = LOWER(TRIM($1)) LIMIT 1`,
       [String(args.category_name)]
     );
     if (!cRows.length) return { status: "error", message: `Category not found: ${args.category_name}` };
     categoryId = cRows[0].id;
   }
 
+  let resolvedTargetId = undefined;
+  let resolvedTargetName = before.target_account_name || null;
+  const directTargetId = args.to_account_id !== undefined ? args.to_account_id : args.linked_account_id;
+  if (args.target_account_name !== undefined) {
+    if (args.target_account_name === null || String(args.target_account_name).trim() === "") {
+      resolvedTargetId = null;
+      resolvedTargetName = null;
+    } else {
+      const aRows = await queryNeon(
+        env,
+        `SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
+        [String(args.target_account_name)]
+      );
+      if (!aRows.length) return { status: "error", message: `Target account not found: ${args.target_account_name}` };
+      resolvedTargetId = aRows[0].id;
+      resolvedTargetName = aRows[0].name;
+    }
+  } else if (directTargetId !== undefined) {
+    if (directTargetId === null || String(directTargetId).trim() === "") {
+      resolvedTargetId = null;
+      resolvedTargetName = null;
+    } else {
+      const aRows = await queryNeon(
+        env,
+        `SELECT id, name FROM public.accounts WHERE id = $1::uuid LIMIT 1`,
+        [String(directTargetId).trim()]
+      );
+      if (!aRows.length) return { status: "error", message: `Target account UUID not found: ${directTargetId}` };
+      resolvedTargetId = aRows[0].id;
+      resolvedTargetName = aRows[0].name;
+    }
+  }
+
   const sets = [];
   const params = [];
   const pushParam = (val) => { params.push(val); return `$${params.length}`; };
+  if (args.type !== undefined) {
+    const tVal = String(args.type).trim().toLowerCase();
+    if (!["expense", "income", "transfer"].includes(tVal)) {
+      return { status: "error", message: `Invalid type: ${args.type}` };
+    }
+    sets.push(`type = ${pushParam(tVal)}`);
+  }
+  if (args.subtype !== undefined) {
+    const stVal = args.subtype === null || String(args.subtype).trim() === "" ? null : String(args.subtype).trim().toLowerCase();
+    sets.push(`subtype = ${pushParam(stVal)}`);
+  }
+  if (args.occurred_at !== undefined) {
+    sets.push(`occurred_at = ${pushParam(String(args.occurred_at))}::timestamptz`);
+  }
+  if (resolvedTargetId !== undefined) {
+    sets.push(`from_account_id = ${pushParam(resolvedTargetId)}::uuid`);
+  }
   if (args.notes !== undefined) sets.push(`notes = ${pushParam(String(args.notes))}`);
   if (args.shop_source !== undefined) sets.push(`shop_source = ${pushParam(String(args.shop_source))}`);
   if (args.amount !== undefined) {
@@ -452,25 +505,31 @@ async function updateTxnInNeon(env, args = {}) {
   const idRef = pushParam(txnId);
   const updated = await queryNeon(
     env,
-    `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid RETURNING id, notes, amount, shop_source, is_sync_sheet, category_id`,
+    `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
+     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag`,
     params
   );
 
   let sheetSync = null;
-  if (before.person_name) {
+  const shouldSync = Boolean(before.person_name) && (Boolean(before.is_sync_sheet) || args.is_sync_sheet !== undefined);
+  if (shouldSync) {
     const cycleTag = before.debt_cycle_tag || before.persisted_cycle_tag;
     sheetSync = await syncPersonSheetFromWorker(env, before.person_name, cycleTag).catch((e) => ({
       status: "error",
       error: e.message,
     }));
   }
-  const updatedAccount = await getAccountCardSummary(env, before.account_name);
+  const [updatedAccount, updatedTargetAccount] = await Promise.all([
+    getAccountCardSummary(env, before.account_name),
+    resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName) : Promise.resolve(null),
+  ]);
   return {
     status: "updated",
     before,
-    after: updated[0] || null,
+    after: updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null,
     sheet_sync: sheetSync,
     updated_account: updatedAccount,
+    updated_target_account: updatedTargetAccount,
   };
 }
 
@@ -545,16 +604,22 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "update_finance_transaction",
-    description: "Update an existing transaction by UUID (notes, shop_source, amount, category_name, or is_sync_sheet true/false to show/hide on Google Sheet). Automatically syncs Google Sheet and returns before/after + updated_account.",
+    description: "Update an existing transaction by UUID (type, subtype, target_account_name / to_account_id / linked_account_id, occurred_at, notes, shop_source, amount, category_name, or is_sync_sheet true/false). Automatically syncs Google Sheet and returns before/after + updated_account (+ updated_target_account if set).",
     inputSchema: {
       type: "object",
       required: ["txn_id"],
       properties: {
         txn_id: { type: "string", description: "Full UUID of the transaction to update" },
+        type: { type: "string", enum: ["expense", "income", "transfer"], description: "Convert transaction type (optional)" },
+        subtype: { type: ["string", "null"], description: "Update or clear subtype e.g. lent, repayment, or null (optional)" },
+        target_account_name: { type: ["string", "null"], description: "Exact target/linked account or card name e.g. 'Vib Max', 'VIB Online 2in1' (resolved to from_account_id), or null/empty to clear (optional)" },
+        to_account_id: { type: ["string", "null"], description: "Direct target account UUID for from_account_id (optional)" },
+        linked_account_id: { type: ["string", "null"], description: "Alias for to_account_id (optional)" },
+        occurred_at: { type: "string", description: "New ISO timestamp e.g. 2026-11-16T12:00:00+07:00 (optional)" },
         notes: { type: "string", description: "New transaction note (optional)" },
         shop_source: { type: "string", description: "New shop/bank source (optional)" },
         amount: { type: "number", description: "New positive VND amount (optional)" },
-        category_name: { type: "string", description: "Exact category name from public.categories (optional)" },
+        category_name: { type: "string", description: "Exact category name or code from public.categories (optional)" },
         is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
       },
     },

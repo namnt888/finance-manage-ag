@@ -10,4 +10,5 @@
   - After any write operation (`submit`, `update`, `delete`), always output the exact Neon DB transaction UUID `id` and updated real balance from the tool response. Never claim a transaction was saved without a real `id`.
   - Before submitting multiple transactions, call `get_finance_context` once and use `submit_finance_transactions_batch`. Every transaction must include a valid `category_name` (never `NULL`).
   - If the user uses an unfamiliar or ambiguous abbreviation (e.g., `sh`, `tcb pre`), ask briefly to clarify instead of guessing, and call `save_learned_alias` to remember it permanently once confirmed.
+  - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
   - Call `sync_person_sheet` at most once per `(person, cycle)` per turn; never loop or retry if GAS is slow.
