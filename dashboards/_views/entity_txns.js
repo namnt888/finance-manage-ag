@@ -2137,12 +2137,32 @@ class EntityPageView {
     btnLiveDb.style.color = liveSource === "live" ? "#16a34a" : "var(--text-normal)";
     btnLiveDb.textContent = liveSource === "live" ? "⚡ Live DB (ON)" : "🔄 Live DB";
     btnLiveDb.title = this.tr("Lấy số liệu trực tiếp từ Neon DB qua Bridge", "Fetch live Neon DB via Bridge");
+    const promptBridgeTokenModal = () => new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "ep-modal-backdrop";
+      backdrop.innerHTML = `
+        <div class="ep-modal" style="max-width:420px;">
+          <h4>⚡ Kết nối Live Neon DB (Obsidian ↔ Telegram)</h4>
+          <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">Nhập <code>BRIDGE_API_TOKEN</code> 1 lần duy nhất (lưu cục bộ trong Obsidian):</p>
+          <input type="password" id="ep-tok-input" placeholder="Dán BRIDGE_API_TOKEN..." style="width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);margin-bottom:10px;box-sizing:border-box;" />
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="ep-tok-cancel" class="ep-pager-btn">Huỷ</button>
+            <button type="button" id="ep-tok-ok" class="ep-repay-btn" style="background:#16a34a;">Lưu & Kết nối</button>
+          </div>
+        </div>`;
+      const close = (v) => { backdrop.remove(); resolve(v); };
+      backdrop.querySelector("#ep-tok-cancel").onclick = () => close("");
+      backdrop.querySelector("#ep-tok-ok").onclick = () => close((backdrop.querySelector("#ep-tok-input")?.value || "").trim());
+      backdrop.querySelector("#ep-tok-input").onkeydown = (e) => { if (e.key === "Enter") close((e.target.value || "").trim()); };
+      document.body.appendChild(backdrop);
+      setTimeout(() => backdrop.querySelector("#ep-tok-input")?.focus(), 40);
+    });
+
     btnLiveDb.onclick = async () => {
       let tok = "";
       try { tok = localStorage.getItem("ep_bridge_token") || ""; } catch (e) {}
       if (!tok) {
-        tok = window.prompt("Nhập BRIDGE_API_TOKEN (chỉ nhập 1 lần để Obsidian tự sync live với Telegram):") || "";
-        tok = tok.trim();
+        tok = await promptBridgeTokenModal();
         if (!tok) return;
         try { localStorage.setItem("ep_bridge_token", tok); } catch (e) {}
       }
@@ -2156,6 +2176,7 @@ class EntityPageView {
         btnLiveDb.textContent = "⚡ Live DB (ON)";
         this.toast("⚡ Đã đồng bộ dữ liệu Live từ Neon DB!");
       } catch (err) {
+        if (/HTTP 401/i.test(err.message)) { try { localStorage.removeItem("ep_bridge_token"); } catch (e) {} }
         btnLiveDb.textContent = "🔄 Live DB";
         this.toast(`❌ Lỗi Live DB: ${err.message}`);
       }

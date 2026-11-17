@@ -953,6 +953,8 @@ function extractWriteReceipts(fnName, fnArgs, out) {
       amount: out.amount ?? fnArgs.amount,
       account: out.executed_account || fnArgs.account_name,
       category: out.category_name || fnArgs.category_name || null,
+      notes: fnArgs.notes || out.notes || null,
+      person: fnArgs.person_name || null,
       cycle: out.persisted_cycle_tag || null,
       updated_account: out.updated_account || null,
     }];
@@ -989,6 +991,34 @@ function extractWriteReceipts(fnName, fnArgs, out) {
     }];
   }
   return [];
+}
+
+function formatCompactWriteSummary(receipts) {
+  if (!receipts.length) return "";
+  if (receipts.length > 1) {
+    const lines = receipts.map((r) => `• *${fmtVnd(r.amount)}* (${r.account || "-"}) — \`${r.id}\``);
+    return `✅ *Đã ghi ${receipts.length} giao dịch:*\n${lines.join("\n")}`;
+  }
+  const r = receipts[0];
+  const actLabel = r.action === "update" ? "Đã cập nhật" : (r.action === "delete" ? "Đã xoá" : "Đã ghi");
+  const catTxt = r.category ? ` (\`${r.category}\`)` : "";
+  const noteTxt = r.notes ? ` (\`${r.notes}\`)` : "";
+  const personTxt = r.person ? ` • 👤 *${r.person}*` : "";
+  const lines = [
+    `✅ *${actLabel}:* *${fmtVnd(r.amount)}* • ${r.type || ""}${catTxt}`,
+    `🏦 *${r.account || "-"}*${noteTxt}${personTxt}`,
+  ];
+  const u = r.updated_account;
+  if (u && u.available_balance != null) {
+    if (u.type === "credit_card") {
+      lines.push(`💳 Khả dụng: *${fmtVnd(u.available_balance)}* | Dư nợ: *${fmtVnd(u.utilized_debt)}*`);
+    } else {
+      const yld = u.yield_balance != null ? ` | Hũ: *${fmtVnd(u.yield_balance)}*` : "";
+      lines.push(`💰 Riêng: *${fmtVnd(u.own_balance)}*${yld} | Tổng: *${fmtVnd(u.available_balance)}*`);
+    }
+  }
+  lines.push(`🆔 \`${r.id}\``);
+  return lines.join("\n");
 }
 
 function formatWriteReceiptsBlock(receipts) {
@@ -1061,9 +1091,18 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       if (claimsMutation && writeReceipts.length === 0) {
         throw new Error(`${provider.name} hallucinated write confirmation without calling a write tool`);
       }
-      const receiptBlock = formatWriteReceiptsBlock(writeReceipts);
+      const finalBody = writeReceipts.length > 0
+        ? formatCompactWriteSummary(writeReceipts)
+        : replyText;
+      if (writeReceipts.length > 0 && !replyMarkup && writeReceipts[0].id && writeReceipts[0].action !== "delete") {
+        replyMarkup = {
+          inline_keyboard: [[
+            { text: "📋 Xem thêm logs", callback_data: `show_log:${writeReceipts[0].id}` },
+          ]],
+        };
+      }
       return {
-        text: `${replyText}${receiptBlock}\n\n_⚡ ${provider.name} (${provider.model})_`,
+        text: `${finalBody}\n\n_⚡ ${provider.name} (${provider.model})_`,
         pendingAction,
         replyMarkup,
       };
@@ -1660,7 +1699,36 @@ Quy tắc chuẩn hoá:
           const data = String(cq.data || "");
           await tgApi(env, "answerCallbackQuery", { callback_query_id: cq.id });
 
-          if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
+          if (chatId && msgId && data.startsWith("show_log:")) {
+            const work = (async () => {
+              const txnId = data.slice("show_log:".length).trim();
+              const rows = await queryNeon(
+                env,
+                `SELECT t.id, t.type, t.subtype, ROUND(t.amount)::bigint AS amount, t.notes,
+                        to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS') AS occurred_at_vn,
+                        t.persisted_cycle_tag, t.debt_cycle_tag, t.status, t.is_sync_sheet,
+                        a.name AS account_name, c.name AS category_name, p.name AS person_name
+                 FROM public.transactions t
+                 LEFT JOIN public.accounts a ON a.id = t.account_id
+                 LEFT JOIN public.categories c ON c.id = t.category_id
+                 LEFT JOIN public.people p ON p.id = t.person_id
+                 WHERE t.id = $1::uuid LIMIT 1`,
+                [txnId]
+              ).catch(() => []);
+              if (!rows.length) {
+                await editTgText(env, chatId, msgId, `⚠️ Không tìm thấy log cho \`${txnId}\` (có thể đã bị xoá).`);
+                return;
+              }
+              const row = rows[0];
+              const acct = await getAccountCardSummary(env, row.account_name);
+              const fullLog = JSON.stringify({ transaction: row, account_snapshot: acct }, null, 2);
+              const prevText = cq.message?.text || "";
+              const cleanPrev = prevText.replace(/\n*📋 \*Full Neon DB Log:\*[\s\S]*$/m, "").trim();
+              await editTgText(env, chatId, msgId, `${cleanPrev}\n\n📋 *Full Neon DB Log:*\n\`\`\`json\n${fullLog.slice(0, 2500)}\n\`\`\``);
+            })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
+          } else if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
             const work = (async () => {
               const session = await loadTgSession(env, chatId);
               if (data.startsWith("del_cancel:")) {
