@@ -324,6 +324,10 @@ async function getAccountCardSummary(env, accountName) {
   const balRows = await queryNeon(
     env,
     `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
+            (SELECT COALESCE(SUM(yb.own_balance), 0)
+             FROM public.accounts ya
+             JOIN public.v_account_available_balance yb ON yb.account_id = ya.id
+             WHERE ya.parent_id = b.account_id AND ya.is_active = true) AS yield_balance,
             CASE WHEN b.type = 'credit_card'
               THEN (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0))
               ELSE NULL
@@ -373,6 +377,15 @@ async function deleteTxnFromNeon(env, txnId, confirm = false) {
     };
   }
   await queryNeon(env, `DELETE FROM public.transactions WHERE id = $1::uuid RETURNING id`, [backup.id]);
+  const cascadeRows = await queryNeon(
+    env,
+    `DELETE FROM public.transactions
+     WHERE amount = $1::numeric
+       AND ABS(EXTRACT(EPOCH FROM (occurred_at - $2::timestamptz))) <= 2
+       AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')
+     RETURNING id`,
+    [backup.amount, backup.occurred_at]
+  ).catch(() => []);
   let sheetSync = null;
   if (backup.person_name) {
     const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
@@ -385,6 +398,7 @@ async function deleteTxnFromNeon(env, txnId, confirm = false) {
   return {
     status: "deleted",
     deleted_backup: backup,
+    cascade_deleted_count: cascadeRows.length,
     sheet_sync: sheetSync,
     updated_account: updatedAccount,
   };
@@ -845,7 +859,8 @@ function formatDeleteResultMessage(res) {
       lines.push(`• Khả dụng: *${fmtVnd(ua.available_balance)}* | Dư nợ: *${fmtVnd(ua.utilized_debt)}* | HM: ${fmtVnd(ua.effective_credit_limit)}`);
     } else {
       lines.push(`🏦 *${ua.account_name}*`);
-      lines.push(`• Số dư riêng: *${fmtVnd(ua.own_balance)}* | Tổng khả dụng (+Hũ): *${fmtVnd(ua.available_balance)}*`);
+      const yBal = ua.yield_balance != null ? ` | Hũ: *${fmtVnd(ua.yield_balance)}*` : "";
+      lines.push(`• Số dư riêng: *${fmtVnd(ua.own_balance)}*${yBal} | Tổng: *${fmtVnd(ua.available_balance)}*`);
     }
   }
   if (ss) {
@@ -989,8 +1004,9 @@ function formatWriteReceiptsBlock(receipts) {
         const debt = u.utilized_debt != null ? ` | Dư nợ: ${Number(u.utilized_debt).toLocaleString("en-US")} ₫` : "";
         line += `\n  ↳ DB thực tế *${u.account_name}*: Khả dụng ${avail} ₫${debt}`;
       } else {
-        const own = u.own_balance != null ? `Số dư riêng ${Number(u.own_balance).toLocaleString("en-US")} ₫ | ` : "";
-        line += `\n  ↳ DB thực tế *${u.account_name}*: ${own}Tổng khả dụng (+Hũ) ${avail} ₫`;
+        const own = u.own_balance != null ? `Số dư riêng ${Number(u.own_balance).toLocaleString("en-US")} ₫` : "";
+        const yld = u.yield_balance != null ? ` | Hũ ${Number(u.yield_balance).toLocaleString("en-US")} ₫` : "";
+        line += `\n  ↳ DB thực tế *${u.account_name}*: ${own}${yld} | Tổng ${avail} ₫`;
       }
     }
     return line;
