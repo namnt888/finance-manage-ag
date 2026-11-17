@@ -15,9 +15,10 @@
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
 1. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
 2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Neon DB và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
-3. **Chống chạy lặp gây chậm (MỌI skill):**
+3. **Chống chạy lặp gây chậm & Dual-Backend (`D1 | Postgres`):**
    - Chỉ gọi `sync-sheet` **tối đa 1 lần** cho mỗi `(person, cycle)` trong 1 lượt (GAS thường mất 30–60s; **KHÔNG** chạy lại lần 2 hoặc `curl` probe URL GAS).
    - Không đọc lại `neon_cli.py` / `Code.js` / SQL schema nếu skill đã nêu rõ cơ chế. Ưu tiên xử lý gọn trong **≤ 3–4 tool calls**.
+   - DB chính hiện chạy **Cloudflare D1 (`DB_BACKEND=d1`)**, hỗ trợ chuyển đổi 1 biến sang Postgres/Supabase (`DB_BACKEND=postgres`) và export backup qua `/api/export-backup`.
 4. **Quy tắc hiển thị (Output Format):**
    - Chỉ trả đúng tài khoản/người được hỏi (không liệt kê lan man các thẻ cùng bank nếu không được yêu cầu).
    - Luôn trình bày số dư, cashback và công nợ bằng **Markdown Table** gọn gàng (tách riêng bảng **Bank/Hũ** chỉ có `Số dư riêng | Tổng khả dụng (+Hũ)` và bảng **Thẻ tín dụng** có `Khả dụng | Dư nợ | Hạn mức | CB Còn`).

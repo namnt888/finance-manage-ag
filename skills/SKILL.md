@@ -1,6 +1,6 @@
 ---
 name: finance-manage-ag
-description: Master Skill for Finance OS (finance-manage-ag) — Neon PostgreSQL + Google Sheets + Obsidian Vault. Use for querying balances/cashback/debts, submitting/updating/deleting transactions, batch transfers, monthly salary (Vcb Salad), monthly shared services (Vcb Digi), refunds, debt rollover, and Learn-by-Me aliases via Finance OS Bridge MCP or neon_cli.py.
+description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB (Cloudflare D1 default + Postgres/Supabase fallback) + Google Sheets + Obsidian Vault. Use for querying balances/cashback/debts, submitting/updating/deleting transactions, batch transfers, monthly salary (Vcb Salad), monthly shared services (Vcb Digi), refunds, debt rollover, and Learn-by-Me aliases via Finance OS Bridge MCP or neon_cli.py.
 ---
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
