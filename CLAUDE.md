@@ -1,0 +1,18 @@
+# `finance-manage-ag` — Claude / Agent Operating Instructions
+
+Đọc và tuân thủ toàn bộ quy tắc tại [AGENTS.md](AGENTS.md) và danh mục skill mới tại [skills/_INDEX.md](skills/_INDEX.md).
+
+## ⚠️ Thay Đổi Cấu Trúc `skills/` (Bắt Buộc Biết)
+- Hệ thống **KHÔNG còn dùng** `skills/<tên>/SKILL.md`.
+- Tất cả skill đã được phân nhóm theo domain và đặt tên theo chức năng: `skills/<domain>/<skill-name>.md`:
+  - `skills/transactions/`: `submit-txn.md`, `samsung-image-to-txn.md`, `refund-flow.md`
+  - `skills/banking/`: `salary-flow.md` *(Vcb Salad)*, `services-cron.md` *(Vcb Digi & monthly services)*, `batch-transfer.md`, `yield-interest.md`
+  - `skills/debt/`: `repay-debt.md`, `debt-rollover.md`
+  - `skills/cards/`: `card-advisor.md`, `card-rule-fetcher.md`
+  - `skills/reports/`: `monthly-report.md`, `reconcile-statement.md`
+  - `skills/wealth/`: `wealth-gold.md`
+
+## 🔒 Quy Tắc Chống Bịa & Fast-Path
+1. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
+2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Neon DB và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
+3. Với `Vcb Salad` (`9389191959`) xem [skills/banking/salary-flow.md](skills/banking/salary-flow.md); với `Vcb Digi` (`0441000804422`) & dịch vụ monthly xem [skills/banking/services-cron.md](skills/banking/services-cron.md).
