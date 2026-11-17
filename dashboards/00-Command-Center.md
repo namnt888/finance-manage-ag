@@ -18,7 +18,8 @@ const fmtShort = (n) => {
 function classifyTxn(t) {
   const note = String(t.notes || "");
   if (note.startsWith("Rút ") || note.startsWith("Từ ") || note.includes("->") || t.category_name === "Internal Transfer") {
-    return { code: "pocket_transfer", badge: "🔄 Nội bộ", bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-" };
+    const isIn = t.type === "income";
+    return { code: "pocket_transfer", badge: isIn ? "🔄 Nhận nội bộ" : "🔄 Chuyển đi", bg: isIn ? "#22c55e" : "#fb7185", amtColor: isIn ? "#4ade80" : "#fb7185", sign: isIn ? "+" : "-" };
   }
   if (t.type === "income" || t.subtype === "repayment") {
     return { code: "in_repay", badge: t.person_name ? "+Thu nợ" : "+Thu vào", bg: "#15803d", amtColor: "#16a34a", sign: "+" };

@@ -221,7 +221,15 @@ class EntityPageView {
         }
         return { code: "yield_deposit", badge: this.tr("🌱↗️ Nạp Yield", "🌱↗️ Yield In"), bg: "#0284c7", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-", rowCls: "ep-row-yield-in", cp };
       }
-      return { code: "pocket_transfer", badge: this.tr("🔄 Nội bộ", "🔄 Transfer"), bg: "#0369a1", amtColor: "#0284c7", sign: t.type === "income" ? "+" : "-", cp };
+      const isIn = t.type === "income";
+      return {
+        code: "pocket_transfer",
+        badge: isIn ? this.tr("🔄 Nhận nội bộ", "🔄 Transfer In") : this.tr("🔄 Chuyển đi", "🔄 Transfer Out"),
+        bg: isIn ? "#22c55e" : "#fb7185",
+        amtColor: isIn ? "#4ade80" : "#fb7185",
+        sign: isIn ? "+" : "-",
+        cp,
+      };
     }
     if (t.type === "income" && !lowTxt.includes("thuc hien super sinh loi") && /(lãi|interest|yield|tiền lời)/i.test(lowTxt)) {
       return { code: "yield_interest", badge: this.tr("🌱 Lãi", "🌱 Interest"), bg: "#059669", amtColor: "#16a34a", sign: "+" };
@@ -299,8 +307,8 @@ class EntityPageView {
       .ep-row-yield-in td { background: rgba(2,132,199,0.08) !important; }
       .ep-row-yield-in td:first-child { box-shadow: inset 3px 0 0 #0284c7; }
       .ep-xfer-dir { display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 20px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
-      .ep-xfer-to { background: rgba(3,105,161,0.13); color: #0369a1 !important; border: 1px solid rgba(3,105,161,0.35); }
-      .ep-xfer-from { background: rgba(13,148,136,0.13); color: #0f766e !important; border: 1px solid rgba(13,148,136,0.35); }
+      .ep-xfer-to { background: rgba(244,63,94,0.12); color: #f43f5e !important; border: 1px solid rgba(244,63,94,0.32); }
+      .ep-xfer-from { background: rgba(34,197,94,0.12); color: #22c55e !important; border: 1px solid rgba(34,197,94,0.32); }
       .ep-xfer-acct { display: inline-flex; align-items: center; gap: 4px; width: 145px; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--background-primary); border: 1px solid var(--background-modifier-border); color: var(--text-normal) !important; text-decoration: none !important; overflow: hidden; white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
       .ep-xfer-acct:hover { border-color: var(--interactive-accent); }
       .ep-xfer-acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
