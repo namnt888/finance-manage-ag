@@ -2098,14 +2098,30 @@ class EntityPageView {
     let liveSource = "snapshot";
     const savedBridgeTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
     let isWritingLocalSnap = false;
+    let lastLiveErr = "";
     const fetchLiveSnapshot = async (tok) => {
-      const r = await fetch(`https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`, {
-        headers: { "X-Bridge-Token": tok },
-        cache: "no-store",
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const json = await r.json();
+      const url = `https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`;
+      let json = null;
+      try {
+        const r = await fetch(url, { headers: { "X-Bridge-Token": tok } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        json = await r.json();
+      } catch (fetchErr) {
+        try {
+          const reqFn = (typeof window !== "undefined" && window.requestUrl) || (typeof require === "function" && require("obsidian")?.requestUrl);
+          if (typeof reqFn === "function") {
+            const resp = await reqFn({ url, method: "GET", headers: { "X-Bridge-Token": tok } });
+            if (resp.status >= 400) throw new Error(`HTTP ${resp.status}`);
+            json = resp.json || JSON.parse(resp.text);
+          } else {
+            throw fetchErr;
+          }
+        } catch (e2) {
+          lastLiveErr = e2?.message || fetchErr?.message || "Fetch failed";
+          throw new Error(lastLiveErr);
+        }
+      }
+      lastLiveErr = "";
       if (typeof this.app?.vault?.adapter?.write === "function") {
         isWritingLocalSnap = true;
         this.app.vault.adapter.write(SNAPSHOT_REL_PATH, JSON.stringify(json))
@@ -2316,7 +2332,10 @@ class EntityPageView {
         this.personByName = {};
         this.resolveEntity();
         this.renderReportAndTxns();
-        if (!silent) this.toast(tok ? this.tr("⚡ Đã cập nhật Live Neon DB!", "⚡ Live DB refreshed!") : this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
+        if (!silent) {
+          if (tok && lastLiveErr) this.toast(`⚠️ Live DB lỗi (${lastLiveErr}) — đang dùng Snapshot local!`);
+          else this.toast(tok ? this.tr("⚡ Đã cập nhật Live Neon DB!", "⚡ Live DB refreshed!") : this.tr("🔄 Đã cập nhật dữ liệu mới!", "🔄 Snapshot refreshed!"));
+        }
       } catch (e) {}
     };
 

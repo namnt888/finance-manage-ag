@@ -368,13 +368,22 @@ class AccountsCardGridView {
     let isLive = false;
     const savedTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
     const fetchLive = async (tok) => {
-      const r = await fetch(`https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`, {
-        headers: { "X-Bridge-Token": tok },
-        cache: "no-store",
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const json = await r.json();
+      const url = `https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`;
+      let json = null;
+      try {
+        const r = await fetch(url, { headers: { "X-Bridge-Token": tok } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        json = await r.json();
+      } catch (fetchErr) {
+        const reqFn = (typeof window !== "undefined" && window.requestUrl) || (typeof require === "function" && require("obsidian")?.requestUrl);
+        if (typeof reqFn === "function") {
+          const resp = await reqFn({ url, method: "GET", headers: { "X-Bridge-Token": tok } });
+          if (resp.status >= 400) throw new Error(`HTTP ${resp.status}`);
+          json = resp.json || JSON.parse(resp.text);
+        } else {
+          throw fetchErr;
+        }
+      }
       if (typeof this.app?.vault?.adapter?.write === "function") {
         this.app.vault.adapter.write(SNAPSHOT_REL_PATH, JSON.stringify(json)).catch(() => {});
       }
