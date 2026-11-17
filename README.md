@@ -116,14 +116,30 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 
 - [MASTER-PLAN.md](MASTER-PLAN.md) — Roadmap, Heatmap tiến độ các Phase/Sprint & Hướng dẫn bước tiếp theo.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Tài liệu thiết kế kiến trúc Zero-Code / Agent-First.
-- [AGENTS.md](AGENTS.md) — Quy tắc vận hành dành cho AI Agent.
-- `accounts/` — Hồ sơ `.md` của [24 thẻ tín dụng](accounts/cards/_INDEX.md), [Ngân hàng](accounts/banks/_INDEX.md), [Số dư sinh lời](accounts/yield-pockets/vpbank-premier.md), và [Vàng & Đầu tư](accounts/wealth/_INDEX.md).
-- `people/` — Hồ sơ công nợ 16 cá nhân ([_INDEX.md](people/_INDEX.md)).
+- [AGENTS.md](AGENTS.md) & [CLAUDE.md](CLAUDE.md) — Quy tắc vận hành, Anti-Loop & Fast-Path dành cho AI Agent.
+- `accounts/` — Hồ sơ `.md` của [26 thẻ tín dụng](accounts/cards/_INDEX.md), [Ngân hàng](accounts/banks/_INDEX.md), [Số dư sinh lời](accounts/yield-pockets/vpbank-premier.md), và [Vàng & Đầu tư](accounts/wealth/_INDEX.md).
+- `people/` — Hồ sơ công nợ cá nhân ([_INDEX.md](people/_INDEX.md)).
 - `config/` — Từ điển [MCC](config/mcc/mcc-dictionary.md), [Subscriptions](config/subscriptions/active-subscriptions.md), và [Bank Mappings](config/bank-mappings/banks.md).
-- `skills/` — 9 Agent Skills chuẩn hóa (`submit-txn`, `batch-transfer`, `yield-interest`, `card-advisor`, `debt-rollover`, `reconcile-statement`, `samsung-image-to-txn`, `wealth-gold`, `monthly-report`).
-- `dashboards/` — 4 Obsidian DataviewJS Dashboards chạy trực tiếp trên Mac & iPad.
+- `skills/` — 14 Agent Skills phân nhóm theo domain ([skills/_INDEX.md](skills/_INDEX.md)): `transactions/`, `banking/` (`salary-flow.md`, `services-cron.md`, `batch-transfer.md`, `yield-interest.md`), `debt/`, `cards/`, `reports/`, `wealth/`.
+- `dashboards/` — 8 Obsidian DataviewJS Dashboards + View OOP (`_views/entity_txns.js`, `_views/accounts_cards.js`) hỗ trợ **Live DB Sync** (`🔄 Live DB` → `⚡ Live DB (ON)`).
+- `web/` — Obsidian Online Viewer trên Cloudflare Workers Assets (`https://finance-manage-ag.namnt05.workers.dev/`) bảo vệ bằng Auth Gate (`web/worker.js`, `BRIDGE_API_TOKEN`).
+- `bridges/cloudflare-worker/` — Online Bridge (`finance-manage-ag-bridge`) chạy Telegram Bot, MCP Streamable HTTP (Claude/Mistral), `/api/full-snapshot`, Learn-by-Me (`public.agent_aliases`), và auto-discover model AI sống (Gemini, Groq, NVIDIA NIM, OpenRouter).
 - `database/` — Schema SQL (`01_tables.sql`, `02_views.sql`) và RPC (`01_rpc.sql`) trên Neon PostgreSQL.
-- `scripts/` — `neon_cli.py`, `batch_xlsx.py`, và `sheet-sync/Code.js`.
+- `scripts/` — `neon_cli.py`, `services_autopay.py`, `batch_xlsx.py`, và `sheet-sync/Code.js`.
+- `logs/` — Log runtime cục bộ (`logs/obsidian-live.log`, gitignored).
+
+---
+
+## ⚡ Đồng Bộ Live & Tự Động Hóa (Cloudflare + GitHub Actions)
+
+1. **Obsidian ↔ Web ↔ Telegram Live DB:**
+   - Endpoint `GET /api/full-snapshot` trên `finance-manage-ag-bridge` trả dữ liệu Neon DB live (header `Cache-Control: no-store`).
+   - Trên Obsidian (`00-Command-Center`, Card Grid, trang chi tiết) và Web Online, bấm **`🔄 Live DB`** 1 lần để lưu `BRIDGE_API_TOKEN` → tự động đồng bộ mỗi 30 giây và ghi cập nhật `dashboards/_data/neon_snapshot.json` trên đĩa.
+2. **Services Monthly Tự Động 100% (GitHub Actions):**
+   - `.github/workflows/services-autopay.yml` (07:10 VN mỗi ngày): chuyển holding `Vcb Salad → Vcb Digi` đầu tháng và tự ghi bill `Bills & Utilities` theo ngày (01 Google One, 18 iCloud, 20 YouTube).
+   - `.github/workflows/services-member-split.yml` (07:15 VN ngày 01 hàng tháng): chạy `neon_cli.py run-services-cron --execute` chia công nợ slot cho các thành viên, sync Google Sheet và cập nhật `neon_snapshot.json`.
+3. **Learn-by-Me (`public.agent_aliases`):**
+   - Viết tắt dạy qua Telegram/Claude/Mistral (`save_learned_alias`) được lưu vĩnh viễn trong Neon DB và tự động nạp cho cả 3 kênh.
 
 ---
 
