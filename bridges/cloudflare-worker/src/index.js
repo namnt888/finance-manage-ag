@@ -1458,14 +1458,24 @@ export default {
     const url = new URL(request.url);
     const cors = {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Bridge-Token",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Bridge-Token, Mcp-Session-Id, Mcp-Protocol-Version",
+      "Access-Control-Expose-Headers": "Mcp-Session-Id",
     };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
     try {
-      // 0. Streamable HTTP MCP Endpoint (for Mistral Le Chat Custom Connector)
-      if (url.pathname === "/mcp" && request.method === "POST") {
-        return await handleMcpRequest(request, env, cors);
+      // 0. Streamable HTTP MCP Endpoint (for Gemini, Claude & Mistral Custom Connectors)
+      if (url.pathname === "/mcp") {
+        if (request.method === "POST") {
+          return await handleMcpRequest(request, env, cors);
+        }
+        if (request.method === "DELETE") {
+          return new Response(null, { status: 204, headers: cors });
+        }
+        return new Response(JSON.stringify({ error: "Method Not Allowed: use POST /mcp" }), {
+          status: 405,
+          headers: { ...cors, Allow: "POST, DELETE, OPTIONS", "Content-Type": "application/json" },
+        });
       }
 
       // 1. Standalone Mobile / iPad Web UI
