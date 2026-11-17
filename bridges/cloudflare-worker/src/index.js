@@ -155,6 +155,25 @@ Chỉ trả về JSON hợp lệ.`;
   return JSON.parse(data.choices[0].message.content);
 }
 
+function inferCategoryName(parsed) {
+  const explicit = parsed.category_name || parsed.category;
+  if (explicit && String(explicit).trim()) return String(explicit).trim();
+  const t = String(parsed.type || "expense").toLowerCase();
+  const st = String(parsed.subtype || "").toLowerCase();
+  const notes = String(parsed.notes || "");
+  if (st === "repayment") return "Repayment";
+  if (/hoàn tiền|refund/i.test(notes)) return "Refund";
+  if (t === "transfer" || /chuyển|rút|internal transfer|pay .*sao kê/i.test(notes)) return "Internal Transfer";
+  if (t === "income") {
+    if (/lương|salary|salad\s*t\d+/i.test(notes)) return "Salary";
+    return "Other Income";
+  }
+  if (/youtube|icloud|google one|tiền điện|tiền nước|internet|bill/i.test(notes)) return "Bills & Utilities";
+  if (/ăn|uống|cơm|phở|bún|cafe|coffee|trà sữa|grabfood|shopeefood/i.test(notes)) return "Food & Dining";
+  if (st === "lent") return "Withdraw";
+  return "Uncategorized";
+}
+
 async function submitParsedTxnToNeon(env, parsed) {
   const occurredAt = parsed.occurred_at || null;
   const rows = await queryNeon(
@@ -180,21 +199,37 @@ async function submitParsedTxnToNeon(env, parsed) {
   );
   const txnResult = rows[0]?.result || rows[0];
   const txnId = txnResult?.id;
-  const catLookup = parsed.category_name || parsed.category;
-  if (txnId && (catLookup || parsed.is_sync_sheet === false)) {
+  const explicitCat = parsed.category_name || parsed.category;
+  if (txnId) {
+    const existingRows = await queryNeon(env, `SELECT category_id FROM public.transactions WHERE id = $1::uuid LIMIT 1`, [txnId]).catch(() => []);
+    const currentCatId = existingRows[0]?.category_id || txnResult?.category_id || null;
+    const catLookup = explicitCat || (!currentCatId ? inferCategoryName(parsed) : null);
+
     const sets = [];
     const upParams = [];
     if (catLookup) {
-      const catRows = await queryNeon(
+      let catRows = await queryNeon(
         env,
-        `SELECT id FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
+        `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
         [String(catLookup).trim()]
       );
+      if (!catRows[0]?.id) {
+        const fallback = inferCategoryName({ ...parsed, category_name: null, category: null });
+        catRows = await queryNeon(
+          env,
+          `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
+          [fallback]
+        );
+      }
       if (catRows[0]?.id) {
         upParams.push(catRows[0].id);
         sets.push(`category_id = $${upParams.length}::uuid`);
         txnResult.category_id = catRows[0].id;
+        txnResult.category_name = catRows[0].name;
       }
+    } else if (currentCatId) {
+      const curCat = await queryNeon(env, `SELECT name FROM public.categories WHERE id = $1::uuid LIMIT 1`, [currentCatId]).catch(() => []);
+      if (curCat[0]?.name) txnResult.category_name = curCat[0].name;
     }
     if (parsed.is_sync_sheet === false) {
       sets.push("is_sync_sheet = false");
@@ -434,19 +469,22 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "submit_finance_transaction",
-    description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+    description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
     inputSchema: {
       type: "object",
-      required: ["amount", "type", "account_name"],
+      required: ["amount", "type", "account_name", "category_name"],
       properties: {
         amount: { type: "number", description: "Positive amount in VND" },
         type: { type: "string", enum: ["expense", "income", "transfer"] },
         account_name: { type: "string", description: "Exact account, card, or yield pocket name (e.g. Shinhan Supreme, Vpbank Premier)" },
+        category_name: { type: "string", description: "Exact category name or code from public.categories (e.g. Other Income, Salary, Food & Dining, Internal Transfer, Bills & Utilities, Repayment, Refund, Uncategorized)" },
         person_name: { type: "string", description: "Person name for debt/repayment (optional)" },
         notes: { type: "string", description: "Transaction note" },
+        occurred_at: { type: "string", description: "Optional ISO timestamp e.g. 2026-11-17T09:00:00+07:00" },
         subtype: { type: "string", description: "lent or repayment (optional)" },
         shop_source: { type: "string", description: "Shop or bank name (optional)" },
         cashback_share_percent: { type: "number", default: 0 },
+        is_sync_sheet: { type: "boolean", default: true },
       },
     },
   },
@@ -643,8 +681,13 @@ function formatDeleteResultMessage(res) {
   ];
   if (ua) {
     lines.push("");
-    lines.push(`💳 *${ua.account_name}* (SK ngày ${ua.billing_day || "-"} • Hạn TT ngày ${ua.payment_due_day || "-"})`);
-    lines.push(`• Khả dụng: *${fmtVnd(ua.available_balance)}* | Dư nợ: *${fmtVnd(ua.utilized_debt)}* | HM: ${fmtVnd(ua.effective_credit_limit)}`);
+    if (ua.type === "credit_card") {
+      lines.push(`💳 *${ua.account_name}* (SK ngày ${ua.billing_day || "-"} • Hạn TT ngày ${ua.payment_due_day || "-"})`);
+      lines.push(`• Khả dụng: *${fmtVnd(ua.available_balance)}* | Dư nợ: *${fmtVnd(ua.utilized_debt)}* | HM: ${fmtVnd(ua.effective_credit_limit)}`);
+    } else {
+      lines.push(`🏦 *${ua.account_name}*`);
+      lines.push(`• Số dư riêng: *${fmtVnd(ua.own_balance)}* | Tổng khả dụng (+Hũ): *${fmtVnd(ua.available_balance)}*`);
+    }
   }
   if (ss) {
     lines.push(ss.status === "ok" || ss.ok ? `📄 Google Sheet (${b.person_name}): Đã đồng bộ lại ✅` : `⚠️ Sheet sync: ${ss.error || JSON.stringify(ss)}`);
@@ -735,6 +778,7 @@ function extractWriteReceipts(fnName, fnArgs, out) {
       type: out.type || fnArgs.type,
       amount: out.amount ?? fnArgs.amount,
       account: out.executed_account || fnArgs.account_name,
+      category: out.category_name || fnArgs.category_name || null,
       cycle: out.persisted_cycle_tag || null,
       updated_account: out.updated_account || null,
     }];
@@ -777,7 +821,7 @@ function formatWriteReceiptsBlock(receipts) {
   if (!receipts.length) return "";
   const lines = receipts.map((r) => {
     const amt = r.amount != null ? `${Number(r.amount).toLocaleString("en-US")} ₫` : "";
-    const meta = [r.action, r.type, amt, r.account, r.cycle ? `cycle ${r.cycle}` : null].filter(Boolean).join(" • ");
+    const meta = [r.action, r.type, amt, r.account, r.category ? `cat: ${r.category}` : null, r.cycle ? `cycle ${r.cycle}` : null].filter(Boolean).join(" • ");
     let line = `• \`${r.id}\`${meta ? ` (${meta})` : ""}`;
     if (r.updated_account && r.updated_account.available_balance != null) {
       const u = r.updated_account;
