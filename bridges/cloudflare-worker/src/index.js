@@ -1533,7 +1533,7 @@ export default {
           p.wiki_path = `people/${slugify(p.person_name)}`;
         }
         return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts }), {
-          headers: { ...cors, "Content-Type": "application/json" },
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store, no-cache, must-revalidate" },
         });
       }
 

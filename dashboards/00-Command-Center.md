@@ -66,9 +66,10 @@ let snap = null;
 let ccLive = false;
 const ccTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
 const fetchCcLive = async (tok) => {
-  const r = await fetch("https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot", {
+  const r = await fetch(`https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`, {
     headers: { "X-Bridge-Token": tok },
-    signal: AbortSignal.timeout(6000),
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
   });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();

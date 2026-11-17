@@ -368,9 +368,10 @@ class AccountsCardGridView {
     let isLive = false;
     const savedTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
     const fetchLive = async (tok) => {
-      const r = await fetch("https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot", {
+      const r = await fetch(`https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`, {
         headers: { "X-Bridge-Token": tok },
-        signal: AbortSignal.timeout(6000),
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const json = await r.json();
