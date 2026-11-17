@@ -2099,6 +2099,16 @@ class EntityPageView {
     const savedBridgeTok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch (e) { return ""; } })();
     let isWritingLocalSnap = false;
     let lastLiveErr = "";
+    const appendObsLog = async (source, errMsg, tokLen = 0) => {
+      try {
+        if (typeof this.app?.vault?.adapter?.write !== "function") return;
+        const logPath = "logs/obsidian-live.log";
+        const line = `[${new Date().toISOString()}] [${source}] ${errMsg} (tok_len=${tokLen})\n`;
+        let prev = "";
+        try { if (await this.app.vault.adapter.exists(logPath)) prev = await this.app.vault.adapter.read(logPath); } catch (e) {}
+        await this.app.vault.adapter.write(logPath, (prev + line).slice(-16000));
+      } catch (e) {}
+    };
     const fetchLiveSnapshot = async (tok) => {
       const url = `https://finance-manage-ag-bridge.namnt05.workers.dev/api/full-snapshot?_t=${Date.now()}`;
       let json = null;
@@ -2118,6 +2128,10 @@ class EntityPageView {
           }
         } catch (e2) {
           lastLiveErr = e2?.message || fetchErr?.message || "Fetch failed";
+          if (/401/.test(lastLiveErr)) {
+            try { localStorage.removeItem("ep_bridge_token"); } catch (e) {}
+          }
+          appendObsLog(`entity_txns:${this.targetName || this.mode}`, lastLiveErr, String(tok || "").length);
           throw new Error(lastLiveErr);
         }
       }

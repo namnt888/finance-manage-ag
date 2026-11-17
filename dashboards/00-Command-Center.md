@@ -73,13 +73,27 @@ const fetchCcLive = async (tok) => {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     j = await r.json();
   } catch (fetchErr) {
-    const reqFn = (typeof window !== "undefined" && window.requestUrl) || (typeof require === "function" && require("obsidian")?.requestUrl);
-    if (typeof reqFn === "function") {
-      const resp = await reqFn({ url, method: "GET", headers: { "X-Bridge-Token": tok } });
-      if (resp.status >= 400) throw new Error(`HTTP ${resp.status}`);
-      j = resp.json || JSON.parse(resp.text);
-    } else {
-      throw fetchErr;
+    try {
+      const reqFn = (typeof window !== "undefined" && window.requestUrl) || (typeof require === "function" && require("obsidian")?.requestUrl);
+      if (typeof reqFn === "function") {
+        const resp = await reqFn({ url, method: "GET", headers: { "X-Bridge-Token": tok } });
+        if (resp.status >= 400) throw new Error(`HTTP ${resp.status}`);
+        j = resp.json || JSON.parse(resp.text);
+      } else {
+        throw fetchErr;
+      }
+    } catch (e2) {
+      const msg = e2?.message || fetchErr?.message || "Fetch failed";
+      if (/401/.test(msg)) { try { localStorage.removeItem("ep_bridge_token"); } catch (e) {} }
+      try {
+        if (typeof app?.vault?.adapter?.write === "function") {
+          const lp = "logs/obsidian-live.log";
+          let prev = "";
+          try { if (await app.vault.adapter.exists(lp)) prev = await app.vault.adapter.read(lp); } catch (e) {}
+          await app.vault.adapter.write(lp, (prev + `[${new Date().toISOString()}] [command-center] ${msg} (tok_len=${String(tok || "").length})\n`).slice(-16000));
+        }
+      } catch (e) {}
+      throw new Error(msg);
     }
   }
   if (typeof app?.vault?.adapter?.write === "function") {
