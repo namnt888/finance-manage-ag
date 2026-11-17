@@ -2238,17 +2238,7 @@ class EntityPageView {
       }
     };
     topBar.appendChild(btnLiveDb);
-    if (savedBridgeTok) {
-      const liveIv = setInterval(async () => {
-        if (!root.isConnected) { clearInterval(liveIv); return; }
-        if (this.selectedIds.size > 0) return;
-        try {
-          this.snap = await fetchLiveSnapshot(savedBridgeTok);
-          this.resolveEntity();
-          this.renderReportAndTxns();
-        } catch (e) {}
-      }, 30000);
-    }
+    // Auto-polling disabled to preserve DB compute/egress quota; use 🔄 Refresh or 🔄 Live DB button on demand.
     const btnCollapse12 = document.createElement("button");
     btnCollapse12.type = "button";
     btnCollapse12.className = "ep-toggle-all";
