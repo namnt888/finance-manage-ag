@@ -10,7 +10,45 @@
  * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Neon RPC + Sheet Sync)
  */
 
+function useD1(env) {
+  const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
+  if (mode === "postgres" || mode === "neon" || mode === "supabase") return false;
+  return Boolean(env.DB);
+}
+
+function translatePgToSqlite(sql, params = []) {
+  const outParams = [];
+  let outSql = String(sql || "")
+    .replace(/\bpublic\./gi, "")
+    .replace(/::(uuid|numeric|text|timestamptz|bigint|jsonb|int|integer|date|boolean)\b/gi, "")
+    .replace(/\bNULLS\s+LAST\b/gi, "")
+    .replace(/\bILIKE\b/gi, "LIKE")
+    .replace(/COALESCE\((\w+\.)?([a-z_]+),\s*true\)\s*=\s*true/gi, "COALESCE($1$2, 1) = 1")
+    .replace(/\b(is_active|is_sync_sheet|not_calculate_balance|is_min_spend_met|is_excluded)\s*=\s*true\b/gi, "$1 = 1")
+    .replace(/\b(is_active|is_sync_sheet|not_calculate_balance|is_min_spend_met|is_excluded)\s*=\s*false\b/gi, "$1 = 0")
+    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD"T"HH24:MI:SS'\)/gi, "strftime('%Y-%m-%dT%H:%M:%S', datetime($1, '+7 hours'))")
+    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI'\)/gi, "strftime('%Y-%m-%d %H:%M', datetime($1, '+7 hours'))")
+    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI:SS'\)/gi, "strftime('%Y-%m-%d %H:%M:%S', datetime($1, '+7 hours'))")
+    .replace(/ABS\(EXTRACT\(EPOCH\s+FROM\s+\(([^-]+?)\s*-\s*(\$\d+)\)\)\)\s*<=\s*(\d+)/gi, "(ABS(julianday($1) - julianday($2)) * 86400 <= $3)")
+    .replace(/array_agg\((?:DISTINCT\s+)?([^)]+?)\s+ORDER\s+BY\s+[^)]+\)/gi, "GROUP_CONCAT(DISTINCT $1)")
+    .replace(/COALESCE\(([^,]+),\s*ARRAY\[\]\)/gi, "COALESCE($1, '')")
+    .replace(/\bnow\(\)/gi, "datetime('now')")
+    .replace(/\$\d+/g, (m) => {
+      const idx = Number(m.slice(1)) - 1;
+      const v = idx >= 0 && idx < params.length ? params[idx] : null;
+      outParams.push(typeof v === "boolean" ? (v ? 1 : 0) : (v === undefined ? null : v));
+      return "?";
+    });
+  return { sql: outSql, params: outParams };
+}
+
 async function queryNeon(env, sql, params = []) {
+  if (useD1(env)) {
+    const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
+    const stmt = env.DB.prepare(sSql).bind(...sParams);
+    const res = await stmt.all();
+    return res.results || [];
+  }
   const dbUrl = (env.NEON_DATABASE_URL || "").trim();
   const match = dbUrl.match(/@([^:/?]+)/);
   if (!match) throw new Error("Missing or invalid NEON_DATABASE_URL secret");
@@ -183,30 +221,123 @@ function inferCategoryName(parsed) {
   return "Uncategorized";
 }
 
-async function submitParsedTxnToNeon(env, parsed) {
-  const occurredAt = parsed.occurred_at || null;
-  const rows = await queryNeon(
+function computeCycleTagJs(isoStr, billingDay) {
+  const d = isoStr ? new Date(isoStr) : new Date();
+  const vn = new Date(d.getTime() + 7 * 3600 * 1000);
+  let y = vn.getUTCFullYear();
+  let m = vn.getUTCMonth() + 1;
+  const day = vn.getUTCDate();
+  if (billingDay && Number(billingDay) > 0 && day >= Number(billingDay)) {
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
+async function submitParsedTxnToD1(env, parsed) {
+  const acctRows = await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
+  if (!acctRows.length) throw new Error(`Account not found: ${parsed.account_name}`);
+  let execAcct = acctRows[0];
+  const amount = Math.abs(Number(parsed.amount || 0));
+  const txnType = String(parsed.type || "expense").toLowerCase();
+  const occurredAt = parsed.occurred_at || new Date().toISOString();
+  const notes = parsed.notes || "Auto-submitted via Online Bridge";
+
+  if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
+    const pRows = await queryNeon(env, "SELECT id, name, type, billing_day FROM public.accounts WHERE id = $1 LIMIT 1", [execAcct.parent_id]);
+    if (pRows.length) {
+      const parentAcct = pRows[0];
+      const xferCat = await queryNeon(env, "SELECT id FROM public.categories WHERE LOWER(name) = 'internal transfer' LIMIT 1");
+      const xferCatId = xferCat[0]?.id || null;
+      const cycNow = computeCycleTagJs(occurredAt, null);
+      await queryNeon(
+        env,
+        `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
+         VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7)`,
+        [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes})`, cycNow]
+      );
+      await queryNeon(
+        env,
+        `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
+         VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7)`,
+        [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes})`, cycNow]
+      );
+      execAcct = parentAcct;
+    }
+  }
+
+  let personId = null;
+  if (parsed.person_name) {
+    const pRows = await queryNeon(env, "SELECT id FROM public.people WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1)) LIMIT 1", [parsed.person_name]);
+    if (pRows.length) personId = pRows[0].id;
+  }
+  let shopId = null;
+  if (parsed.shop_source) {
+    const sRows = await queryNeon(env, "SELECT id FROM public.shops WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.shop_source]);
+    if (sRows.length) shopId = sRows[0].id;
+  }
+
+  const persistedCycle = parsed.persisted_cycle_tag || computeCycleTagJs(occurredAt, execAcct.type === "credit_card" ? execAcct.billing_day : null);
+  const debtCycle = parsed.debt_cycle_tag || (personId ? persistedCycle : null);
+  const sharePct = Number(parsed.cashback_share_percent || 0);
+  const shareFix = Number(parsed.cashback_share_fixed || 0);
+  const finalPrice = Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
+  const txnId = crypto.randomUUID();
+
+  await queryNeon(
     env,
-    `SELECT public.submit_agent_txn(
-      $1::numeric, $2::text, $3::text, $4::text, $5::text,
-      COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
-    ) AS result`,
+    `INSERT INTO public.transactions (
+       id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
+       occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+       cashback_share_percent, cashback_share_fixed, is_sync_sheet
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16)`,
     [
-      Number(parsed.amount),
-      parsed.type || "expense",
-      parsed.account_name,
-      parsed.person_name || null,
-      parsed.notes || "Auto-submitted via Online Bridge",
-      occurredAt,
-      parsed.subtype || null,
-      parsed.shop_source || null,
-      Number(parsed.cashback_share_percent || 0),
-      Number(parsed.cashback_share_fixed || 0),
-      parsed.persisted_cycle_tag || null,
-      parsed.debt_cycle_tag || null,
+      txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
+      personId, shopId, parsed.shop_source || null, occurredAt, notes,
+      persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
     ]
   );
-  const txnResult = rows[0]?.result || rows[0];
+
+  return {
+    id: txnId,
+    executed_account: execAcct.name,
+    type: txnType,
+    amount,
+    final_price: finalPrice,
+    persisted_cycle_tag: persistedCycle,
+    debt_cycle_tag: debtCycle,
+  };
+}
+
+async function submitParsedTxnToNeon(env, parsed) {
+  const occurredAt = parsed.occurred_at || null;
+  let txnResult;
+  if (useD1(env)) {
+    txnResult = await submitParsedTxnToD1(env, parsed);
+  } else {
+    const rows = await queryNeon(
+      env,
+      `SELECT public.submit_agent_txn(
+        $1::numeric, $2::text, $3::text, $4::text, $5::text,
+        COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
+      ) AS result`,
+      [
+        Number(parsed.amount),
+        parsed.type || "expense",
+        parsed.account_name,
+        parsed.person_name || null,
+        parsed.notes || "Auto-submitted via Online Bridge",
+        occurredAt,
+        parsed.subtype || null,
+        parsed.shop_source || null,
+        Number(parsed.cashback_share_percent || 0),
+        Number(parsed.cashback_share_fixed || 0),
+        parsed.persisted_cycle_tag || null,
+        parsed.debt_cycle_tag || null,
+      ]
+    );
+    txnResult = rows[0]?.result || rows[0];
+  }
   const txnId = txnResult?.id;
   const explicitCat = parsed.category_name || parsed.category;
   if (txnId) {
@@ -1603,12 +1734,49 @@ export default {
         for (const b of balances) {
           const slug = slugify(b.account_name);
           b.wiki_path = b.is_yield_pocket ? `accounts/yield-pockets/${slug}` : (b.type === "credit_card" ? `accounts/cards/${slug}` : `accounts/banks/${slug}`);
+          if (typeof b.child_yield_pockets === "string") {
+            b.child_yield_pockets = b.child_yield_pockets ? b.child_yield_pockets.split(",").filter(Boolean) : [];
+          }
+          if (typeof b.linked_cards === "string") {
+            b.linked_cards = b.linked_cards ? b.linked_cards.split(",").filter(Boolean) : [];
+          }
+          b.is_active = Boolean(b.is_active);
+          b.is_family = Boolean(b.is_family);
+          b.is_yield_pocket = Boolean(b.is_yield_pocket);
         }
         for (const p of people) {
           p.wiki_path = `people/${slugify(p.person_name)}`;
         }
         return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts }), {
           headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store, no-cache, must-revalidate" },
+        });
+      }
+
+      // 3b. Dual-Backend SQL & Backup Export Endpoints (for neon_cli.py & D1 <-> Supabase/Neon migration)
+      if (url.pathname === "/api/d1-sql" && request.method === "POST") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const body = await request.json();
+        const rows = await queryNeon(env, body.query || "", Array.isArray(body.params) ? body.params : []);
+        return new Response(JSON.stringify({ backend: useD1(env) ? "d1" : "postgres", rows }), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.pathname === "/api/export-backup") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const tables = ["accounts", "categories", "shops", "people", "transactions", "cashback_cycles", "cashback_rules", "services", "subscriptions", "agent_aliases", "deploy_configs"];
+        const dump = { exported_at: new Date().toISOString(), backend: useD1(env) ? "d1" : "postgres", tables: {} };
+        for (const tbl of tables) {
+          dump.tables[tbl] = await queryNeon(env, `SELECT * FROM public.${tbl}`).catch(() => []);
+        }
+        return new Response(JSON.stringify(dump, null, 2), {
+          headers: { ...cors, "Content-Type": "application/json" },
         });
       }
 

@@ -1,0 +1,374 @@
+-- ============================================================================
+-- finance-manage-ag: Cloudflare D1 (SQLite) Schema & Views
+-- 1:1 Parity with Neon PostgreSQL (database/schema/01_tables.sql & 02_views.sql)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  initial_balance REAL DEFAULT 0,
+  cashback_policy TEXT,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  parent_id TEXT,
+  credit_limit REAL DEFAULT 0,
+  status TEXT DEFAULT 'active',
+  image_url TEXT,
+  cashback_type TEXT DEFAULT 'standard',
+  billing_day INTEGER,
+  payment_due_day INTEGER,
+  receiver_name TEXT,
+  account_number TEXT,
+  bank_receive TEXT,
+  bank_number TEXT,
+  is_salary_account INTEGER DEFAULT 0,
+  last_salary_amount REAL DEFAULT 0,
+  initial_quantity REAL,
+  initial_unit TEXT,
+  sheet_full_img TEXT,
+  is_mom_salary_account INTEGER DEFAULT 0,
+  annual_fee REAL DEFAULT 0,
+  interest_config TEXT,
+  fx_fee_rate REAL,
+  fx_fee_on_refund INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+  id TEXT PRIMARY KEY,
+  code TEXT,
+  name TEXT NOT NULL,
+  type TEXT,
+  parent_id TEXT,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  image_url TEXT,
+  mcc TEXT
+);
+
+CREATE TABLE IF NOT EXISTS shops (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  image_url TEXT
+);
+
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  label TEXT,
+  image_url TEXT,
+  sheet_url TEXT,
+  has_electricity INTEGER DEFAULT 0,
+  has_water INTEGER DEFAULT 0,
+  repay_account_id TEXT,
+  is_favorite INTEGER DEFAULT 0,
+  sheet_show_bank_account INTEGER DEFAULT 0,
+  sheet_show_qr_image INTEGER DEFAULT 0,
+  sheet_mode TEXT DEFAULT 'cycle',
+  sheet_year_url TEXT,
+  disable_installment_gen INTEGER DEFAULT 0,
+  sheet_receipt_info TEXT,
+  balance_tolerance REAL
+);
+
+CREATE TABLE IF NOT EXISTS cashback_rules (
+  id TEXT PRIMARY KEY,
+  account_id TEXT,
+  category_id TEXT,
+  rate REAL DEFAULT 0,
+  fixed_amount REAL DEFAULT 0,
+  max_budget REAL,
+  created_at TEXT DEFAULT (datetime('now')),
+  is_excluded INTEGER DEFAULT 0,
+  merchant_match TEXT,
+  min_cycle_spend REAL DEFAULT 0,
+  exclude_mcc TEXT,
+  sub_caps TEXT DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS cashback_cycles (
+  id TEXT PRIMARY KEY,
+  account_id TEXT,
+  cycle_tag TEXT NOT NULL,
+  spent_amount REAL DEFAULT 0,
+  virtual_profit REAL DEFAULT 0,
+  real_awarded REAL DEFAULT 0,
+  status TEXT DEFAULT 'open',
+  cb_min_spend REAL DEFAULT 0,
+  cb_max_budget REAL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id TEXT PRIMARY KEY,
+  amount REAL NOT NULL,
+  type TEXT NOT NULL,
+  account_id TEXT,
+  category_id TEXT,
+  person_id TEXT,
+  occurred_at TEXT DEFAULT (datetime('now')),
+  notes TEXT,
+  raw_input TEXT,
+  status TEXT DEFAULT 'posted',
+  created_at TEXT DEFAULT (datetime('now')),
+  persisted_cycle_tag TEXT,
+  cashback_share_percent REAL DEFAULT 0,
+  cashback_share_fixed REAL DEFAULT 0,
+  shop_id TEXT,
+  shop_source TEXT,
+  subtype TEXT,
+  debt_cycle_tag TEXT,
+  from_account_id TEXT,
+  final_price REAL,
+  recon TEXT,
+  not_calculate_balance INTEGER DEFAULT 0,
+  is_sync_sheet INTEGER DEFAULT 1,
+  cancelled_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cashback_entries (
+  id TEXT PRIMARY KEY,
+  transaction_id TEXT,
+  account_id TEXT,
+  amount REAL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  code TEXT,
+  price_per_cycle REAL DEFAULT 0,
+  total_slots INTEGER DEFAULT 1,
+  is_active INTEGER DEFAULT 1,
+  account_id TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id TEXT PRIMARY KEY,
+  service_id TEXT,
+  person_id TEXT,
+  account_id TEXT,
+  slot_number INTEGER DEFAULT 1,
+  next_due TEXT,
+  prepaid_until TEXT,
+  is_active INTEGER DEFAULT 1,
+  last_synced_at TEXT,
+  is_synced INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS batches (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  source_account_id TEXT,
+  month_year TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS batch_items (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT,
+  target_account_id TEXT,
+  cleared_account_id TEXT,
+  phase_name TEXT,
+  receiver_name TEXT,
+  bank_code TEXT,
+  bank_number TEXT,
+  amount REAL DEFAULT 0,
+  status TEXT DEFAULT 'pending',
+  note TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS deploy_configs (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  person_id TEXT,
+  sheet_url TEXT,
+  config_json TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS telegram_sessions (
+  chat_id TEXT PRIMARY KEY,
+  history TEXT DEFAULT '[]',
+  pending_action TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS agent_aliases (
+  alias TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL DEFAULT 'account',
+  target_name TEXT NOT NULL,
+  notes TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(account_id);
+CREATE INDEX IF NOT EXISTS idx_txn_person ON transactions(person_id);
+CREATE INDEX IF NOT EXISTS idx_txn_occurred ON transactions(occurred_at DESC);
+
+-- ============================================================================
+-- Deterministic Views (SQLite 1:1 parity with Postgres 02_views.sql)
+-- ============================================================================
+
+DROP VIEW IF EXISTS v_transactions_enriched;
+CREATE VIEW v_transactions_enriched AS
+SELECT
+  t.*,
+  a.name AS account_name,
+  a.type AS account_type,
+  a.image_url AS account_image_url,
+  p.name AS person_name,
+  COALESCE(p.label, p.name) AS person_label,
+  c.name AS category_name,
+  c.code AS category_code,
+  c.type AS category_type,
+  s.name AS shop_name,
+  COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag, substr(t.occurred_at, 1, 7)) AS effective_debt_cycle,
+  (ROUND(t.amount * COALESCE(t.cashback_share_percent, 0) / 100.0) + COALESCE(t.cashback_share_fixed, 0)) AS computed_sum_back
+FROM transactions t
+LEFT JOIN accounts a ON a.id = t.account_id
+LEFT JOIN people p ON p.id = t.person_id
+LEFT JOIN categories c ON c.id = t.category_id
+LEFT JOIN shops s ON s.id = t.shop_id;
+
+DROP VIEW IF EXISTS v_account_available_balance;
+CREATE VIEW v_account_available_balance AS
+WITH account_txns AS (
+  SELECT
+    account_id,
+    SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS own_income,
+    SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS own_expense
+  FROM transactions
+  WHERE status = 'posted'
+    AND COALESCE(not_calculate_balance, 0) = 0
+  GROUP BY account_id
+),
+family_map AS (
+  SELECT
+    a.id AS account_id,
+    COALESCE(a.parent_id, a.id) AS family_root_id
+  FROM accounts a
+),
+family_agg AS (
+  SELECT
+    fm.family_root_id,
+    COUNT(a.id) AS member_count,
+    SUM(COALESCE(a.initial_balance, 0)) AS family_initial_balance,
+    SUM(COALESCE(at.own_income, 0)) AS family_income,
+    SUM(COALESCE(at.own_expense, 0)) AS family_expense
+  FROM family_map fm
+  JOIN accounts a ON a.id = fm.account_id
+  LEFT JOIN account_txns at ON at.account_id = a.id
+  GROUP BY fm.family_root_id
+)
+SELECT
+  a.id AS account_id,
+  a.name AS account_name,
+  a.type,
+  a.is_active,
+  a.parent_id,
+  root.name AS family_root_name,
+  (fa.member_count > 1) AS is_family,
+  a.account_number,
+  a.billing_day,
+  a.payment_due_day,
+  a.cashback_type,
+  a.interest_config,
+  COALESCE(a.credit_limit, 0) AS own_credit_limit,
+  COALESCE(root.credit_limit, 0) AS effective_credit_limit,
+  CASE
+    WHEN a.type = 'credit_card' AND COALESCE(a.credit_limit, 0) > 0 THEN
+      COALESCE(a.credit_limit, 0) - COALESCE(at.own_expense, 0) + COALESCE(at.own_income, 0)
+    ELSE
+      COALESCE(a.initial_balance, 0) + COALESCE(at.own_income, 0) - COALESCE(at.own_expense, 0)
+  END AS own_balance,
+  CASE
+    WHEN (fa.member_count > 1 OR a.parent_id IS NOT NULL) AND root.type = 'credit_card' AND COALESCE(root.credit_limit, 0) > 0 THEN
+      COALESCE(root.credit_limit, 0) - COALESCE(fa.family_expense, 0) + COALESCE(fa.family_income, 0)
+    WHEN (fa.member_count > 1 OR a.parent_id IS NOT NULL) AND root.type != 'credit_card' THEN
+      COALESCE(fa.family_initial_balance, 0) + COALESCE(fa.family_income, 0) - COALESCE(fa.family_expense, 0)
+    WHEN a.type = 'credit_card' AND COALESCE(a.credit_limit, 0) > 0 THEN
+      COALESCE(a.credit_limit, 0) - COALESCE(at.own_expense, 0) + COALESCE(at.own_income, 0)
+    ELSE
+      COALESCE(a.initial_balance, 0) + COALESCE(at.own_income, 0) - COALESCE(at.own_expense, 0)
+  END AS available_balance
+FROM accounts a
+JOIN family_map fm ON fm.account_id = a.id
+JOIN accounts root ON root.id = fm.family_root_id
+JOIN family_agg fa ON fa.family_root_id = fm.family_root_id
+LEFT JOIN account_txns at ON at.account_id = a.id;
+
+DROP VIEW IF EXISTS v_person_cycle_debt;
+CREATE VIEW v_person_cycle_debt AS
+WITH base AS (
+  SELECT
+    t.person_id,
+    p.name AS person_name,
+    COALESCE(p.label, p.name) AS person_label,
+    p.sheet_url,
+    COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag, substr(t.occurred_at, 1, 7)) AS debt_cycle_tag,
+    t.type,
+    t.subtype,
+    COALESCE(t.amount, 0) AS amount,
+    COALESCE(t.final_price, t.amount, 0) AS final_price,
+    (ROUND(COALESCE(t.amount, 0) * COALESCE(t.cashback_share_percent, 0) / 100.0) + COALESCE(t.cashback_share_fixed, 0)) AS row_cashback
+  FROM transactions t
+  JOIN people p ON p.id = t.person_id
+  WHERE t.person_id IS NOT NULL
+    AND t.status = 'posted'
+    AND t.cancelled_at IS NULL
+)
+SELECT
+  person_id,
+  person_name,
+  person_label,
+  debt_cycle_tag,
+  SUM(CASE WHEN type = 'expense' AND COALESCE(subtype, '') != 'repayment' THEN amount ELSE 0 END) AS total_original,
+  SUM(CASE WHEN type = 'expense' AND COALESCE(subtype, '') != 'repayment' THEN row_cashback ELSE 0 END) AS total_cashback,
+  SUM(CASE WHEN type = 'expense' AND COALESCE(subtype, '') != 'repayment' THEN final_price ELSE 0 END) AS total_final_price,
+  SUM(CASE WHEN type = 'income' OR subtype = 'repayment' THEN amount ELSE 0 END) AS total_repaid,
+  SUM(CASE WHEN type = 'expense' AND COALESCE(subtype, '') != 'repayment' THEN final_price ELSE 0 END)
+    - SUM(CASE WHEN type = 'income' OR subtype = 'repayment' THEN amount ELSE 0 END) AS net_debt,
+  COUNT(*) AS txn_count,
+  MAX(sheet_url) AS sheet_url
+FROM base
+GROUP BY person_id, person_name, person_label, debt_cycle_tag;
+
+DROP VIEW IF EXISTS v_card_cycle_cashback;
+CREATE VIEW v_card_cycle_cashback AS
+WITH spent AS (
+  SELECT
+    t.account_id,
+    COALESCE(t.persisted_cycle_tag, substr(t.occurred_at, 1, 7)) AS cycle_tag,
+    SUM(CASE WHEN t.type = 'expense' AND COALESCE(t.subtype, '') != 'repayment' THEN ABS(t.amount) ELSE 0 END) AS spent_amount,
+    SUM(ROUND(COALESCE(t.amount, 0) * COALESCE(t.cashback_share_percent, 0) / 100.0) + COALESCE(t.cashback_share_fixed, 0)) AS shared_cashback
+  FROM transactions t
+  WHERE t.status = 'posted'
+  GROUP BY t.account_id, COALESCE(t.persisted_cycle_tag, substr(t.occurred_at, 1, 7))
+)
+SELECT
+  a.id AS account_id,
+  a.name AS account_name,
+  a.billing_day,
+  a.cashback_type,
+  COALESCE(cc.cycle_tag, s.cycle_tag) AS cycle_tag,
+  COALESCE(s.spent_amount, cc.spent_amount, 0) AS spent_amount,
+  COALESCE(cc.cb_min_spend, 0) AS min_spend_required,
+  CASE WHEN COALESCE(s.spent_amount, cc.spent_amount, 0) >= COALESCE(cc.cb_min_spend, 0) THEN 1 ELSE 0 END AS is_min_spend_met,
+  MAX(0, COALESCE(cc.cb_min_spend, 0) - COALESCE(s.spent_amount, cc.spent_amount, 0)) AS min_spend_needed,
+  COALESCE(cc.virtual_profit, 0) AS est_cashback,
+  COALESCE(cc.cb_max_budget, 0) AS max_cashback_cap,
+  CASE WHEN COALESCE(cc.cb_max_budget, 0) > 0 THEN MAX(0, cc.cb_max_budget - COALESCE(cc.virtual_profit, 0)) ELSE 0 END AS remaining_cb_cap,
+  COALESCE(s.shared_cashback, 0) AS shared_cashback,
+  (COALESCE(cc.virtual_profit, 0) - COALESCE(s.shared_cashback, 0)) AS net_vol_profit,
+  COALESCE(cc.real_awarded, 0) AS real_awarded
+FROM accounts a
+LEFT JOIN cashback_cycles cc ON cc.account_id = a.id
+LEFT JOIN spent s ON s.account_id = a.id AND (cc.cycle_tag IS NULL OR s.cycle_tag = cc.cycle_tag)
+WHERE a.type = 'credit_card' AND COALESCE(cc.cycle_tag, s.cycle_tag) IS NOT NULL;

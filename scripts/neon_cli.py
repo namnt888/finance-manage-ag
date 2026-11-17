@@ -35,21 +35,45 @@ def slugify(name):
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
 
 
-def load_neon_url():
-    env_url = os.environ.get("NEON_DATABASE_URL")
-    if env_url:
-        return env_url.strip().strip("\"'")
+def load_env_var(key, default=None):
+    val = os.environ.get(key)
+    if val:
+        return val.strip().strip("\"'")
     env_file = os.path.join(REPO_ROOT, ".env.local")
     if os.path.exists(env_file):
         with open(env_file, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if line.startswith("NEON_DATABASE_URL="):
+                if line.startswith(f"{key}="):
                     return line.split("=", 1)[1].strip().strip("\"'")
+    return default
+
+
+def load_neon_url():
+    val = load_env_var("NEON_DATABASE_URL")
+    if val:
+        return val
     raise RuntimeError("NEON_DATABASE_URL not found in .env.local or environment")
 
 
+def run_d1_bridge_sql(query, params=None):
+    bridge_url = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+    tok = load_env_var("BRIDGE_API_TOKEN", "")
+    body = json.dumps({"query": query, "params": params or []}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{bridge_url}/api/d1-sql",
+        data=body,
+        headers={"Content-Type": "application/json", "X-Bridge-Token": tok, "User-Agent": "finance-neon-cli/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def run_sql(query, params=None):
+    backend = (load_env_var("DB_BACKEND", "") or "").lower()
+    if backend == "d1":
+        return run_d1_bridge_sql(query, params)
     db_url = load_neon_url()
     u = urlparse(db_url)
     endpoint = f"https://{u.hostname}/sql"
@@ -67,6 +91,8 @@ def run_sql(query, params=None):
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_msg = e.read().decode("utf-8", errors="replace")
+        if e.code == 402 and load_env_var("BRIDGE_API_TOKEN"):
+            return run_d1_bridge_sql(query, params)
         raise RuntimeError(f"Neon SQL HTTP {e.code}: {err_msg}")
 
 

@@ -2,6 +2,14 @@ name = "finance-manage-ag-bridge"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
+[vars]
+DB_BACKEND = "d1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "finance-manage-ag-db"
+database_id = "b498508c-38d3-4e79-84c9-2c9272df65ea"
+
 # Secrets to configure via `npx wrangler secret put <NAME>`:
 # - NEON_DATABASE_URL: postgresql://neondb_owner:...@ep-...neon.tech/neondb?sslmode=require
 # - MISTRAL_API_KEY: Mistral API Key (for mistral-small-latest + pixtral-12b-2409 OCR)
