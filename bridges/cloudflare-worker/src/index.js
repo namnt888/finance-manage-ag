@@ -569,21 +569,37 @@ const BRIDGE_TOOLS = [
       },
     },
   },
+  {
+    name: "save_learned_alias",
+    description: "Save a user abbreviation / alias permanently in Neon DB (e.g. 'sh pre' -> 'Shinhan Premier') so Telegram, Mistral, and Claude all remember it in future sessions.",
+    inputSchema: {
+      type: "object",
+      required: ["alias", "target_name"],
+      properties: {
+        alias: { type: "string", description: "Short abbreviation or nickname typed by user (lowercase trimmed)" },
+        target_type: { type: "string", enum: ["account", "person", "category", "shop", "rule"], default: "account" },
+        target_name: { type: "string", description: "Exact canonical name in DB (e.g. Shinhan Premier, Vpbank Premier)" },
+        notes: { type: "string", description: "Optional context" },
+      },
+    },
+  },
 ];
 
 async function executeBridgeTool(env, toolName, args = {}) {
   if (toolName === "get_finance_context") {
-    const [accounts, people, categories, shops] = await Promise.all([
+    const [accounts, people, categories, shops, learned_aliases] = await Promise.all([
       queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
       queryNeon(env, "SELECT name, label FROM public.people ORDER BY name"),
       queryNeon(env, "SELECT id, name, code FROM public.categories ORDER BY name"),
       queryNeon(env, "SELECT id, name FROM public.shops ORDER BY name"),
+      queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
     ]);
     return {
       accounts,
       people,
       categories,
       shops,
+      learned_aliases,
       conventions: {
         internal_transfer: "Use type='transfer' (or expense/income legs), category_name='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
         yield_withdraw: "Submit expense on Yield Pocket (e.g. 'Vpbank Premier') -> RPC auto-creates 2 legs ('Rút ... -> ...' & 'Từ ... chuyển sang')",
@@ -591,6 +607,24 @@ async function executeBridgeTool(env, toolName, args = {}) {
         category_required: "Every transaction MUST have a valid category_name (never NULL)",
       },
     };
+  }
+  if (toolName === "save_learned_alias") {
+    const alias = String(args.alias || "").trim().toLowerCase();
+    const targetName = String(args.target_name || "").trim();
+    const targetType = String(args.target_type || "account").trim().toLowerCase();
+    if (!alias || !targetName) throw new Error("alias and target_name are required");
+    await queryNeon(
+      env,
+      `INSERT INTO public.agent_aliases (alias, target_type, target_name, notes, updated_at)
+       VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (alias) DO UPDATE SET
+         target_type = EXCLUDED.target_type,
+         target_name = EXCLUDED.target_name,
+         notes = EXCLUDED.notes,
+         updated_at = now()`,
+      [alias, targetType, targetName, args.notes || "Learned from chat"]
+    );
+    return { status: "saved", alias, target_type: targetType, target_name: targetName };
   }
   if (toolName === "get_finance_snapshot") {
     const acctFilter = args.account_name ? String(args.account_name).trim() : null;
@@ -891,7 +925,7 @@ async function saveTgSession(env, chatId, history, pendingAction) {
 }
 
 function needsToolGrounding(text) {
-  return /(\d+|xoá|xóa|delete|sửa|update|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|lãi|interest|yield|hũ|bank|card|thẻ|stk|tk|vpbank|vcb|vib|acb|shinhan|mbb|msb|bidv|techcombank|hdbank|sacombank|today|hôm nay|qua|repay|trả nợ|sync|sheet|giao dịch|txn)/i.test(text || "");
+  return /(\d+|xoá|xóa|delete|sửa|update|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|lãi|interest|yield|hũ|bank|card|thẻ|stk|tk|vpbank|vpb|vcb|vib|acb|shinhan|sh|mbb|msb|bidv|techcombank|tcb|hdbank|sacombank|today|hôm nay|qua|repay|trả nợ|sync|sheet|giao dịch|txn|viết tắt|nhớ|learn|alias|là )/i.test(text || "");
 }
 
 function extractWriteReceipts(fnName, fnArgs, out) {
@@ -1063,20 +1097,29 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
 }
 
 async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
-  const providers = await buildTelegramProviderList(env, Boolean(imageUrl));
+  const [providers, aliases] = await Promise.all([
+    buildTelegramProviderList(env, Boolean(imageUrl)),
+    queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
+  ]);
   if (!providers.length) {
-    throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY).");
+    throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY / NVIDIA_API_KEY).");
   }
+  const aliasSection = aliases.length
+    ? `\nTừ điển viết tắt đã học từ user (Learn-by-Me — luôn ưu tiên map theo đây):\n${aliases.map((a) => `• "${a.alias}" (${a.target_type}) -> "${a.target_name}"`).join("\n")}\n`
+    : "";
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet.
+Bạn có các tools: get_finance_context, get_finance_snapshot, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
 Quy tắc BẮT BUỘC:
 1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Neon DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật.
 3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
-4. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
-5. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
-6. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
+4. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
+   - Nếu user viết tắt hoặc tên mơ hồ (VD \`sh\`, \`sh pre\`, \`vcb\`) mà chưa có trong Từ điển viết tắt và khớp nhiều hơn 1 tài khoản/người: **KHÔNG đoán mò**, hãy gọi \`get_finance_context\` lấy các ứng viên khớp rồi hỏi lại user ngắn gọn (liệt kê 2–4 lựa chọn đánh số).
+   - Khi user trả lời làm rõ hoặc dạy trực tiếp (VD *"sh pre là Shinhan Premier"* / *"nhớ dw là VPBank Diamond World"*): **BẮT BUỘC gọi \`save_learned_alias(alias, target_type, target_name)\`** để lưu vĩnh viễn vào Neon DB (dùng chung cho Telegram, Mistral & Claude), sau đó thực hiện tiếp giao dịch đang chờ trong hội thoại (nếu có).
+5. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
+6. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
+7. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
    - **Chỉ trả đúng tài khoản/người được hỏi!** Nếu \`is_exact_match = true\` (VD hỏi \`VPBank\`), CHỈ hiển thị đúng \`VPBank\`; KHÔNG tự liệt kê thêm các thẻ/TK cùng ngân hàng trừ khi user hỏi *"tất cả"* hoặc *"các thẻ ..."*. Tương tự với công nợ, chỉ hiển thị đúng người & kỳ được hỏi.
    - **Không tự thêm dòng \`⚡ provider\`** (hệ thống tự gắn ở cuối).
    - **Bank / Ví / Hũ (\`type !== 'credit_card'\`) — cấm in Dư nợ / HM / SK:**
