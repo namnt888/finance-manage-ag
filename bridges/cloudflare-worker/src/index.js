@@ -67,6 +67,26 @@ async function queryNeon(env, sql, params = []) {
   return data.rows || [];
 }
 
+function parseJsonObject(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function formatVietnamTimestamp(value) {
+  if (!value) return "";
+  const parsed = new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) {
+    return String(value).replace(" ", "T").slice(0, 19);
+  }
+  return new Date(parsed.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 19);
+}
+
 async function syncPersonSheetFromWorker(env, personName, cycleTag) {
   if (!personName) return null;
   const pRows = await queryNeon(
@@ -74,6 +94,7 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
     `SELECT
        p.id, p.name,
        COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
+       COALESCE(NULLIF(dc.spreadsheet_url, ''), p.sheet_url) AS spreadsheet_url,
        p.sheet_receipt_info,
        COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
        COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
@@ -83,23 +104,38 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
      LIMIT 1`,
     [personName]
   );
-  if (!pRows.length || !pRows[0].gas_url) return { status: "skipped" };
+  if (!pRows.length) {
+    return {
+      status: "skipped",
+      reason: `Person not found: ${personName}`,
+      person: personName,
+      cycle_tag: cycleTag || null,
+    };
+  }
+  if (!pRows[0].gas_url) {
+    return {
+      status: "skipped",
+      reason: "No GAS Web App URL configured in deploy_configs or people.sheet_url",
+      person: pRows[0].name,
+      cycle_tag: cycleTag || null,
+    };
+  }
   const person = pRows[0];
   const txns = await queryNeon(
     env,
     `SELECT
        t.id, t.type, t.subtype,
-       to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at,
+       t.occurred_at,
        t.notes,
-       ROUND(COALESCE(t.amount, 0))::bigint AS amount,
+       COALESCE(t.amount, 0) AS amount,
        COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
-       ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
+       COALESCE(t.cashback_share_fixed, 0) AS cashback_share_fixed,
        COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
        COALESCE(t.recon, '') AS recon
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
      LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.person_id = $1::uuid
+     WHERE t.person_id = $1
        AND t.status = 'posted'
        AND COALESCE(t.is_sync_sheet, true) = true
        AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
@@ -111,16 +147,17 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
     id: r.id,
     type: r.type,
     subtype: r.subtype,
-    occurred_at: r.occurred_at,
+    occurred_at: formatVietnamTimestamp(r.occurred_at),
     notes: r.notes || "",
-    amount: Number(r.amount || 0),
+    amount: Math.round(Number(r.amount || 0)),
     cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
-    cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Number(r.cashback_share_fixed) : "",
+    cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Math.round(Number(r.cashback_share_fixed)) : "",
     shop_source: r.shop_source || "",
+    recon: r.recon || "",
     cycle_tag: cycleTag,
   }));
 
-  const receipt = person.sheet_receipt_info || {};
+  const receipt = parseJsonObject(person.sheet_receipt_info);
   const bankInfoStr =
     receipt.bank_receive && receipt.account_number && receipt.receiver_name
       ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
@@ -146,10 +183,29 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
       signal: AbortSignal.timeout(20000),
     });
     const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
-    return { status: "ok", count: records.length, gas: gasJson };
+    if (!gasRes.ok) {
+      return {
+        status: "error",
+        person: person.name,
+        cycle_tag: cycleTag,
+        http_status: gasRes.status,
+        count: records.length,
+        gas: gasJson,
+      };
+    }
+    return {
+      status: "ok",
+      person: person.name,
+      cycle_tag: cycleTag,
+      count: records.length,
+      spreadsheet_url: person.spreadsheet_url || null,
+      gas: gasJson,
+    };
   } catch (err) {
     return {
       status: "timeout",
+      person: person.name,
+      cycle_tag: cycleTag,
       count: records.length,
       message: `GAS phản hồi chậm (>20s): ${err.message}. Không gọi lại để tránh treo.`,
     };
@@ -445,15 +501,19 @@ async function submitBatchTxnsToNeon(env, args = {}) {
     const sum = await getAccountCardSummary(env, acctName);
     if (sum) updatedAccounts.push(sum);
   }
+  for (const item of results) {
+    const accountName = String(item.transaction?.executed_account || "").toLowerCase();
+    item.transaction.updated_account = updatedAccounts.find((account) => String(account.account_name || "").toLowerCase() === accountName) || null;
+  }
 
   return { count: results.length, results, sheet_syncs: sheetSyncs, updated_accounts: updatedAccounts };
 }
 
 async function getAccountCardSummary(env, accountName) {
   if (!accountName) return null;
-  const balRows = await queryNeon(
+  const balances = await queryNeon(
     env,
-    `SELECT b.account_name, b.type, b.own_balance, b.available_balance,
+    `SELECT b.account_id, b.account_name, b.type, b.own_balance, b.available_balance,
             (SELECT COALESCE(SUM(yb.own_balance), 0)
              FROM public.accounts ya
              JOIN public.v_account_available_balance yb ON yb.account_id = ya.id
@@ -462,21 +522,26 @@ async function getAccountCardSummary(env, accountName) {
               THEN (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0))
               ELSE NULL
             END AS utilized_debt,
-            b.effective_credit_limit, b.billing_day, b.payment_due_day,
-            cb.cycle_tag, cb.spent_amount, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap, cb.is_min_spend_met, cb.min_spend_needed
+            b.effective_credit_limit, b.billing_day, b.payment_due_day
      FROM public.v_account_available_balance b
-     LEFT JOIN LATERAL (
-       SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap, remaining_cb_cap, is_min_spend_met, min_spend_needed
-       FROM public.v_card_cycle_cashback c
-       WHERE c.account_id = b.account_id
-       ORDER BY c.cycle_tag DESC NULLS LAST
-       LIMIT 1
-     ) cb ON true
      WHERE LOWER(b.account_name) = LOWER($1)
      LIMIT 1`,
     [accountName]
-  ).catch(() => []);
-  return balRows[0] || null;
+  );
+  if (!balances.length) return null;
+  const balance = balances[0];
+  const cashback = balance.type === "credit_card"
+    ? await queryNeon(
+        env,
+        `SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap,
+                remaining_cb_cap, is_min_spend_met, min_spend_needed
+         FROM public.v_card_cycle_cashback
+         WHERE account_id = $1 AND cycle_tag IS NOT NULL
+         ORDER BY cycle_tag DESC LIMIT 1`,
+        [balance.account_id]
+      )
+    : [];
+  return { ...balance, ...(cashback[0] || {}) };
 }
 
 async function deleteTxnFromNeon(env, txnId, confirm = false) {
@@ -663,6 +728,157 @@ async function updateTxnInNeon(env, args = {}) {
   };
 }
 
+function clampLimit(value, defaultValue, maxValue) {
+  const parsed = Number.parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed)) return defaultValue;
+  return Math.min(maxValue, Math.max(1, parsed));
+}
+
+function requireIsoDate(value, fieldName) {
+  const text = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    throw new Error(`${fieldName} must use YYYY-MM-DD format`);
+  }
+  const parsed = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
+    throw new Error(`${fieldName} is not a valid date`);
+  }
+  return text;
+}
+
+async function getFinanceTransactions(env, args = {}) {
+  const limit = clampLimit(args.limit, 20, 50);
+  const params = [];
+  const predicates = ["1=1"];
+  const add = (value) => { params.push(value); return "$" + params.length; };
+
+  if (args.account_name) {
+    const ref = add(`%${String(args.account_name).trim()}%`);
+    predicates.push(`LOWER(t.account_name) LIKE LOWER(${ref})`);
+  }
+  if (args.person_name) {
+    const ref = add(`%${String(args.person_name).trim()}%`);
+    predicates.push(`(LOWER(COALESCE(t.person_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.person_label, '')) LIKE LOWER(${ref}))`);
+  }
+  if (args.from_date) {
+    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) >= ${add(requireIsoDate(args.from_date, "from_date"))}`);
+  }
+  if (args.to_date) {
+    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) <= ${add(requireIsoDate(args.to_date, "to_date"))}`);
+  }
+  if (args.cycle_tag) {
+    const cycleTag = String(args.cycle_tag).trim();
+    if (!/^\d{4}-\d{2}$/.test(cycleTag)) throw new Error("cycle_tag must use YYYY-MM format");
+    const ref = add(cycleTag);
+    predicates.push(`(t.persisted_cycle_tag = ${ref} OR t.effective_debt_cycle = ${ref})`);
+  }
+  const limitRef = add(limit);
+  const transactions = await queryNeon(
+    env,
+    `SELECT t.id, t.occurred_at, t.type, t.subtype,
+            t.account_name, t.account_type, t.person_name, t.person_label,
+            t.category_name, t.shop_name, t.shop_source,
+            t.amount, t.final_price, t.notes, t.status, t.recon,
+            t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
+            t.from_account_id, fa.name AS target_account_name,
+            t.is_sync_sheet
+     FROM public.v_transactions_enriched t
+     JOIN public.transactions tx ON tx.id = t.id
+     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
+     WHERE ${predicates.join(" AND ")}
+     ORDER BY t.occurred_at DESC, tx.created_at DESC
+     LIMIT ${limitRef}`,
+    params
+  );
+  return { count: transactions.length, limit, transactions };
+}
+
+async function getFinanceSnapshot(env, args = {}) {
+  const acctFilter = args.account_name ? String(args.account_name).trim() : null;
+  const personFilter = args.person_name ? String(args.person_name).trim() : null;
+  const cycleTag = args.cycle_tag ? String(args.cycle_tag).trim() : null;
+  const cashbackCycles = clampLimit(args.cashback_cycles, 1, 12);
+  const includeDebts = args.include_debts === true || Boolean(personFilter);
+
+  if (cycleTag && !/^\d{4}-\d{2}$/.test(cycleTag)) {
+    throw new Error("cycle_tag must use YYYY-MM format");
+  }
+
+  const balanceQuery = acctFilter
+    ? [
+        "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day, (LOWER(account_name) = LOWER($2)) AS is_exact_match FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY is_exact_match DESC, available_balance DESC",
+        [`%${acctFilter}%`, acctFilter],
+      ]
+    : [
+        "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC",
+        [],
+      ];
+
+  const cashbackParams = [];
+  const cashbackFilters = ["cycle_tag IS NOT NULL"];
+  if (acctFilter) {
+    cashbackParams.push(`%${acctFilter}%`);
+    const ref = "$" + cashbackParams.length;
+    cashbackFilters.push(`LOWER(account_name) LIKE LOWER(${ref})`);
+  }
+  if (cycleTag) {
+    cashbackParams.push(cycleTag);
+    const ref = "$" + cashbackParams.length;
+    cashbackFilters.push(`cycle_tag = ${ref}`);
+  }
+  cashbackParams.push(cashbackCycles);
+  const cycleLimitRef = "$" + cashbackParams.length;
+  const cashbackQuery = `WITH ranked AS (
+       SELECT account_name, cycle_tag, spent_amount, min_spend_required,
+              is_min_spend_met, est_cashback, max_cashback_cap,
+              remaining_cb_cap, net_vol_profit,
+              ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS cycle_rank
+       FROM public.v_card_cycle_cashback
+       WHERE ${cashbackFilters.join(" AND ")}
+     )
+     SELECT account_name, cycle_tag, spent_amount, min_spend_required,
+            is_min_spend_met, est_cashback, max_cashback_cap,
+            remaining_cb_cap, net_vol_profit
+     FROM ranked
+     WHERE cycle_rank <= ${cycleLimitRef}
+     ORDER BY cycle_tag DESC, spent_amount DESC`;
+
+  const debtsPromise = includeDebts
+    ? (() => {
+        const params = [];
+        const predicates = ["net_debt <> 0"];
+        if (personFilter) {
+          params.push(`%${personFilter}%`);
+          const ref = "$" + params.length;
+          predicates.push(`(LOWER(person_name) LIKE LOWER(${ref}) OR LOWER(person_label) LIKE LOWER(${ref}))`);
+        }
+        if (cycleTag) {
+          params.push(cycleTag);
+          const ref = "$" + params.length;
+          predicates.push(`debt_cycle_tag = ${ref}`);
+        }
+        return queryNeon(
+          env,
+          `SELECT person_name, debt_cycle_tag, total_original, total_cashback,
+                  total_final_price, total_repaid, net_debt
+           FROM public.v_person_cycle_debt
+           WHERE ${predicates.join(" AND ")}
+           ORDER BY debt_cycle_tag DESC, net_debt DESC`,
+          params
+        );
+      })()
+    : Promise.resolve(null);
+
+  const [balances, cashback, debts] = await Promise.all([
+    queryNeon(env, balanceQuery[0], balanceQuery[1]),
+    queryNeon(env, cashbackQuery, cashbackParams),
+    debtsPromise,
+  ]);
+  const result = { balances, cashback };
+  if (debts) result.debts = debts;
+  return result;
+}
+
 const BRIDGE_TOOLS = [
   {
     name: "get_finance_context",
@@ -671,17 +887,36 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "get_finance_snapshot",
-    description: "Get live account/card balances, remaining credit limits, cashback caps, and person cycle debts from Neon DB. Optionally filter by account_name.",
+    description: "Get a compact live balance snapshot. Optionally filter one account/person/cycle; debts are omitted unless include_debts=true or person_name is supplied.",
     inputSchema: {
       type: "object",
       properties: {
-        account_name: { type: "string", description: "Optional exact or partial account/card name to filter" },
+        account_name: { type: "string", description: "Optional exact or partial account/card name" },
+        person_name: { type: "string", description: "Optional person filter; automatically includes debts" },
+        cycle_tag: { type: "string", description: "Optional YYYY-MM cycle filter" },
+        include_debts: { type: "boolean", default: false },
+        cashback_cycles: { type: "integer", default: 1, minimum: 1, maximum: 12 },
+      },
+    },
+  },
+  {
+    name: "get_finance_transactions",
+    description: "Read only the transactions needed for reconciliation from the live ledger, with account/person/date/cycle filters and a compact response. Defaults to 20 rows, maximum 50.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_name: { type: "string", description: "Optional exact or partial account/card name" },
+        person_name: { type: "string", description: "Optional exact or partial person name/label" },
+        from_date: { type: "string", description: "Inclusive YYYY-MM-DD date" },
+        to_date: { type: "string", description: "Inclusive YYYY-MM-DD date" },
+        cycle_tag: { type: "string", description: "Optional YYYY-MM card/debt cycle" },
+        limit: { type: "integer", default: 20, minimum: 1, maximum: 50 },
       },
     },
   },
   {
     name: "submit_finance_transaction",
-    description: "Submit a transaction to Neon DB, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+    description: "Submit a transaction to Live DB, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
     inputSchema: {
       type: "object",
       required: ["amount", "type", "account_name", "category_name"],
@@ -780,7 +1015,7 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "save_learned_alias",
-    description: "Save a user abbreviation / alias permanently in Neon DB (e.g. 'sh pre' -> 'Shinhan Premier') so Telegram, Mistral, and Claude all remember it in future sessions.",
+    description: "Save a user abbreviation / alias permanently in Live DB (e.g. 'sh pre' -> 'Shinhan Premier') so Telegram, Mistral, and Claude all remember it in future sessions.",
     inputSchema: {
       type: "object",
       required: ["alias", "target_name"],
@@ -836,17 +1071,10 @@ async function executeBridgeTool(env, toolName, args = {}) {
     return { status: "saved", alias, target_type: targetType, target_name: targetName };
   }
   if (toolName === "get_finance_snapshot") {
-    const acctFilter = args.account_name ? String(args.account_name).trim() : null;
-    const [balances, cashback, debts] = await Promise.all([
-      acctFilter
-        ? queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day, (LOWER(account_name) = LOWER($2)) AS is_exact_match FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY is_exact_match DESC, available_balance DESC", [`%${acctFilter}%`, acctFilter])
-        : queryNeon(env, "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC"),
-      acctFilter
-        ? queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL AND LOWER(account_name) LIKE LOWER($1) ORDER BY cycle_tag DESC LIMIT 10", [`%${acctFilter}%`])
-        : queryNeon(env, "SELECT account_name, cycle_tag, spent_amount, min_spend_required, is_min_spend_met, est_cashback, max_cashback_cap, remaining_cb_cap, net_vol_profit FROM public.v_card_cycle_cashback WHERE cycle_tag IS NOT NULL ORDER BY cycle_tag DESC, spent_amount DESC LIMIT 30"),
-      queryNeon(env, "SELECT person_name, debt_cycle_tag, total_original, total_cashback, total_final_price, total_repaid, net_debt FROM public.v_person_cycle_debt WHERE net_debt <> 0 ORDER BY debt_cycle_tag DESC, net_debt DESC"),
-    ]);
-    return { balances, cashback, debts };
+    return await getFinanceSnapshot(env, args);
+  }
+  if (toolName === "get_finance_transactions") {
+    return await getFinanceTransactions(env, args);
   }
   if (toolName === "submit_finance_transaction") {
     return await submitParsedTxnToNeon(env, args);
@@ -1165,7 +1393,7 @@ function extractWriteReceipts(fnName, fnArgs, out) {
         amount: tx.amount,
         account: tx.executed_account,
         cycle: tx.persisted_cycle_tag || null,
-        updated_account: null,
+        updated_account: tx.updated_account || null,
       }));
   }
   if (fnName === "update_finance_transaction" && out.after?.id) {
@@ -1183,6 +1411,10 @@ function extractWriteReceipts(fnName, fnArgs, out) {
     return [{
       action: "delete",
       id: fnArgs.txn_id || out.id || "deleted",
+      type: out.deleted_backup?.type || null,
+      amount: out.deleted_backup?.amount ?? null,
+      account: out.deleted_backup?.account_name || null,
+      updated_account: out.updated_account || null,
     }];
   }
   return [];
@@ -1236,7 +1468,7 @@ function formatWriteReceiptsBlock(receipts) {
     }
     return line;
   });
-  return `\n\n🧾 *Neon DB Receipt (verified):*\n${lines.join("\n")}`;
+  return `\n\n🧾 *Live DB Receipt (verified):*\n${lines.join("\n")}`;
 }
 
 async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false) {
@@ -1358,15 +1590,15 @@ async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
     ? `\nTừ điển viết tắt đã học từ user (Learn-by-Me — luôn ưu tiên map theo đây):\n${aliases.map((a) => `• "${a.alias}" (${a.target_type}) -> "${a.target_name}"`).join("\n")}\n`
     : "";
 
-  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Neon DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
+  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Live DB + Google Sheet).
+Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
 Quy tắc BẮT BUỘC:
-1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Neon DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
-2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật.
+1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Live DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
+2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật. Khi cần lịch sử giao dịch để đối soát -> gọi get_finance_transactions với filter account/person/date/cycle, không quét Drive.
 3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
 4. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
    - Nếu user viết tắt hoặc tên mơ hồ (VD \`sh\`, \`sh pre\`, \`vcb\`) mà chưa có trong Từ điển viết tắt và khớp nhiều hơn 1 tài khoản/người: **KHÔNG đoán mò**, hãy gọi \`get_finance_context\` lấy các ứng viên khớp rồi hỏi lại user ngắn gọn (liệt kê 2–4 lựa chọn đánh số).
-   - Khi user trả lời làm rõ hoặc dạy trực tiếp (VD *"sh pre là Shinhan Premier"* / *"nhớ dw là VPBank Diamond World"*): **BẮT BUỘC gọi \`save_learned_alias(alias, target_type, target_name)\`** để lưu vĩnh viễn vào Neon DB (dùng chung cho Telegram, Mistral & Claude), sau đó thực hiện tiếp giao dịch đang chờ trong hội thoại (nếu có).
+   - Khi user trả lời làm rõ hoặc dạy trực tiếp (VD *"sh pre là Shinhan Premier"* / *"nhớ dw là VPBank Diamond World"*): **BẮT BUỘC gọi \`save_learned_alias(alias, target_type, target_name)\`** để lưu vĩnh viễn vào Live DB (dùng chung cho Telegram, Mistral & Claude), sau đó thực hiện tiếp giao dịch đang chờ trong hội thoại (nếu có).
 5. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
 6. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
 7. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
@@ -1478,7 +1710,7 @@ function renderOpenApiSpec(origin) {
     info: {
       title: "Finance OS — Mistral & Agent Bridge API",
       version: "1.0.0",
-      description: "Zero-VPS API for Mistral Agents to query Neon balances/cashback/debts and submit transactions (with automatic Yield-Pocket routing and Google Sheet sync).",
+      description: "Zero-VPS API for Mistral Agents to query live balances, transactions, cashback and debts, and submit transactions with automatic Yield-Pocket routing and Google Sheet sync.",
     },
     servers: [{ url: origin }],
     paths: {
@@ -1489,10 +1721,25 @@ function renderOpenApiSpec(origin) {
           responses: { "200": { description: "Live JSON snapshot" } },
         },
       },
+      "/api/transactions": {
+        get: {
+          operationId: "getFinanceTransactions",
+          summary: "Read a compact filtered transaction history for reconciliation",
+          parameters: [
+            { name: "account_name", in: "query", schema: { type: "string" } },
+            { name: "person_name", in: "query", schema: { type: "string" } },
+            { name: "from_date", in: "query", schema: { type: "string", format: "date" } },
+            { name: "to_date", in: "query", schema: { type: "string", format: "date" } },
+            { name: "cycle_tag", in: "query", schema: { type: "string" } },
+            { name: "limit", in: "query", schema: { type: "integer", default: 20, minimum: 1, maximum: 50 } },
+          ],
+          responses: { "200": { description: "Compact live transaction history" } },
+        },
+      },
       "/api/submit-txn": {
         post: {
           operationId: "submitFinanceTransaction",
-          summary: "Submit a transaction to Neon DB (automatically routes Yield Pockets like Vpbank Premier to parent VPBank and syncs Google Sheets)",
+          summary: "Submit a transaction to Live DB (automatically routes Yield Pockets like Vpbank Premier to parent VPBank and syncs Google Sheets)",
           requestBody: {
             required: true,
             content: {
@@ -1795,6 +2042,25 @@ export default {
         });
       }
 
+      // 3c. Compact transaction history for reconciliation
+      if (url.pathname === "/api/transactions" && request.method === "GET") {
+        const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+        }
+        const payload = await getFinanceTransactions(env, {
+          account_name: url.searchParams.get("account_name"),
+          person_name: url.searchParams.get("person_name"),
+          from_date: url.searchParams.get("from_date"),
+          to_date: url.searchParams.get("to_date"),
+          cycle_tag: url.searchParams.get("cycle_tag"),
+          limit: url.searchParams.get("limit"),
+        });
+        return new Response(JSON.stringify(payload), {
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+
       // 4. Direct JSON Transaction Submit Endpoint (for Mistral Agent Function Calling)
       if (url.pathname === "/api/submit-txn" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -1965,8 +2231,8 @@ Quy tắc chuẩn hoá:
               const acct = await getAccountCardSummary(env, row.account_name);
               const fullLog = JSON.stringify({ transaction: row, account_snapshot: acct }, null, 2);
               const prevText = cq.message?.text || "";
-              const cleanPrev = prevText.replace(/\n*📋 \*Full Neon DB Log:\*[\s\S]*$/m, "").trim();
-              await editTgText(env, chatId, msgId, `${cleanPrev}\n\n📋 *Full Neon DB Log:*\n\`\`\`json\n${fullLog.slice(0, 2500)}\n\`\`\``);
+              const cleanPrev = prevText.replace(/\n*📋 \*Full Live DB Log:\*[\s\S]*$/m, "").trim();
+              await editTgText(env, chatId, msgId, `${cleanPrev}\n\n📋 *Full Live DB Log:*\n\`\`\`json\n${fullLog.slice(0, 2500)}\n\`\`\``);
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
@@ -1979,7 +2245,7 @@ Quy tắc chuẩn hoá:
                 return;
               }
               const txnId = data.slice("del_ok:".length).trim();
-              await editTgText(env, chatId, msgId, "⏳ Đang xoá giao dịch trên Neon DB và đồng bộ Google Sheet...");
+              await editTgText(env, chatId, msgId, "⏳ Đang xoá giao dịch trên Live DB và đồng bộ Google Sheet...");
               let replyText;
               try {
                 const delRes = await deleteTxnFromNeon(env, txnId, true);
@@ -2046,7 +2312,7 @@ Quy tắc chuẩn hoá:
                 `• Thẻ/TK: *${b.account_name || "-"}*${b.person_name ? " • Người: *" + b.person_name + "*" : ""}${b.debt_cycle_tag ? " • Kỳ: `" + b.debt_cycle_tag + "`" : ""}`,
                 `• Nguồn: ${b.shop_name || b.shop_source || "-"} • Ghi chú: ${b.notes || "-"}`,
                 ``,
-                `⚠️ Thao tác này sẽ xoá vĩnh viễn trên Neon DB và sync lại Google Sheet.`,
+                `⚠️ Thao tác này sẽ xoá vĩnh viễn trên Live DB và sync lại Google Sheet.`,
               ].join("\n");
               const markup = {
                 inline_keyboard: [[

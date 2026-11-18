@@ -1,6 +1,6 @@
 ---
 name: reconcile-statement
-description: Reconcile bank or credit card monthly statements (PDF/CSV/image/text) against Neon DB transactions for a specific persisted_cycle_tag.
+description: Reconcile bank or credit card monthly statements (PDF/CSV/image/text) against Live DB transactions for a specific persisted_cycle_tag.
 triggers:
   - /reconcile
   - đối soát sao kê
@@ -11,6 +11,10 @@ triggers:
 
 ## 1. Reconciliation Steps
 1. **Query Recorded Transactions for Card & Cycle:**
+   - Prefer MCP: `get_finance_transactions(account_name, cycle_tag, from_date?, to_date?, limit=20)` with `limit <= 50`.
+   - Do not scan Google Drive or request unrestricted SQL for a normal reconciliation.
+   - Keep one bank/card group per chat and attach only that group's statements.
+   - CLI fallback:
    ```bash
    python3 scripts/neon_cli.py sql "SELECT id, occurred_at, amount, final_price, notes, shop_source, person_name FROM public.v_transactions_enriched WHERE LOWER(account_name) = LOWER($1) AND persisted_cycle_tag = $2 AND status = 'posted' ORDER BY occurred_at ASC" --params '["Shinhan Supreme", "2026-11"]'
    ```

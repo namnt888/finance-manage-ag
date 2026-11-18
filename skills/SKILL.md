@@ -8,7 +8,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
    - **NEVER** calculate `available_balance`, `own_balance`, `net_debt`, or `remaining_cb_cap` mentally. Always read exact numbers from `get_finance_snapshot` / `get_finance_context` / tool output.
-   - **ALWAYS** print the exact Neon DB transaction UUID `id` (and updated balance) after every `submit`, `update`, or `delete`. Never claim success without a real `id`.
+   - **ALWAYS** print the exact Live DB transaction UUID `id` (and `updated_account` / `updated_accounts` from the write response) after every `submit`, `update`, or `delete`. Never claim success without a real `id`.
 2. **Mandatory Category (`category_id IS NOT NULL`):**
    - Every transaction MUST have a valid `category_name` from `public.categories`:
      - Salary (`Vcb Salad`): `Salary`
@@ -22,9 +22,10 @@ description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB
    - Call `get_finance_context` **ONCE** before submitting transactions to get all active `accounts`, `people`, `categories`, `shops`, and `learned_aliases`.
    - Use `submit_finance_transactions_batch` whenever submitting **2+ transactions**.
    - Call `sync_person_sheet` **AT MOST ONCE** per `(person, cycle)` per turn (GAS may take 20–60s; never retry/loop).
+   - For statement reconciliation, call `get_finance_transactions` with account/date/cycle filters; do not scan Google Drive, raw Sheets, or unrestricted SQL.
 4. **Learn-by-Me (`save_learned_alias`):**
    - If the user uses an ambiguous abbreviation (e.g. `sh`, `tcb pre`) not in `learned_aliases`, **ask concisely** with matching candidates from `get_finance_context`.
-   - Once the user clarifies (e.g. `"sh pre là Shinhan Premier"`), call `save_learned_alias(alias, target_type, target_name)` to persist it in Neon DB across Gemini, Claude, Mistral, and Telegram.
+   - Once the user clarifies (e.g. `"sh pre là Shinhan Premier"`), call `save_learned_alias(alias, target_type, target_name)` to persist it in Live DB across Gemini, Claude, Mistral, and Telegram.
 5. **Strict Scope & Clean Output:**
    - Only display the exact account/person requested (if `is_exact_match = true`, do NOT list sibling cards/accounts unless asked `"tất cả"`).
    - Separate **Bank/Yield** (`Số dư riêng | Hũ | Tổng khả dụng` — never print Dư nợ/HM) from **Credit Cards** (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
@@ -33,13 +34,20 @@ description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB
 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
-- `get_finance_snapshot(account_name?)`: Live balances (`own_balance`, `available_balance`, `utilized_debt`, `effective_credit_limit`), cashback caps, and person cycle debts (including `total_original`, `total_cashback`, `total_final_price`, `total_repaid`, `net_debt`).
+- `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
+- `get_finance_transactions(account_name?, person_name?, from_date?, to_date?, cycle_tag?, limit=20)`: Read compact transaction history for reconciliation; `limit` is capped at 50. Use this instead of Drive/file scans or direct SQL.
 - `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set).
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
 - `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
+
+### Token-Safe Reconciliation
+- Use one chat per bank/card group and attach only the statements for that group.
+- Prefer `get_finance_transactions` for ledger evidence and `get_finance_snapshot` only for live balances/cashback/debts.
+- After a write, use the returned UUID and `updated_account`/`updated_accounts`; do not call the snapshot again unless checking another entity.
+- Keep D1 as primary and Postgres as fallback. Direct SQL MCP is for controlled read-only debugging, not normal Gemini workflows.
 
 ---
 

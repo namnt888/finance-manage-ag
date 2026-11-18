@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS deploy_configs (
   type TEXT NOT NULL,
   person_id TEXT,
   sheet_url TEXT,
+  spreadsheet_url TEXT,
   config_json TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
