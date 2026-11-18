@@ -45,6 +45,12 @@ async function queryNeon(env, sql, params = []) {
   if (useD1(env)) {
     const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
     const stmt = env.DB.prepare(sSql).bind(...sParams);
+    const returnsRows = /\bRETURNING\b/i.test(sSql);
+    const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
+    if (isWrite && !returnsRows) {
+      await stmt.run();
+      return [];
+    }
     const res = await stmt.all();
     return res.results || [];
   }
@@ -879,6 +885,362 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
+const ADMIN_RESOURCE_CONFIG = {
+  account: {
+    table: "accounts",
+    idArg: "account_id",
+    nameArg: "account_name",
+    readableFields: [
+      "id", "name", "type", "is_active", "status", "parent_id", "credit_limit",
+      "cashback_type", "billing_day", "payment_due_day", "receiver_name", "account_number",
+      "bank_receive", "bank_number", "image_url", "is_salary_account", "is_mom_salary_account",
+      "annual_fee", "cashback_policy", "interest_config", "fx_fee_rate", "fx_fee_on_refund",
+    ],
+    fields: {
+      name: { type: "text" },
+      type: { type: "text" },
+      is_active: { type: "boolean" },
+      status: { type: "text" },
+      parent_id: { type: "nullableId", referenceTable: "accounts" },
+      credit_limit: { type: "nonnegative" },
+      cashback_type: { type: "nullableText" },
+      billing_day: { type: "day" },
+      payment_due_day: { type: "day" },
+      receiver_name: { type: "nullableText" },
+      account_number: { type: "nullableText" },
+      bank_receive: { type: "nullableText" },
+      bank_number: { type: "nullableText" },
+      image_url: { type: "nullableText" },
+      is_salary_account: { type: "boolean" },
+      is_mom_salary_account: { type: "boolean" },
+      annual_fee: { type: "nonnegative" },
+      cashback_policy: { type: "json" },
+      interest_config: { type: "json" },
+      fx_fee_rate: { type: "nullableNonnegative" },
+      fx_fee_on_refund: { type: "boolean" },
+    },
+  },
+  cashback_rule: {
+    table: "cashback_rules",
+    idArg: "rule_id",
+    readableFields: [
+      "id", "account_id", "category_id", "rate", "fixed_amount", "max_budget",
+      "is_excluded", "merchant_match", "min_cycle_spend", "exclude_mcc", "sub_caps",
+    ],
+    fields: {
+      account_id: { type: "id", referenceTable: "accounts" },
+      category_id: { type: "nullableId", referenceTable: "categories" },
+      rate: { type: "nullableNonnegative" },
+      fixed_amount: { type: "nonnegative" },
+      max_budget: { type: "nullableNonnegative" },
+      is_excluded: { type: "boolean" },
+      merchant_match: { type: "nullableText" },
+      min_cycle_spend: { type: "nonnegative" },
+      exclude_mcc: { type: "nullableText" },
+      sub_caps: { type: "jsonArray" },
+    },
+  },
+  person: {
+    table: "people",
+    idArg: "person_id",
+    nameArg: "person_name",
+    readableFields: [
+      "id", "name", "label", "is_active", "image_url", "sheet_url", "has_electricity",
+      "has_water", "repay_account_id", "is_favorite", "sheet_show_bank_account",
+      "sheet_show_qr_image", "sheet_mode", "sheet_year_url", "disable_installment_gen",
+      "sheet_receipt_info", "balance_tolerance",
+    ],
+    fields: {
+      name: { type: "text" },
+      label: { type: "nullableText" },
+      is_active: { type: "boolean" },
+      image_url: { type: "nullableText" },
+      sheet_url: { type: "nullableUrl" },
+      has_electricity: { type: "boolean" },
+      has_water: { type: "boolean" },
+      repay_account_id: { type: "nullableId", referenceTable: "accounts" },
+      is_favorite: { type: "boolean" },
+      sheet_show_bank_account: { type: "boolean" },
+      sheet_show_qr_image: { type: "boolean" },
+      sheet_mode: { type: "nullableText" },
+      sheet_year_url: { type: "nullableUrl" },
+      disable_installment_gen: { type: "boolean" },
+      sheet_receipt_info: { type: "json" },
+      balance_tolerance: { type: "nullableNonnegative" },
+    },
+  },
+  deploy_config: {
+    table: "deploy_configs",
+    idArg: "config_id",
+    readableFields: ["id", "type", "person_id", "sheet_url", "spreadsheet_url", "config_json", "updated_at"],
+    fields: {
+      type: { type: "text" },
+      person_id: { type: "nullableId", referenceTable: "people" },
+      sheet_url: { type: "nullableUrl" },
+      spreadsheet_url: { type: "nullableUrl" },
+      config_json: { type: "json" },
+    },
+  },
+};
+
+function normalizeAdminValue(field, definition, rawValue) {
+  if (rawValue === null && ["nullableText", "nullableId", "nullableUrl", "nullableNonnegative", "day", "json", "jsonArray"].includes(definition.type)) {
+    return null;
+  }
+  if (definition.type === "text" || definition.type === "nullableText") {
+    const value = String(rawValue ?? "").trim();
+    if (definition.type === "text" && !value) throw new Error(`${field} cannot be empty`);
+    if (definition.type === "nullableText" && rawValue == null) return null;
+    return value;
+  }
+  if (definition.type === "id" || definition.type === "nullableId") {
+    const value = String(rawValue ?? "").trim();
+    if (!value) {
+      if (definition.type === "nullableId") return null;
+      throw new Error(`${field} is required`);
+    }
+    return value;
+  }
+  if (definition.type === "boolean") {
+    if (typeof rawValue !== "boolean") throw new Error(`${field} must be a boolean`);
+    return rawValue;
+  }
+  if (["nonnegative", "nullableNonnegative"].includes(definition.type)) {
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${field} must be a non-negative number`);
+    return value;
+  }
+  if (definition.type === "day") {
+    const value = Number(rawValue);
+    if (!Number.isInteger(value) || value < 1 || value > 31) throw new Error(`${field} must be an integer from 1 to 31`);
+    return value;
+  }
+  if (definition.type === "nullableUrl") {
+    const value = String(rawValue ?? "").trim();
+    if (!value) return null;
+    let parsed;
+    try { parsed = new URL(value); } catch { throw new Error(`${field} must be a valid URL`); }
+    if (parsed.protocol !== "https:") throw new Error(`${field} must use https`);
+    return value;
+  }
+  if (definition.type === "json" || definition.type === "jsonArray") {
+    const parsed = typeof rawValue === "string" ? JSON.parse(rawValue) : rawValue;
+    if (definition.type === "jsonArray" && !Array.isArray(parsed)) throw new Error(`${field} must be a JSON array`);
+    if (definition.type === "json" && (parsed === null || typeof parsed !== "object")) {
+      if (parsed === null && rawValue === null) return null;
+      throw new Error(`${field} must be a JSON object or array`);
+    }
+    return JSON.stringify(parsed);
+  }
+  throw new Error(`Unsupported admin field type for ${field}`);
+}
+
+function adminSelectFields(resource) {
+  const config = ADMIN_RESOURCE_CONFIG[resource];
+  const base = config.readableFields.map((field) => `t.${field}`).join(", ");
+  if (resource === "cashback_rule") return `${base}, a.name AS account_name, c.name AS category_name`;
+  if (resource === "deploy_config") return `${base}, p.name AS person_name`;
+  return base;
+}
+
+async function findAdminRecord(env, resource, args) {
+  const config = ADMIN_RESOURCE_CONFIG[resource];
+  const predicates = [];
+  const params = [];
+  const id = String(args[config.idArg] || "").trim();
+  const nameArg = config.nameArg ? String(args[config.nameArg] || "").trim() : "";
+  if (id) {
+    params.push(id);
+    predicates.push("t.id = $1");
+  } else if (nameArg) {
+    params.push(nameArg);
+    predicates.push("LOWER(t.name) = LOWER(TRIM($1))");
+  } else if (resource === "cashback_rule") {
+    if (!args.account_name || !args.category_name) {
+      throw new Error("cashback rule lookup requires rule_id, or both account_name and category_name");
+    }
+    params.push(String(args.account_name).trim(), String(args.category_name).trim());
+    predicates.push("LOWER(a.name) = LOWER(TRIM($1))");
+    predicates.push("LOWER(c.name) = LOWER(TRIM($2))");
+  } else if (resource === "deploy_config") {
+    if (!args.person_name || !args.type) {
+      throw new Error("deploy config lookup requires config_id, or both person_name and type");
+    }
+    params.push(String(args.person_name).trim(), String(args.type).trim());
+    predicates.push("LOWER(p.name) = LOWER(TRIM($1))");
+    predicates.push("LOWER(t.type) = LOWER(TRIM($2))");
+  } else {
+    throw new Error(`${config.idArg} or ${config.nameArg || "exact lookup fields"} is required`);
+  }
+
+  const joins = resource === "cashback_rule"
+    ? "LEFT JOIN public.accounts a ON a.id = t.account_id LEFT JOIN public.categories c ON c.id = t.category_id"
+    : resource === "deploy_config"
+      ? "LEFT JOIN public.people p ON p.id = t.person_id"
+      : "";
+  const rows = await queryNeon(
+    env,
+    `SELECT ${adminSelectFields(resource)} FROM public.${config.table} t ${joins}
+     WHERE ${predicates.join(" AND ")}`,
+    params
+  );
+  if (rows.length === 0) throw new Error(`${resource} not found`);
+  if (rows.length > 1) throw new Error(`${resource} lookup is ambiguous; use ${config.idArg}`);
+  return rows[0];
+}
+
+async function listAdminRecords(env, resource, args = {}) {
+  const config = ADMIN_RESOURCE_CONFIG[resource];
+  const predicates = ["1=1"];
+  const params = [];
+  let joins = "";
+  if (resource === "cashback_rule") joins = "LEFT JOIN public.accounts a ON a.id = t.account_id LEFT JOIN public.categories c ON c.id = t.category_id";
+  if (resource === "deploy_config") joins = "LEFT JOIN public.people p ON p.id = t.person_id";
+
+  if (args.account_name) {
+    params.push(`%${String(args.account_name).trim()}%`);
+    const ref = "$" + params.length;
+    if (resource === "cashback_rule") predicates.push(`LOWER(a.name) LIKE LOWER(${ref})`);
+    else predicates.push(`LOWER(t.name) LIKE LOWER(${ref})`);
+  }
+  if (args.person_name) {
+    params.push(`%${String(args.person_name).trim()}%`);
+    const ref = "$" + params.length;
+    if (resource === "deploy_config") predicates.push(`LOWER(p.name) LIKE LOWER(${ref})`);
+    else predicates.push(`LOWER(t.name) LIKE LOWER(${ref})`);
+  }
+  if (args.type) {
+    params.push(String(args.type).trim());
+    const ref = "$" + params.length;
+    predicates.push(`LOWER(t.type) = LOWER(${ref})`);
+  }
+  if (args.include_inactive !== true && resource === "account") predicates.push("COALESCE(t.is_active, true) = true");
+  if (args.include_inactive !== true && resource === "person") predicates.push("COALESCE(t.is_active, true) = true");
+  if (args.limit !== undefined) {
+    params.push(clampLimit(args.limit, 50, 200));
+  } else {
+    params.push(resource === "cashback_rule" || resource === "deploy_config" ? 200 : 100);
+  }
+  const rows = await queryNeon(
+    env,
+    `SELECT ${adminSelectFields(resource)} FROM public.${config.table} t ${joins}
+     WHERE ${predicates.join(" AND ")}
+     ORDER BY t.id LIMIT $${params.length}`,
+    params
+  );
+  return { count: rows.length, [resource + "s"]: rows };
+}
+
+async function validateAdminReferences(env, updates) {
+  for (const [field, definition, value] of updates) {
+    if (!definition.referenceTable || value === null) continue;
+    const rows = await queryNeon(env, `SELECT id FROM public.${definition.referenceTable} WHERE id = $1 LIMIT 1`, [value]);
+    if (!rows.length) throw new Error(`${field} references a missing record in ${definition.referenceTable}`);
+  }
+}
+
+async function getAdminAuditLog(env, args = {}) {
+  const limit = clampLimit(args.limit, 50, 200);
+  const params = [];
+  const predicates = ["1=1"];
+  if (args.resource) {
+    params.push(String(args.resource).trim());
+    const ref = "$" + params.length;
+    predicates.push(`resource = ${ref}`);
+  }
+  if (args.record_id) {
+    params.push(String(args.record_id).trim());
+    const ref = "$" + params.length;
+    predicates.push(`record_id = ${ref}`);
+  }
+  params.push(limit);
+  const rows = await queryNeon(
+    env,
+    `SELECT id, resource, record_id, action, before_json, after_json, reason, actor, created_at
+     FROM public.admin_audit_log
+     WHERE ${predicates.join(" AND ")}
+     ORDER BY created_at DESC LIMIT $${params.length}`,
+    params
+  );
+  return {
+    count: rows.length,
+    entries: rows.map((row) => ({
+      ...row,
+      before_json: parseJsonObject(row.before_json),
+      after_json: parseJsonObject(row.after_json),
+    })),
+  };
+}
+
+async function updateAdminRecord(env, resource, args = {}) {
+  const config = ADMIN_RESOURCE_CONFIG[resource];
+  const supplied = args.changes;
+  if (!supplied || typeof supplied !== "object" || Array.isArray(supplied)) {
+    throw new Error("changes must be a non-empty object");
+  }
+  const updates = [];
+  for (const [field, rawValue] of Object.entries(supplied)) {
+    const definition = config.fields[field];
+    if (!definition) throw new Error(`Field is not writable for ${resource}: ${field}`);
+    updates.push([field, definition, normalizeAdminValue(field, definition, rawValue)]);
+  }
+  if (!updates.length) throw new Error("changes must contain at least one writable field");
+
+  const before = await findAdminRecord(env, resource, args);
+  const preview = {};
+  for (const [field, , value] of updates) preview[field] = value;
+  if (args.confirm !== true) {
+    return {
+      status: "confirmation_required",
+      resource,
+      record_id: before.id,
+      before,
+      changes: preview,
+      warning: "No data changed. Review before/changes and call again with confirm=true.",
+    };
+  }
+
+  if (!String(args.reason || "").trim()) {
+    throw new Error("reason is required when confirm=true so the change can be audited");
+  }
+  await validateAdminReferences(env, updates);
+  const params = [];
+  const sets = updates.map(([field, , value]) => {
+    params.push(value);
+    return `${field} = $${params.length}`;
+  });
+  if (resource === "deploy_config") {
+    params.push(new Date().toISOString());
+    sets.push(`updated_at = $${params.length}`);
+  }
+  params.push(before.id);
+  await queryNeon(
+    env,
+    `UPDATE public.${config.table} SET ${sets.join(", ")} WHERE id = $${params.length}`,
+    params
+  );
+
+  const after = await findAdminRecord(env, resource, { [config.idArg]: before.id });
+  const auditId = crypto.randomUUID();
+  await queryNeon(
+    env,
+    `INSERT INTO public.admin_audit_log
+       (id, resource, record_id, action, before_json, after_json, reason, actor)
+     VALUES ($1, $2, $3, 'update', $4, $5, $6, $7)`,
+    [auditId, resource, before.id, JSON.stringify(before), JSON.stringify(after), args.reason || null, "finance-mcp"]
+  );
+  return {
+    status: "updated",
+    resource,
+    record_id: before.id,
+    audit_id: auditId,
+    changed_fields: updates.map(([field]) => field),
+    before,
+    after,
+  };
+}
+
+
 const BRIDGE_TOOLS = [
   {
     name: "get_finance_context",
@@ -915,6 +1277,152 @@ const BRIDGE_TOOLS = [
     },
   },
   {
+    name: "get_finance_accounts",
+    description: "Read account configuration safely. Filter by account_name/type and include_inactive; this does not expose or modify ledger balances.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_name: { type: "string" },
+        type: { type: "string" },
+        include_inactive: { type: "boolean", default: false },
+        limit: { type: "integer", default: 100, minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: "get_finance_admin_audit",
+    description: "Read the audit trail for approved admin configuration updates. Filter by resource and/or record_id; this tool is read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resource: { type: "string", enum: ["account", "cashback_rule", "person", "deploy_config"] },
+        record_id: { type: "string" },
+        limit: { type: "integer", default: 50, minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: "update_finance_account",
+    description: "Safely update allowlisted account configuration. First call with confirm=false to preview; only call confirm=true after explicit user approval. Ledger and initial_balance are never writable.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      properties: {
+        account_id: { type: "string" },
+        account_name: { type: "string", description: "Exact account name; account_id is preferred" },
+        changes: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            name: { type: "string" }, type: { type: "string" }, is_active: { type: "boolean" }, status: { type: "string" },
+            parent_id: { type: ["string", "null"] }, credit_limit: { type: "number", minimum: 0 },
+            cashback_type: { type: ["string", "null"] }, billing_day: { type: ["integer", "null"], minimum: 1, maximum: 31 },
+            payment_due_day: { type: ["integer", "null"], minimum: 1, maximum: 31 }, receiver_name: { type: ["string", "null"] },
+            account_number: { type: ["string", "null"] }, bank_receive: { type: ["string", "null"] }, bank_number: { type: ["string", "null"] },
+            image_url: { type: ["string", "null"] }, is_salary_account: { type: "boolean" }, is_mom_salary_account: { type: "boolean" },
+            annual_fee: { type: "number", minimum: 0 }, cashback_policy: { type: ["object", "array", "null"] },
+            interest_config: { type: ["object", "array", "null"] }, fx_fee_rate: { type: ["number", "null"], minimum: 0 },
+            fx_fee_on_refund: { type: "boolean" },
+          },
+        },
+        reason: { type: "string" },
+        confirm: { type: "boolean", default: false },
+      },
+    },
+  },
+  {
+    name: "get_finance_cashback_rules",
+    description: "Read cashback configuration by account/category without changing rules.",
+    inputSchema: {
+      type: "object",
+      properties: { account_name: { type: "string" }, limit: { type: "integer", default: 200, minimum: 1, maximum: 200 } },
+    },
+  },
+  {
+    name: "update_finance_cashback_rule",
+    description: "Safely update an allowlisted cashback rule. Resolve its UUID with get_finance_cashback_rules, preview with confirm=false, then use confirm=true only after approval.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      properties: {
+        rule_id: { type: "string" },
+        account_name: { type: "string" },
+        category_name: { type: "string" },
+        changes: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            account_id: { type: "string" }, category_id: { type: ["string", "null"] }, rate: { type: ["number", "null"], minimum: 0 },
+            fixed_amount: { type: "number", minimum: 0 }, max_budget: { type: ["number", "null"], minimum: 0 },
+            is_excluded: { type: "boolean" }, merchant_match: { type: ["string", "null"] },
+            min_cycle_spend: { type: "number", minimum: 0 }, exclude_mcc: { type: ["string", "null"] }, sub_caps: { type: "array" },
+          },
+        },
+        reason: { type: "string" }, confirm: { type: "boolean", default: false },
+      },
+    },
+  },
+  {
+    name: "get_finance_people",
+    description: "Read people and Google Sheet synchronization configuration without changing it.",
+    inputSchema: {
+      type: "object",
+      properties: { person_name: { type: "string" }, include_inactive: { type: "boolean", default: false }, limit: { type: "integer", default: 100, minimum: 1, maximum: 200 } },
+    },
+  },
+  {
+    name: "update_finance_person",
+    description: "Safely update allowlisted person or Sheet-sync configuration. Always preview with confirm=false before an approved confirm=true call.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      properties: {
+        person_id: { type: "string" }, person_name: { type: "string" },
+        changes: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            name: { type: "string" }, label: { type: ["string", "null"] }, is_active: { type: "boolean" }, image_url: { type: ["string", "null"] },
+            sheet_url: { type: ["string", "null"] }, has_electricity: { type: "boolean" }, has_water: { type: "boolean" },
+            repay_account_id: { type: ["string", "null"] }, is_favorite: { type: "boolean" }, sheet_show_bank_account: { type: "boolean" },
+            sheet_show_qr_image: { type: "boolean" }, sheet_mode: { type: ["string", "null"] }, sheet_year_url: { type: ["string", "null"] },
+            disable_installment_gen: { type: "boolean" }, sheet_receipt_info: { type: ["object", "array", "null"] },
+            balance_tolerance: { type: ["number", "null"], minimum: 0 },
+          },
+        },
+        reason: { type: "string" }, confirm: { type: "boolean", default: false },
+      },
+    },
+  },
+  {
+    name: "get_finance_deploy_configs",
+    description: "Read safe deployment/Sheet endpoint configuration metadata by person and type.",
+    inputSchema: {
+      type: "object",
+      properties: { person_name: { type: "string" }, type: { type: "string" }, limit: { type: "integer", default: 200, minimum: 1, maximum: 200 } },
+    },
+  },
+  {
+    name: "update_finance_deploy_config",
+    description: "Safely update allowlisted deployment/Sheet endpoint configuration. Preview with confirm=false, then require approval before confirm=true.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      properties: {
+        config_id: { type: "string" }, person_name: { type: "string" }, type: { type: "string" },
+        changes: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            type: { type: "string" }, person_id: { type: ["string", "null"] }, sheet_url: { type: ["string", "null"] },
+            spreadsheet_url: { type: ["string", "null"] }, config_json: { type: ["object", "array", "null"] },
+          },
+        },
+        reason: { type: "string" }, confirm: { type: "boolean", default: false },
+      },
+    },
+  },
+    {
     name: "submit_finance_transaction",
     description: "Submit a transaction to Live DB, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
     inputSchema: {
@@ -1070,6 +1578,15 @@ async function executeBridgeTool(env, toolName, args = {}) {
     );
     return { status: "saved", alias, target_type: targetType, target_name: targetName };
   }
+  if (toolName === "get_finance_admin_audit") return await getAdminAuditLog(env, args);
+  if (toolName === "get_finance_accounts") return await listAdminRecords(env, "account", args);
+  if (toolName === "update_finance_account") return await updateAdminRecord(env, "account", args);
+  if (toolName === "get_finance_cashback_rules") return await listAdminRecords(env, "cashback_rule", args);
+  if (toolName === "update_finance_cashback_rule") return await updateAdminRecord(env, "cashback_rule", args);
+  if (toolName === "get_finance_people") return await listAdminRecords(env, "person", args);
+  if (toolName === "update_finance_person") return await updateAdminRecord(env, "person", args);
+  if (toolName === "get_finance_deploy_configs") return await listAdminRecords(env, "deploy_config", args);
+  if (toolName === "update_finance_deploy_config") return await updateAdminRecord(env, "deploy_config", args);
   if (toolName === "get_finance_snapshot") {
     return await getFinanceSnapshot(env, args);
   }
@@ -1591,17 +2108,18 @@ async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
     : "";
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Live DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
+Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, update_finance_account, get_finance_cashback_rules, update_finance_cashback_rule, get_finance_people, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
 Quy tắc BẮT BUỘC:
 1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Live DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật. Khi cần lịch sử giao dịch để đối soát -> gọi get_finance_transactions với filter account/person/date/cycle, không quét Drive.
-3. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
-4. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
+3. Mọi update admin account/rule/person/deploy-config BẮT BUỘC gọi tool update với confirm=false trước để lấy before/changes, hiển thị xin user duyệt, sau đó mới gọi lại confirm=true. Không có tool SQL write tùy ý; ledger chỉ được sửa qua submit/update/delete transaction.
+4. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
+5. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
    - Nếu user viết tắt hoặc tên mơ hồ (VD \`sh\`, \`sh pre\`, \`vcb\`) mà chưa có trong Từ điển viết tắt và khớp nhiều hơn 1 tài khoản/người: **KHÔNG đoán mò**, hãy gọi \`get_finance_context\` lấy các ứng viên khớp rồi hỏi lại user ngắn gọn (liệt kê 2–4 lựa chọn đánh số).
    - Khi user trả lời làm rõ hoặc dạy trực tiếp (VD *"sh pre là Shinhan Premier"* / *"nhớ dw là VPBank Diamond World"*): **BẮT BUỘC gọi \`save_learned_alias(alias, target_type, target_name)\`** để lưu vĩnh viễn vào Live DB (dùng chung cho Telegram, Mistral & Claude), sau đó thực hiện tiếp giao dịch đang chờ trong hội thoại (nếu có).
-5. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
-6. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
-7. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
+6. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
+7. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
+8. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
    - **Chỉ trả đúng tài khoản/người được hỏi!** Nếu \`is_exact_match = true\` (VD hỏi \`VPBank\`), CHỈ hiển thị đúng \`VPBank\`; KHÔNG tự liệt kê thêm các thẻ/TK cùng ngân hàng trừ khi user hỏi *"tất cả"* hoặc *"các thẻ ..."*. Tương tự với công nợ, chỉ hiển thị đúng người & kỳ được hỏi.
    - **Không tự thêm dòng \`⚡ provider\`** (hệ thống tự gắn ở cuối).
    - **Bank / Ví / Hũ (\`type !== 'credit_card'\`) — cấm in Dư nợ / HM / SK:**

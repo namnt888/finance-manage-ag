@@ -41,7 +41,18 @@ description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
+- `get_finance_accounts(...)` / `update_finance_account(...)`: Read or update allowlisted account configuration, including billing/payment days, account links and credit settings. Updates require a preview plus `confirm=true`.
+- `get_finance_cashback_rules(...)` / `update_finance_cashback_rule(...)`: Read or update allowlisted cashback rule fields by rule UUID.
+- `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
+- `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
+- `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
 - `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
+
+### Guarded Configuration Administration
+- Never use unrestricted SQL MCP or raw D1/Postgres writes for normal Gemini operations.
+- Configuration updates require exactly two calls: update tool with `confirm=false`, show `before` and `changes` to the user, then call the same tool with `confirm=true` and a clear `reason` only after approval.
+- Admin tools cannot modify `transactions`, `initial_balance`, IDs, database secrets, or arbitrary SQL. Ledger changes still use the dedicated transaction tools.
+- Use UUID lookups from the corresponding read tool when names could be ambiguous. Verify later with `get_finance_admin_audit`.
 
 ### Token-Safe Reconciliation
 - Use one chat per bank/card group and attach only the statements for that group.

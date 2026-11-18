@@ -7,6 +7,8 @@
   - Present balances, cashback, and person debts in clean Markdown tables, separating Bank/Yield accounts (`Số dư riêng | Hũ | Tổng khả dụng` — never show Dư nợ/Hạn mức) from Credit Cards (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
   - For person debt summaries, always include `CB Share Total` (`total_cashback`) alongside `Gốc`, `Final Price`, `Đã trả`, and `Còn lại`.
   - Only show the exact account or person requested (`is_exact_match = true`); do not list sibling cards/accounts unless asked for "tất cả".
+  - For account, cashback rule, person or deployment metadata changes, use the corresponding `get_finance_*` tool first, then call the matching `update_finance_*` tool with `confirm=false`. Show the `before`/`changes` preview and request approval before calling again with `confirm=true` and a reason.
+  - These admin tools can update allowlisted configuration only. They cannot write arbitrary SQL, `transactions`, `initial_balance`, IDs, or secrets. Verify approved updates with `get_finance_admin_audit`.
   - For statement reconciliation, call `get_finance_transactions` with account/person/date/cycle filters. Do not use Drive scans or unrestricted SQL when this MCP tool can answer the question.
   - After any write operation (`submit`, `update`, `delete`), always output the exact Live DB transaction UUID `id` and `updated_account`/`updated_accounts` from the tool response. Never claim a transaction was saved without a real `id`; do not call snapshot again just to rediscover the updated balance.
   - Before submitting multiple transactions, call `get_finance_context` once and use `submit_finance_transactions_batch`. Every transaction must include a valid `category_name` (never `NULL`).

@@ -209,6 +209,18 @@ CREATE TABLE IF NOT EXISTS agent_aliases (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+  id TEXT PRIMARY KEY,
+  resource TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  action TEXT NOT NULL DEFAULT 'update',
+  before_json TEXT NOT NULL,
+  after_json TEXT NOT NULL,
+  reason TEXT,
+  actor TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_txn_person ON transactions(person_id);
 CREATE INDEX IF NOT EXISTS idx_txn_occurred ON transactions(occurred_at DESC);

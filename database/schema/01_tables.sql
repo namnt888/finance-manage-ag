@@ -398,6 +398,19 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
   default_balance_tolerance NUMERIC DEFAULT 5
 );
 
+-- 26. admin_audit_log
+CREATE TABLE IF NOT EXISTS public.admin_audit_log (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  resource TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  action TEXT NOT NULL DEFAULT 'update',
+  before_json JSONB NOT NULL,
+  after_json JSONB NOT NULL,
+  reason TEXT,
+  actor TEXT,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
 -- Helpful Indexes for Fast Views
 CREATE INDEX IF NOT EXISTS idx_txns_account_status ON public.transactions(account_id, status);
 CREATE INDEX IF NOT EXISTS idx_txns_person_status ON public.transactions(person_id, status);
