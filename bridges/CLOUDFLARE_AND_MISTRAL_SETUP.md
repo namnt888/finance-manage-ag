@@ -8,7 +8,7 @@
 
 Cloudflare Worker đóng vai trò **Zero-VPS Online Bridge** miễn phí (100,000 requests/ngày), cung cấp:
 1. **`GET /ui`**: Giao diện Web PWA cho iPad / iPhone (không cần sync `.env.local`).
-2. **`GET /api/snapshot`**: API đọc trực tiếp 5 Views từ Neon DB.
+2. **`GET /api/snapshot`**: API đọc các deterministic views từ Turso/libSQL (`DB_BACKEND=turso`).
 3. **`POST /api/submit-txn`**: API ghi nhận giao dịch (tự động rút Hũ Sinh Lời `Vpbank Premier` ➔ `VPBank` và tự động đồng bộ Google Sheet).
 4. **`GET /openapi.json`**: OpenAPI 3.1 Schema để import trực tiếp vào Mistral Agent / Custom GPT.
 5. **`POST /webhook/telegram`** & **`POST /webhook/samsung`**: Nhận tin nhắn / ảnh chụp màn hình ngân hàng tự động.
@@ -27,21 +27,22 @@ npx wrangler deploy
 Sau khi chạy xong, Cloudflare sẽ cấp cho bạn 1 đường dẫn dạng:
 `https://finance-manage-ag-bridge.<ten-subdomain-cua-ban>.workers.dev`
 
-### Bước 2: Cài đặt 4 biến môi trường bảo mật (Secrets) trên Cloudflare
-Chạy lần lượt 4 lệnh dưới đây (dữ liệu được mã hóa trên Cloudflare, không bao giờ nằm trên Git):
+### Bước 2: Cài đặt biến môi trường bảo mật trên Cloudflare
+Dữ liệu được mã hóa trên Cloudflare và không được commit vào Git:
 ```bash
-# 1. Chuỗi kết nối Neon DB (copy từ file .env.local của bạn)
-npx wrangler secret put NEON_DATABASE_URL
+# 1. Turso primary database URL/token
+npx wrangler secret put TURSO_DATABASE_URL
+npx wrangler secret put TURSO_AUTH_TOKEN
 
-# 2. Mã PIN bảo vệ trang /ui và API (tự đặt, ví dụ: 88889999)
+# 2. Mã PIN bảo vệ API/UI
 npx wrangler secret put BRIDGE_API_TOKEN
 
-# 3. (Tuỳ chọn) Mistral API Key từ https://console.mistral.ai/api-keys
+# 3. Tuỳ chọn
 npx wrangler secret put MISTRAL_API_KEY
-
-# 4. (Tuỳ chọn) Telegram Bot Token từ @BotFather
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 ```
+
+Turso backup chạy hàng ngày qua `.github/workflows/turso-backup.yml`. Cloudflare D1 và legacy Neon chỉ là fallback/recovery, không phải source of truth hiện tại.
 
 ---
 
@@ -50,7 +51,7 @@ npx wrangler secret put TELEGRAM_BOT_TOKEN
 Bạn **HOÀN TOÀN** có thể đưa toàn bộ tri thức của repo `https://github.com/namnt888/finance-manage-ag` vào **Mistral AI** (cả trên **Le Chat** lẫn **Mistral La Plateforme / AI Studio**).
 
 ### Cách 1: Tạo "Finance OS Agent" trên Mistral AI Studio + Gắn OpenAPI Tool (Khuyên dùng)
-Cách này giúp Mistral vừa thuộc lòng quy tắc 26 thẻ & Cheat Sheet Bank, vừa **tự gọi API ghi giao dịch vào Neon DB + Sync Google Sheet**:
+Cách này giúp Mistral vừa thuộc lòng quy tắc 26 thẻ & Cheat Sheet Bank, vừa **tự gọi API ghi giao dịch vào Live DB (Turso) + Sync Google Sheet**:
 1. Truy cập **[Mistral Console — Agents](https://console.mistral.ai/build/agents)** và bấm **Create Agent**.
 2. **Model:** Chọn `Mistral Large 2` (hoặc `Pixtral Large` để đọc được cả ảnh chụp màn hình chuyển khoản).
 3. **System Prompt (Instructions):** Copy nội dung từ file [`AGENTS.md`](../AGENTS.md) và [`accounts/banks/_INDEX.md`](../accounts/banks/_INDEX.md) dán vào ô Instructions.
@@ -59,7 +60,7 @@ Cách này giúp Mistral vừa thuộc lòng quy tắc 26 thẻ & Cheat Sheet Ba
    ```json
    {
      "name": "submitFinanceTransaction",
-     "description": "Ghi nhận giao dịch vào Neon DB, tự động rút Hũ Sinh Lời (Vpbank Premier -> VPBank) và tự động đồng bộ Google Sheet của người nợ.",
+     "description": "Ghi nhận giao dịch vào Live DB (Turso), tự động rút Hũ Sinh Lời (Vpbank Premier -> VPBank) và tự động đồng bộ Google Sheet của người nợ.",
      "parameters": {
        "type": "object",
        "required": ["amount", "type", "account_name"],
@@ -91,5 +92,5 @@ Trên **[Mistral Le Chat](https://chat.mistral.ai/)**:
 
 1. **Multi-Provider AI Fallback (18s timeout/provider):** Hỗ trợ `AI_PROVIDERS_JSON`, `GITHUB_TOKEN`, `OPENROUTER_API_KEY` (mặc định `openrouter/free` + model dự phòng), `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`.
 2. **Instant Feedback & Background Execution:** Gửi ngay `"⏳ Chờ chút nhé, đang xử lý..."` rồi chạy AI/DB qua `ctx.waitUntil(...)` và `editMessageText` kết quả vào đúng tin nhắn đó.
-3. **Session Memory & Inline Confirm Buttons:** Lưu 6–8 lượt chat gần nhất + `pending_action` vào bảng `public.telegram_sessions` trên Neon DB (gõ `/reset` hoặc `/clear` để làm mới). Khi xoá giao dịch (`xóa txn <uuid>`), bot chạy fast-path <1s trả về bản backup + nút **`✅ Xác nhận xoá`** / **`❌ Huỷ`** (hoặc xác nhận bằng text `"có"`/`"ok"`).
-4. **MCP Tools (`/mcp`):** `get_finance_snapshot`, `submit_finance_transaction`, `update_finance_transaction` (bao gồm `is_sync_sheet`), `delete_finance_transaction` (`confirm=false` lấy backup -> `confirm=true` xoá & sync sheet), `sync_person_sheet`.
+3. **Session Memory & Inline Confirm Buttons:** Lưu 6–8 lượt chat gần nhất + `pending_action` vào bảng `public.telegram_sessions` trên Live DB (Turso) (gõ `/reset` hoặc `/clear` để làm mới). Khi xoá giao dịch (`xóa txn <uuid>`), bot chạy fast-path <1s trả về bản backup + nút **`✅ Xác nhận xoá`** / **`❌ Huỷ`** (hoặc xác nhận bằng text `"có"`/`"ok"`).
+4. **MCP Tools (`/mcp`):** Danh mục đầy đủ trong `skills/SKILL.md`, gồm transaction read/write, guarded account/rule/people/deploy-config admin tools, audit log và `sync_person_sheet`.

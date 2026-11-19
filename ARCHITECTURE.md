@@ -7,10 +7,18 @@ tags:
   - mcp
   - obsidian
   - financial-ledger
-status: RFC / Ready for Review
+status: Historical RFC — Current Production Override at top
 ---
 
 # Kiến Trúc Zero-Code / Agent-First (`money-gemini` vNext)
+
+> [!IMPORTANT] Current Production Architecture — updated 2026-11-19
+> - **Primary database:** Turso/libSQL (`DB_BACKEND=turso`), with the existing SQLite schema/views.
+> - **Bridge:** Cloudflare Worker MCP/REST/Telegram reads and writes Turso through `@libsql/client/web`.
+> - **Fallbacks:** Cloudflare D1 only for emergency/read-write fallback; Neon/Postgres is legacy recovery only. Supabase is not the active runtime backend.
+> - **Backup:** Daily GitHub Actions SQL export to a private artifact with 14-day retention; Turso keepalive runs every 3 days.
+> - **UI:** Obsidian/Web use compact Bridge endpoints and snapshots; saved Account/Card views refresh every 5 minutes rather than every 30 seconds.
+> - Các phần dưới đây là lịch sử RFC/decision record; không dùng các kết luận cũ về Neon/Supabase làm source of truth vận hành hiện tại.
 
 > [!IMPORTANT] Mục tiêu Tái cấu trúc
 > Chuyển đổi `money-gemini` từ stack Full-stack nặng nề (**Next.js 19 + Supabase 15+ bảng + Edge Functions + pg_net + GAS Webhook**) sang kiến trúc **Zero-Code / Agent-First**:
@@ -538,7 +546,7 @@ dv.table(
 
 Khi đặt thêm 4 yêu cầu thực tế: **(1) Mở Obsidian trên iPad xem được rows & balance, (2) Online Agent qua Mistral không cần thuê VPS, (3) Chat qua Telegram/Slack + dùng bất kỳ Agent local nào, và (4) Tự động hóa ảnh chụp màn hình trừ tiền trên Samsung**, dưới đây là lời giải tối ưu và bền vững nhất.
 
-### 6.1. Quyết Định Hạ Tầng DB: Tại sao **Neon Postgres** thắng tuyệt đối **Local SQLite / Turso**?
+### 6.1. [HISTORICAL — SUPERSEDED] Tại sao kiến trúc cũ chọn Neon Postgres thắng Local SQLite / Turso?
 
 > [!IMPORTANT] Chốt chọn: **Neon.tech (Serverless Postgres)** làm Database trung tâm
 > Dù Local SQLite rất tốt nếu chỉ dùng trên 1 máy Mac, nhưng khi có **Obsidian trên iPad + Mistral Online không VPS + Samsung Automation**, **Neon Postgres** là lựa chọn số 1 về lâu dài vì 4 lý do kỹ thuật sau:

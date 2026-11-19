@@ -49,7 +49,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 - `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
 
 ### Guarded Configuration Administration
-- Never use unrestricted SQL MCP or raw D1/Postgres writes for normal Gemini operations.
+- Never use unrestricted SQL MCP or raw Turso/D1/Postgres writes for normal Gemini operations.
 - Configuration updates require exactly two calls: update tool with `confirm=false`, show `before` and `changes` to the user, then call the same tool with `confirm=true` and a clear `reason` only after approval.
 - Admin tools cannot modify `transactions`, `initial_balance`, IDs, database secrets, or arbitrary SQL. Ledger changes still use the dedicated transaction tools.
 - Use UUID lookups from the corresponding read tool when names could be ambiguous. Verify later with `get_finance_admin_audit`.

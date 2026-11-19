@@ -8,7 +8,7 @@ description: "Chốt sổ công nợ cuối tháng, tạo bút toán Rollover sa
 
 ## Quy trình thực thi chuẩn
 1. Đọc `skills/debt-rollover/SKILL.md`.
-2. Kiểm tra công nợ theo người và kỳ tại Neon DB:
+2. Kiểm tra công nợ theo người và kỳ tại Live DB (Turso):
 ```bash
 python3 scripts/neon_cli.py debts
 ```

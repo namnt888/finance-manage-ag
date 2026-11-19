@@ -2,16 +2,19 @@
 doc_type: master_plan
 project: finance-manage-ag
 repo_url: https://github.com/namnt888/finance-manage-ag
-updated_at: 2026-11-16
+updated_at: 2026-11-19
 status: completed
 overall_progress: 100%
 ---
 
 # 🗺️ MASTER PLAN & TIMELINE: `finance-manage-ag` (Zero-Code / Agent-First)
 
+> [!NOTE] Post-M6 Production Update — 2026-11-19
+> Roadmap M0–M6 bên dưới là lịch sử hoàn thành. Sau khi D1 chạm giới hạn free-tier, production database đã chuyển sang **Turso/libSQL**. D1 là fallback khẩn cấp; legacy Neon/Postgres chỉ dùng recovery. Backup hàng ngày và Turso keepalive được quản lý qua GitHub Actions/Cloudflare Cron.
+
 > [!IMPORTANT] Mục tiêu tối thượng — ĐÃ HOÀN TẤT 100%
 > Chuyển đổi hoàn toàn hệ thống `money-gemini` (Next.js + Supabase + Edge Functions) sang kiến trúc **Zero-Code / Agent-First** tại repo độc lập **[namnt888/finance-manage-ag](https://github.com/namnt888/finance-manage-ag)**:
-> - **Database & Deterministic Math:** **Neon Serverless PostgreSQL (`neondb`)** + **TablePro** (Native Mac/iPad GUI).
+> - **Database & Deterministic Math (historical M0–M6):** **Neon Serverless PostgreSQL (`neondb`)** + **TablePro**. This historical choice is superseded by the 2026-11-19 Turso update above.
 > - **All-in-One Interactive Obsidian Dashboard (Mac + iPadOS/iOS):**
 >   1. **Gom 4 Phân Khu Vào 1 Màn Hình Duy Nhất ([00-Command-Center.md](dashboards/00-Command-Center.md)):** Có thanh chuyển Tab (`🤝 Công Nợ`, `💳 24 Thẻ & Cashback`, `🧾 Sổ Giao Dịch`, `🏦 Batch & Tài Sản`), **Dropdown Filters (`<select>`)**, ô tìm kiếm tức thì và chế độ **Gộp theo Người (`<details>` accordion)** siêu gọn gàng.
 >   2. **Instant Vault Snapshot (`0ms`, Offline-Ready trên iPad/iOS):** Đọc từ [neon_snapshot.json](dashboards/_data/neon_snapshot.json) (không cần sync `.env.local` lên iPad/iOS, an toàn bảo mật 100%).

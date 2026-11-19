@@ -1,8 +1,8 @@
 ---
-description: "Bóc tách ảnh chụp màn hình chuyển khoản / biến động số dư thành giao dịch Neon DB"
+description: "Bóc tách ảnh chụp màn hình chuyển khoản / biến động số dư thành giao dịch Live DB (Turso)"
 ---
 
-# /image-txn — Bóc tách ảnh chụp màn hình chuyển khoản / biến động số dư thành giao dịch Neon DB
+# /image-txn — Bóc tách ảnh chụp màn hình chuyển khoản / biến động số dư thành giao dịch Live DB (Turso)
 
 > 📚 **Skill gốc:** `skills/transactions/samsung-image-to-txn.md`
 

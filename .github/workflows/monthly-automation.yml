@@ -16,7 +16,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Refresh Obsidian Vault Snapshot from DB (D1 / Neon)
+      - name: Refresh Obsidian Vault Snapshot from Turso
         env:
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
           DB_BACKEND: ${{ secrets.DB_BACKEND || 'turso' }}

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Zero-Dependency Neon HTTP SQL & Finance CLI (`neon_cli.py`)
+Live DB Turso/Bridge & Finance CLI (`neon_cli.py`)
 ===========================================================
 Provides 100% dynamic, deterministic database operations for AI Agents (Antigravity,
 Claude Code, Hermes, Mistral Bridge) without requiring `psql`, `node`, or `pip` packages.
-Reads `NEON_DATABASE_URL` from `.env.local` (or environment).
+Keeps its historical filename but reads Turso configuration from `.env.local` by default, with D1 and legacy Neon fallbacks.
 """
 
 import argparse

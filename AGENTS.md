@@ -4,7 +4,7 @@ This repository is a **Zero-Code / Agent-First Personal Finance & Credit Card Ca
 All application UI and middleware have been replaced by:
 1. **Deterministic Database Engine (Tri-Backend Dynamic):** **Turso/libSQL (mặc định `DB_BACKEND=turso`)**, Cloudflare D1 fallback (`DB_BACKEND=d1`) hoặc legacy Postgres/Neon (`DB_BACKEND=postgres`), với cùng SQL views tương thích SQLite (`database/d1/01_schema.sql`) và schema Postgres (`database/schema/`, `database/functions/`).
 2. **Obsidian Knowledge Base & Dashboards:** Markdown files (`accounts/`, `people/`, `config/`, `dashboards/`) compatible with macOS and iPadOS.
-3. **Zero-Dependency Python Agent Tools:** `scripts/neon_cli.py` and `scripts/batch_xlsx.py` (100% Python stdlib — zero pip packages required).
+3. **Agent Tools:** Python CLIs `scripts/neon_cli.py` and `scripts/batch_xlsx.py`; local Turso mode invokes the bundled `@libsql/client` Node helper while Bridge mode needs only the HTTP token.
 
 ---
 
@@ -12,10 +12,10 @@ All application UI and middleware have been replaced by:
 
 1. **Zero Mental Arithmetic (Deterministic Math Only):**
    - **NEVER** calculate `available_balance`, `net_debt`, or `remaining_cb_cap` mentally in the LLM prompt.
-   - Always query Neon Views via `python3 scripts/neon_cli.py balances | debts | cashback | pending-batches` or `submit_agent_txn` RPC.
+   - Always query Live DB views via `python3 scripts/neon_cli.py balances | debts | cashback | pending-batches` or Finance OS Bridge MCP tools.
 2. **Protect Secrets:**
-   - `NEON_DATABASE_URL` lives exclusively in `.env.local` (git-ignored).
-   - **NEVER** print, log, or commit `.env.local` or any database password into Markdown files or git commits.
+   - `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` live exclusively in `.env.local`, Cloudflare secrets and GitHub Actions secrets. Legacy `NEON_DATABASE_URL` is fallback-only.
+   - **NEVER** print, log, or commit `.env.local`, Turso tokens or any database credential into Markdown files or git commits.
 3. **Immutable Append-Only Ledger:**
    - Never overwrite historical balances directly in `accounts`. All balance changes flow through `public.transactions` (`status = 'posted'`).
    - Use `BATCH_CLEARING_ID = '88888888-9999-9999-9999-888888888888'` for 2-way batch clearing transfers.
@@ -25,7 +25,7 @@ All application UI and middleware have been replaced by:
 5. **Anti-Loop & Fast-Path Execution (Áp dụng cho MỌI Skill):**
    - **1 lần `sync-sheet` / `(person, cycle)` / lượt:** GAS Web App thường mất 30–60s phản hồi. Chỉ gọi `sync-sheet` **tối đa 1 lần**; **TUYỆT ĐỐI KHÔNG** chạy lặp lại lần 2 hoặc tự `curl` probe vào URL GAS trừ khi user yêu cầu debug GAS.
    - **Không grep/đọc lại source code (`neon_cli.py`, `Code.js`, schema SQL)** khi skill đã ghi rõ quy tắc. Chỉ query 1 lệnh SQL/CLI kiểm tra DB, hoàn thành tác vụ thông thường trong **≤ 3–4 tool calls**.
-   - **Bắt buộc UUID Receipt:** Mọi lệnh tạo/sửa/xoá giao dịch đều phải in ra UUID `id` thật từ Neon DB.
+   - **Bắt buộc UUID Receipt:** Mọi lệnh tạo/sửa/xoá giao dịch đều phải in ra UUID `id` thật từ Live DB (Turso).
 
 ---
 

@@ -29,7 +29,7 @@ When the user provides a list of cards/amounts or asks to export a batch for `MB
      --items-json '[{"receiver_name":"NGUYEN THANH NAM","bank_number":"0389191959","bank_code":"SHBVN","amount":15000000,"note":"Shinhan Supreme Nov2026"}]' \
      --output batches/exports/VIB_Batch_Nov2026.xlsx
    ```
-2. **Option 2 — From Neon DB Batch (`--batch-id` or `--latest-batch`):**
+2. **Option 2 — From Live DB (Turso) Batch (`--batch-id` or `--latest-batch`):**
    ```bash
    python3 scripts/batch_xlsx.py generate --bank MBB --latest-batch
    ```
@@ -41,4 +41,4 @@ If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb
    python3 scripts/batch_xlsx.py inspect batches/templates/<new_bank>.xlsx
    ```
 2. Review the auto-detected `header_row`, `start_row`, `existing_sample_rows`, and `columns` (`index`, `bank_number`, `receiver_name`, `mapped_bank_name`, `amount`, `note`).
-3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md` and update `bank_mappings` on Neon DB if the new template has a custom bank dropdown sheet.
+3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md` and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.

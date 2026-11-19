@@ -6,7 +6,7 @@ import { translatePgToSqlite } from "./sql_compat.mjs";
  * =======================================================================================
  * Endpoints:
  * 1. GET  /ui                -> Mobile & iPadOS Web Dashboard (Alternate UI, zero .env.local needed on iOS!)
- * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 Neon Views (requires ?token=<BRIDGE_API_TOKEN> or Header)
+ * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 deterministic views (requires ?token=<BRIDGE_API_TOKEN> or Header)
  * 3. POST /api/submit-txn    -> Direct JSON transaction submission + auto Yield-Pocket routing + auto Google Sheet Sync (for Mistral Agent Function Calling)
  * 4. GET  /openapi.json      -> OpenAPI 3.1 spec for Mistral AI Studio / Le Chat Custom Connector
  * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> Mistral/Pixtral -> Neon RPC + Sheet Sync)
@@ -2523,7 +2523,7 @@ export default {
         });
       }
 
-      // 3b. Dual-Backend SQL & Backup Export Endpoints (for neon_cli.py & D1 <-> Supabase/Neon migration)
+      // 3b. Multi-Backend SQL & Backup Export Endpoints (Turso primary; D1/Postgres fallback)
       if ((url.pathname === "/api/sql" || url.pathname === "/api/d1-sql") && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
         if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {

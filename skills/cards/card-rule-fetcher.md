@@ -32,6 +32,6 @@ Whenever the user mentions a new credit card or asks to update rules for an exis
      - **Tiers & Min-Spend Thresholds** (e.g., `< 15M` vs `>= 15M`, or `Gói Starter / Plus / Pro / Elite`).
      - **Category Rates, Caps & Eligible MCC Codes**.
      - **Exclusions & Practical Optimization Notes**.
-4. **Sync Deterministic Rules to Neon DB (`cashback_type_configs` & `cashback_rules`):**
+4. **Sync Deterministic Rules to Live DB (Turso) (`cashback_type_configs` & `cashback_rules`):**
    - Update `min_spend` and `global_cap` in `public.cashback_type_configs` / `public.cashback_rules` via `python3 scripts/neon_cli.py sql` so `v_card_cycle_cashback` calculates remaining caps accurately.
    - Run `python3 scripts/neon_cli.py sync-snapshot` to refresh the Obsidian dashboard snapshot.

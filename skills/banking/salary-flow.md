@@ -72,4 +72,4 @@ python3 scripts/neon_cli.py submit-batch --json '[
    ```bash
    python3 scripts/neon_cli.py balances
    ```
-2. Luôn in kèm UUID `id` trả về từ Neon DB để xác nhận đã ghi thật.
+2. Luôn in kèm UUID `id` trả về từ Live DB (Turso) để xác nhận đã ghi thật.

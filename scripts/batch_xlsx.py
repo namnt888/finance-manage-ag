@@ -254,7 +254,7 @@ def resolve_schema(bank_type, custom_template=None):
 
 
 def fetch_bank_lookup_map(bank_name_field):
-    """Load bank_code/short_name/aliases -> target bank name from Neon DB."""
+    """Load bank_code/short_name/aliases -> target bank name from Live DB (Turso)."""
     lookup = {}
     try:
         rows = neon_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
@@ -281,14 +281,14 @@ def fetch_bank_lookup_map(bank_name_field):
 
 
 def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
-    """Fetch batch items from Neon DB by batch_id or latest batch of bank_type."""
+    """Fetch batch items from Live DB (Turso) by batch_id or latest batch of bank_type."""
     if not batch_id:
         rows = neon_query(
             "SELECT id, name, bank_type, month_year FROM public.batches WHERE UPPER(bank_type) = $1 ORDER BY created_at DESC LIMIT 1",
             [bank_type.upper()],
         )
         if not rows:
-            raise RuntimeError(f"No batch found in Neon DB for bank_type={bank_type}")
+            raise RuntimeError(f"No batch found in Live DB (Turso) for bank_type={bank_type}")
         batch_id = rows[0]["id"]
         batch_meta = rows[0]
     else:
@@ -452,7 +452,7 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
 
 def create_period_batch(period_slug, bank_type, items_override=None, save_db=True):
     """
-    Create a period batch (e.g. '2026-11-after-20' for 'VIB'), save to Neon DB (batches + batch_items),
+    Create a period batch (e.g. '2026-11-after-20' for 'VIB'), save to Live DB (Turso) (batches + batch_items),
     export to batches/exports/<slug>_<BANK>.xlsx, and generate an Obsidian note in batches/<slug>-<bank>.md.
     """
     bt = bank_type.upper()
@@ -625,16 +625,16 @@ def main():
     p_gen = sub.add_parser("generate", help="Generate a populated batch .xlsx from template")
     p_gen.add_argument("--bank", required=True, help="Bank type (MBB, VIB, or new bank code)")
     p_gen.add_argument("--template", help="Optional custom template .xlsx path")
-    p_gen.add_argument("--batch-id", help="Load batch_items from Neon DB by batch UUID")
-    p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Neon DB")
+    p_gen.add_argument("--batch-id", help="Load batch_items from Live DB (Turso) by batch UUID")
+    p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Live DB (Turso)")
     p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
     p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
 
-    p_period = sub.add_parser("create-period", help="Create a period batch (e.g. 2026-11-after-20) in Neon DB + export .xlsx + create Obsidian .md")
+    p_period = sub.add_parser("create-period", help="Create a period batch (e.g. 2026-11-after-20) in Live DB (Turso) + export .xlsx + create Obsidian .md")
     p_period.add_argument("--period", required=True, help="Period slug, e.g. 2026-11-after-20 or 2026-11-before-5")
     p_period.add_argument("--bank", required=True, help="Source bank template (VIB or MBB)")
     p_period.add_argument("--items-json", default=None, help="Optional JSON override of items")
-    p_period.add_argument("--no-db", action="store_true", help="Generate Excel & MD only without inserting into Neon DB")
+    p_period.add_argument("--no-db", action="store_true", help="Generate Excel & MD only without inserting into Live DB (Turso)")
 
     args = parser.parse_args()
 

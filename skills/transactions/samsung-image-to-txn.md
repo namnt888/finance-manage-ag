@@ -1,6 +1,6 @@
 ---
 name: samsung-image-to-txn
-description: Parse banking app screenshots, VietQR receipts, or notification captures (from Samsung Modes & Routines, Telegram, or local chat) into structured transactions and submit to Neon DB.
+description: Parse banking app screenshots, VietQR receipts, or notification captures (from Samsung Modes & Routines, Telegram, or local chat) into structured transactions and submit to Live DB (Turso).
 triggers:
   - /image-txn
   - parse ảnh giao dịch

@@ -1,8 +1,8 @@
 ---
-description: "Đối soát sao kê ngân hàng / thẻ tín dụng với sổ cái Neon DB"
+description: "Đối soát sao kê ngân hàng / thẻ tín dụng với sổ cái Live DB (Turso)"
 ---
 
-# /reconcile — Đối soát sao kê ngân hàng / thẻ tín dụng với sổ cái Neon DB
+# /reconcile — Đối soát sao kê ngân hàng / thẻ tín dụng với sổ cái Live DB (Turso)
 
 > 📚 **Skill gốc:** `skills/reconcile-statement/SKILL.md`
 

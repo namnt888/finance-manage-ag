@@ -13,7 +13,7 @@ Dùng skill này khi người dùng bấm nút **`💸 Repay <Cycle>`** trong Ob
 ---
 
 ## 1. Quy Tắc Tự Động
-1. **Tự động tra cứu từ Neon DB:**
+1. **Tự động tra cứu từ Live DB (Turso):**
    - Tài khoản nhận tiền (`--account`): Lấy `people.repay_account_id` (ví dụ Lâm ➔ `VIB`, Tuấn ➔ `VPBank`).
    - Số tiền (`--amount`): Nếu người dùng không nhập số tiền cụ thể, mặc định lấy toàn bộ `net_debt` của kỳ đó trong `v_person_cycle_debt`.
    - `shop`: Tự động gán bằng **tên ngân hàng nhận tiền** (ví dụ `VIB`, `VPBank`).

@@ -21,10 +21,10 @@ flowchart LR
     B3["Universal Batch Engine\n(scripts/batch_xlsx.py)"]
   end
 
-  subgraph Engine["🗄️ Deterministic Math Engine (Neon PG)"]
-    C1[("Neon PostgreSQL 18\n25 Tables / 3,020+ Rows")]
-    C2["5 Deterministic Views\nv_account_available_balance\nv_person_cycle_debt\nv_card_cycle_cashback\nv_batch_pending_clear"]
-    C3["Atomic RPC\nsubmit_agent_txn()"]
+  subgraph Engine["🗄️ Deterministic Math Engine"]
+    C1[("Turso libSQL\nSQLite Views + Append-Only Ledger")]
+    C2["D1 Read/Write Fallback\nMigration Emergency Only"]
+    C3["Cloudflare Worker Bridge\nMCP + REST + Guarded Admin Tools"]
   end
 
   subgraph Outputs["📤 Đồng bộ & Xuất bản"]
@@ -34,8 +34,10 @@ flowchart LR
   end
 
   Touchpoints --> Brain --> Engine --> Outputs
-  A2 <-->|"HTTP SQL fetch()"| C2
-  A3 <-->|"Direct Postgres"| C1
+  A2 <-->|"Live Snapshot + Compact Reads"| C3
+  A3 <-->|"MCP / REST Bridge"| C3
+  C3 <--> C1
+  C3 -.->|"fallback"| C2
 ```
 
 ---
@@ -50,17 +52,18 @@ flowchart LR
    - [01-Cards-Cashback-Cap.md](dashboards/01-Cards-Cashback-Cap.md) — Hạn mức khả dụng 24 thẻ tín dụng, tiến độ `Min-Spend`, `Remaining Cap` và `Vol/Profit`.
    - [02-People-Debt-Matrix.md](dashboards/02-People-Debt-Matrix.md) — Ma trận công nợ 16 người theo từng kỳ (`debt_cycle_tag`) + link Google Sheet.
    - [03-Batch-And-Wealth.md](dashboards/03-Batch-And-Wealth.md) — Trạng thái Batch Transfer (`Trả thẳng thẻ` vs `Chờ trích nợ TK liên kết`) & Danh mục Đầu tư/Vàng.
-4. **Mẹo cho iPadOS:** Vì iCloud/Git bỏ qua file ẩn `.env.local`, trên iPad bạn chỉ cần tạo file `config/neon-connection.local.md` (đã được `.gitignore` bảo vệ) chứa dòng `NEON_DATABASE_URL="postgresql://..."` là toàn bộ bảng DataviewJS trên iPad tự động render live!
+4. **Mẹo cho iPadOS:** Dùng snapshot trong repo hoặc bấm **Live DB** để fetch qua Worker Bridge bằng `BRIDGE_API_TOKEN`; tuyệt đối không lưu Turso auth token trong Obsidian/Web client.
 
-### 2. Quản trị bảng trực tiếp trên TablePro
-- Kết nối [TablePro](https://tablepro.app) bằng chuỗi `NEON_DATABASE_URL` trong `.env.local`.
-- Xem trực tiếp 25 bảng gốc và **5 Views tính toán sẵn** (`v_account_available_balance`, `v_person_cycle_debt`, `v_card_cycle_cashback`, `v_batch_pending_clear`, `v_transactions_enriched`).
+### 2. Quản trị DB
+- Primary: **Turso/libSQL** qua Bridge MCP/REST hoặc CLI. Secret chỉ nằm trong `.env.local`, Cloudflare Worker secrets và GitHub Actions secrets.
+- D1 và Neon/Postgres chỉ là fallback/migration recovery, không dùng làm primary vận hành.
+- Các views tính toán chuẩn: `v_account_available_balance`, `v_person_cycle_debt`, `v_card_cycle_cashback`, `v_batch_pending_clear`, `v_transactions_enriched`.
 
 ---
 
-## 🛠️ Bộ Công Cụ Agent CLI (Zero-Dependency Python)
+## 🛠️ Bộ Công Cụ Agent CLI
 
-Không cần cài `node`, `psql`, hay `pip install openpyxl`. Mọi thao tác chạy trực tiếp bằng Python chuẩn của hệ điều hành:
+CLI `scripts/neon_cli.py` giữ tên lịch sử nhưng hiện route theo `DB_BACKEND=turso` và gọi Turso trực tiếp qua helper Node bundled trong repo, hoặc qua Bridge khi có `BRIDGE_API_TOKEN`. Không cần `psql`:
 
 ```bash
 # 1. Xem số dư khả dụng (Bank / Thẻ tín dụng / Đầu tư)
@@ -93,7 +96,7 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
   - `batches/templates/vib.xlsx` (`Danh sách chuyển tiền`, tự động xóa 10 dòng sample `Nguyễn Văn A..J` ở dòng 5..14, điền dữ liệu thật từ dòng 5, tự map mã ngân hàng chuẩn VIB `310 - Techcombank`, `616 - Shinhan`, `309 - VPBank`...).
 - **Lệnh xuất file Batch:**
   ```bash
-  # Xuất từ batch mới nhất trên Neon DB
+  # Xuất từ batch mới nhất trong Live DB (Turso)
   python3 scripts/batch_xlsx.py generate --bank MBB --latest-batch
   python3 scripts/batch_xlsx.py generate --bank VIB --latest-batch
 
@@ -124,8 +127,8 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 - `dashboards/` — 8 Obsidian DataviewJS Dashboards + View OOP (`_views/entity_txns.js`, `_views/accounts_cards.js`) hỗ trợ **Live DB Sync** (`🔄 Live DB` → `⚡ Live DB (ON)`).
 - `web/` — Obsidian Online Viewer trên Cloudflare Workers Assets (`https://finance-manage-ag.namnt05.workers.dev/`) bảo vệ bằng Auth Gate (`web/worker.js`, `BRIDGE_API_TOKEN`).
 - `bridges/cloudflare-worker/` — Online Bridge (`finance-manage-ag-bridge`) chạy **Turso/libSQL primary**, giữ **Cloudflare D1 fallback** & legacy Neon/Postgres (`DB_BACKEND=turso|d1|postgres`), Telegram Bot, MCP Streamable HTTP (Gemini/Claude/Mistral), `get_finance_snapshot`, `get_finance_transactions`, guarded account/rule/people/deploy-config admin tools with audit, `/api/full-snapshot`, `/api/transactions`, `/api/sql`, `/api/d1-sql` (legacy alias), `/api/export-backup`, Learn-by-Me (`agent_aliases`), và auto-discover model AI sống (Gemini, Groq, NVIDIA NIM, OpenRouter).
-- `database/` — Schema SQL cho cả Postgres (`schema/01_tables.sql`, `02_views.sql`, `functions/01_rpc.sql`) và Cloudflare D1 SQLite (`d1/01_schema.sql`).
-- `scripts/` — `neon_cli.py` (tự route D1/Postgres), `seed_d1_from_snapshot.py`, `services_autopay.py`, `batch_xlsx.py`, và `sheet-sync/Code.js`.
+- `database/` — SQLite schema/views dùng chung cho Turso/D1 (`d1/01_schema.sql`) và legacy Postgres schema (`schema/`, `functions/`) chỉ để recovery.
+- `scripts/` — `neon_cli.py` (tự route Turso/D1/Postgres), Turso export/SQL helpers trong `bridges/cloudflare-worker/scripts/`, `services_autopay.py`, `batch_xlsx.py`, và `sheet-sync/Code.js`.
 - `logs/` — Log runtime cục bộ (`logs/obsidian-live.log`, gitignored).
 
 ---
@@ -133,13 +136,13 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 ## ⚡ Đồng Bộ Live & Tự Động Hóa (Cloudflare + GitHub Actions)
 
 1. **Obsidian ↔ Web ↔ Telegram Live DB:**
-   - Endpoint `GET /api/full-snapshot` trên `finance-manage-ag-bridge` trả dữ liệu Neon DB live (header `Cache-Control: no-store`).
-   - Trên Obsidian (`00-Command-Center`, Card Grid, trang chi tiết) và Web Online, bấm **`🔄 Live DB`** 1 lần để lưu `BRIDGE_API_TOKEN` → tự động đồng bộ mỗi 30 giây và ghi cập nhật `dashboards/_data/neon_snapshot.json` trên đĩa.
+   - Endpoint `GET /api/full-snapshot` trên `finance-manage-ag-bridge` trả dữ liệu Turso live (header `Cache-Control: no-store`).
+   - Trên Obsidian (`00-Command-Center`, Card Grid, trang chi tiết) và Web Online, bấm **`🔄 Live DB`** 1 lần để lưu `BRIDGE_API_TOKEN` → Account/Card view tự đồng bộ mỗi 5 phút; thao tác/CLI ưu tiên endpoint lọc hẹp và ghi cập nhật `dashboards/_data/neon_snapshot.json` trên đĩa.
 2. **Services Monthly Tự Động 100% (GitHub Actions):**
    - `.github/workflows/services-autopay.yml` (07:10 VN mỗi ngày): chuyển holding `Vcb Salad → Vcb Digi` đầu tháng và tự ghi bill `Bills & Utilities` theo ngày (01 Google One, 18 iCloud, 20 YouTube).
    - `.github/workflows/services-member-split.yml` (07:15 VN ngày 01 hàng tháng): chạy `neon_cli.py run-services-cron --execute` chia công nợ slot cho các thành viên, sync Google Sheet và cập nhật `neon_snapshot.json`.
 3. **Learn-by-Me (`public.agent_aliases`):**
-   - Viết tắt dạy qua Telegram/Claude/Mistral (`save_learned_alias`) được lưu vĩnh viễn trong Neon DB và tự động nạp cho cả 3 kênh.
+   - Viết tắt dạy qua Telegram/Claude/Mistral (`save_learned_alias`) được lưu vĩnh viễn trong Turso và tự động nạp cho cả 3 kênh.
 
 ---
 
@@ -159,7 +162,7 @@ Quy tắc bắt buộc:
 ### Prompt 2 — Finance Operator (Submit Txn / Repay / Refund / Batch / Sheet Sync)
 ```text
 Bạn là Finance Operator cho repo `/Users/rei/Github/finance-manage-ag`.
-Nhiệm vụ của chat này CHỈ xử lý nghiệp vụ tài chính trên Neon DB qua `python3 scripts/neon_cli.py` và `scripts/batch_xlsx.py`, KHÔNG chỉnh sửa UI Obsidian trừ khi được yêu cầu.
+Nhiệm vụ của chat này CHỈ xử lý nghiệp vụ tài chính trên Live DB (Turso) qua `python3 scripts/neon_cli.py` và `scripts/batch_xlsx.py`, KHÔNG chỉnh sửa UI Obsidian trừ khi được yêu cầu.
 Đọc và tuân thủ các skill trong `skills/`:
 - Giao dịch thường & Hũ sinh lời (`Vpbank Premier` ➔ `VPBank`): `skills/transactions/submit-txn.md`
 - Tất toán công nợ (`/repay`): `skills/debt/repay-debt.md` (`repay-debt --person ... --cycle ...`)

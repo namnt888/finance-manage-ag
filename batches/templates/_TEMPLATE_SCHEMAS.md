@@ -125,5 +125,5 @@ Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` c
 3. **Agent thực thi:**
    - Chạy `python3 scripts/batch_xlsx.py inspect batches/templates/tcb.xlsx`
    - Đọc kết quả tự động nhận diện Header Row, Start Row, Style ID của từng cột và danh sách tên ngân hàng trong sheet phụ.
-   - Lưu cấu hình vào `batch_settings.export_config` trên Neon DB và thêm block YAML vào `_TEMPLATE_SCHEMAS.md`.
+   - Lưu cấu hình vào `batch_settings.export_config` trên Live DB (Turso) và thêm block YAML vào `_TEMPLATE_SCHEMAS.md`.
    - Từ thời điểm đó, lệnh `/batch TCB` hoạt động tự động 100% như MBB và VIB!

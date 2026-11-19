@@ -14,8 +14,8 @@
 
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
 1. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
-2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Neon DB và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
-3. **Chống chạy lặp gây chậm & Dual-Backend (`D1 | Postgres`):**
+2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Live DB (Turso) và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
+3. **Chống chạy lặp gây chậm & Tri-Backend (`Turso | D1 | legacy Postgres`):**
    - Chỉ gọi `sync-sheet` **tối đa 1 lần** cho mỗi `(person, cycle)` trong 1 lượt (GAS thường mất 30–60s; **KHÔNG** chạy lại lần 2 hoặc `curl` probe URL GAS).
    - Không đọc lại `neon_cli.py` / `Code.js` / SQL schema nếu skill đã nêu rõ cơ chế. Ưu tiên xử lý gọn trong **≤ 3–4 tool calls**.
    - DB chính hiện chạy **Turso/libSQL (`DB_BACKEND=turso`)**, giữ Cloudflare D1 fallback (`DB_BACKEND=d1`) và legacy Postgres/Neon (`DB_BACKEND=postgres`); backup Turso chạy hàng ngày qua GitHub Actions.

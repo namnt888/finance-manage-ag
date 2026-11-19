@@ -1,0 +1,77 @@
+---
+doc_type: handover_memory
+project: finance-manage-ag
+updated_at: 2026-11-19
+active_branch: main
+db_migration_commit: d82a8cd
+db_backend: turso
+---
+
+# 🧠 HANDOVER MEMORY & REPOSITORY SUMMARY (`finance-manage-ag`)
+
+Tài liệu onboarding hiện hành cho kiến trúc Zero-Code / Agent-First Finance OS.
+
+## 0. Onboarding Reading List
+
+Đọc theo thứ tự trước khi sửa code hoặc vận hành:
+
+1. [README.md](README.md) — kiến trúc Turso/libSQL, Worker Bridge, Obsidian/Web UI và CLI.
+2. [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md) — invariant Zero-Code, ledger, token và xác nhận admin.
+3. [ARCHITECTURE.md](ARCHITECTURE.md) — dùng phần **Current Production Architecture** ở đầu làm source of truth; các phần sau là historical RFC.
+4. [skills/SKILL.md](skills/SKILL.md) và [skills/_INDEX.md](skills/_INDEX.md) — MCP tools, workflow giao dịch, đối soát, công nợ, batch, card, wealth.
+5. [MASTER-PLAN.md](MASTER-PLAN.md) — lịch sử M0–M6 đã hoàn tất.
+6. [NEXT-ACTION-PLAN.md](NEXT-ACTION-PLAN.md) — giai đoạn D1 đã hoàn thành và quyết định migrate Turso.
+
+## 1. Kiến trúc production hiện tại
+
+| Thành phần | Trạng thái |
+|---|---|
+| **Primary database** | **Turso/libSQL** (`DB_BACKEND=turso`) |
+| **Database fallback** | Cloudflare D1 `finance-manage-ag-db` chỉ dùng emergency fallback. Legacy Neon/Postgres không phải primary. |
+| **Worker Bridge** | [bridges/cloudflare-worker/src/index.js](bridges/cloudflare-worker/src/index.js), MCP `/mcp`, REST `/api/*`, Telegram, `@libsql/client/web` |
+| **Schema/views** | SQLite parity tại [database/d1/01_schema.sql](database/d1/01_schema.sql): 16 bảng, 4 views lõi |
+| **CLI** | [scripts/neon_cli.py](scripts/neon_cli.py) giữ tên lịch sử, tự route `turso`, `d1`, `postgres` qua `DB_BACKEND` |
+| **UI** | Obsidian/DataviewJS + Web UI đọc snapshot hoặc Worker Bridge; Account/Card live refresh 5 phút |
+| **Backup** | `.github/workflows/turso-backup.yml`, SQL artifact private retention 14 ngày; Turso PITR vẫn chỉ là lớp bảo vệ phụ |
+| **Keepalive** | Cloudflare cron mỗi 3 ngày để tránh database archive do inactivity |
+
+Production Turso đã đối chiếu parity với D1:
+
+- 1.080 transactions
+- 57 accounts
+- 81 debt-cycle rows
+- 106 cashback-cycle rows
+- 5 `deploy_configs`
+- transaction amount/final-price totals và balance/debt/cashback totals trùng D1
+
+## 2. MCP & workflow hiện hành
+
+- Read transaction lịch sử: `get_finance_transactions` với filter account/person/date/cycle, default 20, max 50.
+- Read balance/cashback/debt: `get_finance_snapshot` với scope hẹp; `include_debts=false`, `cashback_cycles=1` mặc định.
+- Write ledger: `submit_finance_transaction`, `submit_finance_transactions_batch`, `update_finance_transaction`, `delete_finance_transaction`.
+- Admin config: `get/update_finance_accounts`, cashback rules, people, deploy configs; update luôn `confirm=false` trước và `confirm=true` sau user approval.
+- Audit: `get_finance_admin_audit`.
+- Sheet Sync: tối đa 1 lần cho mỗi `(person, cycle)`.
+
+## 3. Invariants
+
+- Zero-Code/DB-Driven: không hardcode bank, card, person hoặc rate trong source.
+- Ledger append-only: không sửa `initial_balance` hoặc transaction thô để "sửa số dư".
+- Turso là source of truth hiện tại; không swap trực tiếp sang Supabase cũ vì snapshot Supabase chỉ có dữ liệu đến `2026-11-13` và ít hơn Turso/D1.
+- Dùng Bridge tools có guardrail; không cấp Direct SQL write MCP cho Gemini.
+- Không in/log/commit `TURSO_AUTH_TOKEN`, `TURSO_DATABASE_URL`, `BRIDGE_API_TOKEN`, `.env.local` hoặc database credentials.
+- Sau write luôn trả UUID thật và `updated_account`/`updated_accounts` từ tool.
+- Không tạo giao dịch giả khi test migration/token/snapshot/Sheet Sync.
+
+## 4. Deploy & rollback
+
+- Deploy Bridge: chạy `npx wrangler deploy` tại `bridges/cloudflare-worker`.
+- Cloudflare secrets bắt buộc: `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `BRIDGE_API_TOKEN`.
+- GitHub Actions secrets: `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `BRIDGE_API_TOKEN`, `DB_BACKEND=turso`.
+- Nếu Turso lỗi, chỉ rollback tạm bằng `DB_BACKEND=d1`; phải dừng writes, soát transaction parity sau rồi migrate delta trở lại Turso trước khi cutover lại.
+
+## 5. Milestones gần nhất
+
+- `df20514`: fix D1 Sheet Sync, thêm compact transaction read, MCP payload optimization.
+- `ed72574`: guarded finance admin MCP + audit log.
+- `d82a8cd`: migrate production sang Turso/libSQL, keepalive, daily backup, CLI/Worker cutover.

@@ -13,7 +13,7 @@ triggers:
 
 ## 1. Reference Files & Tables
 - Read `accounts/wealth/_INDEX.md`.
-- Query investment accounts and latest gold prices from Neon DB:
+- Query investment accounts and latest gold prices from Live DB (Turso):
   ```bash
   python3 scripts/neon_cli.py balances --type investment
   python3 scripts/neon_cli.py sql "SELECT * FROM public.gold_prices ORDER BY updated_at DESC LIMIT 10"
