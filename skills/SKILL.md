@@ -35,12 +35,17 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
-- `get_finance_transactions(account_name?, person_name?, from_date?, to_date?, cycle_tag?, limit=20)`: Read compact transaction history for reconciliation; `limit` is capped at 50. Use this instead of Drive/file scans or direct SQL.
+- `get_finance_transactions(account_name?, account_id?, exact_match=false, person_name?, from_date?, to_date?, cycle_tag?, limit=20, offset=0, order=desc)`: Compact paginated transaction history. It returns `total_count`/`has_more`, exact-match status, amount/final-price difference explanation, and future-date warnings.
 - `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set).
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
+- `get_finance_health()`: Backend/auth diagnostics, record counts, schema/bridge version, latency and live tool list. Use it as the MCP ping/refresh check.
+- `get_finance_statement(account_name|account_id, from_date, to_date, group_by=month, order=desc)`: Opening balance, monthly totals, chronological `seq`, and running balance.
+- `get_finance_credit_pay_coverage(months=4)`: Card/payment-period coverage, ending debt, and category-mismatch warnings.
+- `get_finance_data_quality(limit=50)`: Future-date, final-price mismatch, missing-category and stale cashback-cycle issues.
+- `set_account_opening_balance(...)`: Preview/confirm an append-only `Balance Adjustment` transaction at a chosen opening timestamp. Never modifies `initial_balance`.
 - `get_finance_accounts(...)` / `update_finance_account(...)`: Read or update allowlisted account configuration, including billing/payment days, account links and credit settings. Updates require a preview plus `confirm=true`.
 - `get_finance_cashback_rules(...)` / `update_finance_cashback_rule(...)`: Read or update allowlisted cashback rule fields by rule UUID.
 - `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
@@ -51,6 +56,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 ### Guarded Configuration Administration
 - Never use unrestricted SQL MCP or raw Turso/D1/Postgres writes for normal Gemini operations.
 - Configuration updates require exactly two calls: update tool with `confirm=false`, show `before` and `changes` to the user, then call the same tool with `confirm=true` and a clear `reason` only after approval.
+- `set_account_opening_balance` is the only approved way to establish an opening balance after migration; it creates a ledger transaction, never edits `initial_balance`.
 - Admin tools cannot modify `transactions`, `initial_balance`, IDs, database secrets, or arbitrary SQL. Ledger changes still use the dedicated transaction tools.
 - Use UUID lookups from the corresponding read tool when names could be ambiguous. Verify later with `get_finance_admin_audit`.
 

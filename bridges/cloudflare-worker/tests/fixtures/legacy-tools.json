@@ -1,0 +1,20 @@
+{
+  "get_finance_context": [],
+  "get_finance_snapshot": ["account_name", "person_name", "cycle_tag", "include_debts", "cashback_cycles"],
+  "get_finance_transactions": ["account_name", "person_name", "from_date", "to_date", "cycle_tag", "limit"],
+  "get_finance_accounts": ["account_name", "type", "include_inactive", "limit"],
+  "get_finance_admin_audit": ["resource", "record_id", "limit"],
+  "update_finance_account": ["account_id", "account_name", "changes", "reason", "confirm"],
+  "get_finance_cashback_rules": ["account_name", "limit"],
+  "update_finance_cashback_rule": ["rule_id", "account_name", "category_name", "changes", "reason", "confirm"],
+  "get_finance_people": ["person_name", "include_inactive", "limit"],
+  "update_finance_person": ["person_id", "person_name", "changes", "reason", "confirm"],
+  "get_finance_deploy_configs": ["person_name", "type", "limit"],
+  "update_finance_deploy_config": ["config_id", "person_name", "type", "changes", "reason", "confirm"],
+  "submit_finance_transaction": ["amount", "type", "account_name", "category_name", "person_name", "notes", "occurred_at", "subtype", "shop_source", "cashback_share_percent", "is_sync_sheet"],
+  "submit_finance_transactions_batch": ["transactions", "sync_sheet"],
+  "update_finance_transaction": ["txn_id", "type", "subtype", "target_account_name", "to_account_id", "linked_account_id", "occurred_at", "notes", "shop_source", "amount", "category_name", "is_sync_sheet"],
+  "delete_finance_transaction": ["txn_id", "confirm"],
+  "sync_person_sheet": ["person_name", "cycle_tag"],
+  "save_learned_alias": ["alias", "target_type", "target_name", "notes"]
+}

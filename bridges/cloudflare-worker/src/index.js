@@ -43,6 +43,29 @@ function getTursoClient(env) {
   return tursoClient;
 }
 
+async function executeSqlTransaction(env, statements) {
+  if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
+  if (useTurso(env)) {
+    const client = getTursoClient(env);
+    await client.batch(
+      statements.map(({ sql, params = [] }) => {
+        const translated = translatePgToSqlite(sql, params);
+        return { sql: translated.sql, args: translated.params };
+      }),
+      "transaction"
+    );
+    return;
+  }
+  if (useD1(env)) {
+    await env.DB.batch(statements.map(({ sql, params = [] }) => {
+      const translated = translatePgToSqlite(sql, params);
+      return env.DB.prepare(translated.sql).bind(...translated.params);
+    }));
+    return;
+  }
+  throw new Error("set_account_opening_balance requires Turso or D1; legacy Postgres is recovery-only");
+}
+
 async function queryNeon(env, sql, params = []) {
   if (useTurso(env)) {
     const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
@@ -459,7 +482,10 @@ async function submitParsedTxnToNeon(env, parsed) {
   }
   const targetAcct = txnResult?.executed_account || parsed.account_name;
   const updatedAccount = parsed.skip_account_summary ? null : await getAccountCardSummary(env, targetAcct);
-  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount };
+  const warnings = String(occurredAt || "").slice(0, 10) > isoDateTodayVietnam()
+    ? ["future_occurred_at"]
+    : [];
+  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount, warnings };
 }
 
 async function submitBatchTxnsToNeon(env, args = {}) {
@@ -738,6 +764,9 @@ async function updateTxnInNeon(env, args = {}) {
     sheet_sync: sheetSync,
     updated_account: updatedAccount,
     updated_target_account: updatedTargetAccount,
+    warnings: updated[0]?.occurred_at && String(updated[0].occurred_at).slice(0, 10) > isoDateTodayVietnam()
+      ? ["future_occurred_at"]
+      : [],
   };
 }
 
@@ -745,6 +774,40 @@ function clampLimit(value, defaultValue, maxValue) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
   if (!Number.isFinite(parsed)) return defaultValue;
   return Math.min(maxValue, Math.max(1, parsed));
+}
+
+function clampOffset(value, maxValue = 100000) {
+  const parsed = Number.parseInt(String(value ?? "0"), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.min(maxValue, parsed);
+}
+
+function parseOrder(value) {
+  const order = String(value || "desc").trim().toLowerCase();
+  if (order !== "asc" && order !== "desc") throw new Error("order must be asc or desc");
+  return order.toUpperCase();
+}
+
+function isoDateTodayVietnam() {
+  return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function enrichTransactionDiagnostics(row) {
+  const amount = Number(row.amount || 0);
+  const finalPrice = Number(row.final_price ?? row.amount ?? 0);
+  const difference = Math.round((amount - finalPrice) * 100) / 100;
+  const computedBack = Math.round(Number(row.computed_sum_back || 0) * 100) / 100;
+  const warnings = [];
+  const occurredDate = String(row.occurred_at || "").slice(0, 10);
+  if (occurredDate && occurredDate > isoDateTodayVietnam()) warnings.push("future_occurred_at");
+  let difference_reason = "none";
+  if (Math.abs(difference) > 0.009) {
+    warnings.push("amount_final_price_mismatch");
+    difference_reason = Math.abs(difference - computedBack) <= 0.01
+      ? "cashback_share"
+      : "fee_discount_or_unclassified_adjustment";
+  }
+  return { ...row, amount_final_difference: difference, difference_reason, warnings };
 }
 
 function requireIsoDate(value, fieldName) {
@@ -761,13 +824,22 @@ function requireIsoDate(value, fieldName) {
 
 async function getFinanceTransactions(env, args = {}) {
   const limit = clampLimit(args.limit, 20, 50);
+  const offset = clampOffset(args.offset);
+  const order = parseOrder(args.order);
+  const exactMatch = args.exact_match === true;
   const params = [];
   const predicates = ["1=1"];
   const add = (value) => { params.push(value); return "$" + params.length; };
 
-  if (args.account_name) {
-    const ref = add(`%${String(args.account_name).trim()}%`);
-    predicates.push(`LOWER(t.account_name) LIKE LOWER(${ref})`);
+  if (args.account_id) {
+    const ref = add(String(args.account_id).trim());
+    predicates.push(`t.account_id = ${ref}`);
+  } else if (args.account_name) {
+    const accountName = String(args.account_name).trim();
+    const ref = exactMatch ? add(accountName) : add(`%${accountName}%`);
+    predicates.push(exactMatch
+      ? `LOWER(t.account_name) = LOWER(${ref})`
+      : `LOWER(t.account_name) LIKE LOWER(${ref})`);
   }
   if (args.person_name) {
     const ref = add(`%${String(args.person_name).trim()}%`);
@@ -785,13 +857,23 @@ async function getFinanceTransactions(env, args = {}) {
     const ref = add(cycleTag);
     predicates.push(`(t.persisted_cycle_tag = ${ref} OR t.effective_debt_cycle = ${ref})`);
   }
+  const countRows = await queryNeon(
+    env,
+    `SELECT COUNT(*) AS total_count
+     FROM public.v_transactions_enriched t
+     WHERE ${predicates.join(" AND ")}`,
+    [...params]
+  );
   const limitRef = add(limit);
-  const transactions = await queryNeon(
+  const offsetRef = add(offset);
+  const rows = await queryNeon(
     env,
     `SELECT t.id, t.occurred_at, t.type, t.subtype,
-            t.account_name, t.account_type, t.person_name, t.person_label,
+            t.account_id, t.account_name, t.account_type, t.person_name, t.person_label,
             t.category_name, t.shop_name, t.shop_source,
-            t.amount, t.final_price, t.notes, t.status, t.recon,
+            t.amount, t.final_price, t.computed_sum_back,
+            t.cashback_share_percent, t.cashback_share_fixed,
+            t.notes, t.status, t.recon,
             t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
             t.from_account_id, fa.name AS target_account_name,
             t.is_sync_sheet
@@ -799,12 +881,24 @@ async function getFinanceTransactions(env, args = {}) {
      JOIN public.transactions tx ON tx.id = t.id
      LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
      WHERE ${predicates.join(" AND ")}
-     ORDER BY t.occurred_at DESC, tx.created_at DESC
-     LIMIT ${limitRef}`,
+     ORDER BY t.occurred_at ${order}, tx.created_at ${order}, t.id ${order}
+     LIMIT ${limitRef} OFFSET ${offsetRef}`,
     params
   );
-  return { count: transactions.length, limit, transactions };
+  const totalCount = Number(countRows[0]?.total_count || 0);
+  const transactions = rows.map(enrichTransactionDiagnostics);
+  return {
+    count: transactions.length,
+    total_count: totalCount,
+    limit,
+    offset,
+    order: order.toLowerCase(),
+    exact_match: exactMatch,
+    has_more: offset + transactions.length < totalCount,
+    transactions,
+  };
 }
+
 
 async function getFinanceSnapshot(env, args = {}) {
   const acctFilter = args.account_name ? String(args.account_name).trim() : null;
@@ -889,8 +983,445 @@ async function getFinanceSnapshot(env, args = {}) {
   ]);
   const result = { balances, cashback };
   if (debts) result.debts = debts;
+  result.cashback_status = await getCashbackStatus(env, acctFilter);
   return result;
 }
+
+const BRIDGE_VERSION = "2026.11.19.2";
+
+async function resolveFinanceAccount(env, args = {}) {
+  const id = String(args.account_id || "").trim();
+  const name = String(args.account_name || "").trim();
+  if (!id && !name) throw new Error("account_id or account_name is required");
+  const rows = await queryNeon(
+    env,
+    `SELECT id, name, type, initial_balance, credit_limit, billing_day,
+            payment_due_day, is_active, account_number
+     FROM public.accounts
+     WHERE ${id ? "id = $1" : "LOWER(name) = LOWER(TRIM($1))"}
+     LIMIT 2`,
+    [id || name]
+  );
+  if (!rows.length) throw new Error(`Account not found: ${id || name}`);
+  if (rows.length > 1) throw new Error(`Account lookup is ambiguous: ${id || name}`);
+  return rows[0];
+}
+
+function monthDistance(fromMonth, toMonth) {
+  const from = fromMonth.match(/^(\d{4})-(\d{2})$/);
+  const to = toMonth.match(/^(\d{4})-(\d{2})$/);
+  if (!from || !to) return null;
+  return (Number(to[1]) * 12 + Number(to[2])) - (Number(from[1]) * 12 + Number(from[2]));
+}
+
+function signedBalanceDelta(row) {
+  const amount = Math.abs(Number(row.amount || 0));
+  if (row.type === "income") return amount;
+  if (row.type === "expense") return -amount;
+  return 0;
+}
+
+function currentFinanceMonth() {
+  return isoDateTodayVietnam().slice(0, 7);
+}
+
+function previousMonths(months, anchor = currentFinanceMonth()) {
+  const [year, month] = anchor.split("-").map(Number);
+  return Array.from({ length: months }, (_, index) => {
+    const total = year * 12 + (month - 1) - index;
+    return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
+  }).reverse();
+}
+
+async function getFinanceHealth(env) {
+  const started = performance.now();
+  const backend = getDbBackend(env);
+  const tableQueries = ["accounts", "transactions", "people"].map(async (table) => {
+    const tableStart = performance.now();
+    const rows = await queryNeon(env, `SELECT COUNT(*) AS count FROM public.${table}`);
+    return [table, { count: Number(rows[0]?.count || 0), latency_ms: Math.round(performance.now() - tableStart) }];
+  });
+  const counts = Object.fromEntries(await Promise.all(tableQueries));
+  return {
+    status: "ok",
+    backend,
+    primary_backend: "turso",
+    fallback_active: backend !== "turso",
+    fallback_available: Boolean(env.DB || env.NEON_DATABASE_URL),
+    configured_backends: [
+      ...(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN ? ["turso"] : []),
+      ...(env.DB ? ["d1"] : []),
+      ...(env.NEON_DATABASE_URL ? ["postgres"] : []),
+    ],
+    bridge_version: BRIDGE_VERSION,
+    schema_version: "2026-11-19.2",
+    latency_ms: Math.round(performance.now() - started),
+    counts,
+    tool_count: BRIDGE_TOOLS.length,
+    tools: BRIDGE_TOOLS.map((tool) => tool.name),
+  };
+}
+
+async function getFinanceStatement(env, args = {}) {
+  const account = await resolveFinanceAccount(env, args);
+  const fromDate = requireIsoDate(args.from_date, "from_date");
+  const toDate = requireIsoDate(args.to_date, "to_date");
+  if (fromDate > toDate) throw new Error("from_date must be before or equal to to_date");
+  const order = parseOrder(args.order || "desc");
+  const groupBy = String(args.group_by || "month").trim().toLowerCase();
+  if (groupBy !== "month") throw new Error("group_by currently supports month only");
+
+  const openingRows = await queryNeon(
+    env,
+    `SELECT
+       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income_before,
+       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense_before
+     FROM public.transactions
+     WHERE account_id = $1
+       AND status = 'posted'
+       AND COALESCE(not_calculate_balance, false) = false
+       AND substr(CAST(occurred_at AS TEXT), 1, 10) < $2`,
+    [account.id, fromDate]
+  );
+  const base = account.type === "credit_card"
+    ? Number(account.credit_limit || 0)
+    : Number(account.initial_balance || 0);
+  const openingBalance = base
+    + Number(openingRows[0]?.income_before || 0)
+    - Number(openingRows[0]?.expense_before || 0);
+
+  const rows = await queryNeon(
+    env,
+    `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price,
+            t.notes, t.persisted_cycle_tag, t.debt_cycle_tag,
+            t.cashback_share_percent, t.cashback_share_fixed,
+            c.name AS category_name, c.code AS category_code,
+            t.computed_sum_back
+     FROM public.v_transactions_enriched t
+     LEFT JOIN public.categories c ON c.id = t.category_id
+     WHERE t.account_id = $1
+       AND t.status = 'posted'
+       AND COALESCE(t.not_calculate_balance, false) = false
+       AND substr(CAST(t.occurred_at AS TEXT), 1, 10) >= $2
+       AND substr(CAST(t.occurred_at AS TEXT), 1, 10) <= $3
+     ORDER BY t.occurred_at ASC, t.created_at ASC, t.id ASC`,
+    [account.id, fromDate, toDate]
+  );
+
+  let runningBalance = openingBalance;
+  const monthly = new Map();
+  const chronological = rows.map((raw, index) => {
+    const row = enrichTransactionDiagnostics(raw);
+    const delta = signedBalanceDelta(row);
+    runningBalance += delta;
+    const month = String(row.occurred_at || "").slice(0, 7);
+    const current = monthly.get(month) || { month, income: 0, expense: 0, net: 0, transaction_count: 0 };
+    current.income += row.type === "income" ? Number(row.amount || 0) : 0;
+    current.expense += row.type === "expense" ? Number(row.amount || 0) : 0;
+    current.net += delta;
+    current.transaction_count += 1;
+    monthly.set(month, current);
+    return { seq: index + 1, ...row, balance_delta: delta, running_balance: runningBalance };
+  });
+  const transactions = order === "DESC" ? [...chronological].reverse() : chronological;
+  return {
+    account_id: account.id,
+    account_name: account.name,
+    account_type: account.type,
+    from_date: fromDate,
+    to_date: toDate,
+    opening_balance: openingBalance,
+    closing_balance: runningBalance,
+    total_income: [...monthly.values()].reduce((sum, item) => sum + item.income, 0),
+    total_expense: [...monthly.values()].reduce((sum, item) => sum + item.expense, 0),
+    monthly: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
+    order: order.toLowerCase(),
+    transaction_count: transactions.length,
+    transactions,
+  };
+}
+
+async function getFinanceCreditPayCoverage(env, args = {}) {
+  const months = clampLimit(args.months, 4, 24);
+  const periods = previousMonths(months);
+  const cards = await queryNeon(
+    env,
+    `SELECT account_id AS id, account_name AS name, billing_day, payment_due_day,
+            own_credit_limit AS credit_limit, available_balance
+     FROM public.v_account_available_balance
+     WHERE type = 'credit_card' AND COALESCE(is_active, true) = true
+     ORDER BY account_name`
+  );
+  const ledgerRows = await queryNeon(
+    env,
+    `SELECT t.account_id, t.persisted_cycle_tag AS period,
+            COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS expense_amount,
+            COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income_amount
+     FROM public.transactions t
+     JOIN public.accounts a ON a.id = t.account_id
+     WHERE a.type = 'credit_card'
+       AND t.status = 'posted'
+       AND t.persisted_cycle_tag IS NOT NULL
+       AND t.persisted_cycle_tag <= $1
+     GROUP BY t.account_id, t.persisted_cycle_tag
+     ORDER BY t.account_id, t.persisted_cycle_tag`,
+    [periods.at(-1)]
+  );
+  const payments = await queryNeon(
+    env,
+    `SELECT t.account_id, t.persisted_cycle_tag AS period,
+            COALESCE(SUM(CASE WHEN t.type = 'income' AND LOWER(COALESCE(c.name, '')) = 'credit pay'
+              THEN t.amount ELSE 0 END), 0) AS credit_pay_amount,
+            COALESCE(SUM(CASE WHEN t.type = 'income' AND LOWER(COALESCE(c.name, '')) = 'credit pay'
+              THEN 1 ELSE 0 END), 0) AS credit_pay_count,
+            COALESCE(SUM(CASE WHEN t.type = 'income' AND LOWER(COALESCE(c.name, '')) <> 'credit pay'
+              THEN t.amount ELSE 0 END), 0) AS misclassified_amount,
+            COALESCE(SUM(CASE WHEN t.type = 'income' AND LOWER(COALESCE(c.name, '')) <> 'credit pay'
+              THEN 1 ELSE 0 END), 0) AS misclassified_count
+     FROM public.transactions t
+     JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.categories c ON c.id = t.category_id
+     WHERE a.type = 'credit_card'
+       AND t.status = 'posted'
+       AND t.persisted_cycle_tag >= $1
+       AND t.persisted_cycle_tag <= $2
+       AND t.type = 'income'
+     GROUP BY t.account_id, t.persisted_cycle_tag`,
+    [periods[0], periods.at(-1)]
+  );
+  const byKey = new Map(payments.map((row) => [`${row.account_id}|${row.period}`, row]));
+  const debtByKey = new Map();
+  const runningDebt = new Map();
+  for (const row of ledgerRows) {
+    const debt = (runningDebt.get(row.account_id) || 0)
+      + Number(row.expense_amount || 0)
+      - Number(row.income_amount || 0);
+    runningDebt.set(row.account_id, debt);
+    debtByKey.set(`${row.account_id}|${row.period}`, debt);
+  }
+  const coverage = [];
+  const warnings = [];
+  for (const card of cards) {
+    for (const period of periods) {
+      const payment = byKey.get(`${card.id}|${period}`) || {};
+      const creditPayCount = Number(payment.credit_pay_count || 0);
+      const creditPayAmount = Number(payment.credit_pay_amount || 0);
+      const misclassifiedCount = Number(payment.misclassified_count || 0);
+      const priorDebtRows = ledgerRows.filter((row) => row.account_id === card.id && row.period <= period);
+      const endingDebt = debtByKey.get(`${card.id}|${period}`)
+        ?? (priorDebtRows.length ? priorDebtRows.at(-1).period && debtByKey.get(`${card.id}|${priorDebtRows.at(-1).period}`) : 0);
+      const row = {
+        account_id: card.id,
+        account_name: card.name,
+        period,
+        has_credit_pay: creditPayCount > 0,
+        credit_pay_count: creditPayCount,
+        credit_pay_amount: creditPayAmount,
+        ending_debt: Math.max(0, Number(endingDebt || 0)),
+        current_available_balance: Number(card.available_balance || 0),
+        current_debt: Math.max(0, Number(card.credit_limit || 0) - Number(card.available_balance || 0)),
+        misclassified_income_count: misclassifiedCount,
+        misclassified_income_amount: Number(payment.misclassified_amount || 0),
+      };
+      coverage.push(row);
+      if (misclassifiedCount > 0) {
+        warnings.push({
+          code: "credit_pay_category_mismatch",
+          account_id: card.id,
+          account_name: card.name,
+          period,
+          count: misclassifiedCount,
+          amount: Number(payment.misclassified_amount || 0),
+        });
+      }
+    }
+  }
+  return { months, periods, coverage, warnings, warning_count: warnings.length };
+}
+
+
+async function getFinanceDataQuality(env, args = {}) {
+  const limit = clampLimit(args.limit, 50, 200);
+  const today = isoDateTodayVietnam();
+  const aggregateRows = await queryNeon(
+    env,
+    `SELECT
+       SUM(CASE WHEN substr(CAST(occurred_at AS TEXT), 1, 10) > $1 THEN 1 ELSE 0 END) AS future_date_count,
+       SUM(CASE WHEN ABS(COALESCE(amount, 0) - COALESCE(final_price, amount, 0)) > 0.01 THEN 1 ELSE 0 END) AS mismatch_count,
+       SUM(CASE WHEN category_id IS NULL THEN 1 ELSE 0 END) AS missing_category_count,
+       COUNT(*) AS posted_count
+     FROM public.transactions
+     WHERE status = 'posted'`,
+    [today]
+  );
+  const rows = await queryNeon(
+    env,
+    `SELECT t.id, t.occurred_at, t.account_id, t.account_name, t.type, t.amount,
+            t.final_price, t.computed_sum_back, t.category_name, t.notes
+     FROM public.v_transactions_enriched t
+     WHERE t.status = 'posted'
+       AND (
+         substr(CAST(t.occurred_at AS TEXT), 1, 10) > $1
+         OR ABS(COALESCE(t.amount, 0) - COALESCE(t.final_price, t.amount, 0)) > 0.01
+         OR t.category_id IS NULL
+       )
+     ORDER BY t.occurred_at DESC, t.id DESC
+     LIMIT $2`,
+    [today, limit]
+  );
+  const issues = rows.map((row) => enrichTransactionDiagnostics(row));
+  const cardStatuses = await getCashbackStatus(env);
+  const staleCards = cardStatuses.filter((status) => status.is_stale);
+  return {
+    as_of: today,
+    summary: {
+      future_date_count: Number(aggregateRows[0]?.future_date_count || 0),
+      mismatch_count: Number(aggregateRows[0]?.mismatch_count || 0),
+      missing_category_count: Number(aggregateRows[0]?.missing_category_count || 0),
+      posted_count: Number(aggregateRows[0]?.posted_count || 0),
+      stale_cashback_cycle_count: staleCards.length,
+    },
+    issues,
+    stale_cashback_cycles: staleCards,
+  };
+}
+
+async function getCashbackStatus(env, accountFilter = null) {
+  const params = [];
+  let predicate = "a.type = 'credit_card' AND COALESCE(a.is_active, true) = true";
+  if (accountFilter) {
+    params.push(`%${String(accountFilter).trim()}%`);
+    predicate += ` AND LOWER(a.name) LIKE LOWER($1)`;
+  }
+  const rows = await queryNeon(
+    env,
+    `SELECT a.id AS account_id, a.name AS account_name, a.billing_day,
+            (SELECT MAX(c.cycle_tag)
+             FROM public.v_card_cycle_cashback c
+             WHERE c.account_id = a.id) AS latest_cycle_tag
+     FROM public.accounts a
+     WHERE ${predicate}
+     ORDER BY a.name`,
+    params
+  );
+  return rows.map((row) => {
+    const expected = computeCycleTagJs(new Date().toISOString(), Number(row.billing_day || 0));
+    const monthsBehind = row.latest_cycle_tag ? monthDistance(row.latest_cycle_tag, expected) : null;
+    return {
+      ...row,
+      expected_cycle_tag: expected,
+      is_stale: !row.latest_cycle_tag || (monthsBehind ?? 1) > 0,
+      months_behind: monthsBehind,
+    };
+  });
+}
+
+
+async function setAccountOpeningBalance(env, args = {}) {
+  const account = await resolveFinanceAccount(env, args);
+  const openingDate = requireIsoDate(args.opening_date, "opening_date");
+  const occurredAt = String(args.occurred_at || `${openingDate}T00:00:00+07:00`).trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(occurredAt) || Number.isNaN(new Date(occurredAt).getTime())) {
+    throw new Error("occurred_at must be a valid ISO timestamp");
+  }
+  if (occurredAt.slice(0, 10) !== openingDate) throw new Error("occurred_at must use the opening_date");
+  const targetBalance = Number(args.target_balance);
+  if (!Number.isFinite(targetBalance)) throw new Error("target_balance must be a finite number");
+  const priorRows = await queryNeon(
+    env,
+    `SELECT
+       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income_before,
+       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense_before
+     FROM public.transactions
+     WHERE account_id = $1
+       AND status = 'posted'
+       AND COALESCE(not_calculate_balance, false) = false
+       AND CAST(occurred_at AS TEXT) < $2`,
+    [account.id, occurredAt]
+  );
+  const openingBase = account.type === "credit_card"
+    ? Number(account.credit_limit || 0)
+    : Number(account.initial_balance || 0);
+  const balanceBefore = openingBase
+    + Number(priorRows[0]?.income_before || 0)
+    - Number(priorRows[0]?.expense_before || 0);
+  const delta = Math.round((targetBalance - balanceBefore) * 100) / 100;
+  const adjustmentType = delta >= 0 ? "income" : "expense";
+  const adjustmentAmount = Math.abs(delta);
+  const categoryRows = await queryNeon(
+    env,
+    "SELECT id, name, code FROM public.categories WHERE LOWER(name) = 'balance adjustment' LIMIT 1"
+  );
+  if (!categoryRows.length) {
+    throw new Error("Balance Adjustment category is missing; run migration 04_add_balance_adjustment_category.sql first");
+  }
+  const before = {
+    account_id: account.id,
+    account_name: account.name,
+    opening_date: openingDate,
+    balance_before_date: balanceBefore,
+    target_balance: targetBalance,
+  };
+  const proposedTransaction = {
+    account_id: account.id,
+    account_name: account.name,
+    type: adjustmentType,
+    amount: adjustmentAmount,
+    final_price: adjustmentAmount,
+    category_id: categoryRows[0].id,
+    category_name: categoryRows[0].name,
+    occurred_at: occurredAt,
+    notes: `Balance Adjustment to ${targetBalance} at opening ${openingDate}`,
+    is_sync_sheet: false,
+  };
+  if (Math.abs(delta) < 0.01) {
+    return { status: "no_changes", before, projected_balance: targetBalance };
+  }
+  if (args.confirm !== true) {
+    return {
+      status: "confirmation_required",
+      before,
+      adjustment: proposedTransaction,
+      projected_balance: targetBalance,
+      warning: "No data changed. Confirm only after reviewing the proposed Balance Adjustment transaction.",
+    };
+  }
+  if (!String(args.reason || "").trim()) {
+    throw new Error("reason is required when confirm=true so the balance adjustment can be audited");
+  }
+  const txnId = crypto.randomUUID();
+  const persistedCycle = computeCycleTagJs(proposedTransaction.occurred_at, account.billing_day || null);
+  const auditId = crypto.randomUUID();
+  const after = { ...proposedTransaction, id: txnId, persisted_cycle_tag: persistedCycle };
+  await executeSqlTransaction(env, [
+    {
+      sql: `INSERT INTO public.transactions
+              (id, amount, final_price, type, account_id, category_id, occurred_at, notes,
+               status, persisted_cycle_tag, is_sync_sheet)
+            VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'posted', $8, false)`,
+      params: [
+        txnId, adjustmentAmount, adjustmentType, account.id, categoryRows[0].id,
+        proposedTransaction.occurred_at, proposedTransaction.notes, persistedCycle,
+      ],
+    },
+    {
+      sql: `INSERT INTO public.admin_audit_log
+              (id, resource, record_id, action, before_json, after_json, reason, actor)
+            VALUES ($1, 'balance_adjustment', $2, 'insert', $3, $4, $5, 'finance-mcp')`,
+      params: [auditId, txnId, JSON.stringify(before), JSON.stringify(after), args.reason],
+    },
+  ]);
+  const updatedAccount = await getAccountCardSummary(env, account.name);
+  return {
+    status: "created",
+    id: txnId,
+    audit_id: auditId,
+    before,
+    transaction: after,
+    updated_account: updatedAccount,
+  };
+}
+
 
 const ADMIN_RESOURCE_CONFIG = {
   account: {
@@ -1256,7 +1787,7 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "get_finance_snapshot",
-    description: "Get a compact live balance snapshot. Optionally filter one account/person/cycle; debts are omitted unless include_debts=true or person_name is supplied.",
+    description: "Get a compact live balance snapshot with additive cashback_status/stale-cycle metadata. Optionally filter one account/person/cycle; debts are omitted unless include_debts=true or person_name is supplied.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1279,7 +1810,69 @@ const BRIDGE_TOOLS = [
         from_date: { type: "string", description: "Inclusive YYYY-MM-DD date" },
         to_date: { type: "string", description: "Inclusive YYYY-MM-DD date" },
         cycle_tag: { type: "string", description: "Optional YYYY-MM card/debt cycle" },
+        account_id: { type: "string", description: "Exact account UUID; takes precedence over account_name" },
+        exact_match: { type: "boolean", default: false },
+        offset: { type: "integer", default: 0, minimum: 0 },
+        order: { type: "string", enum: ["asc", "desc"], default: "desc" },
         limit: { type: "integer", default: 20, minimum: 1, maximum: 50 },
+      },
+    },
+  },
+  {
+    name: "get_finance_health",
+    description: "Diagnose Bridge/backend health, configured fallback availability, record counts, schema version, latency, and current tool list. The tool is read-only and never returns secrets.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "get_finance_statement",
+    description: "Build an account statement with opening/closing own balance, chronologically assigned seq numbers, per-transaction running balance, and monthly income/expense totals.",
+    inputSchema: {
+      type: "object",
+      required: ["from_date", "to_date"],
+      properties: {
+        account_id: { type: "string" },
+        account_name: { type: "string" },
+        from_date: { type: "string", description: "Inclusive YYYY-MM-DD" },
+        to_date: { type: "string", description: "Inclusive YYYY-MM-DD" },
+        group_by: { type: "string", enum: ["month"], default: "month" },
+        order: { type: "string", enum: ["asc", "desc"], default: "desc" },
+      },
+    },
+  },
+  {
+    name: "get_finance_credit_pay_coverage",
+    description: "Report credit-card payment coverage for recent statement periods and warn when card income is categorized differently from Credit Pay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        months: { type: "integer", default: 4, minimum: 1, maximum: 24 },
+      },
+    },
+  },
+  {
+    name: "get_finance_data_quality",
+    description: "Find posted transactions with future dates, amount/final_price mismatches, missing categories, and stale cashback cycles. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", default: 50, minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: "set_account_opening_balance",
+    description: "Set an account balance at the start of a date by previewing and, after approval, inserting an append-only Balance Adjustment transaction. initial_balance is never changed.",
+    inputSchema: {
+      type: "object",
+      required: ["opening_date", "target_balance"],
+      properties: {
+        account_id: { type: "string" },
+        account_name: { type: "string" },
+        opening_date: { type: "string", description: "YYYY-MM-DD opening-adjustment date" },
+        occurred_at: { type: "string", description: "Optional exact ISO timestamp on opening_date, e.g. 2026-08-22T06:59:00+07:00" },
+        target_balance: { type: "number", description: "Desired own balance immediately after the opening adjustment" },
+        reason: { type: "string", description: "Required for confirm=true and audit" },
+        confirm: { type: "boolean", default: false },
       },
     },
   },
@@ -1302,7 +1895,7 @@ const BRIDGE_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        resource: { type: "string", enum: ["account", "cashback_rule", "person", "deploy_config"] },
+        resource: { type: "string", enum: ["account", "cashback_rule", "person", "deploy_config", "balance_adjustment"] },
         record_id: { type: "string" },
         limit: { type: "integer", default: 50, minimum: 1, maximum: 200 },
       },
@@ -1585,6 +2178,11 @@ async function executeBridgeTool(env, toolName, args = {}) {
     );
     return { status: "saved", alias, target_type: targetType, target_name: targetName };
   }
+  if (toolName === "get_finance_health") return await getFinanceHealth(env);
+  if (toolName === "get_finance_statement") return await getFinanceStatement(env, args);
+  if (toolName === "get_finance_credit_pay_coverage") return await getFinanceCreditPayCoverage(env, args);
+  if (toolName === "get_finance_data_quality") return await getFinanceDataQuality(env, args);
+  if (toolName === "set_account_opening_balance") return await setAccountOpeningBalance(env, args);
   if (toolName === "get_finance_admin_audit") return await getAdminAuditLog(env, args);
   if (toolName === "get_finance_accounts") return await listAdminRecords(env, "account", args);
   if (toolName === "update_finance_account") return await updateAdminRecord(env, "account", args);
@@ -1920,6 +2518,18 @@ function extractWriteReceipts(fnName, fnArgs, out) {
         updated_account: tx.updated_account || null,
       }));
   }
+  if (fnName === "set_account_opening_balance" && out.id) {
+    return [{
+      action: "balance_adjustment",
+      id: out.id,
+      type: out.transaction?.type || null,
+      amount: out.transaction?.amount || 0,
+      account: out.transaction?.account_name || out.before?.account_name || null,
+      category: out.transaction?.category_name || "Balance Adjustment",
+      cycle: out.transaction?.persisted_cycle_tag || null,
+      updated_account: out.updated_account || null,
+    }];
+  }
   if (fnName === "update_finance_transaction" && out.after?.id) {
     return [{
       action: "update",
@@ -2115,11 +2725,11 @@ async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
     : "";
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Live DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, update_finance_account, get_finance_cashback_rules, update_finance_cashback_rule, get_finance_people, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
+Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, update_finance_account, get_finance_health, get_finance_statement, get_finance_credit_pay_coverage, get_finance_data_quality, set_account_opening_balance, get_finance_cashback_rules, update_finance_cashback_rule, get_finance_people, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
 Quy tắc BẮT BUỘC:
 1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Live DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật. Khi cần lịch sử giao dịch để đối soát -> gọi get_finance_transactions với filter account/person/date/cycle, không quét Drive.
-3. Mọi update admin account/rule/person/deploy-config BẮT BUỘC gọi tool update với confirm=false trước để lấy before/changes, hiển thị xin user duyệt, sau đó mới gọi lại confirm=true. Không có tool SQL write tùy ý; ledger chỉ được sửa qua submit/update/delete transaction.
+3. Mọi update admin hoặc set_account_opening_balance BẮT BUỘC gọi tool update với confirm=false trước để lấy before/changes, hiển thị xin user duyệt, sau đó mới gọi lại confirm=true. Không có tool SQL write tùy ý; ledger chỉ được sửa qua submit/update/delete transaction.
 4. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
 5. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
    - Nếu user viết tắt hoặc tên mơ hồ (VD \`sh\`, \`sh pre\`, \`vcb\`) mà chưa có trong Từ điển viết tắt và khớp nhiều hơn 1 tài khoản/người: **KHÔNG đoán mò**, hãy gọi \`get_finance_context\` lấy các ứng viên khớp rồi hỏi lại user ngắn gọn (liệt kê 2–4 lựa chọn đánh số).
@@ -2252,6 +2862,10 @@ function renderOpenApiSpec(origin) {
           summary: "Read a compact filtered transaction history for reconciliation",
           parameters: [
             { name: "account_name", in: "query", schema: { type: "string" } },
+            { name: "account_id", in: "query", schema: { type: "string" } },
+            { name: "exact_match", in: "query", schema: { type: "boolean", default: false } },
+            { name: "offset", in: "query", schema: { type: "integer", default: 0, minimum: 0 } },
+            { name: "order", in: "query", schema: { type: "string", enum: ["asc", "desc"], default: "desc" } },
             { name: "person_name", in: "query", schema: { type: "string" } },
             { name: "from_date", in: "query", schema: { type: "string", format: "date" } },
             { name: "to_date", in: "query", schema: { type: "string", format: "date" } },
@@ -2575,6 +3189,10 @@ export default {
         }
         const payload = await getFinanceTransactions(env, {
           account_name: url.searchParams.get("account_name"),
+          account_id: url.searchParams.get("account_id"),
+          exact_match: url.searchParams.get("exact_match") === "true",
+          offset: url.searchParams.get("offset"),
+          order: url.searchParams.get("order"),
           person_name: url.searchParams.get("person_name"),
           from_date: url.searchParams.get("from_date"),
           to_date: url.searchParams.get("to_date"),

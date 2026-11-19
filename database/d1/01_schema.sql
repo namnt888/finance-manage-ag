@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS categories (
   mcc TEXT
 );
 
+INSERT INTO categories (id, code, name, type, is_active)
+VALUES ('b1000000-0000-4000-8000-000000000001', 'balance_adjustment', 'Balance Adjustment', 'system', 1)
+ON CONFLICT(id) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS shops (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

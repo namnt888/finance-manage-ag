@@ -75,3 +75,21 @@ Production Turso đã đối chiếu parity với D1:
 - `df20514`: fix D1 Sheet Sync, thêm compact transaction read, MCP payload optimization.
 - `ed72574`: guarded finance admin MCP + audit log.
 - `d82a8cd`: migrate production sang Turso/libSQL, keepalive, daily backup, CLI/Worker cutover.
+
+## 6. Finance Bridge upgrade 2026-11-19
+
+Các tool diagnostics/admin bổ sung:
+
+- `get_finance_health`: backend/version/counts/latency/tool list.
+- `get_finance_transactions`: `account_id`, `exact_match`, `offset`, `order`, `total_count`, `has_more`, amount/final-price diagnostics.
+- `get_finance_statement`: opening/running/closing balance, seq và monthly totals.
+- `get_finance_credit_pay_coverage`: credit pay theo kỳ, ending debt và category mismatch warnings.
+- `get_finance_data_quality`: future dates, mismatch, missing categories, stale cashback cycle.
+- `set_account_opening_balance`: dry-run/confirm, append-only `Balance Adjustment` transaction, audit; không sửa `initial_balance`.
+
+## 7. Rollback
+
+- Schema migration chỉ additive (`categories.Balance Adjustment`), an toàn giữ nguyên khi rollback Worker.
+- Nếu deploy Bridge mới lỗi: redeploy commit trước đó hoặc set `DB_BACKEND=d1` tạm thời; KHÔNG rollback database hoặc xóa migration.
+- Nếu opening adjustment đã confirm: không xóa trực tiếp; dùng transaction correction workflow có UUID và audit.
+- Trước khi khôi phục Turso, dừng writes, đối chiếu transaction count/checksum, migrate delta vào Turso rồi mới cutover.
