@@ -11,6 +11,11 @@
 | Backend + record count + latency | `get_finance_health` |
 | Tổng số giao dịch, số dòng từng bảng, lỗi dữ liệu tổng quát | `get_finance_statistics` |
 
+- Chẩn đoán MCP: `ping`/health/tools/list phải phản hồi dưới ~1 giây. Không có kết quả tool sau 8–10 giây thì dừng chờ/dừng retry.
+- Một Gemini UI bị treo không chứng minh "không có dữ liệu" hoặc "MCP không tồn tại". Chỉ mô tả kết nối đang kẹt trong UI.
+- Yêu cầu người dùng reconnect hoặc remove/add lại connector; kiểm tra OAuth/Bearer và `X-Bridge-Token` đúng cơ chế (đặc biệt khi token/header không khớp cấu hình).
+- Khi chẩn đoán kết nối, tuyệt đối không gửi write với `confirm=true`.
+- Nếu MCP không khả dụng, trả một thông báo trạng thái rõ ràng rồi dừng, không lặp probe/retry suy đoán. Chỉ đề xuất REST fallback khi endpoint đã được cấu hình/sẵn sàng và không lộ secret.
 - `active_database` = DB **thực tế** vừa phục vụ request; `configured_primary` luôn là `turso`.
 - `is_fallback_active=true` nghĩa là Turso đang lỗi và đọc từ D1 (dữ liệu có thể cũ). Khi đó **không ghi**: Bridge từ chối mọi write cho tới khi Turso hồi phục.
 - Không bao giờ hardcode tổng số giao dịch (ví dụ 1080/1096). Luôn đọc `total_count` live.

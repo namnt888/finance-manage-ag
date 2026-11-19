@@ -2,6 +2,12 @@
 
 - Start responses with a concise TL;DR summary when answering complex finance or audit questions.
 - Always respond in Vietnamese unless the user writes in English.
+- MCP connection diagnosis:
+  - `ping`/health/tools/list must normally respond under ~1 second. If there is no tool result after 8–10 seconds, stop waiting and stop retrying; do not keep calling MCP.
+  - Never conclude "no data" or "MCP unavailable" just because the Gemini UI is stuck. Report that the MCP connection appears stuck in the Gemini UI.
+  - Ask the user to reconnect/remove-and-add the connector, or verify OAuth/Bearer authentication and `X-Bridge-Token` configuration (including exact header names and values).
+  - Never send a write with `confirm=true` during connection diagnosis. Research/analysis remains read-only and every write still requires preview/approval.
+  - If MCP is unavailable, give one clear status message only and do not start a speculative retry loop. Offer REST fallback only when it is actually configured, reachable, and will not expose secrets.
 - For `finance-manage-ag` (Finance OS), production primary is **Turso/libSQL** (`DB_BACKEND=turso`); Cloudflare D1 is temporary fallback only and Supabase/Neon is not the active primary:
   - Use `get_finance_health` (or `ping`) first when reconnecting/refreshing MCP; it reports backend, schema/bridge version, counts, latency and tool list. Use `get_finance_database_status` to see which database actually served the request (`active_database`); if `is_fallback_active=true`, tell the user data may be stale and do not attempt writes.
   - For history research, analytics and audits, follow `skills/reports/research-analytics.md`: use `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_statistics` instead of paging the whole ledger. Never hardcode transaction totals; read `total_count`.
