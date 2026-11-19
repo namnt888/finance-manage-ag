@@ -1,3 +1,6 @@
+import { createClient } from "@libsql/client/web";
+import { translatePgToSqlite } from "./sql_compat.mjs";
+
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
  * =======================================================================================
@@ -10,38 +13,42 @@
  * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Neon RPC + Sheet Sync)
  */
 
-function useD1(env) {
+function useTurso(env) {
   const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
-  if (mode === "postgres" || mode === "neon" || mode === "supabase") return false;
-  return Boolean(env.DB);
+  return mode === "turso" || mode === "libsql";
 }
 
-function translatePgToSqlite(sql, params = []) {
-  const outParams = [];
-  let outSql = String(sql || "")
-    .replace(/\bpublic\./gi, "")
-    .replace(/::[a-z_]+(\[\])?/gi, "")
-    .replace(/\bNULLS\s+LAST\b/gi, "")
-    .replace(/\bILIKE\b/gi, "LIKE")
-    .replace(/COALESCE\(([^,]+),\s*ARRAY\[\]\)/gi, "COALESCE($1, '')")
-    .replace(/\btrue\b/gi, "1")
-    .replace(/\bfalse\b/gi, "0")
-    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD"T"HH24:MI:SS'\)/gi, "strftime('%Y-%m-%dT%H:%M:%S', datetime($1, '+7 hours'))")
-    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI'\)/gi, "strftime('%Y-%m-%d %H:%M', datetime($1, '+7 hours'))")
-    .replace(/to_char\(([^,]+?)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh',\s*'YYYY-MM-DD HH24:MI:SS'\)/gi, "strftime('%Y-%m-%d %H:%M:%S', datetime($1, '+7 hours'))")
-    .replace(/ABS\(EXTRACT\(EPOCH\s+FROM\s+\(([^-]+?)\s*-\s*(\$\d+)\)\)\)\s*<=\s*(\d+)/gi, "(ABS(julianday($1) - julianday($2)) * 86400 <= $3)")
-    .replace(/array_agg\((?:DISTINCT\s+)?([^)]+?)\s+ORDER\s+BY\s+[^)]+\)/gi, "GROUP_CONCAT(DISTINCT $1)")
-    .replace(/\bnow\(\)/gi, "datetime('now')")
-    .replace(/\$\d+/g, (m) => {
-      const idx = Number(m.slice(1)) - 1;
-      const v = idx >= 0 && idx < params.length ? params[idx] : null;
-      outParams.push(typeof v === "boolean" ? (v ? 1 : 0) : (v === undefined ? null : v));
-      return "?";
-    });
-  return { sql: outSql, params: outParams };
+function useD1(env) {
+  const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
+  return mode === "d1" || (!mode && Boolean(env.DB));
+}
+
+function getDbBackend(env) {
+  if (useTurso(env)) return "turso";
+  if (useD1(env)) return "d1";
+  return "postgres";
+}
+
+let tursoClient = null;
+let tursoClientKey = null;
+function getTursoClient(env) {
+  const url = String(env.TURSO_DATABASE_URL || "").trim();
+  const authToken = String(env.TURSO_AUTH_TOKEN || "").trim();
+  if (!url || !authToken) throw new Error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN secret");
+  const key = url + "\n" + authToken;
+  if (!tursoClient || tursoClientKey !== key) {
+    tursoClient = createClient({ url, authToken });
+    tursoClientKey = key;
+  }
+  return tursoClient;
 }
 
 async function queryNeon(env, sql, params = []) {
+  if (useTurso(env)) {
+    const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
+    const result = await getTursoClient(env).execute({ sql: sSql, args: sParams });
+    return result.rows.map((row) => ({ ...row }));
+  }
   if (useD1(env)) {
     const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
     const stmt = env.DB.prepare(sSql).bind(...sParams);
@@ -295,7 +302,7 @@ function computeCycleTagJs(isoStr, billingDay) {
   return `${y}-${String(m).padStart(2, "0")}`;
 }
 
-async function submitParsedTxnToD1(env, parsed) {
+async function submitParsedTxnToSqlite(env, parsed) {
   const acctRows = await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
   if (!acctRows.length) throw new Error(`Account not found: ${parsed.account_name}`);
   let execAcct = acctRows[0];
@@ -373,8 +380,8 @@ async function submitParsedTxnToD1(env, parsed) {
 async function submitParsedTxnToNeon(env, parsed) {
   const occurredAt = parsed.occurred_at || null;
   let txnResult;
-  if (useD1(env)) {
-    txnResult = await submitParsedTxnToD1(env, parsed);
+  if (useD1(env) || useTurso(env)) {
+    txnResult = await submitParsedTxnToSqlite(env, parsed);
   } else {
     const rows = await queryNeon(
       env,
@@ -2517,14 +2524,14 @@ export default {
       }
 
       // 3b. Dual-Backend SQL & Backup Export Endpoints (for neon_cli.py & D1 <-> Supabase/Neon migration)
-      if (url.pathname === "/api/d1-sql" && request.method === "POST") {
+      if ((url.pathname === "/api/sql" || url.pathname === "/api/d1-sql") && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
         if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const body = await request.json();
         const rows = await queryNeon(env, body.query || "", Array.isArray(body.params) ? body.params : []);
-        return new Response(JSON.stringify({ backend: useD1(env) ? "d1" : "postgres", rows }), {
+        return new Response(JSON.stringify({ backend: getDbBackend(env), rows }), {
           headers: { ...cors, "Content-Type": "application/json" },
         });
       }
@@ -2535,7 +2542,7 @@ export default {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const tables = ["accounts", "categories", "shops", "people", "transactions", "cashback_cycles", "cashback_rules", "services", "subscriptions", "agent_aliases", "deploy_configs"];
-        const dump = { exported_at: new Date().toISOString(), backend: useD1(env) ? "d1" : "postgres", tables: {} };
+        const dump = { exported_at: new Date().toISOString(), backend: getDbBackend(env), tables: {} };
         for (const tbl of tables) {
           dump.tables[tbl] = await queryNeon(env, `SELECT * FROM public.${tbl}`).catch(() => []);
         }
@@ -2901,5 +2908,10 @@ Quy tắc chuẩn hoá:
         headers: { ...cors, "Content-Type": "application/json" },
       });
     }
+  },
+  async scheduled(_event, env, ctx) {
+    if (!useTurso(env)) return;
+    const keepalive = getTursoClient(env).execute("SELECT 1 AS ok");
+    ctx.waitUntil(keepalive);
   },
 };

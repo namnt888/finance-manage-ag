@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -56,12 +57,12 @@ def load_neon_url():
     raise RuntimeError("NEON_DATABASE_URL not found in .env.local or environment")
 
 
-def run_d1_bridge_sql(query, params=None):
+def run_bridge_sql(query, params=None):
     bridge_url = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
     tok = load_env_var("BRIDGE_API_TOKEN", "")
     body = json.dumps({"query": query, "params": params or []}).encode("utf-8")
     req = urllib.request.Request(
-        f"{bridge_url}/api/d1-sql",
+        f"{bridge_url}/api/sql",
         data=body,
         headers={"Content-Type": "application/json", "X-Bridge-Token": tok, "User-Agent": "finance-neon-cli/1.0"},
         method="POST",
@@ -70,10 +71,33 @@ def run_d1_bridge_sql(query, params=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def run_turso_sql(query, params=None):
+    if load_env_var("BRIDGE_API_TOKEN"):
+        return run_bridge_sql(query, params)
+    db_url = load_env_var("TURSO_DATABASE_URL")
+    auth_token = load_env_var("TURSO_AUTH_TOKEN")
+    if not db_url or not auth_token:
+        raise RuntimeError("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required for DB_BACKEND=turso")
+    helper = os.path.join(REPO_ROOT, "bridges", "cloudflare-worker", "scripts", "turso_sql.mjs")
+    body = json.dumps({"query": query, "params": params or []})
+    result = subprocess.run(
+        ["node", helper],
+        input=body,
+        text=True,
+        capture_output=True,
+        env={**os.environ, "TURSO_DATABASE_URL": db_url, "TURSO_AUTH_TOKEN": auth_token},
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Turso local SQL failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
 def run_sql(query, params=None):
     backend = (load_env_var("DB_BACKEND", "") or "").lower()
+    if backend in {"turso", "libsql"}:
+        return run_turso_sql(query, params)
     if backend == "d1":
-        return run_d1_bridge_sql(query, params)
+        return run_bridge_sql(query, params)
     db_url = load_neon_url()
     u = urlparse(db_url)
     endpoint = f"https://{u.hostname}/sql"
@@ -92,7 +116,7 @@ def run_sql(query, params=None):
     except urllib.error.HTTPError as e:
         err_msg = e.read().decode("utf-8", errors="replace")
         if e.code == 402 and load_env_var("BRIDGE_API_TOKEN"):
-            return run_d1_bridge_sql(query, params)
+            return run_bridge_sql(query, params)
         raise RuntimeError(f"Neon SQL HTTP {e.code}: {err_msg}")
 
 

@@ -1,0 +1,39 @@
+name: "Finance OS — Turso Backup"
+
+on:
+  schedule:
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: bridges/cloudflare-worker/pnpm-lock.yaml
+      - name: Install Worker dependencies
+        run: pnpm --dir bridges/cloudflare-worker install --frozen-lockfile
+      - name: Export Turso database
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          BACKUP_PATH: /tmp/finance-manage-ag-turso-backup.sql
+        run: node bridges/cloudflare-worker/scripts/export_turso_backup.mjs
+      - name: Upload encrypted repository backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: finance-manage-ag-turso-${{ github.run_id }}
+          path: /tmp/finance-manage-ag-turso-backup.sql
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 9

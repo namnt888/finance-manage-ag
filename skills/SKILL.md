@@ -1,6 +1,6 @@
 ---
 name: finance-manage-ag
-description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB (Cloudflare D1 default + Postgres/Supabase fallback) + Google Sheets + Obsidian Vault. Use for querying balances/cashback/debts, submitting/updating/deleting transactions, batch transfers, monthly salary (Vcb Salad), monthly shared services (Vcb Digi), refunds, debt rollover, and Learn-by-Me aliases via Finance OS Bridge MCP or neon_cli.py.
+description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB (Turso/libSQL default + Cloudflare D1 fallback + legacy Postgres/Neon) + Google Sheets + Obsidian Vault. Use for querying balances/cashback/debts, submitting/updating/deleting transactions, batch transfers, monthly salary (Vcb Salad), monthly shared services (Vcb Digi), refunds, debt rollover, and Learn-by-Me aliases via Finance OS Bridge MCP or neon_cli.py.
 ---
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
@@ -58,7 +58,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Dual-Backend DB
 - Use one chat per bank/card group and attach only the statements for that group.
 - Prefer `get_finance_transactions` for ledger evidence and `get_finance_snapshot` only for live balances/cashback/debts.
 - After a write, use the returned UUID and `updated_account`/`updated_accounts`; do not call the snapshot again unless checking another entity.
-- Keep D1 as primary and Postgres as fallback. Direct SQL MCP is for controlled read-only debugging, not normal Gemini workflows.
+- Keep Turso as primary and D1 as temporary fallback. Legacy Postgres remains fallback only for recovery. Direct SQL MCP is for controlled read-only debugging, not normal Gemini workflows.
 
 ---
 

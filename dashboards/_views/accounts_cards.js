@@ -487,7 +487,7 @@ class AccountsCardGridView {
           this.buildLatestCashbackIndex();
           this.render();
         } catch (e) {}
-      }, 30000);
+      }, 300000);
     }
 
     const searchBox = document.createElement("div");

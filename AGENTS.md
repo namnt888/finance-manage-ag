@@ -2,7 +2,7 @@
 
 This repository is a **Zero-Code / Agent-First Personal Finance & Credit Card Cashback System**.
 All application UI and middleware have been replaced by:
-1. **Deterministic Database Engine (Dual-Backend Dynamic):** **Cloudflare D1 (`finance-manage-ag-db`, mặc định `DB_BACKEND=d1`)** hoặc **Postgres / Neon / Supabase (`DB_BACKEND=postgres`)** với cùng hệ SQL Views & RPC (`database/d1/01_schema.sql`, `database/schema/`, `database/functions/`).
+1. **Deterministic Database Engine (Tri-Backend Dynamic):** **Turso/libSQL (mặc định `DB_BACKEND=turso`)**, Cloudflare D1 fallback (`DB_BACKEND=d1`) hoặc legacy Postgres/Neon (`DB_BACKEND=postgres`), với cùng SQL views tương thích SQLite (`database/d1/01_schema.sql`) và schema Postgres (`database/schema/`, `database/functions/`).
 2. **Obsidian Knowledge Base & Dashboards:** Markdown files (`accounts/`, `people/`, `config/`, `dashboards/`) compatible with macOS and iPadOS.
 3. **Zero-Dependency Python Agent Tools:** `scripts/neon_cli.py` and `scripts/batch_xlsx.py` (100% Python stdlib — zero pip packages required).
 
