@@ -81,6 +81,109 @@ after(() => {
   fallbackWorker?.kill("SIGTERM");
 });
 
+test("OAuth discovery and dynamic registration routes are exposed", async () => {
+  for (const pathname of [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+  ]) {
+    const response = await fetch(`http://127.0.0.1:${port}${pathname}`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.resource, "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp");
+    assert.deepEqual(body.authorization_servers, [`http://127.0.0.1:${port}`]);
+  }
+
+  for (const pathname of [
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/openid-configuration",
+  ]) {
+    const response = await fetch(`http://127.0.0.1:${port}${pathname}`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.issuer, `http://127.0.0.1:${port}`);
+    assert.equal(body.authorization_endpoint, `http://127.0.0.1:${port}/oauth/authorize`);
+    assert.equal(body.token_endpoint, `http://127.0.0.1:${port}/oauth/token`);
+    assert.ok(body.code_challenge_methods_supported.includes("S256"));
+  }
+
+  const response = await fetch(`http://127.0.0.1:${port}/oauth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ redirect_uris: ["https://chatgpt.com/connector/oauth/callback"] }),
+  });
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  assert.ok(body.client_id);
+  assert.equal(body.token_endpoint_auth_method, "none");
+});
+
+test("OAuth authorization and token exchange validate S256 PKCE without data writes", async () => {
+  const verifier = "test-verifier-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789";
+  const digest = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const challenge = digest.toString("base64url");
+  const redirectUri = "https://chatgpt.com/connector/oauth/callback";
+  const authorizeUrl = new URL(`http://127.0.0.1:${port}/oauth/authorize`);
+  authorizeUrl.searchParams.set("client_id", "test-client");
+  authorizeUrl.searchParams.set("redirect_uri", redirectUri);
+  authorizeUrl.searchParams.set("state", "test-state");
+  authorizeUrl.searchParams.set("code_challenge", challenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+
+  const authorizeGet = await fetch(authorizeUrl);
+  assert.equal(authorizeGet.status, 200);
+  assert.match(await authorizeGet.text(), /BRIDGE_API_TOKEN/);
+
+  const form = new URLSearchParams({
+    redirect_uri: redirectUri,
+    state: "test-state",
+    client_id: "test-client",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    bridge_api_token: token,
+  });
+  const authorizePost = await fetch(authorizeUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+    redirect: "manual",
+  });
+  assert.equal(authorizePost.status, 302);
+  const callback = new URL(authorizePost.headers.get("location"));
+  assert.equal(callback.searchParams.get("state"), "test-state");
+  assert.ok(callback.searchParams.get("code"));
+
+  const tokenResponse = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: callback.searchParams.get("code"),
+      redirect_uri: redirectUri,
+      client_id: "test-client",
+      code_verifier: verifier,
+    }),
+  });
+  assert.equal(tokenResponse.status, 200);
+  const tokenBody = await tokenResponse.json();
+  assert.equal(tokenBody.access_token, token);
+  assert.equal(tokenBody.token_type, "Bearer");
+  assert.equal(tokenBody.expires_in, 3600);
+  assert.equal(tokenBody.scope, "");
+
+  const badVerifier = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "authorization_code",
+      code: callback.searchParams.get("code"),
+      redirect_uri: redirectUri,
+      client_id: "test-client",
+      code_verifier: "wrong-verifier",
+    }),
+  });
+  assert.equal(badVerifier.status, 400);
+});
+
 test("legacy 23 tool names and property surfaces remain present", async () => {
   const response = await fetch(endpoint, {
     method: "POST",
