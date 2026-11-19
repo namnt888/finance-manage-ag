@@ -9,7 +9,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
 const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
+const fallbackPort = 8792;
+const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
+const EXPECTED_TOOL_COUNT = 37;
 let worker;
+let fallbackWorker;
 
 function runWrangler(args) {
   const result = spawnSync("npx", ["wrangler", ...args], {
@@ -20,10 +24,10 @@ function runWrangler(args) {
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || `wrangler exited ${result.status}`);
 }
 
-async function waitForWorker() {
+async function waitForWorker(url = endpoint) {
   for (let i = 0; i < 80; i += 1) {
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
@@ -35,8 +39,17 @@ async function waitForWorker() {
   throw new Error("Wrangler dev did not become ready");
 }
 
-async function callTool(name, args = {}) {
-  const response = await fetch(endpoint, {
+async function rpcTool(name, args = {}, url = endpoint) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: `${name}-${Date.now()}`, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return await response.json();
+}
+
+async function callTool(name, args = {}, url = endpoint) {
+  const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
     body: JSON.stringify({ jsonrpc: "2.0", id: `${name}-${Date.now()}`, method: "tools/call", params: { name, arguments: args } }),
@@ -55,13 +68,20 @@ before(async () => {
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   await waitForWorker();
+  fallbackWorker = spawn("npx", [
+    "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(fallbackPort),
+    "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:turso",
+    "--var", "TURSO_DATABASE_URL:http://127.0.0.1:9", "--var", "TURSO_AUTH_TOKEN:unreachable-test-token",
+  ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  await waitForWorker(fallbackEndpoint);
 });
 
 after(() => {
   worker?.kill("SIGTERM");
+  fallbackWorker?.kill("SIGTERM");
 });
 
-test("legacy 18 tool names and property surfaces remain present", async () => {
+test("legacy 23 tool names and property surfaces remain present", async () => {
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
@@ -70,7 +90,13 @@ test("legacy 18 tool names and property surfaces remain present", async () => {
   const body = await response.json();
   const tools = new Map(body.result.tools.map((tool) => [tool.name, tool]));
   const legacy = JSON.parse(fs.readFileSync(path.join(root, "tests/fixtures/legacy-tools.json"), "utf8"));
-  assert.equal(body.result.tools.length, 23);
+  assert.equal(body.result.tools.length, EXPECTED_TOOL_COUNT);
+  for (const tool of body.result.tools) {
+    assert.ok(tool.description && tool.description.length > 20, `${tool.name} needs a description`);
+    assert.equal(tool.inputSchema?.type, "object", `${tool.name} needs an object inputSchema`);
+    assert.doesNotMatch(tool.description, /Neon/i, `${tool.name} still mentions Neon`);
+  }
+  assert.equal(new Set(body.result.tools.map((tool) => tool.name)).size, EXPECTED_TOOL_COUNT, "duplicate tool names");
   for (const [name, properties] of Object.entries(legacy)) {
     assert.ok(tools.has(name), `missing legacy tool ${name}`);
     const current = tools.get(name).inputSchema.properties || {};
@@ -109,7 +135,7 @@ test("health, statement, credit coverage, data quality and stale cashback", asyn
   assert.equal(health.backend, "d1");
   assert.equal(health.fallback_active, true);
   assert.equal(health.counts.transactions.count, 6);
-  assert.equal(health.tool_count, 23);
+  assert.equal(health.tool_count, EXPECTED_TOOL_COUNT);
 
   const statement = await callTool("get_finance_statement", {
     account_name: "VIB mom", from_date: "2026-01-01", to_date: "2026-01-31", order: "asc",
@@ -129,6 +155,141 @@ test("health, statement, credit coverage, data quality and stale cashback", asyn
   assert.equal(quality.summary.future_date_count, 1);
   assert.equal(quality.summary.mismatch_count, 2);
   assert.ok(quality.summary.stale_cashback_cycle_count > 0);
+});
+
+test("transaction research filters, sort and applied_filters", async () => {
+  const income = await callTool("get_finance_transactions", { type: "income" });
+  assert.equal(income.total_count, 2);
+  assert.deepEqual(income.applied_filters, { type: "income" });
+
+  const credit = await callTool("get_finance_transactions", { category_name: "credit_pay", exact_match: true });
+  assert.equal(credit.total_count, 1);
+
+  const keyword = await callTool("get_finance_transactions", { keyword: "mismatch" });
+  assert.equal(keyword.total_count, 1);
+  const shop = await callTool("get_finance_transactions", { shop_source: "shopee" });
+  assert.equal(shop.total_count, 1);
+
+  const byAmount = await callTool("get_finance_transactions", { sort_by: "amount", sort_order: "asc", limit: 1, start_date: "2026-01-01", end_date: "2026-12-31" });
+  assert.equal(byAmount.transactions[0].amount, 100);
+  assert.equal(byAmount.next_offset, 1);
+  assert.equal(byAmount.sort_by, "amount");
+
+  const capped = await callTool("get_finance_transactions", { limit: 500 });
+  assert.equal(capped.limit, 100);
+
+  const invalid = await rpcTool("get_finance_transactions", { sort_by: "notes" });
+  assert.equal(invalid.error.data.error_code, "VALIDATION_ERROR");
+});
+
+test("full-power read-only tools aggregate in DB and never change data", async () => {
+  const before = await callTool("get_finance_statistics");
+  assert.equal(before.transactions.total_count, 6);
+  assert.equal(before.table_counts.transaction_audit_log, 0);
+
+  const status = await callTool("get_finance_database_status");
+  assert.equal(status.configured_primary, "turso");
+  assert.equal(status.active_database, "d1");
+  assert.equal(status.migration_version, "05_add_write_reliability");
+  assert.equal(status.runtime_dependencies.supabase, false);
+  assert.doesNotMatch(JSON.stringify(status), new RegExp(token));
+
+  const ping = await callTool("ping");
+  assert.equal(ping.tool_count, EXPECTED_TOOL_COUNT);
+
+  const monthly = await callTool("get_finance_monthly_summary", { start_date: "2026-01-01", end_date: "2026-12-31" });
+  assert.equal(monthly.currency, "VND");
+  assert.equal(monthly.total_expense, 220100);
+  assert.equal(monthly.total_income, 0);
+  assert.equal(monthly.net_cash_flow, -220100);
+  assert.equal(monthly.transaction_count, 4);
+  assert.equal(monthly.data_completeness.excluded_transaction_count, 2);
+  assert.equal(monthly.data_completeness.future_dated_count, 1);
+
+  const internal = await callTool("get_finance_monthly_summary", { start_date: "2026-01-01", end_date: "2026-12-31", include_internal: true });
+  assert.equal(internal.total_income, 10000);
+
+  const categories = await callTool("get_finance_category_summary", { start_date: "2026-01-01", end_date: "2026-12-31" });
+  assert.equal(categories.breakdown[0].category_name, "Uncategorized");
+  assert.equal(categories.breakdown[0].share_percent, 100);
+
+  const accounts = await callTool("get_finance_account_summary", { start_date: "2026-01-01", end_date: "2026-12-31", account_name: "ACB" });
+  assert.equal(accounts.breakdown.length, 2);
+
+  const trends = await callTool("get_finance_spending_trends", { start_date: "2026-01-01", end_date: "2026-12-31", group_by: "account" });
+  assert.equal(trends.total_expense, 220100);
+
+  const debts = await callTool("get_finance_person_debts", { person_name: "Lam" });
+  assert.equal(debts.total_outstanding_debt, 20000);
+
+  const cashback = await callTool("get_finance_cashback_summary", { cycle_tag: "2026-10" });
+  assert.equal(cashback.breakdown.length, 1);
+
+  const reconciliation = await callTool("get_finance_reconciliation", { include_ok: true });
+  assert.equal(reconciliation.summary.accounts_checked, 3);
+  assert.equal(reconciliation.summary.ledger_recompute_mismatches, 0);
+
+  const categoryList = await callTool("get_finance_categories", { category_name: "credit" });
+  assert.equal(categoryList.categories[0].transaction_count, 1);
+  const shops = await callTool("get_finance_shops");
+  assert.equal(shops.shop_sources[0].shop_source, "Shopee HCM");
+  const aliases = await callTool("get_finance_aliases", { alias: "acb" });
+  assert.equal(aliases.aliases[0].target_name, "ACB Platinum");
+  const audit = await callTool("get_finance_audit_logs", { source: "all" });
+  assert.equal(audit.transaction_audit.total_count, 0);
+
+  const after = await callTool("get_finance_statistics");
+  assert.deepEqual(after.table_counts, before.table_counts);
+});
+
+test("Turso outage: reads fall back to D1, writes fail closed", async () => {
+  const status = await callTool("get_finance_database_status", {}, fallbackEndpoint);
+  assert.equal(status.active_database, "d1");
+  assert.equal(status.is_fallback_active, true);
+  assert.equal(status.is_primary_connected, false);
+  assert.ok(status.last_error?.code);
+
+  const page = await callTool("get_finance_transactions", { limit: 5 }, fallbackEndpoint);
+  assert.equal(page.served_by, "d1");
+  assert.equal(page.total_count, 6);
+
+  const write = await rpcTool("submit_finance_transaction", {
+    amount: 1000, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "must not reach D1",
+  }, fallbackEndpoint);
+  assert.ok(write.error, "write must fail while Turso is down");
+  const stats = await callTool("get_finance_statistics");
+  assert.equal(stats.transactions.total_count, 6);
+});
+
+test("write validation and idempotency keys prevent duplicates", async () => {
+  const badCategory = await rpcTool("submit_finance_transaction", { amount: 1000, type: "expense", account_name: "VIB mom", category_name: "Nope" });
+  assert.equal(badCategory.error.data.error_code, "CATEGORY_NOT_FOUND");
+  const badAmount = await rpcTool("submit_finance_transaction", { amount: -5, type: "expense", account_name: "VIB mom", category_name: "Uncategorized" });
+  assert.equal(badAmount.error.data.error_code, "VALIDATION_ERROR");
+
+  const payload = { amount: 1234, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "idempotency fixture", occurred_at: "2026-02-01T10:00:00+07:00", is_sync_sheet: false, idempotency_key: "test-key-0001" };
+  const first = await callTool("submit_finance_transaction", payload);
+  const second = await callTool("submit_finance_transaction", payload);
+  assert.equal(first.idempotent_replay, false);
+  assert.equal(second.idempotent_replay, true);
+  assert.equal(second.id, first.id);
+  const reused = await rpcTool("submit_finance_transaction", { ...payload, amount: 999 });
+  assert.equal(reused.error.data.error_code, "IDEMPOTENCY_KEY_REUSED");
+
+  const stats = await callTool("get_finance_statistics");
+  assert.equal(stats.transactions.total_count, 7);
+  const audit = await callTool("get_finance_audit_logs", { transaction_id: first.id });
+  assert.ok(audit.transaction_audit.total_count >= 1);
+  assert.ok(audit.transaction_audit.entries.some((entry) => entry.operation === "insert" && entry.after_json.amount === 1234));
+
+  const preview = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: false });
+  assert.equal(preview.status, "confirmation_required");
+  const deleted = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: true, idempotency_key: "test-del-0001" });
+  assert.equal(deleted.status, "deleted");
+  const deletedAgain = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: true, idempotency_key: "test-del-0001" });
+  assert.equal(deletedAgain.idempotent_replay, true);
+  const finalStats = await callTool("get_finance_statistics");
+  assert.equal(finalStats.transactions.total_count, 6);
 });
 
 test("opening balance dry-run and isolated confirmed write stay append-only and audited", async () => {

@@ -36,6 +36,7 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 |---|---|---|
 | [monthly-report.md](reports/monthly-report.md) | Tổng hợp báo cáo tài chính, cashback & công nợ cuối tháng | `/report` · `neon_cli.py` |
 | [reconcile-statement.md](reports/reconcile-statement.md) | Đối soát sao kê ngân hàng / thẻ tín dụng với Live DB (Turso) | `/reconcile` · `neon_cli.py sql` |
+| [research-analytics.md](reports/research-analytics.md) | Research lịch sử, analytics (monthly/category/account/debt/cashback/trend), audit & DB diagnostics qua MCP read-only | `/research` · MCP `get_finance_*` |
 
 ## 6. Tài Sản & Đầu Tư (`wealth/`)
 | Skill | Mục đích | Trigger / CLI |

@@ -27,3 +27,14 @@ INSERT INTO transactions (id,amount,final_price,type,account_id,category_id,occu
 INSERT INTO cashback_cycles (id,account_id,cycle_tag,spent_amount,virtual_profit,cb_min_spend,cb_max_budget) VALUES
  ('c0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000002','2026-10',100000,0,0,10000),
  ('c0000000-0000-4000-8000-000000000002','a0000000-0000-4000-8000-000000000003','2026-08',0,0,0,10000);
+
+DELETE FROM people;
+DELETE FROM shops;
+DELETE FROM agent_aliases;
+INSERT INTO people (id, name, label, is_active) VALUES ('p0000000-0000-4000-8000-000000000001','Lam','Lam',1);
+INSERT INTO shops (id, name, is_active) VALUES ('s0000000-0000-4000-8000-000000000001','Shopee',1);
+INSERT INTO agent_aliases (alias, target_type, target_name, notes) VALUES ('acb', 'account', 'ACB Platinum', 'fixture');
+UPDATE transactions SET person_id = 'p0000000-0000-4000-8000-000000000001', debt_cycle_tag = '2026-01' WHERE id = 't0000000-0000-4000-8000-000000000001';
+UPDATE transactions SET shop_source = 'Shopee HCM' WHERE id = 't0000000-0000-4000-8000-000000000002';
+DELETE FROM finance_idempotency;
+DELETE FROM transaction_audit_log;

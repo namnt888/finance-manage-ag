@@ -1,5 +1,6 @@
 import { createClient } from "@libsql/client/web";
 import { translatePgToSqlite } from "./sql_compat.mjs";
+import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -9,8 +10,9 @@ import { translatePgToSqlite } from "./sql_compat.mjs";
  * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 deterministic views (requires ?token=<BRIDGE_API_TOKEN> or Header)
  * 3. POST /api/submit-txn    -> Direct JSON transaction submission + auto Yield-Pocket routing + auto Google Sheet Sync (for Mistral Agent Function Calling)
  * 4. GET  /openapi.json      -> OpenAPI 3.1 spec for Mistral AI Studio / Le Chat Custom Connector
- * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> Mistral/Pixtral -> Neon RPC + Sheet Sync)
- * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Neon RPC + Sheet Sync)
+ * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> AI provider -> Turso/libSQL ledger + Sheet Sync)
+ * 7. POST /mcp             -> MCP JSON-RPC (tools/list, tools/call). Database: Turso/libSQL primary, D1 read-only fallback.
+ * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Turso/libSQL ledger + Sheet Sync)
  */
 
 function useTurso(env) {
@@ -43,6 +45,81 @@ function getTursoClient(env) {
   return tursoClient;
 }
 
+const DATABASE_RUNTIME = {
+  configuredPrimary: "turso",
+  activeDatabase: null,
+  fallbackActive: false,
+  lastSuccessfulQueryAt: null,
+  lastSuccessfulDatabase: null,
+  lastError: null,
+};
+
+function isReadOnlySql(sql) {
+  return /^\s*(?:SELECT|WITH|PRAGMA)\b/i.test(String(sql || ""));
+}
+
+function sanitizeDatabaseError(error) {
+  const message = String(error?.message || error || "Unknown database error");
+  if (/unauthorized|auth|token|credential/i.test(message)) return "database_authentication_failed";
+  if (/timeout|timed out/i.test(message)) return "database_timeout";
+  if (/quota|limit|blocked/i.test(message)) return "database_quota_blocked";
+  if (/no such|syntax|input error/i.test(message)) return "database_query_error";
+  return "database_unavailable";
+}
+
+async function withTimeout(promise, timeoutMs = 10000) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Database query timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function recordDatabaseSuccess(backend, fallbackActive) {
+  DATABASE_RUNTIME.activeDatabase = backend;
+  DATABASE_RUNTIME.fallbackActive = fallbackActive;
+  DATABASE_RUNTIME.lastSuccessfulQueryAt = new Date().toISOString();
+  DATABASE_RUNTIME.lastSuccessfulDatabase = backend;
+}
+
+async function executeD1(env, sql, params = []) {
+  if (!env.DB) throw new Error("D1 fallback binding is unavailable");
+  const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
+  const stmt = env.DB.prepare(sSql).bind(...sParams);
+  const returnsRows = /\bRETURNING\b/i.test(sSql);
+  const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
+  if (isWrite && !returnsRows) {
+    await stmt.run();
+    return [];
+  }
+  const res = await stmt.all();
+  return res.results || [];
+}
+
+async function executePostgres(env, sql, params = []) {
+  const dbUrl = (env.NEON_DATABASE_URL || "").trim();
+  const match = dbUrl.match(/@([^:/?]+)/);
+  if (!match) throw new Error("Missing or invalid legacy Postgres URL");
+  const res = await fetch(`https://${match[1]}/sql`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Neon-Connection-String": dbUrl,
+    },
+    body: JSON.stringify({ query: sql, params }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Legacy Postgres HTTP ${res.status}`);
+  const data = await res.json();
+  return data.rows || [];
+}
+
 async function executeSqlTransaction(env, statements) {
   if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
   if (useTurso(env)) {
@@ -54,6 +131,7 @@ async function executeSqlTransaction(env, statements) {
       }),
       "transaction"
     );
+    recordDatabaseSuccess("turso", false);
     return;
   }
   if (useD1(env)) {
@@ -61,47 +139,51 @@ async function executeSqlTransaction(env, statements) {
       const translated = translatePgToSqlite(sql, params);
       return env.DB.prepare(translated.sql).bind(...translated.params);
     }));
+    recordDatabaseSuccess("d1", true);
     return;
   }
-  throw new Error("set_account_opening_balance requires Turso or D1; legacy Postgres is recovery-only");
+  throw new Error("atomic finance writes require Turso or D1; legacy Postgres is recovery-only");
 }
 
 async function queryNeon(env, sql, params = []) {
   if (useTurso(env)) {
     const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
-    const result = await getTursoClient(env).execute({ sql: sSql, args: sParams });
-    return result.rows.map((row) => ({ ...row }));
+    try {
+      const result = await withTimeout(getTursoClient(env).execute({ sql: sSql, args: sParams }), 10000);
+      recordDatabaseSuccess("turso", false);
+      return result.rows.map((row) => ({ ...row }));
+    } catch (error) {
+      const errorCode = sanitizeDatabaseError(error);
+      DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
+      const allowReadFallback = String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false";
+      if (isReadOnlySql(sql) && env.DB && allowReadFallback) {
+        try {
+          const fallbackRows = await executeD1(env, sql, params);
+          recordDatabaseSuccess("d1", true);
+          return fallbackRows;
+        } catch (fallbackError) {
+          DATABASE_RUNTIME.lastError = {
+            code: "primary_and_fallback_unavailable",
+            at: new Date().toISOString(),
+            primary_error: errorCode,
+            fallback_error: sanitizeDatabaseError(fallbackError),
+          };
+          throw new Error("PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request");
+        }
+      }
+      throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; writes are not sent to D1 fallback`);
+    }
   }
   if (useD1(env)) {
-    const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
-    const stmt = env.DB.prepare(sSql).bind(...sParams);
-    const returnsRows = /\bRETURNING\b/i.test(sSql);
-    const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
-    if (isWrite && !returnsRows) {
-      await stmt.run();
-      return [];
-    }
-    const res = await stmt.all();
-    return res.results || [];
+    const rows = await executeD1(env, sql, params);
+    recordDatabaseSuccess("d1", true);
+    return rows;
   }
-  const dbUrl = (env.NEON_DATABASE_URL || "").trim();
-  const match = dbUrl.match(/@([^:/?]+)/);
-  if (!match) throw new Error("Missing or invalid NEON_DATABASE_URL secret");
-  const endpoint = `https://${match[1]}/sql`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Neon-Connection-String": dbUrl,
-    },
-    body: JSON.stringify({ query: sql, params }),
-  });
-  if (!res.ok) {
-    throw new Error(`Neon HTTP ${res.status}: ${await res.text()}`);
-  }
-  const data = await res.json();
-  return data.rows || [];
+  const rows = await executePostgres(env, sql, params);
+  recordDatabaseSuccess("postgres", true);
+  return rows;
 }
+
 
 function parseJsonObject(value) {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
@@ -823,10 +905,16 @@ function requireIsoDate(value, fieldName) {
 }
 
 async function getFinanceTransactions(env, args = {}) {
-  const limit = clampLimit(args.limit, 20, 50);
+  const limit = clampLimit(args.limit, 20, 100);
   const offset = clampOffset(args.offset);
-  const order = parseOrder(args.order);
+  const order = parseOrder(args.sort_order ?? args.order);
+  const sortColumns = { occurred_at: "t.occurred_at", amount: "t.amount", created_at: "tx.created_at" };
+  const sortBy = String(args.sort_by || "occurred_at").trim().toLowerCase();
+  if (!sortColumns[sortBy]) throw new BridgeError("VALIDATION_ERROR", "sort_by must be occurred_at, amount or created_at");
   const exactMatch = args.exact_match === true;
+  const fromDate = args.from_date ?? args.start_date;
+  const toDate = args.to_date ?? args.end_date;
+  const appliedFilters = {};
   const params = [];
   const predicates = ["1=1"];
   const add = (value) => { params.push(value); return "$" + params.length; };
@@ -834,7 +922,9 @@ async function getFinanceTransactions(env, args = {}) {
   if (args.account_id) {
     const ref = add(String(args.account_id).trim());
     predicates.push(`t.account_id = ${ref}`);
+    appliedFilters.account_id = String(args.account_id).trim();
   } else if (args.account_name) {
+    appliedFilters.account_name = String(args.account_name).trim();
     const accountName = String(args.account_name).trim();
     const ref = exactMatch ? add(accountName) : add(`%${accountName}%`);
     predicates.push(exactMatch
@@ -844,19 +934,50 @@ async function getFinanceTransactions(env, args = {}) {
   if (args.person_name) {
     const ref = add(`%${String(args.person_name).trim()}%`);
     predicates.push(`(LOWER(COALESCE(t.person_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.person_label, '')) LIKE LOWER(${ref}))`);
+    appliedFilters.person_name = String(args.person_name).trim();
   }
-  if (args.from_date) {
-    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) >= ${add(requireIsoDate(args.from_date, "from_date"))}`);
+  if (fromDate) {
+    const value = requireIsoDate(fromDate, "from_date");
+    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) >= ${add(value)}`);
+    appliedFilters.from_date = value;
   }
-  if (args.to_date) {
-    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) <= ${add(requireIsoDate(args.to_date, "to_date"))}`);
+  if (toDate) {
+    const value = requireIsoDate(toDate, "to_date");
+    predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) <= ${add(value)}`);
+    appliedFilters.to_date = value;
   }
   if (args.cycle_tag) {
     const cycleTag = String(args.cycle_tag).trim();
     if (!/^\d{4}-\d{2}$/.test(cycleTag)) throw new Error("cycle_tag must use YYYY-MM format");
     const ref = add(cycleTag);
     predicates.push(`(t.persisted_cycle_tag = ${ref} OR t.effective_debt_cycle = ${ref})`);
+    appliedFilters.cycle_tag = cycleTag;
   }
+  if (args.type) {
+    const type = String(args.type).trim().toLowerCase();
+    if (!["expense", "income", "transfer"].includes(type)) throw new BridgeError("VALIDATION_ERROR", "type must be expense, income or transfer");
+    predicates.push(`t.type = ${add(type)}`);
+    appliedFilters.type = type;
+  }
+  if (args.category_name) {
+    const category = String(args.category_name).trim();
+    const ref = exactMatch ? add(category) : add(`%${category}%`);
+    predicates.push(exactMatch
+      ? `(LOWER(COALESCE(t.category_name, '')) = LOWER(${ref}) OR LOWER(COALESCE(t.category_code, '')) = LOWER(${ref}))`
+      : `(LOWER(COALESCE(t.category_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.category_code, '')) LIKE LOWER(${ref}))`);
+    appliedFilters.category_name = category;
+  }
+  if (args.shop_source) {
+    const ref = add(`%${String(args.shop_source).trim()}%`);
+    predicates.push(`(LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.shop_name, '')) LIKE LOWER(${ref}))`);
+    appliedFilters.shop_source = String(args.shop_source).trim();
+  }
+  if (args.keyword) {
+    const ref = add(`%${String(args.keyword).trim()}%`);
+    predicates.push(`(LOWER(COALESCE(t.notes, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.shop_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.category_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.person_name, '')) LIKE LOWER(${ref}))`);
+    appliedFilters.keyword = String(args.keyword).trim();
+  }
+  if (exactMatch) appliedFilters.exact_match = true;
   const countRows = await queryNeon(
     env,
     `SELECT COUNT(*) AS total_count
@@ -881,7 +1002,7 @@ async function getFinanceTransactions(env, args = {}) {
      JOIN public.transactions tx ON tx.id = t.id
      LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
      WHERE ${predicates.join(" AND ")}
-     ORDER BY t.occurred_at ${order}, tx.created_at ${order}, t.id ${order}
+     ORDER BY ${sortColumns[sortBy]} ${order}, t.occurred_at ${order}, tx.created_at ${order}, t.id ${order}
      LIMIT ${limitRef} OFFSET ${offsetRef}`,
     params
   );
@@ -895,6 +1016,11 @@ async function getFinanceTransactions(env, args = {}) {
     order: order.toLowerCase(),
     exact_match: exactMatch,
     has_more: offset + transactions.length < totalCount,
+    next_offset: offset + transactions.length < totalCount ? offset + transactions.length : null,
+    sort_by: sortBy,
+    sort_order: order.toLowerCase(),
+    applied_filters: appliedFilters,
+    served_by: DATABASE_RUNTIME.activeDatabase,
     transactions,
   };
 }
@@ -987,7 +1113,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.19.2";
+const BRIDGE_VERSION = "2026.11.19.3";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -1054,7 +1180,7 @@ async function getFinanceHealth(env) {
       ...(env.NEON_DATABASE_URL ? ["postgres"] : []),
     ],
     bridge_version: BRIDGE_VERSION,
-    schema_version: "2026-11-19.2",
+    schema_version: SCHEMA_VERSION,
     latency_ms: Math.round(performance.now() - started),
     counts,
     tool_count: BRIDGE_TOOLS.length,
@@ -1801,7 +1927,7 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "get_finance_transactions",
-    description: "Read only the transactions needed for reconciliation from the live ledger, with account/person/date/cycle filters and a compact response. Defaults to 20 rows, maximum 50.",
+    description: "Research the live ledger (Turso/libSQL) with filters and stable pagination. Response: transactions, count, total_count (live COUNT for the filters), limit, offset, next_offset, has_more, sort_by, sort_order, applied_filters, served_by. Each row adds amount_final_difference, difference_reason and warnings. Defaults to 20 rows, maximum 100. Read-only. Examples: {\"limit\":5}; {\"account_name\":\"ACB Platinum\",\"exact_match\":true}; {\"keyword\":\"grab\",\"start_date\":\"2026-11-01\",\"end_date\":\"2026-11-30\"}; next page: {\"limit\":20,\"offset\":20}. Errors: VALIDATION_ERROR, DATABASE_*.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1814,7 +1940,15 @@ const BRIDGE_TOOLS = [
         exact_match: { type: "boolean", default: false },
         offset: { type: "integer", default: 0, minimum: 0 },
         order: { type: "string", enum: ["asc", "desc"], default: "desc" },
-        limit: { type: "integer", default: 20, minimum: 1, maximum: 50 },
+        limit: { type: "integer", default: 20, minimum: 1, maximum: 100 },
+        start_date: { type: "string", description: "Alias of from_date (YYYY-MM-DD)" },
+        end_date: { type: "string", description: "Alias of to_date (YYYY-MM-DD)" },
+        type: { type: "string", enum: ["expense", "income", "transfer"] },
+        category_name: { type: "string", description: "Partial category name/code (exact when exact_match=true)" },
+        shop_source: { type: "string", description: "Partial shop/source name" },
+        keyword: { type: "string", description: "Search notes, shop, category and person" },
+        sort_by: { type: "string", enum: ["occurred_at", "amount", "created_at"], default: "occurred_at" },
+        sort_order: { type: "string", enum: ["asc", "desc"], description: "Alias of order" },
       },
     },
   },
@@ -2024,7 +2158,7 @@ const BRIDGE_TOOLS = [
   },
     {
     name: "submit_finance_transaction",
-    description: "Submit a transaction to Live DB, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+    description: "Submit a transaction to the live Turso/libSQL ledger (never written to the D1 fallback), validate amount/type/account/category, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
     inputSchema: {
       type: "object",
       required: ["amount", "type", "account_name", "category_name"],
@@ -2040,6 +2174,7 @@ const BRIDGE_TOOLS = [
         shop_source: { type: "string", description: "Shop or bank name (optional)" },
         cashback_share_percent: { type: "number", default: 0 },
         is_sync_sheet: { type: "boolean", default: true },
+        idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
   },
@@ -2072,6 +2207,7 @@ const BRIDGE_TOOLS = [
           },
         },
         sync_sheet: { type: "boolean", default: true },
+        idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
   },
@@ -2094,6 +2230,7 @@ const BRIDGE_TOOLS = [
         amount: { type: "number", description: "New positive VND amount (optional)" },
         category_name: { type: "string", description: "Exact category name or code from public.categories (optional)" },
         is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
+        idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
   },
@@ -2106,6 +2243,7 @@ const BRIDGE_TOOLS = [
       properties: {
         txn_id: { type: "string", description: "Full UUID of the transaction to delete" },
         confirm: { type: "boolean", default: false, description: "false = dry-run returning backup for user confirmation; true = actually delete and return backup + updated balance" },
+        idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
   },
@@ -2137,7 +2275,44 @@ const BRIDGE_TOOLS = [
   },
 ];
 
+const FULL_POWER = createFullPowerTools({
+  queryNeon,
+  runtime: DATABASE_RUNTIME,
+  getDbBackend,
+  bridgeVersion: BRIDGE_VERSION,
+  listToolNames: () => BRIDGE_TOOLS.map((tool) => tool.name),
+});
+BRIDGE_TOOLS.push(...FULL_POWER.tools);
+
+const IDEMPOTENT_WRITE_TOOLS = new Set([
+  "submit_finance_transaction",
+  "submit_finance_transactions_batch",
+  "update_finance_transaction",
+  "delete_finance_transaction",
+]);
+
 async function executeBridgeTool(env, toolName, args = {}) {
+  if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
+  if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
+    await validateWriteArgs(queryNeon, env, toolName, args);
+    const isDryRunDelete = toolName === "delete_finance_transaction" && !args.confirm;
+    if (!isDryRunDelete && args.idempotency_key) {
+      const { idempotency_key: _key, ...writeArgs } = args;
+      return await runIdempotent(queryNeon, env, toolName, args, () => executeLedgerWrite(env, toolName, writeArgs));
+    }
+    return await executeLedgerWrite(env, toolName, args);
+  }
+  return await executeLegacyTool(env, toolName, args);
+}
+
+async function executeLedgerWrite(env, toolName, args) {
+  if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args);
+  if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args);
+  if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
+  return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm));
+}
+
+async function executeLegacyTool(env, toolName, args = {}) {
   if (toolName === "get_finance_context") {
     const [accounts, people, categories, shops, learned_aliases] = await Promise.all([
       queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
@@ -2213,7 +2388,7 @@ async function executeBridgeTool(env, toolName, args = {}) {
   if (toolName === "sync_person_sheet") {
     return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
   }
-  throw new Error(`Unknown tool: ${toolName}`);
+  throw new BridgeError("UNKNOWN_TOOL", `Unknown tool: ${toolName}`);
 }
 
 const _modelDiscoveryCache = new Map();
@@ -2808,7 +2983,7 @@ async function handleMcpRequest(request, env, cors) {
     result = {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "finance-manage-ag-bridge", version: "1.0.0" },
+      serverInfo: { name: "finance-manage-ag-bridge", version: BRIDGE_VERSION },
     };
   } else if (method === "ping") {
     result = {};
@@ -2821,12 +2996,15 @@ async function handleMcpRequest(request, env, cors) {
     try {
       payload = await executeBridgeTool(env, toolName, args);
     } catch (err) {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: err.message }, id }), {
+      const message = String(err?.message || err);
+      const errorCode = err?.code || (message.match(/^([A-Z][A-Z0-9_]{2,}):/) || [])[1] || "TOOL_EXECUTION_ERROR";
+      const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: rpcCode, message, data: { error_code: errorCode, tool: toolName } }, id }), {
         headers: { ...cors, "Content-Type": "application/json" },
       });
     }
     result = {
-      content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(payload) }],
     };
   } else {
     return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: `Method not found: ${method}` }, id }), {

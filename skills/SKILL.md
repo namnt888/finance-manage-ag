@@ -35,7 +35,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
-- `get_finance_transactions(account_name?, account_id?, exact_match=false, person_name?, from_date?, to_date?, cycle_tag?, limit=20, offset=0, order=desc)`: Compact paginated transaction history. It returns `total_count`/`has_more`, exact-match status, amount/final-price difference explanation, and future-date warnings.
+- `get_finance_transactions(account_name?, account_id?, exact_match=false, type?, category_name?, person_name?, shop_source?, keyword?, start_date|from_date?, end_date|to_date?, cycle_tag?, sort_by=occurred_at, sort_order|order=desc, limit=20 (max 100), offset=0)`: Paginated transaction research. Returns `total_count`, `has_more`, `next_offset`, `applied_filters`, `served_by`, amount/final-price difference explanation and future-date warnings.
 - `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set).
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
@@ -52,6 +52,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 - `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
 - `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
 - `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
+- Research/analytics/audit (read-only, see [reports/research-analytics.md](reports/research-analytics.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
+- Ledger write tools accept optional `idempotency_key` (repeat = `idempotent_replay=true`, no duplicate) and validate amount/type/account/category. Every transaction insert/update/delete is recorded by DB triggers in `transaction_audit_log`. Writes never go to the D1 fallback.
 
 ### Guarded Configuration Administration
 - Never use unrestricted SQL MCP or raw Turso/D1/Postgres writes for normal Gemini operations.

@@ -46,7 +46,8 @@ Production Turso đã đối chiếu parity với D1:
 
 ## 2. MCP & workflow hiện hành
 
-- Read transaction lịch sử: `get_finance_transactions` với filter account/person/date/cycle, default 20, max 50.
+- Read transaction lịch sử: `get_finance_transactions` với filter account/person/type/category/shop/keyword/date/cycle, sort, default 20, max 100, `next_offset`/`has_more`/`applied_filters`.
+- Research/analytics/audit read-only: xem `skills/reports/research-analytics.md` (14 tool mới, tổng 37).
 - Read balance/cashback/debt: `get_finance_snapshot` với scope hẹp; `include_debts=false`, `cashback_cycles=1` mặc định.
 - Write ledger: `submit_finance_transaction`, `submit_finance_transactions_batch`, `update_finance_transaction`, `delete_finance_transaction`.
 - Admin config: `get/update_finance_accounts`, cashback rules, people, deploy configs; update luôn `confirm=false` trước và `confirm=true` sau user approval.
@@ -93,3 +94,14 @@ Các tool diagnostics/admin bổ sung:
 - Nếu deploy Bridge mới lỗi: redeploy commit trước đó hoặc set `DB_BACKEND=d1` tạm thời; KHÔNG rollback database hoặc xóa migration.
 - Nếu opening adjustment đã confirm: không xóa trực tiếp; dùng transaction correction workflow có UUID và audit.
 - Trước khi khôi phục Turso, dừng writes, đối chiếu transaction count/checksum, migrate delta vào Turso rồi mới cutover.
+
+## 8. ChatGPT full-power upgrade 2026-11-19 (Bridge `2026.11.19.3`)
+
+- Tổng **37 tools** (23 cũ giữ nguyên tên/tham số/shape + 14 mới read-only): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`. Code: `bridges/cloudflare-worker/src/fullpower.mjs`.
+- DB layer: Turso primary, timeout 10s; khi Turso lỗi chỉ **read** (SELECT/WITH/PRAGMA) fallback sang D1 (`DB_READ_FALLBACK_ENABLED`), **write fail-closed** (không bao giờ ghi D1 khi chạy Turso) → không lệch 2 DB.
+- Migration `database/d1/05_add_write_reliability.sql` (đã apply Turso + D1, additive): `finance_idempotency`, `transaction_audit_log` + 3 trigger insert/update/delete trên `transactions`.
+- Write tools nhận `idempotency_key`, validate amount/type/account/category; lỗi trả `error.data.error_code`.
+- MCP endpoint không đổi. ChatGPT cache tool list cũ → phải Refresh/remove-add connector.
+- Rollback: `npx wrangler rollback` về version trước (`ec52b6c0-d4e3-49a3-967a-681a32842742`) hoặc redeploy commit `aa5cef5`. KHÔNG drop bảng/trigger mới (additive, code cũ bỏ qua). Nếu muốn tắt audit trigger: `DROP TRIGGER audit_transactions_insert|update|delete` (không ảnh hưởng số dư).
+- Test: `pnpm --dir bridges/cloudflare-worker test` (local D1 cô lập + worker giả lập Turso down để kiểm fallback).
+
