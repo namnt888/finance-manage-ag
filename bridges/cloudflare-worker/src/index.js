@@ -3601,7 +3601,130 @@ function formatTelegramTelemetryFooter({ providerName, model, elapsedMs, usage, 
   return `_${parts.join(" • ")}_`;
 }
 
-async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null } = {}) {
+function userTextMentionsDate(text = "") {
+  const s = String(text || "").toLowerCase();
+  return /\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b|\b20\d{2}-\d{1,2}-\d{1,2}\b|hôm\s*qua|hôm\s*kia|yesterday|ngày\s+\d{1,2}/i.test(s);
+}
+
+function buildAccountPickerKeyboard(candidates = [], prefix = "draft_acc:") {
+  const rows = [];
+  for (let i = 0; i < candidates.length; i += 2) {
+    const row = [];
+    for (const offset of [0, 1]) {
+      const c = candidates[i + offset];
+      if (!c) break;
+      const icon = c.type === "credit_card" ? "💳" : "🏦";
+      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `${prefix}${i + offset}` });
+    }
+    if (row.length) rows.push(row);
+  }
+  rows.push([{ text: "❌ Huỷ", callback_data: "draft_cancel" }]);
+  return { inline_keyboard: rows };
+}
+
+function sanitizeTelegramTxnDraft(rawArgs = {}, { userText = "", hasImage = false, accounts = [], people = [], aliases = [] } = {}) {
+  const draft = { ...rawArgs };
+  const normText = foldVietnameseText(userText);
+
+  // Guardrail 1: Never allow AI to hallucinate historical dates when user didn't mention a date
+  if (!hasImage && !userTextMentionsDate(userText)) {
+    delete draft.occurred_at;
+  }
+
+  // Guardrail 2: Never allow AI to attach person_name if not mentioned in user text (or alias)
+  if (!hasImage && draft.person_name) {
+    const wanted = foldVietnameseText(draft.person_name);
+    const matchedPerson = people.find((p) =>
+      foldVietnameseText(p.name) === wanted || foldVietnameseText(p.label || "") === wanted
+    );
+    const personTokens = matchedPerson
+      ? [matchedPerson.name, matchedPerson.label].filter(Boolean).map((x) => foldVietnameseText(x))
+      : [wanted];
+    const aliasMatched = aliases.some((a) =>
+      a.target_type === "person"
+      && foldVietnameseText(a.target_name) === wanted
+      && normText.includes(foldVietnameseText(a.alias))
+    );
+    const mentioned = aliasMatched || personTokens.some((tok) => tok && normText.includes(tok));
+    if (!mentioned) {
+      delete draft.person_name;
+      if (draft.subtype === "lent") delete draft.subtype;
+    }
+  }
+
+  // Guardrail 3: Detect ambiguous account or suspicious "Tiền mặt" fallback
+  const chosenAcc = accounts.find((a) => foldVietnameseText(a.name) === foldVietnameseText(draft.account_name || ""));
+  const mentionsCardOrBank = /\b(the|thẻ|card|max|vib|vcb|vpbank|vp|shinhan|sh|msb|acb|mbb|mb|tcb|tech|sacom|bidv|hdbank|ck|chuyen khoan|bank)\b/i.test(normText);
+  const suspiciousCash = (!chosenAcc || chosenAcc.type === "cash") && mentionsCardOrBank;
+
+  // Find candidate accounts matching keywords from user text
+  const words = normText.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !["vnd", "k", "tr", "tien", "mua", "the", "card", "shopee", "lazada", "tiki"].includes(w));
+  const keywordMatches = accounts.filter((a) => {
+    const fn = foldVietnameseText(a.name);
+    return words.some((w) => fn.includes(w));
+  });
+
+  const exactInText = accounts.some((a) => normText.includes(foldVietnameseText(a.name)));
+  const ambiguousMatches = !exactInText && keywordMatches.length > 1;
+  const needsAccountChoice = !chosenAcc || suspiciousCash || ambiguousMatches;
+
+  let candidates = [];
+  if (needsAccountChoice) {
+    candidates = (keywordMatches.length ? keywordMatches : accounts.filter((a) => a.type === "credit_card" || a.type === "bank")).slice(0, 8);
+  }
+
+  return { draft, chosenAcc, needsAccountChoice, suspiciousCash, candidates };
+}
+
+function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer }) {
+  const amt = fmtVnd(draft.amount || 0);
+  const typeLabel = draft.type || "expense";
+  const catLabel = draft.category_name || "Uncategorized";
+  const dateLabel = draft.occurred_at ? String(draft.occurred_at).slice(0, 10) : "Hôm nay (VN)";
+  const personLine = draft.person_name ? `\n• Người: *${draft.person_name}*` : "";
+  const noteLine = draft.notes ? `\n• Ghi chú: ${draft.notes}` : "";
+
+  if (needsAccountChoice && candidates.length > 0) {
+    const text = [
+      `❓ *Xác nhận tài khoản/thẻ cho giao dịch:*`,
+      `• Số tiền: *${amt}* (${typeLabel})`,
+      `• Category: *${catLabel}* • Ngày: *${dateLabel}*${personLine}${noteLine}`,
+      ``,
+      `👇 Chọn đúng thẻ/tài khoản bên dưới hoặc Huỷ:`,
+      footer ? `\n${footer}` : "",
+    ].filter(Boolean).join("\n");
+    return {
+      text,
+      pendingAction: { type: "submit_draft", draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
+      replyMarkup: buildAccountPickerKeyboard(candidates, "draft_acc:"),
+    };
+  }
+
+  const text = [
+    `🧾 *Xác nhận ghi giao dịch (Draft):*`,
+    `• Số tiền: *${amt}* (${typeLabel})`,
+    `• Thẻ/TK: *${draft.account_name || "-"}*`,
+    `• Category: *${catLabel}* • Ngày: *${dateLabel}*${personLine}${noteLine}`,
+    footer ? `\n${footer}` : "",
+  ].filter(Boolean).join("\n");
+  return {
+    text,
+    pendingAction: { type: "submit_draft", draft, candidates: [] },
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          { text: "✅ Ghi DB", callback_data: "draft_ok" },
+          { text: "🔄 Chọn TK khác", callback_data: "draft_pick_acc" },
+        ],
+        [
+          { text: "❌ Huỷ", callback_data: "draft_cancel" },
+        ],
+      ],
+    },
+  };
+}
+
+async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
   const messages = baseMessages.map((m) => ({ ...m }));
   let usedTool = false;
   let pendingAction = null;
@@ -3697,6 +3820,17 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       } catch (e) {}
       let out;
       try {
+        if (fnName === "submit_finance_transaction" && guardrailCtx) {
+          const sanitized = sanitizeTelegramTxnDraft(fnArgs, guardrailCtx);
+          const footer = formatTelegramTelemetryFooter({
+            providerName: provider.name,
+            model: provider.model,
+            elapsedMs: Date.now() - startedAt,
+            usage,
+            rateLimit: lastRateLimit,
+          });
+          return buildDraftPreviewResult({ ...sanitized, footer });
+        }
         if (fnName === "sync_person_sheet") {
           const sKey = `${String(fnArgs.person_name || "").trim().toLowerCase()}|${String(fnArgs.cycle_tag || "").trim()}`;
           if (syncedSheetCache.has(sKey)) {
@@ -3820,9 +3954,12 @@ function selectTelegramTools(text = "", hasImage = false) {
 
 async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = null }) {
   const deadline = Date.now() + 22000;
-  const [providers, aliases] = await Promise.all([
+  const [providers, aliases, accounts, people, categories] = await Promise.all([
     buildTelegramProviderList(env, Boolean(imageUrl)),
     queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
+    queryNeon(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name").catch(() => []),
+    queryNeon(env, "SELECT name, label FROM public.people WHERE is_active = 1 ORDER BY name").catch(() => []),
+    queryNeon(env, "SELECT name FROM public.categories ORDER BY name").catch(() => []),
   ]);
   if (!providers.length) {
     throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY / NVIDIA_API_KEY).");
@@ -3830,12 +3967,16 @@ async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = n
   const aliasSection = aliases.length
     ? `\nTừ điển viết tắt:\n${aliases.map((a) => `• "${a.alias}" (${a.target_type}) -> "${a.target_name}"`).join("\n")}\n`
     : "";
+  const bankNames = accounts.filter((a) => a.type !== "credit_card").map((a) => a.name).join(", ");
+  const cardNames = accounts.filter((a) => a.type === "credit_card").map((a) => a.name).join(", ");
+  const catNames = categories.map((c) => c.name).join(", ");
+  const catalogSection = `\nDanh sách chuẩn (CHỈ dùng tên trong đây):\n• Bank/Ví: ${bankNames}\n• Thẻ: ${cardNames}\n• Category: ${catNames}\n`;
 
-  const systemPrompt = `Trợ lý tài chính finance-manage-ag (Turso Live DB + Google Sheet).${aliasSection}
+  const systemPrompt = `Trợ lý tài chính finance-manage-ag (Turso Live DB + Google Sheet).${catalogSection}${aliasSection}
 Quy tắc:
-1. Không bịa tên TK/người/số dư; mọi số liệu phải lấy từ tool. Chỉ báo đã lưu khi tool trả UUID \`id\` thật.
+1. Không bịa tên TK/người/ngày/số dư; mọi số liệu phải lấy từ tool. Nếu user không nêu ngày, để trống \`occurred_at\`. Nếu user không nêu tên người, để trống \`person_name\`.
 2. Hỏi số dư/hạn mức/cashback/công nợ -> gọi get_finance_snapshot. Lịch sử -> get_finance_transactions.
-3. Nhập giao dịch: gọi get_finance_context nếu chưa rõ tên TK/category, rồi gọi submit_finance_transaction (luôn truyền \`category_name\` hợp lệ, VD "Shopping", "Food & Drinks", "Bills & Utilities", "Internal Transfer", "Repayment").
+3. Nhập giao dịch -> gọi submit_finance_transaction với tên TK/thẻ chuẩn từ danh sách trên và \`category_name\` hợp lệ (hệ thống sẽ tự hiện nút xác nhận cho user trước khi ghi DB).
 4. Viết tắt mơ hồ -> gọi get_finance_context hỏi lại 2-4 lựa chọn; khi user dạy alias mới -> gọi save_learned_alias.
 5. Xoá giao dịch -> gọi delete_finance_transaction(confirm=false) để hiện nút xác nhận.
 6. Chỉ gọi sync_person_sheet tối đa 1 lần/(person, cycle).
@@ -3856,6 +3997,7 @@ Quy tắc:
   ];
 
   const tools = selectTelegramTools(text, Boolean(imageUrl));
+  const guardrailCtx = { userText: text, hasImage: Boolean(imageUrl), accounts, people, aliases };
 
   const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
   const errors = [];
@@ -3865,7 +4007,7 @@ Quy tắc:
       break;
     }
     try {
-      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool, { deadline, onStage });
+      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool, { deadline, onStage, guardrailCtx });
     } catch (err) {
       errors.push(`• ${provider.name}: ${err.message}`);
     }
@@ -4741,6 +4883,77 @@ Quy tắc chuẩn hoá:
               const prevText = cq.message?.text || "";
               const cleanPrev = prevText.replace(/\n*📋 \*Full Live DB Log:\*[\s\S]*$/m, "").trim();
               await editTgText(env, chatId, msgId, `${cleanPrev}\n\n📋 *Full Live DB Log:*\n\`\`\`json\n${fullLog.slice(0, 2500)}\n\`\`\``);
+            })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
+          } else if (chatId && msgId && (data === "draft_ok" || data === "draft_cancel" || data === "draft_pick_acc" || data.startsWith("draft_acc:"))) {
+            const work = (async () => {
+              const session = await loadTgSession(env, chatId);
+              const pending = session.pending_action;
+              if (!pending || pending.type !== "submit_draft" || !pending.draft) {
+                await editTgText(env, chatId, msgId, "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý.");
+                return;
+              }
+              if (data === "draft_cancel") {
+                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ giao dịch nháp." }], null);
+                await editTgText(env, chatId, msgId, "❎ Đã huỷ giao dịch nháp. DB không thay đổi.");
+                return;
+              }
+              if (data === "draft_pick_acc") {
+                const accts = await queryNeon(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16").catch(() => []);
+                if (!accts.length) {
+                  await editTgText(env, chatId, msgId, "⚠️ Không tải được danh sách tài khoản.");
+                  return;
+                }
+                const nextPending = { ...pending, candidates: accts.map((a) => ({ name: a.name, type: a.type })) };
+                await saveTgSession(env, chatId, session.history, nextPending);
+                const pickPreview = buildDraftPreviewResult({
+                  draft: pending.draft,
+                  needsAccountChoice: true,
+                  candidates: nextPending.candidates,
+                  footer: "_⚡ Fast-Path (0 token)_",
+                });
+                await editTgText(env, chatId, msgId, pickPreview.text, pickPreview.replyMarkup);
+                return;
+              }
+              if (data.startsWith("draft_acc:")) {
+                const idx = Number(data.slice("draft_acc:".length));
+                const chosen = Array.isArray(pending.candidates) ? pending.candidates[idx] : null;
+                if (!chosen) {
+                  await editTgText(env, chatId, msgId, "⚠️ Lựa chọn tài khoản không hợp lệ.");
+                  return;
+                }
+                const updatedDraft = { ...pending.draft, account_name: chosen.name };
+                const preview = buildDraftPreviewResult({
+                  draft: updatedDraft,
+                  needsAccountChoice: false,
+                  candidates: [],
+                  footer: "_⚡ Fast-Path (0 token)_",
+                });
+                await saveTgSession(env, chatId, session.history, preview.pendingAction);
+                await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
+                return;
+              }
+              if (data === "draft_ok") {
+                await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
+                try {
+                  const out = await executeBridgeTool(env, "submit_finance_transaction", pending.draft);
+                  const receipts = extractWriteReceipts("submit_finance_transaction", pending.draft, out);
+                  const replyText = receipts.length
+                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
+                    : `✅ Đã ghi giao dịch:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
+                  const markup = receipts[0]?.id ? {
+                    inline_keyboard: [[
+                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
+                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
+                    ]],
+                  } : null;
+                  await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
+                  await editTgText(env, chatId, msgId, replyText, markup);
+                } catch (err) {
+                  await editTgText(env, chatId, msgId, `⚠️ Lỗi khi ghi DB: ${err.message}`);
+                }
+              }
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
