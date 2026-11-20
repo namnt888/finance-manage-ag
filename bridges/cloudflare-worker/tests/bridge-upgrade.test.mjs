@@ -117,6 +117,19 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
   assert.equal(body.token_endpoint_auth_method, "none");
 });
 
+test("unauthenticated MCP challenge exposes OAuth resource metadata", async () => {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "unauthorized-initialize", method: "initialize", params: {} }),
+  });
+  assert.equal(response.status, 401);
+  assert.match(
+    response.headers.get("www-authenticate") || "",
+    /resource_metadata="https:\/\/finance-manage-ag-bridge\.namnt05\.workers\.dev\/\.well-known\/oauth-protected-resource\/mcp"/,
+  );
+});
+
 test("OAuth authorization and token exchange validate S256 PKCE without data writes", async () => {
   const verifier = "test-verifier-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789";
   const digest = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));

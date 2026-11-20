@@ -3665,7 +3665,11 @@ async function handleMcpRequest(request, env, cors) {
   if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
     return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }), {
       status: 401,
-      headers: { ...cors, "Content-Type": "application/json" },
+      headers: {
+        ...cors,
+        "Content-Type": "application/json",
+        "WWW-Authenticate": `Bearer resource_metadata="${MCP_RESOURCE_URL.replace("/mcp", "/.well-known/oauth-protected-resource/mcp")}"`,
+      },
     });
   }
 
