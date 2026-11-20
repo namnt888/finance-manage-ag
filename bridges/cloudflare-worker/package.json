@@ -3,6 +3,6 @@
     "@libsql/client": "^0.18.0"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test --test-force-exit tests/*.test.mjs"
   }
 }
