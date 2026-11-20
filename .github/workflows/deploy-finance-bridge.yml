@@ -48,9 +48,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          FINANCE_GITHUB_TOKEN: ${{ secrets.FINANCE_GITHUB_TOKEN }}
         run: |
           test -n "$BRIDGE_API_TOKEN"
           printf '%s' "$BRIDGE_API_TOKEN" | pnpm exec wrangler secret put BRIDGE_API_TOKEN
+          if [ -n "$FINANCE_GITHUB_TOKEN" ]; then
+            printf '%s' "$FINANCE_GITHUB_TOKEN" | pnpm exec wrangler secret put FINANCE_GITHUB_TOKEN
+          fi
 
       - name: Verify production Turso bridge
         env:

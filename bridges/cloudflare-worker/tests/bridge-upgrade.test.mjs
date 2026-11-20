@@ -884,3 +884,68 @@ test("create finance tools validate, preview, create and reject duplicates", asy
   assert.equal(audit.entries[0].action, "create");
   assert.match(audit.entries[0].reason, /create tool integration test/);
 });
+
+test("obsidian_sync builds dataviewjs notes and commits new or empty files via GitHub API", async () => {
+  const { buildObsidianNote, syncObsidianNoteToGitHub } = await import("../src/obsidian_sync.mjs");
+  const bankNote = buildObsidianNote({
+    resource: "account",
+    record: { id: "11111111-1111-4111-8111-111111111111", name: "ACB Test", type: "bank", account_number: "123456" },
+  });
+  assert.equal(bankNote.path, "accounts/banks/acb-test.md");
+  assert.match(bankNote.content, /account_id: "11111111-1111-4111-8111-111111111111"/);
+  assert.match(bankNote.content, /```dataviewjs/);
+  assert.match(bankNote.content, /mode: "bank", name: "ACB Test"/);
+
+  const cardNote = buildObsidianNote({
+    resource: "account",
+    record: { id: "22222222-2222-4222-8222-222222222222", name: "ACB Visa", type: "credit_card", credit_limit: 50000000, billing_day: 24, payment_due_day: 19 },
+  });
+  assert.equal(cardNote.path, "accounts/cards/acb-visa.md");
+  assert.match(cardNote.content, /mode: "card", name: "ACB Visa"/);
+
+  const pocketNote = buildObsidianNote({
+    resource: "account",
+    record: { id: "33333333-3333-4333-8333-333333333333", name: "ACB Saving", type: "bank", parent_id: "11111111-1111-4111-8111-111111111111" },
+    parentAccountName: "ACB Test",
+  });
+  assert.equal(pocketNote.path, "accounts/yield-pockets/acb-saving.md");
+  assert.match(pocketNote.content, /parent_bank: "ACB Test"/);
+
+  const personNote = buildObsidianNote({
+    resource: "person",
+    record: { id: "44444444-4444-4444-8444-444444444444", name: "Minh Test", label: "Minh" },
+    repayAccountName: "ACB Test",
+  });
+  assert.equal(personNote.path, "people/minh-test.md");
+  assert.match(personNote.content, /mode: "person", name: "Minh Test"/);
+
+  const skippedNoToken = await syncObsidianNoteToGitHub({}, bankNote);
+  assert.equal(skippedNoToken.status, "skipped");
+
+  const calls = [];
+  const committed = await syncObsidianNoteToGitHub(
+    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    bankNote,
+    {
+      fetchImpl: async (url, init) => {
+        calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+        if (init.method === "GET") return new Response("Not Found", { status: 404 });
+        return new Response(JSON.stringify({ commit: { sha: "abc123" }, content: { html_url: "https://github.com/example/acb-test.md" } }), { status: 201 });
+      },
+    },
+  );
+  assert.equal(committed.status, "committed");
+  assert.equal(committed.commit_sha, "abc123");
+  assert.equal(calls[1].method, "PUT");
+  assert.match(Buffer.from(calls[1].body.content, "base64").toString("utf8"), /# 🏦 ACB Test/);
+
+  const skippedExisting = await syncObsidianNoteToGitHub(
+    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    bankNote,
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ sha: "oldsha", size: 512, html_url: "https://github.com/example/acb-test.md" }), { status: 200 }),
+    },
+  );
+  assert.equal(skippedExisting.status, "skipped");
+  assert.equal(skippedExisting.reason, "file_already_exists");
+});

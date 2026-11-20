@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { buildObsidianNote, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);
@@ -276,16 +277,21 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     delete payload.account_name;
     delete payload.category_name;
 
+    let parentAccountName = null;
+    let repayAccountName = null;
     if (resource === "account" && (input.parent_id || input.parent_name)) {
-      payload.parent_id = (await resolveOne(
+      const parentAccount = await resolveOne(
         queryTable,
         "accounts",
         input.parent_id || input.parent_name,
         input.parent_id ? "parent_id" : "parent_name",
-      )).id;
+      );
+      payload.parent_id = parentAccount.id;
+      parentAccountName = parentAccount.name || null;
     }
     if (resource === "person" && input.repay_account_id) {
-      await resolveOne(queryTable, "accounts", input.repay_account_id, "repay_account_id");
+      const repayAccount = await resolveOne(queryTable, "accounts", input.repay_account_id, "repay_account_id");
+      repayAccountName = repayAccount.name || null;
     }
     if (resource === "category" && input.parent_id) {
       await resolveOne(queryTable, "categories", input.parent_id, "parent_id");
@@ -325,21 +331,28 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       error.code = "DUPLICATE_RESOURCE";
       throw error;
     }
-    return { input, payload };
+    return { input, payload, parentAccountName, repayAccountName };
   }
 
   async function execute(env, resource, raw) {
     const started = performance.now();
-    const { input, payload } = await prepare(env, resource, raw);
+    const { input, payload, parentAccountName, repayAccountName } = await prepare(env, resource, raw);
     const config = resourceConfig[resource];
     const columnsToInsert = config.columns.filter((column) => payload[column] !== undefined);
     const values = columnsToInsert.map((column) => serialize(payload[column]));
     if (input.confirm !== true) {
+      const previewNote = buildObsidianNote({
+        resource,
+        record: { id: "<generated on confirm>", ...payload },
+        parentAccountName,
+        repayAccountName,
+      });
       return {
         status: "confirmation_required",
         resource,
         resolved: payload,
         insert_payload: Object.fromEntries([["id", "<generated on confirm>"], ...columnsToInsert.map((column, index) => [column, values[index]])]),
+        ...(previewNote ? { obsidian_path: previewNote.path } : {}),
         warning: "No data changed. Review resolved/insert_payload, then repeat with confirm=true.",
         duration_ms: Math.round(performance.now() - started),
       };
@@ -413,12 +426,15 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       throw error;
     }
     const record = { id: recordId, ...payload };
+    const note = buildObsidianNote({ resource, record, parentAccountName, repayAccountName });
+    const obsidian_sync = note ? await syncObsidianNoteToGitHub(env, note) : undefined;
     return {
       status: "created",
       resource,
       id: recordId,
       record,
       audit_id: auditId,
+      ...(obsidian_sync ? { obsidian_sync } : {}),
       db_ms: Math.round(performance.now() - started),
       duration_ms: Math.round(performance.now() - started),
     };
