@@ -3192,11 +3192,11 @@ async function discoverGeminiModels(apiKey) {
       Array.isArray(m.supportedGenerationMethods) &&
       m.supportedGenerationMethods.includes("generateContent") &&
       /flash/i.test(m.name || "") &&
-      !/(tts|image|audio|lite|8b|exp|preview-0|omni|robotics|computer-use)/i.test(m.name || "")
+      !/(tts|image|audio|lite|8b|exp|preview-0|omni|robotics|computer-use|2\.5-flash|2\.0-flash)/i.test(m.name || "")
     )
     .map((m) => String(m.name).replace(/^models\//, ""))
     .sort((a, b) => {
-      const score = (id) => (/^gemini-2\.5-flash$/i.test(id) ? 4 : /^gemini-2\.0-flash$/i.test(id) ? 3 : /flash/i.test(id) ? 2 : 1);
+      const score = (id) => (/^gemini-3\.\d+-flash$/i.test(id) ? 5 : /gemini-3.*flash/i.test(id) ? 4 : /flash-latest/i.test(id) ? 3 : /flash/i.test(id) ? 2 : 1);
       return score(b) - score(a) || b.localeCompare(a);
     });
   return flash.slice(0, 2);
@@ -3262,8 +3262,13 @@ async function discoverOpenRouterFreeModels(hasImage) {
     };
     return score(b.id) - score(a.id);
   });
-  const picked = freeTool.map((m) => m.id).slice(0, 3);
-  if (!picked.includes("openrouter/free")) picked.push("openrouter/free");
+  const picked = ["openrouter/free"];
+  for (const m of freeTool) {
+    if (m.id && !picked.includes(m.id) && !/gemma-4|ling-3/i.test(m.id)) {
+      picked.push(m.id);
+      if (picked.length >= 2) break;
+    }
+  }
   return picked;
 }
 
@@ -3305,7 +3310,7 @@ async function buildTelegramProviderList(env, hasImage) {
     const models = env.GEMINI_MODEL
       ? [env.GEMINI_MODEL.trim()]
       : await discoverGeminiModels(key);
-    for (const m of (models.length ? models : ["gemini-2.5-flash"])) {
+    for (const m of (models.length ? models : ["gemini-3.8-flash"])) {
       providers.push({ name: "gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key, model: m });
     }
   }
@@ -3654,6 +3659,34 @@ const TELEGRAM_TOOL_NAMES = new Set([
   "create_finance_shop",
 ]);
 
+function compactToolOutputForTelegram(fnName, out) {
+  if (!out || typeof out !== "object") return JSON.stringify(out);
+  if (fnName === "get_finance_transactions" && Array.isArray(out.transactions)) {
+    return JSON.stringify({
+      total_count: out.total_count,
+      transactions: out.transactions.slice(0, 6).map((t) => ({
+        id: t.id,
+        occurred_at: String(t.occurred_at || "").slice(0, 10),
+        account_name: t.account_name,
+        type: t.type,
+        amount: t.amount,
+        category_name: t.category_name,
+        person_name: t.person_name,
+        notes: t.notes,
+      })),
+    });
+  }
+  if (fnName === "get_finance_context") {
+    return JSON.stringify({
+      accounts: (out.accounts || []).map((a) => ({ name: a.account_name, type: a.type, available_balance: a.available_balance })),
+      people: (out.people || []).map((p) => p.name),
+      categories: (out.categories || []).map((c) => c.name),
+    });
+  }
+  const raw = JSON.stringify(out);
+  return raw.length > 3500 ? raw.slice(0, 3500) + "...(truncated)" : raw;
+}
+
 function extractRateLimitRemaining(headers) {
   if (!headers || typeof headers.get !== "function") return { remainTokens: null, limitTokens: null, remainReq: null };
   const remainTokens = headers.get("x-ratelimit-remaining-tokens") || headers.get("x-ratelimit-remaining-tokens-minute") || null;
@@ -3931,6 +3964,9 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
               }
             }
           }
+          if (fnName === "get_finance_transactions") {
+            fnArgs.limit = Math.min(Number(fnArgs.limit || 5), 6);
+          }
           out = await executeBridgeTool(env, fnName, fnArgs);
         }
       } catch (err) {
@@ -3979,7 +4015,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       messages.push({
         role: "tool",
         tool_call_id: tc.id,
-        content: JSON.stringify(out),
+        content: compactToolOutputForTelegram(fnName, out),
       });
     }
     if (writeReceipts.length > 0) {
@@ -5187,7 +5223,10 @@ Quy tắc chuẩn hoá:
           return new Response("OK");
         }
 
-        const slashMatch = text.match(/^\/(balance|sodu|debts|no|today|recent|undo)(?:\s+(.+))?$/i);
+        const naturalRecent = /^(?:cho\s+(?:tui|tôi|mình)\s+)?(?:xem\s+)?(?:các\s+)?(?:txn|giao\s*d[iị]ch)\s+(?:vừa\s+(?:submit|nhập|tạo|lưu|ghi)|gần\s+(?:nhất|đây)|mới\s+nhất)\s*[?!.]*$/i.test(text);
+        const slashMatch = naturalRecent
+          ? ["/today", "today", ""]
+          : text.match(/^\/(balance|sodu|debts|no|today|recent|undo)(?:\s+(.+))?$/i);
         if (slashMatch) {
           const cmd = slashMatch[1].toLowerCase();
           const arg = (slashMatch[2] || "").trim();
