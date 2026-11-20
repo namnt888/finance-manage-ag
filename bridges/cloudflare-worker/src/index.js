@@ -3554,15 +3554,67 @@ function formatWriteReceiptsBlock(receipts) {
   return `\n\n🧾 *Live DB Receipt (verified):*\n${lines.join("\n")}`;
 }
 
-async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false) {
+const TELEGRAM_TOOL_NAMES = new Set([
+  "get_finance_context",
+  "get_finance_snapshot",
+  "get_finance_transactions",
+  "get_finance_accounts",
+  "get_finance_people",
+  "get_finance_cashback_rules",
+  "get_finance_health",
+  "submit_finance_transaction",
+  "submit_finance_transactions_batch",
+  "update_finance_transaction",
+  "delete_finance_transaction",
+  "sync_person_sheet",
+  "save_learned_alias",
+  "create_finance_account",
+  "create_finance_person",
+  "create_finance_shop",
+]);
+
+function extractRateLimitRemaining(headers) {
+  if (!headers || typeof headers.get !== "function") return { remainTokens: null, limitTokens: null, remainReq: null };
+  const remainTokens = headers.get("x-ratelimit-remaining-tokens") || headers.get("x-ratelimit-remaining-tokens-minute") || null;
+  const limitTokens = headers.get("x-ratelimit-limit-tokens") || null;
+  const remainReq = headers.get("x-ratelimit-remaining-requests") || null;
+  return { remainTokens, limitTokens, remainReq };
+}
+
+function formatTelegramTelemetryFooter({ providerName, model, elapsedMs, usage, rateLimit }) {
+  const sec = (Math.max(100, elapsedMs) / 1000).toFixed(1);
+  const parts = [`⚡ ${providerName} (${model})`, `⏱️ ${sec}s`];
+  if (usage && (usage.total_tokens > 0 || usage.prompt_tokens > 0)) {
+    parts.push(`🪙 ${usage.total_tokens} tok (${usage.prompt_tokens}→${usage.completion_tokens})`);
+  }
+  if (rateLimit?.remainTokens != null) {
+    const cap = rateLimit.limitTokens ? `/${rateLimit.limitTokens}` : "";
+    parts.push(`🔋 Remain: ${rateLimit.remainTokens}${cap} tok`);
+  } else if (rateLimit?.remainReq != null) {
+    parts.push(`🔋 Remain req: ${rateLimit.remainReq}`);
+  } else {
+    parts.push(`🔋 Remain: N/A`);
+  }
+  return `_${parts.join(" • ")}_`;
+}
+
+async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null } = {}) {
   const messages = baseMessages.map((m) => ({ ...m }));
   let usedTool = false;
   let pendingAction = null;
   let replyMarkup = null;
   const writeReceipts = [];
   const syncedSheetCache = new Map();
+  const startedAt = Date.now();
+  const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  let lastRateLimit = null;
 
   for (let round = 0; round < 5; round++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs < 1500) {
+      throw new Error(`${provider.name} (${provider.model}): Hết thời gian xử lý (22s budget)`);
+    }
+    if (onStage) onStage(provider, round === 0 ? "Đang phân tích..." : `Đang tổng hợp (vòng ${round + 1})...`);
     const res = await fetch(provider.url, {
       method: "POST",
       headers: {
@@ -3570,8 +3622,9 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         Authorization: `Bearer ${provider.key}`,
       },
       body: JSON.stringify({ model: provider.model, messages, tools, tool_choice: "auto" }),
-      signal: AbortSignal.timeout(18000),
+      signal: AbortSignal.timeout(Math.min(11000, remainingMs)),
     });
+    lastRateLimit = extractRateLimitRemaining(res.headers);
     if (!res.ok) throw new Error(`${provider.name} (${provider.model}) HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
     const rawBody = await res.text();
     let data;
@@ -3579,6 +3632,11 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       data = JSON.parse(rawBody);
     } catch (e) {
       throw new Error(`${provider.name} (${provider.model}) non-JSON: ${rawBody.slice(0, 120)}`);
+    }
+    if (data.usage) {
+      usage.prompt_tokens += Number(data.usage.prompt_tokens || 0);
+      usage.completion_tokens += Number(data.usage.completion_tokens || 0);
+      usage.total_tokens += Number(data.usage.total_tokens || (Number(data.usage.prompt_tokens || 0) + Number(data.usage.completion_tokens || 0)));
     }
     const msg = data.choices?.[0]?.message;
     if (!msg) throw new Error(`${provider.name}: Empty AI response`);
@@ -3611,8 +3669,15 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
           ]],
         };
       }
+      const footer = formatTelegramTelemetryFooter({
+        providerName: provider.name,
+        model: provider.model,
+        elapsedMs: Date.now() - startedAt,
+        usage,
+        rateLimit: lastRateLimit,
+      });
       return {
-        text: `${finalBody}\n\n_⚡ ${provider.name} (${provider.model})_`,
+        text: `${finalBody}\n\n${footer}`,
         pendingAction,
         replyMarkup,
       };
@@ -3621,6 +3686,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
     usedTool = true;
     for (const tc of toolCalls) {
       const fnName = tc.function?.name;
+      if (onStage) onStage(provider, `Đang chạy \`${fnName}\`...`);
       let fnArgs = {};
       try {
         fnArgs = typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments || "{}") : (tc.function?.arguments || {});
@@ -3661,7 +3727,8 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
   return { text: `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`, pendingAction, replyMarkup };
 }
 
-async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
+async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = null }) {
+  const deadline = Date.now() + 22000;
   const [providers, aliases] = await Promise.all([
     buildTelegramProviderList(env, Boolean(imageUrl)),
     queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
@@ -3715,16 +3782,22 @@ Quy tắc BẮT BUỘC:
     { role: "user", content: userContent.length === 1 && text ? text : userContent },
   ];
 
-  const tools = BRIDGE_TOOLS.map((t) => ({
-    type: "function",
-    function: { name: t.name, description: t.description, parameters: t.inputSchema },
-  }));
+  const tools = BRIDGE_TOOLS
+    .filter((t) => TELEGRAM_TOOL_NAMES.has(t.name))
+    .map((t) => ({
+      type: "function",
+      function: { name: t.name, description: t.description, parameters: t.inputSchema },
+    }));
 
   const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
   const errors = [];
   for (const provider of providers) {
+    if (deadline - Date.now() < 2000) {
+      errors.push(`• ${provider.name}: Bỏ qua do sắp chạm ngưỡng timeout 22s`);
+      break;
+    }
     try {
-      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool);
+      return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool, { deadline, onStage });
     } catch (err) {
       errors.push(`• ${provider.name}: ${err.message}`);
     }
@@ -4715,10 +4788,33 @@ Quy tắc chuẩn hoá:
             }
 
             let agentOut = { text: "", pendingAction: null, replyMarkup: null };
+            const tgStartedAt = Date.now();
+            let currentProvider = null;
+            let currentStage = "Đang khởi tạo AI...";
+            const renderProgress = () => {
+              const sec = Math.max(1, Math.round((Date.now() - tgStartedAt) / 1000));
+              const modelTag = currentProvider ? `🤖 *${currentProvider.name}* (\`${currentProvider.model}\`)` : "🤖 *Finance Bot*";
+              return `${modelTag}\n⏳ ${currentStage} (⏱️ ${sec}s)`;
+            };
+            const ticker = placeholderMsgId
+              ? setInterval(() => {
+                  editTgText(env, chatId, placeholderMsgId, renderProgress()).catch(() => {});
+                }, 3000)
+              : null;
             try {
-              agentOut = await runTelegramAgent(env, { text, imageUrl, history: session.history });
+              agentOut = await runTelegramAgent(env, {
+                text,
+                imageUrl,
+                history: session.history,
+                onStage: (provider, stage) => {
+                  currentProvider = provider;
+                  currentStage = stage;
+                },
+              });
             } catch (agentErr) {
               agentOut = { text: `⚠️ Lỗi AI Agent: ${agentErr.message}`, pendingAction: null, replyMarkup: null };
+            } finally {
+              if (ticker) clearInterval(ticker);
             }
 
             const nextHistory = [
