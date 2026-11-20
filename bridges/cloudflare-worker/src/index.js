@@ -205,6 +205,33 @@ function formatVietnamTimestamp(value) {
   return new Date(parsed.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 19);
 }
 
+function normalizeOccurredAt(value) {
+  if (!value) return new Date().toISOString();
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    const parsed = new Date(text);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)) {
+    return new Date(`${text.replace(" ", "T")}+07:00`).toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return new Date(`${text}T00:00:00+07:00`).toISOString();
+  }
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) throw new BridgeError("VALIDATION_ERROR", `Invalid occurred_at: ${value}`);
+  return parsed.toISOString();
+}
+
+function foldVietnameseText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase();
+}
+
 async function syncPersonSheetFromWorker(env, personName, cycleTag) {
   if (!personName) return null;
   const pRows = await queryNeon(
@@ -413,7 +440,7 @@ async function submitParsedTxnToSqlite(env, parsed) {
   let execAcct = acctRows[0];
   const amount = Math.abs(Number(parsed.amount || 0));
   const txnType = String(parsed.type || "expense").toLowerCase();
-  const occurredAt = parsed.occurred_at || new Date().toISOString();
+  const occurredAt = normalizeOccurredAt(parsed.occurred_at);
   const notes = parsed.notes || "Auto-submitted via Online Bridge";
 
   if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
@@ -441,7 +468,18 @@ async function submitParsedTxnToSqlite(env, parsed) {
 
   let personId = null;
   if (parsed.person_name) {
-    const pRows = await queryNeon(env, "SELECT id FROM public.people WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1)) LIMIT 1", [parsed.person_name]);
+    const personKey = String(parsed.person_name).trim();
+    const personFold = foldVietnameseText(personKey);
+    const pRows = await queryNeon(
+      env,
+      `SELECT id FROM public.people
+       WHERE LOWER(name) = LOWER(TRIM($1))
+          OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1))
+          OR LOWER(name) = $2
+          OR LOWER(COALESCE(label,'')) = $2
+       LIMIT 1`,
+      [personKey, personFold]
+    );
     if (pRows.length) personId = pRows[0].id;
   }
   let shopId = null;
@@ -454,7 +492,9 @@ async function submitParsedTxnToSqlite(env, parsed) {
   const debtCycle = parsed.debt_cycle_tag || (personId ? persistedCycle : null);
   const sharePct = Number(parsed.cashback_share_percent || 0);
   const shareFix = Number(parsed.cashback_share_fixed || 0);
-  const finalPrice = Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
+  const finalPrice = parsed.final_price !== undefined && parsed.final_price !== null
+    ? Math.max(0, Math.round(Number(parsed.final_price)))
+    : Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
   const txnId = crypto.randomUUID();
 
   await queryNeon(
@@ -483,7 +523,7 @@ async function submitParsedTxnToSqlite(env, parsed) {
 }
 
 async function submitParsedTxnToNeon(env, parsed) {
-  const occurredAt = parsed.occurred_at || null;
+  const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
   let txnResult;
   if (useD1(env) || useTurso(env)) {
     txnResult = await submitParsedTxnToSqlite(env, parsed);
@@ -665,8 +705,87 @@ async function getAccountCardSummary(env, accountName) {
   return { ...balance, ...(cashback[0] || {}) };
 }
 
-async function deleteTxnFromNeon(env, txnId, confirm = false) {
-  if (!txnId) return { status: "error", message: "Missing txn_id" };
+async function resolveTransactionForMutation(env, args = {}) {
+  const rawId = String(args.txn_id || "").trim();
+  if (rawId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId)) {
+      return { status: "invalid_id", txn_id: rawId, candidates: [] };
+    }
+    return { status: "resolved", txn_id: rawId, candidates: [{ id: rawId }] };
+  }
+
+  const params = [];
+  const predicates = ["t.status = 'posted'"];
+  const add = (value) => { params.push(value); return `$${params.length}`; };
+  if (args.account_name) {
+    const ref = add(`%${String(args.account_name).trim()}%`);
+    predicates.push(`LOWER(COALESCE(a.name, '')) LIKE LOWER(${ref})`);
+  }
+  const amount = args.amount !== undefined ? Number(args.amount) : (args.final_price !== undefined ? Number(args.final_price) : null);
+  if (amount !== null && Number.isFinite(amount) && amount > 0) {
+    const ref = add(amount);
+    predicates.push(`(ABS(t.amount - ${ref}) < 0.01 OR ABS(t.final_price - ${ref}) < 0.01)`);
+  }
+  if (args.notes || args.keyword) {
+    const ref = add(`%${String(args.notes || args.keyword).trim()}%`);
+    predicates.push(`(LOWER(COALESCE(t.notes, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(s.name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref}))`);
+  }
+  if (args.occurred_at) {
+    const date = String(args.occurred_at).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) = ${add(date)}`);
+    }
+  }
+  if (args.cycle_tag || args.persisted_cycle_tag || args.debt_cycle_tag) {
+    const cycle = String(args.cycle_tag || args.persisted_cycle_tag || args.debt_cycle_tag).trim();
+    const ref = add(cycle);
+    predicates.push(`(COALESCE(t.persisted_cycle_tag, '') = ${ref} OR COALESCE(t.debt_cycle_tag, '') = ${ref})`);
+  }
+
+  const limitRef = add(200);
+  let rows = await queryNeon(
+    env,
+    `SELECT t.id, t.occurred_at, t.notes, t.amount, t.final_price,
+            a.name AS account_name, p.name AS person_name, c.name AS category_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.people p ON p.id = t.person_id
+     LEFT JOIN public.shops s ON s.id = t.shop_id
+     LEFT JOIN public.categories c ON c.id = t.category_id
+     WHERE ${predicates.join(" AND ")}
+     ORDER BY t.occurred_at DESC, t.created_at DESC
+     LIMIT ${limitRef}`,
+    params
+  );
+
+  if (args.person_name) {
+    const wanted = foldVietnameseText(args.person_name);
+    rows = rows.filter((row) => {
+      const person = foldVietnameseText(row.person_name || "");
+      return person.includes(wanted) || wanted.includes(person);
+    });
+  }
+  const unique = rows.slice(0, 10);
+  if (unique.length === 1) return { status: "resolved", txn_id: unique[0].id, candidates: unique };
+  if (unique.length > 1) return { status: "multiple", txn_id: null, candidates: unique };
+  return { status: "not_found", txn_id: null, candidates: [] };
+}
+
+async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
+  if (!txnId) {
+    const resolved = await resolveTransactionForMutation(env, args);
+    if (resolved.status !== "resolved") {
+      return {
+        status: resolved.status === "multiple" ? "multiple_matches" : "not_found",
+        applied_filters: args,
+        candidates: resolved.candidates,
+        message: resolved.status === "multiple"
+          ? "Tìm thấy nhiều giao dịch; bổ sung ngày/số tiền/tài khoản/ghi chú hoặc dùng txn_id."
+          : "Không tìm thấy giao dịch phù hợp; bổ sung person_name/notes/amount/account_name/occurred_at.",
+      };
+    }
+    txnId = resolved.txn_id;
+  }
   const found = await queryNeon(
     env,
     `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.notes,
@@ -721,15 +840,30 @@ async function deleteTxnFromNeon(env, txnId, confirm = false) {
 }
 
 async function updateTxnInNeon(env, args = {}) {
-  const txnId = String(args.txn_id || "").trim();
-  if (!txnId) return { status: "error", message: "Missing txn_id" };
+  let txnId = String(args.txn_id || "").trim();
+  if (!txnId) {
+    const resolved = await resolveTransactionForMutation(env, args);
+    if (resolved.status !== "resolved") {
+      return {
+        status: resolved.status === "multiple" ? "multiple_matches" : "not_found",
+        applied_filters: args,
+        candidates: resolved.candidates,
+        message: resolved.status === "multiple"
+          ? "Tìm thấy nhiều giao dịch; bổ sung ngày/số tiền/tài khoản/ghi chú hoặc dùng txn_id."
+          : "Không tìm thấy giao dịch phù hợp; bổ sung person_name/notes/amount/account_name/occurred_at.",
+      };
+    }
+    txnId = resolved.txn_id;
+  }
   const found = await queryNeon(
     env,
     `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-            t.from_account_id, fa.name AS target_account_name,
+            t.from_account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
+            fa.name AS target_account_name,
             COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
             t.debt_cycle_tag, t.persisted_cycle_tag,
-            a.name AS account_name, p.name AS person_name, c.name AS category_name
+            a.name AS account_name, a.type AS account_type, a.billing_day,
+            p.name AS person_name, c.name AS category_name
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
      LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
@@ -751,6 +885,28 @@ async function updateTxnInNeon(env, args = {}) {
     );
     if (!cRows.length) return { status: "error", message: `Category not found: ${args.category_name}` };
     categoryId = cRows[0].id;
+  }
+
+  let resolvedPersonId = undefined;
+  let resolvedPersonName = before.person_name || null;
+  if (args.person_name !== undefined) {
+    if (args.person_name === null || String(args.person_name).trim() === "") {
+      resolvedPersonId = null;
+      resolvedPersonName = null;
+    } else {
+      const people = await queryNeon(
+        env,
+        "SELECT id, name, label FROM public.people WHERE is_active = true"
+      );
+      const wanted = foldVietnameseText(args.person_name);
+      const match = people.find((person) =>
+        foldVietnameseText(person.name).includes(wanted)
+        || foldVietnameseText(person.label || "").includes(wanted)
+      );
+      if (!match) return { status: "error", message: `Person not found: ${args.person_name}` };
+      resolvedPersonId = match.id;
+      resolvedPersonName = match.name;
+    }
   }
 
   let resolvedTargetId = undefined;
@@ -801,7 +957,31 @@ async function updateTxnInNeon(env, args = {}) {
     sets.push(`subtype = ${pushParam(stVal)}`);
   }
   if (args.occurred_at !== undefined) {
-    sets.push(`occurred_at = ${pushParam(String(args.occurred_at))}::timestamptz`);
+    const normalized = normalizeOccurredAt(args.occurred_at);
+    sets.push(`occurred_at = ${pushParam(normalized)}::timestamptz`);
+    const billingDay = before.account_type === "credit_card" ? before.billing_day : null;
+    sets.push(`persisted_cycle_tag = ${pushParam(computeCycleTagJs(normalized, billingDay))}`);
+    if (resolvedPersonId !== null && (resolvedPersonId !== undefined || before.person_id)) {
+      sets.push(`debt_cycle_tag = ${pushParam(computeCycleTagJs(normalized, billingDay))}`);
+    }
+  }
+  if (args.persisted_cycle_tag !== undefined) {
+    sets.push(`persisted_cycle_tag = ${pushParam(String(args.persisted_cycle_tag).trim())}`);
+  }
+  if (args.debt_cycle_tag !== undefined) {
+    const debtCycle = args.debt_cycle_tag === null || String(args.debt_cycle_tag).trim() === ""
+      ? null
+      : String(args.debt_cycle_tag).trim();
+    sets.push(`debt_cycle_tag = ${pushParam(debtCycle)}`);
+  }
+  if (resolvedPersonId !== undefined) {
+    sets.push(`person_id = ${pushParam(resolvedPersonId)}::uuid`);
+  }
+  if (args.cashback_share_percent !== undefined) {
+    sets.push(`cashback_share_percent = ${pushParam(Number(args.cashback_share_percent))}`);
+  }
+  if (args.cashback_share_fixed !== undefined) {
+    sets.push(`cashback_share_fixed = ${pushParam(Number(args.cashback_share_fixed))}`);
   }
   if (resolvedTargetId !== undefined) {
     sets.push(`from_account_id = ${pushParam(resolvedTargetId)}::uuid`);
@@ -810,7 +990,24 @@ async function updateTxnInNeon(env, args = {}) {
   if (args.shop_source !== undefined) sets.push(`shop_source = ${pushParam(String(args.shop_source))}`);
   if (args.amount !== undefined) {
     const pAmt = pushParam(Number(args.amount));
-    sets.push(`amount = ${pAmt}, final_price = ${pAmt}`);
+    sets.push(`amount = ${pAmt}`);
+  }
+  if (args.final_price !== undefined) {
+    const finalPrice = args.final_price === null ? null : Number(args.final_price);
+    if (finalPrice !== null && (!Number.isFinite(finalPrice) || finalPrice < 0)) {
+      return { status: "error", message: "final_price must be zero or a positive number" };
+    }
+    sets.push(`final_price = ${pushParam(finalPrice)}`);
+  } else if (args.amount !== undefined) {
+    const amount = Number(args.amount);
+    const sharePct = args.cashback_share_percent !== undefined
+      ? Number(args.cashback_share_percent)
+      : Number(before.cashback_share_percent || 0);
+    const shareFixed = args.cashback_share_fixed !== undefined
+      ? Number(args.cashback_share_fixed)
+      : Number(before.cashback_share_fixed || 0);
+    const recalculatedFinal = Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFixed));
+    sets.push(`final_price = ${pushParam(recalculatedFinal)}`);
   }
   if (args.is_sync_sheet !== undefined) sets.push(`is_sync_sheet = ${pushParam(Boolean(args.is_sync_sheet))}`);
   if (categoryId) sets.push(`category_id = ${pushParam(categoryId)}::uuid`);
@@ -827,13 +1024,28 @@ async function updateTxnInNeon(env, args = {}) {
   );
 
   let sheetSync = null;
-  const shouldSync = Boolean(before.person_name) && (Boolean(before.is_sync_sheet) || args.is_sync_sheet !== undefined);
-  if (shouldSync) {
-    const cycleTag = before.debt_cycle_tag || before.persisted_cycle_tag;
-    sheetSync = await syncPersonSheetFromWorker(env, before.person_name, cycleTag).catch((e) => ({
-      status: "error",
-      error: e.message,
-    }));
+  const sheetTargets = new Map();
+  if (before.person_name && (Boolean(before.is_sync_sheet) || args.is_sync_sheet !== undefined)) {
+    sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
+  }
+  if (resolvedPersonName && args.is_sync_sheet !== false) {
+    const afterCycle = args.debt_cycle_tag || args.persisted_cycle_tag
+      || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
+      || before.debt_cycle_tag || before.persisted_cycle_tag;
+    sheetTargets.set(resolvedPersonName, afterCycle);
+  }
+  if (sheetTargets.size) {
+    sheetSync = [];
+    for (const [personName, cycleTag] of sheetTargets.entries()) {
+      sheetSync.push({
+        person: personName,
+        cycle: cycleTag,
+        ...(await syncPersonSheetFromWorker(env, personName, cycleTag).catch((e) => ({
+          status: "error",
+          error: e.message,
+        }))),
+      });
+    }
   }
   const [updatedAccount, updatedTargetAccount] = await Promise.all([
     getAccountCardSummary(env, before.account_name),
@@ -932,8 +1144,21 @@ async function getFinanceTransactions(env, args = {}) {
       : `LOWER(t.account_name) LIKE LOWER(${ref})`);
   }
   if (args.person_name) {
-    const ref = add(`%${String(args.person_name).trim()}%`);
-    predicates.push(`(LOWER(COALESCE(t.person_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.person_label, '')) LIKE LOWER(${ref}))`);
+    const wanted = foldVietnameseText(args.person_name);
+    const people = await queryNeon(env, "SELECT name, label FROM public.people");
+    const matchedNames = people
+      .filter((person) =>
+        foldVietnameseText(person.name).includes(wanted)
+        || foldVietnameseText(person.label || "").includes(wanted)
+        || wanted.includes(foldVietnameseText(person.name))
+      )
+      .flatMap((person) => [person.name, person.label].filter(Boolean));
+    const personTerms = [...new Set([String(args.person_name).trim(), ...matchedNames])];
+    const personPredicates = personTerms.map((term) => {
+      const ref = add(`%${term}%`);
+      return `(LOWER(COALESCE(t.person_name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.person_label, '')) LIKE LOWER(${ref}))`;
+    });
+    predicates.push(`(${personPredicates.join(" OR ")})`);
     appliedFilters.person_name = String(args.person_name).trim();
   }
   if (fromDate) {
@@ -952,6 +1177,18 @@ async function getFinanceTransactions(env, args = {}) {
     const ref = add(cycleTag);
     predicates.push(`(t.persisted_cycle_tag = ${ref} OR t.effective_debt_cycle = ${ref})`);
     appliedFilters.cycle_tag = cycleTag;
+  }
+  if (args.amount !== undefined || args.final_price !== undefined) {
+    const amount = args.amount !== undefined ? args.amount : args.final_price;
+    const numericAmount = Number(String(amount).replace(/[.\s,_đĐd]/gi, ""));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      throw new BridgeError("VALIDATION_ERROR", "amount/final_price must be a positive number");
+    }
+    const ref = add(numericAmount);
+    predicates.push(args.amount !== undefined
+      ? `(ABS(t.amount - ${ref}) < 0.01 OR ABS(t.final_price - ${ref}) < 0.01)`
+      : `ABS(t.final_price - ${ref}) < 0.01`);
+    appliedFilters[args.amount !== undefined ? "amount" : "final_price"] = numericAmount;
   }
   if (args.type) {
     const type = String(args.type).trim().toLowerCase();
@@ -1113,7 +1350,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.19.3";
+const BRIDGE_VERSION = "2026.11.20.1";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -1938,6 +2175,8 @@ const BRIDGE_TOOLS = [
         cycle_tag: { type: "string", description: "Optional YYYY-MM card/debt cycle" },
         account_id: { type: "string", description: "Exact account UUID; takes precedence over account_name" },
         exact_match: { type: "boolean", default: false },
+        amount: { type: "number", description: "Exact original/final amount; supports numeric VND values" },
+        final_price: { type: "number", description: "Exact final/debt amount" },
         offset: { type: "integer", default: 0, minimum: 0 },
         order: { type: "string", enum: ["asc", "desc"], default: "desc" },
         limit: { type: "integer", default: 20, minimum: 1, maximum: 100 },
@@ -2173,6 +2412,10 @@ const BRIDGE_TOOLS = [
         subtype: { type: "string", description: "lent or repayment (optional)" },
         shop_source: { type: "string", description: "Shop or bank name (optional)" },
         cashback_share_percent: { type: "number", default: 0 },
+        cashback_share_fixed: { type: "number", default: 0 },
+        final_price: { type: "number", minimum: 0, description: "Optional final debt/share amount; when omitted it is calculated from amount and cashback share" },
+        persisted_cycle_tag: { type: "string", description: "Optional YYYY-MM card cycle; defaults from occurred_at and account billing day" },
+        debt_cycle_tag: { type: "string", description: "Optional YYYY-MM person-debt cycle; defaults to persisted cycle for person transactions" },
         is_sync_sheet: { type: "boolean", default: true },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
@@ -2213,21 +2456,29 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "update_finance_transaction",
-    description: "Update an existing transaction by UUID (type, subtype, target_account_name / to_account_id / linked_account_id, occurred_at, notes, shop_source, amount, category_name, or is_sync_sheet true/false). Automatically syncs Google Sheet and returns before/after + updated_account (+ updated_target_account if set).",
+    description: "Update a transaction by txn_id or smart context (person_name, notes/keyword, amount/final_price, account_name, occurred_at/cycle_tag). Partial updates preserve omitted fields, support separate final_price, recalculate debt/cycles, and sync Sheet once. Multiple matches return candidates.",
     inputSchema: {
       type: "object",
-      required: ["txn_id"],
       properties: {
-        txn_id: { type: "string", description: "Full UUID of the transaction to update" },
+        txn_id: { type: "string", description: "Full UUID of the transaction to update (optional when smart resolver is unambiguous)" },
+        person_name: { type: "string", description: "Person resolver/filter or new person_name when updating" },
+        keyword: { type: "string", description: "Resolver keyword matched against notes/shop/category/person" },
+        notes: { type: "string", description: "New note or resolver keyword" },
+        account_name: { type: "string", description: "Resolver account/card name or exact context" },
+        amount: { type: "number", description: "New original amount or resolver amount" },
+        final_price: { type: "number", minimum: 0, description: "New final/debt amount or resolver amount" },
+        occurred_at: { type: "string", description: "New ISO timestamp or resolver date/time" },
+        cycle_tag: { type: "string", description: "Resolver YYYY-MM cycle" },
+        persisted_cycle_tag: { type: "string", description: "New persisted card cycle YYYY-MM" },
+        debt_cycle_tag: { type: ["string", "null"], description: "New person debt cycle YYYY-MM or null" },
+        cashback_share_percent: { type: "number", minimum: 0, description: "New cashback share percent" },
+        cashback_share_fixed: { type: "number", minimum: 0, description: "New fixed cashback share" },
         type: { type: "string", enum: ["expense", "income", "transfer"], description: "Convert transaction type (optional)" },
         subtype: { type: ["string", "null"], description: "Update or clear subtype e.g. lent, repayment, or null (optional)" },
         target_account_name: { type: ["string", "null"], description: "Exact target/linked account or card name e.g. 'Vib Max', 'VIB Online 2in1' (resolved to from_account_id), or null/empty to clear (optional)" },
         to_account_id: { type: ["string", "null"], description: "Direct target account UUID for from_account_id (optional)" },
         linked_account_id: { type: ["string", "null"], description: "Alias for to_account_id (optional)" },
-        occurred_at: { type: "string", description: "New ISO timestamp e.g. 2026-11-16T12:00:00+07:00 (optional)" },
-        notes: { type: "string", description: "New transaction note (optional)" },
         shop_source: { type: "string", description: "New shop/bank source (optional)" },
-        amount: { type: "number", description: "New positive VND amount (optional)" },
         category_name: { type: "string", description: "Exact category name or code from public.categories (optional)" },
         is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
@@ -2236,12 +2487,19 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "delete_finance_transaction",
-    description: "Safely delete a transaction by UUID. MUST call with confirm=false first to inspect & show full backup JSON to the user, then call with confirm=true only after explicit user confirmation. Automatically syncs Google Sheet and returns updated_account balance.",
+    description: "Safely delete by UUID or smart context. Call confirm=false first for backup/candidates, then confirm=true after approval. Returns updated balance and Sheet sync status.",
     inputSchema: {
       type: "object",
-      required: ["txn_id"],
       properties: {
-        txn_id: { type: "string", description: "Full UUID of the transaction to delete" },
+        txn_id: { type: "string", description: "Full UUID (optional when smart resolver is unambiguous)" },
+        person_name: { type: "string", description: "Resolver person name" },
+        notes: { type: "string", description: "Resolver note/keyword" },
+        keyword: { type: "string", description: "Resolver keyword" },
+        account_name: { type: "string", description: "Resolver account/card name" },
+        amount: { type: "number", description: "Resolver original or final amount" },
+        final_price: { type: "number", description: "Resolver final/debt amount" },
+        occurred_at: { type: "string", description: "Resolver date/timestamp" },
+        cycle_tag: { type: "string", description: "Resolver YYYY-MM cycle" },
         confirm: { type: "boolean", default: false, description: "false = dry-run returning backup for user confirmation; true = actually delete and return backup + updated balance" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
@@ -2309,7 +2567,7 @@ async function executeLedgerWrite(env, toolName, args) {
   if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args);
   if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args);
   if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
-  return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm));
+  return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
 }
 
 async function executeLegacyTool(env, toolName, args = {}) {
@@ -2383,7 +2641,7 @@ async function executeLegacyTool(env, toolName, args = {}) {
     return await updateTxnInNeon(env, args);
   }
   if (toolName === "delete_finance_transaction") {
-    return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm));
+    return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
   }
   if (toolName === "sync_person_sheet") {
     return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);

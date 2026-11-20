@@ -1065,19 +1065,30 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       validateType(item.type, `transactions[${index}].type`);
       await assertAccount(item.account_name, `transactions[${index}].account_name`);
       const category = item.category_name || item.category;
-      if (category) await assertCategory(category, `transactions[${index}].category_name`);
+      if (!String(category || "").trim()) throw new BridgeError("VALIDATION_ERROR", `transactions[${index}].category_name is required`);
+      await assertCategory(category, `transactions[${index}].category_name`);
     }
     return;
   }
   if (toolName === "update_finance_transaction") {
-    if (!String(args.txn_id || "").trim()) throw new BridgeError("VALIDATION_ERROR", "txn_id is required");
+    if (!String(args.txn_id || "").trim()) {
+      const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
+      if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");
+    }
     if (args.amount !== undefined && args.amount !== null) validateAmount(args.amount, "amount");
+    if (args.final_price !== undefined && args.final_price !== null) {
+      const finalPrice = Number(args.final_price);
+      if (!Number.isFinite(finalPrice) || finalPrice < 0) throw new BridgeError("VALIDATION_ERROR", "final_price must be zero or a positive number");
+    }
     if (args.type !== undefined && args.type !== null) validateType(args.type, "type");
     if (args.category_name) await assertCategory(args.category_name, "category_name");
     return;
   }
   if (toolName === "delete_finance_transaction") {
-    if (!String(args.txn_id || "").trim()) throw new BridgeError("VALIDATION_ERROR", "txn_id is required");
+    if (!String(args.txn_id || "").trim()) {
+      const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
+      if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");
+    }
   }
 }
 

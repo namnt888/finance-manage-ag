@@ -369,6 +369,38 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   assert.equal(badCategory.error.data.error_code, "CATEGORY_NOT_FOUND");
   const badAmount = await rpcTool("submit_finance_transaction", { amount: -5, type: "expense", account_name: "VIB mom", category_name: "Uncategorized" });
   assert.equal(badAmount.error.data.error_code, "VALIDATION_ERROR");
+  const badBatchCategory = await rpcTool("submit_finance_transactions_batch", {
+    transactions: [{ amount: 1000, type: "expense", account_name: "VIB mom", notes: "missing category" }],
+  });
+  assert.equal(badBatchCategory.error.data.error_code, "VALIDATION_ERROR");
+
+  const separateFinal = await callTool("update_finance_transaction", {
+    txn_id: "t0000000-0000-4000-8000-000000000004",
+    final_price: 210288,
+  });
+  assert.equal(separateFinal.before.amount, 100000);
+  assert.equal(separateFinal.after.amount, 100000);
+  assert.equal(separateFinal.after.final_price, 210288);
+
+  const smart = await callTool("update_finance_transaction", {
+    person_name: "Lam",
+    notes: "fixture opening flow",
+    amount: 20000,
+    account_name: "VIB mom",
+    final_price: 210288,
+  });
+  assert.equal(smart.status, "updated");
+  assert.equal(smart.before.amount, 20000);
+  assert.equal(smart.after.final_price, 210288);
+
+  const smartDeletePreview = await callTool("delete_finance_transaction", {
+    person_name: "Lam",
+    notes: "fixture opening flow",
+    amount: 20000,
+    account_name: "VIB mom",
+    confirm: false,
+  });
+  assert.equal(smartDeletePreview.status, "confirmation_required");
 
   const payload = { amount: 1234, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "idempotency fixture", occurred_at: "2026-02-01T10:00:00+07:00", is_sync_sheet: false, idempotency_key: "test-key-0001" };
   const first = await callTool("submit_finance_transaction", payload);

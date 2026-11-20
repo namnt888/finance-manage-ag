@@ -1,0 +1,44 @@
+name: Deploy Finance Bridge
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "bridges/cloudflare-worker/**"
+      - ".github/workflows/deploy-finance-bridge.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: bridges/cloudflare-worker/pnpm-lock.yaml
+
+      - name: Install Worker dependencies
+        run: pnpm --dir bridges/cloudflare-worker install --frozen-lockfile
+
+      - name: Run Bridge integration tests
+        run: pnpm --dir bridges/cloudflare-worker test
+
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: bridges/cloudflare-worker
+          command: deploy
