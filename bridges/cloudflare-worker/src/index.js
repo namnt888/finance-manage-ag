@@ -2932,8 +2932,8 @@ const BRIDGE_TOOLS = [
         person_name: { type: "string", description: "Person resolver/filter or new person_name when updating" },
         keyword: { type: "string", description: "Resolver keyword matched against notes/shop/category/person" },
         notes: { type: "string", description: "New note or resolver keyword" },
-        account_name: { type: "string", description: "Resolver account/card name or exact context" },
-        account_id: { type: "string", description: "New source account UUID or resolver exact account UUID" },
+        account_name: { type: "string", description: "New source account/card name (e.g. Vib Max)" },
+        account_id: { type: "string", description: "New source account UUID" },
         amount: { type: "number", description: "New original amount or resolver amount" },
         final_price: { type: "number", minimum: 0, description: "New final/debt amount or resolver amount" },
         occurred_at: { type: "string", description: "New ISO timestamp or resolver date/time" },
@@ -2944,10 +2944,10 @@ const BRIDGE_TOOLS = [
         cashback_share_fixed: { type: "number", minimum: 0, description: "New fixed cashback share" },
         type: { type: "string", enum: ["expense", "income", "transfer"], description: "Convert transaction type (optional)" },
         subtype: { type: ["string", "null"], description: "Update or clear subtype e.g. lent, repayment, or null (optional)" },
-        target_account_name: { type: ["string", "null"], description: "Exact target/linked account or card name e.g. 'Vib Max', 'VIB Online 2in1' (resolved to from_account_id), or null/empty to clear (optional)" },
+        target_account_name: { type: ["string", "null"], description: "Destination account for transfer ONLY" },
         to_account_id: { type: ["string", "null"], description: "Direct target account UUID for from_account_id (optional)" },
         linked_account_id: { type: ["string", "null"], description: "Alias for to_account_id (optional)" },
-        shop_source: { type: "string", description: "New shop/bank source (optional)" },
+        shop_source: { type: "string", description: "Merchant/shop name only (Shopee/Lazada)" },
         category_name: { type: "string", description: "Exact category name or code from public.categories (optional)" },
         is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
         changes: {
@@ -3854,6 +3854,19 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
             syncedSheetCache.set(sKey, out);
           }
         } else {
+          if (fnName === "update_finance_transaction" && guardrailCtx?.accounts?.length && !fnArgs.account_name && !fnArgs.account_id) {
+            const normUser = foldVietnameseText(guardrailCtx.userText || "");
+            const mentionedAcc = guardrailCtx.accounts.find((acc) => normUser.includes(foldVietnameseText(acc.name)));
+            if (mentionedAcc) {
+              fnArgs.account_name = mentionedAcc.name;
+              if (fnArgs.shop_source && foldVietnameseText(mentionedAcc.name).includes(foldVietnameseText(fnArgs.shop_source))) {
+                delete fnArgs.shop_source;
+              }
+              if (fnArgs.target_account_name && foldVietnameseText(fnArgs.target_account_name) === foldVietnameseText(mentionedAcc.name)) {
+                delete fnArgs.target_account_name;
+              }
+            }
+          }
           out = await executeBridgeTool(env, fnName, fnArgs);
         }
       } catch (err) {
