@@ -3873,6 +3873,22 @@ export default {
         if (request.method === "DELETE") {
           return new Response(null, { status: 204, headers: cors });
         }
+        if (request.method === "GET" && (request.headers.get("Accept") || "").includes("text/html")) {
+          return new Response(`<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Finance Manage Ag Bridge</title></head>
+<body style="font-family:system-ui;max-width:720px;margin:4rem auto;padding:0 1rem;line-height:1.55">
+<h1>Finance Manage Ag Bridge đang hoạt động</h1>
+<p>URL này là endpoint MCP Streamable HTTP, không phải trang web thao tác.</p>
+<p>Connector phải cấu hình URL dưới dạng:</p>
+<pre style="padding:1rem;background:#f3f4f6;overflow:auto">${MCP_RESOURCE_URL}</pre>
+<p>Nếu connector yêu cầu xác thực, hệ thống sẽ tự mở OAuth hoặc yêu cầu nhập <code>BRIDGE_API_TOKEN</code>.</p>
+<p>Phiên bản: <strong>${BRIDGE_VERSION}</strong> · Backend chính: <strong>Turso/libSQL</strong></p>
+</body></html>`, {
+            status: 200,
+            headers: { ...cors, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+          });
+        }
         return new Response(JSON.stringify({ error: "Method Not Allowed: use POST /mcp" }), {
           status: 405,
           headers: { ...cors, Allow: "POST, DELETE, OPTIONS", "Content-Type": "application/json" },

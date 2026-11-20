@@ -115,6 +115,12 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
   const body = await response.json();
   assert.ok(body.client_id);
   assert.equal(body.token_endpoint_auth_method, "none");
+
+  const browserLanding = await fetch(endpoint.replace("/mcp", "/mcp"), {
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(browserLanding.status, 200);
+  assert.match(await browserLanding.text(), /Finance Manage Ag Bridge đang hoạt động/);
 });
 
 test("unauthenticated MCP challenge exposes OAuth resource metadata", async () => {
