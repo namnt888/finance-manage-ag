@@ -3403,6 +3403,18 @@ async function editTgText(env, chatId, messageId, text, replyMarkup = null) {
   return messageId;
 }
 
+function parseJsonColumn(value, fallback = null) {
+  if (value === null || value === undefined || value === "") return fallback;
+  if (typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return value;
+}
+
 async function loadTgSession(env, chatId) {
   try {
     const rows = await queryNeon(
@@ -3411,9 +3423,11 @@ async function loadTgSession(env, chatId) {
       [String(chatId)]
     );
     if (!rows.length) return { history: [], pending_action: null };
+    const parsedHistory = parseJsonColumn(rows[0].history, []);
+    const parsedPending = parseJsonColumn(rows[0].pending_action, null);
     return {
-      history: Array.isArray(rows[0].history) ? rows[0].history : [],
-      pending_action: rows[0].pending_action || null,
+      history: Array.isArray(parsedHistory) ? parsedHistory : [],
+      pending_action: parsedPending && typeof parsedPending === "object" ? parsedPending : null,
     };
   } catch (e) {
     return { history: [], pending_action: null };
