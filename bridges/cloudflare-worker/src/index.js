@@ -3846,6 +3846,36 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         out = { error: err.message };
       }
       writeReceipts.push(...extractWriteReceipts(fnName, fnArgs, out));
+      if (fnName === "update_finance_transaction" && out?.status === "confirmation_required" && (out.before?.id || out.after_preview?.id)) {
+        const b = out.before || {};
+        const a = out.after_preview || {};
+        const txnId = a.id || b.id;
+        const changes = [];
+        if (b.account_name !== a.account_name) changes.push(`• TK/Thẻ: *${b.account_name || "-"}* → *${a.account_name || "-"}*`);
+        if (Number(b.amount) !== Number(a.amount)) changes.push(`• Số tiền: *${fmtVnd(b.amount)}* → *${fmtVnd(a.amount)}*`);
+        if (b.type !== a.type) changes.push(`• Loại: *${b.type}* → *${a.type}*`);
+        if (b.category_name !== a.category_name) changes.push(`• Category: *${b.category_name || "-"}* → *${a.category_name || "-"}*`);
+        if (b.person_name !== a.person_name) changes.push(`• Người: *${b.person_name || "-"}* → *${a.person_name || "-"}*`);
+        if (b.notes !== a.notes) changes.push(`• Ghi chú: ${b.notes || "-"} → ${a.notes || "-"}`);
+        if (!changes.length) changes.push(`• Cập nhật trường theo yêu cầu`);
+        const footer = formatTelegramTelemetryFooter({
+          providerName: provider.name,
+          model: provider.model,
+          elapsedMs: Date.now() - startedAt,
+          usage,
+          rateLimit: lastRateLimit,
+        });
+        return {
+          text: `✏️ *Xác nhận cập nhật giao dịch:*\n• ID: \`${txnId}\`\n${changes.join("\n")}\n\n${footer}`,
+          pendingAction: { type: "update_txn", args: { ...fnArgs, txn_id: txnId, confirm: true } },
+          replyMarkup: {
+            inline_keyboard: [[
+              { text: "✅ Xác nhận cập nhật", callback_data: "upd_ok" },
+              { text: "❌ Huỷ", callback_data: "upd_cancel" },
+            ]],
+          },
+        };
+      }
       if (fnName === "delete_finance_transaction" && out?.status === "confirmation_required" && out.backup?.id) {
         pendingAction = { type: "delete_txn", txn_id: out.backup.id, backup: out.backup };
         replyMarkup = {
@@ -4957,6 +4987,40 @@ Quy tắc chuẩn hoá:
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
+          } else if (chatId && msgId && (data === "upd_ok" || data === "upd_cancel")) {
+            const work = (async () => {
+              const session = await loadTgSession(env, chatId);
+              const pending = session.pending_action;
+              if (!pending || pending.type !== "update_txn" || !pending.args) {
+                await editTgText(env, chatId, msgId, "⚠️ Phiên cập nhật đã hết hạn hoặc đã được xử lý.");
+                return;
+              }
+              if (data === "upd_cancel") {
+                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác cập nhật." }], null);
+                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác cập nhật. DB không thay đổi.");
+                return;
+              }
+              await editTgText(env, chatId, msgId, "⏳ Đang cập nhật giao dịch trên Live DB...");
+              try {
+                const out = await executeBridgeTool(env, "update_finance_transaction", { ...pending.args, confirm: true });
+                const receipts = extractWriteReceipts("update_finance_transaction", pending.args, out);
+                const replyText = receipts.length
+                  ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
+                  : `✅ Đã cập nhật:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
+                const markup = receipts[0]?.id ? {
+                  inline_keyboard: [[
+                    { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
+                    { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
+                  ]],
+                } : null;
+                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
+                await editTgText(env, chatId, msgId, replyText, markup);
+              } catch (err) {
+                await editTgText(env, chatId, msgId, `⚠️ Lỗi khi cập nhật DB: ${err.message}`);
+              }
+            })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
           } else if (chatId && msgId && data.startsWith("undo_ask:")) {
             const work = (async () => {
               const txnId = data.slice("undo_ask:".length).trim();
@@ -5168,6 +5232,40 @@ Quy tắc chuẩn hoá:
               await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], { type: "delete_txn", txn_id: b.id, backup: b });
               await editTgText(env, chatId, placeholderMsgId, replyText, markup);
               return;
+            }
+
+            // Deterministic handling for pending update_txn / submit_draft via text ("confirm=true", "ok", "có", "huỷ"...)
+            if (pending && (pending.type === "update_txn" || pending.type === "submit_draft") && !imageUrl) {
+              const isConfirmText = /^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|confirm\s*=?\s*true|confirm)$/i.test(norm);
+              const isCancelText = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
+              if (isCancelText) {
+                const replyText = "❎ Đã huỷ thao tác đang chờ.";
+                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+                await editTgText(env, chatId, placeholderMsgId, replyText);
+                return;
+              }
+              if (isConfirmText && (pending.type === "update_txn" || (pending.type === "submit_draft" && pending.draft?.account_name))) {
+                const toolName = pending.type === "update_txn" ? "update_finance_transaction" : "submit_finance_transaction";
+                const toolArgs = pending.type === "update_txn" ? { ...pending.args, confirm: true } : pending.draft;
+                try {
+                  const out = await executeBridgeTool(env, toolName, toolArgs);
+                  const receipts = extractWriteReceipts(toolName, toolArgs, out);
+                  const replyText = receipts.length
+                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
+                    : `✅ Đã thực thi:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
+                  const markup = receipts[0]?.id ? {
+                    inline_keyboard: [[
+                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
+                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
+                    ]],
+                  } : null;
+                  await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
+                  await editTgText(env, chatId, placeholderMsgId, replyText, markup);
+                } catch (err) {
+                  await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi khi thực thi: ${err.message}`);
+                }
+                return;
+              }
             }
 
             // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
