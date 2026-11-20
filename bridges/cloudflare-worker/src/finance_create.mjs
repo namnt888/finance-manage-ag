@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { buildObsidianNote, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
+import { buildObsidianNote, deleteObsidianNoteFromGitHub, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);
@@ -233,6 +233,19 @@ const toolDefinitions = [
       },
     },
   },
+  {
+    name: "delete_finance_account",
+    description: "Preview/hard-delete an unused account (0 transactions, 0 child accounts) from Turso and delete its Obsidian .md file from GitHub. confirm=false never writes.",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        account_id: { type: "string" },
+        account_name: { type: "string" },
+        reason: { type: "string" },
+        confirm: { type: "boolean", default: false },
+      },
+    },
+  },
 ];
 
 function zodMessage(error) {
@@ -440,6 +453,82 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     };
   }
 
+  async function executeDeleteAccount(env, raw) {
+    const started = performance.now();
+    const deleteSchema = z.object({
+      account_id: id.optional(),
+      account_name: z.string().trim().min(1).optional(),
+      reason: z.string().trim().min(1).optional(),
+      confirm: z.boolean().optional().default(false),
+    }).strict().superRefine((value, ctx) => {
+      if (Boolean(value.account_id) === Boolean(value.account_name)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["account_id"], message: "provide exactly one of account_id or account_name" });
+      }
+    });
+    const parsed = deleteSchema.safeParse(raw || {});
+    if (!parsed.success) {
+      const error = new Error(`VALIDATION_ERROR: ${zodMessage(parsed.error)}`);
+      error.code = "VALIDATION_ERROR";
+      throw error;
+    }
+    const input = parsed.data;
+    const queryTable = (table, selector, value) =>
+      queryPrimary(env, `SELECT * FROM public.${table} WHERE ${selector} LIMIT 2`, [value]);
+    const account = await resolveOne(queryTable, "accounts", input.account_id || input.account_name, input.account_id ? "account_id" : "account_name");
+
+    const [txnRows, childRows, repayRows] = await Promise.all([
+      queryPrimary(env, "SELECT COUNT(*) AS cnt FROM public.transactions WHERE account_id = $1 OR from_account_id = $1", [account.id]),
+      queryPrimary(env, "SELECT COUNT(*) AS cnt FROM public.accounts WHERE parent_id = $1", [account.id]),
+      queryPrimary(env, "SELECT COUNT(*) AS cnt FROM public.people WHERE repay_account_id = $1", [account.id]),
+    ]);
+    const txnCount = Number(txnRows?.[0]?.cnt || 0);
+    const childCount = Number(childRows?.[0]?.cnt || 0);
+    const repayCount = Number(repayRows?.[0]?.cnt || 0);
+    if (txnCount > 0 || childCount > 0 || repayCount > 0) {
+      const error = new Error(`HAS_DEPENDENCIES: Cannot hard-delete "${account.name}" (txns=${txnCount}, children=${childCount}, repay_people=${repayCount}). Use update_finance_account(is_active=false) instead.`);
+      error.code = "HAS_DEPENDENCIES";
+      throw error;
+    }
+
+    const note = buildObsidianNote({ resource: "account", record: account });
+    if (input.confirm !== true) {
+      return {
+        status: "confirmation_required",
+        resource: "account",
+        action: "delete",
+        target: { id: account.id, name: account.name, type: account.type, is_active: account.is_active },
+        ...(note ? { obsidian_path: note.path } : {}),
+        warning: "Permanent hard-delete from Turso and GitHub Obsidian vault. Review target, then repeat with confirm=true.",
+        duration_ms: Math.round(performance.now() - started),
+      };
+    }
+
+    await assertPrimaryWritable(env);
+    const auditId = crypto.randomUUID();
+    await executeSqlTransaction(env, [
+      { sql: "DELETE FROM public.cashback_rules WHERE account_id = $1", params: [account.id] },
+      { sql: "DELETE FROM public.accounts WHERE id = $1", params: [account.id] },
+      {
+        sql: `INSERT INTO public.admin_audit_log
+                (id, resource, record_id, action, before_json, after_json, reason, actor)
+              VALUES ($1, 'account', $2, 'delete', $3, '{}', $4, 'finance-mcp')`,
+        params: [auditId, account.id, JSON.stringify(account), input.reason || `Deleted account ${account.name} via MCP`],
+      },
+    ]);
+
+    const obsidian_sync = note ? await deleteObsidianNoteFromGitHub(env, note.path) : undefined;
+    return {
+      status: "deleted",
+      resource: "account",
+      id: account.id,
+      deleted_account: { id: account.id, name: account.name, type: account.type },
+      audit_id: auditId,
+      ...(obsidian_sync ? { obsidian_sync } : {}),
+      db_ms: Math.round(performance.now() - started),
+      duration_ms: Math.round(performance.now() - started),
+    };
+  }
+
   const resources = {
     create_finance_account: "account",
     create_finance_person: "person",
@@ -449,9 +538,12 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
   };
   return {
     tools: toolDefinitions,
-    handlers: Object.fromEntries(Object.entries(resources).map(([tool, resource]) => [
-      tool,
-      (env, args) => execute(env, resource, args),
-    ])),
+    handlers: {
+      ...Object.fromEntries(Object.entries(resources).map(([tool, resource]) => [
+        tool,
+        (env, args) => execute(env, resource, args),
+      ])),
+      delete_finance_account: (env, args) => executeDeleteAccount(env, args),
+    },
   };
 }

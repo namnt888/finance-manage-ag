@@ -244,3 +244,63 @@ export async function syncObsidianNoteToGitHub(env, note, { fetchImpl = fetch } 
     };
   }
 }
+
+export async function deleteObsidianNoteFromGitHub(env, path, { fetchImpl = fetch } = {}) {
+  if (!path) return { status: "skipped", reason: "not_applicable" };
+  const token = env?.FINANCE_GITHUB_TOKEN || env?.GITHUB_REPO_TOKEN || env?.GITHUB_TOKEN;
+  if (!token) {
+    return { status: "skipped", path, reason: "FINANCE_GITHUB_TOKEN not configured" };
+  }
+  const repo = env?.GITHUB_REPO || DEFAULT_GITHUB_REPO;
+  const branch = env?.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH;
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${path}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "finance-manage-ag-bridge",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+
+  try {
+    const getResp = await fetchImpl(`${apiUrl}?ref=${encodeURIComponent(branch)}`, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (getResp.status === 404) {
+      return { status: "skipped", path, reason: "file_not_found" };
+    }
+    if (!getResp.ok) {
+      const errText = await getResp.text();
+      return { status: "error", path, error: `GitHub GET ${getResp.status}: ${errText}` };
+    }
+    const existing = await getResp.json();
+    const delResp = await fetchImpl(apiUrl, {
+      method: "DELETE",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: `chore(obsidian): remove ${path} via Finance MCP`,
+        sha: existing.sha,
+        branch,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!delResp.ok) {
+      const errText = await delResp.text();
+      return { status: "error", path, error: `GitHub DELETE ${delResp.status}: ${errText}` };
+    }
+    const deleted = await delResp.json();
+    return {
+      status: "deleted",
+      path,
+      branch,
+      commit_sha: deleted?.commit?.sha || null,
+    };
+  } catch (error) {
+    return {
+      status: "error",
+      path,
+      error: String(error?.message || error),
+    };
+  }
+}

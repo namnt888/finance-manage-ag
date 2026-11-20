@@ -12,7 +12,7 @@ const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
-const EXPECTED_TOOL_COUNT = 42;
+const EXPECTED_TOOL_COUNT = 43;
 let worker;
 let fallbackWorker;
 
@@ -948,4 +948,38 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
   );
   assert.equal(skippedExisting.status, "skipped");
   assert.equal(skippedExisting.reason, "file_already_exists");
+
+  const { deleteObsidianNoteFromGitHub } = await import("../src/obsidian_sync.mjs");
+  const deletedNote = await deleteObsidianNoteFromGitHub(
+    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    "accounts/banks/acb-test.md",
+    {
+      fetchImpl: async (_url, init) => {
+        if (init.method === "GET") return new Response(JSON.stringify({ sha: "delsha" }), { status: 200 });
+        return new Response(JSON.stringify({ commit: { sha: "delcommit123" } }), { status: 200 });
+      },
+    },
+  );
+  assert.equal(deletedNote.status, "deleted");
+  assert.equal(deletedNote.commit_sha, "delcommit123");
+
+  // delete_finance_account: preview + hard-delete unused account, and block account with child/rules if dependencies exist
+  const tempAcc = await callTool("create_finance_account", {
+    name: "QA Temp Delete",
+    type: "bank",
+    confirm: true,
+  });
+  const delPreview = await callTool("delete_finance_account", {
+    account_id: tempAcc.id,
+    confirm: false,
+  });
+  assert.equal(delPreview.status, "confirmation_required");
+  assert.equal(delPreview.obsidian_path, "accounts/banks/qa-temp-delete.md");
+  const delConfirmed = await callTool("delete_finance_account", {
+    account_id: tempAcc.id,
+    confirm: true,
+    reason: "cleanup test",
+  });
+  assert.equal(delConfirmed.status, "deleted");
+  assert.equal(delConfirmed.id, tempAcc.id);
 });

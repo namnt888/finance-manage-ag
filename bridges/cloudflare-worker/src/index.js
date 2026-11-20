@@ -3666,6 +3666,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         replyMarkup = {
           inline_keyboard: [[
             { text: "📋 Xem thêm logs", callback_data: `show_log:${writeReceipts[0].id}` },
+            { text: "↩️ Hoàn tác", callback_data: `undo_ask:${writeReceipts[0].id}` },
           ]],
         };
       }
@@ -3727,6 +3728,55 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
   return { text: `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`, pendingAction, replyMarkup };
 }
 
+function compactJsonSchema(schema) {
+  if (!schema || typeof schema !== "object") return schema;
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "description") continue;
+    if (k === "properties" && v && typeof v === "object") {
+      out.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, compactJsonSchema(pv)]));
+    } else if (k === "items" && v && typeof v === "object") {
+      out.items = compactJsonSchema(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function selectTelegramTools(text = "", hasImage = false) {
+  const norm = String(text || "").toLowerCase();
+  const selected = new Set([
+    "get_finance_context",
+    "get_finance_snapshot",
+    "get_finance_transactions",
+    "submit_finance_transaction",
+    "update_finance_transaction",
+    "delete_finance_transaction",
+    "sync_person_sheet",
+    "save_learned_alias",
+  ]);
+  if (hasImage || /\n/.test(text || "") || /(batch|nhiều|danh sách|hàng loạt)/i.test(norm)) {
+    selected.add("submit_finance_transactions_batch");
+  }
+  if (/(tạo|thêm|mở|xoá|xóa)\s+(tài khoản|tk|thẻ|card|người|person|shop|category)/i.test(norm)) {
+    selected.add("create_finance_account");
+    selected.add("delete_finance_account");
+    selected.add("create_finance_person");
+    selected.add("create_finance_shop");
+  }
+  return BRIDGE_TOOLS
+    .filter((t) => selected.has(t.name))
+    .map((t) => ({
+      type: "function",
+      function: {
+        name: t.name,
+        description: String(t.description || "").slice(0, 95),
+        parameters: compactJsonSchema(t.inputSchema),
+      },
+    }));
+}
+
 async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = null }) {
   const deadline = Date.now() + 22000;
   const [providers, aliases] = await Promise.all([
@@ -3737,36 +3787,18 @@ async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = n
     throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY / NVIDIA_API_KEY).");
   }
   const aliasSection = aliases.length
-    ? `\nTừ điển viết tắt đã học từ user (Learn-by-Me — luôn ưu tiên map theo đây):\n${aliases.map((a) => `• "${a.alias}" (${a.target_type}) -> "${a.target_name}"`).join("\n")}\n`
+    ? `\nTừ điển viết tắt:\n${aliases.map((a) => `• "${a.alias}" (${a.target_type}) -> "${a.target_name}"`).join("\n")}\n`
     : "";
 
-  const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Live DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, create_finance_account, update_finance_account, get_finance_health, get_finance_statement, get_finance_credit_pay_coverage, get_finance_data_quality, set_account_opening_balance, get_finance_cashback_rules, create_finance_cashback_rule, update_finance_cashback_rule, get_finance_people, create_finance_person, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, create_finance_category, create_finance_shop, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
-Quy tắc BẮT BUỘC:
-1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Live DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
-2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật. Khi cần lịch sử giao dịch để đối soát -> gọi get_finance_transactions với filter account/person/date/cycle, không quét Drive.
-3. Mọi update admin hoặc set_account_opening_balance BẮT BUỘC gọi tool update với confirm=false trước để lấy before/changes, hiển thị xin user duyệt, sau đó mới gọi lại confirm=true. Không có tool SQL write tùy ý; ledger chỉ được sửa qua submit/update/delete transaction.
-4. Khi user muốn nhập giao dịch (thu/chi/lãi/chuyển khoản) hoặc gửi ảnh bill -> nếu chưa rõ tên tài khoản chính xác hãy gọi get_finance_context/get_finance_snapshot trước, sau đó BẮT BUỘC gọi submit_finance_transaction (hoặc submit_finance_transactions_batch), và chỉ trả lời thành công sau khi tool trả về UUID \`id\` thật, kèm \`id\` và Card Balance mới từ updated_account.
-5. **Hỏi lại thông minh & Học từ user (Learn-by-Me):**
-   - Nếu user viết tắt hoặc tên mơ hồ (VD \`sh\`, \`sh pre\`, \`vcb\`) mà chưa có trong Từ điển viết tắt và khớp nhiều hơn 1 tài khoản/người: **KHÔNG đoán mò**, hãy gọi \`get_finance_context\` lấy các ứng viên khớp rồi hỏi lại user ngắn gọn (liệt kê 2–4 lựa chọn đánh số).
-   - Khi user trả lời làm rõ hoặc dạy trực tiếp (VD *"sh pre là Shinhan Premier"* / *"nhớ dw là VPBank Diamond World"*): **BẮT BUỘC gọi \`save_learned_alias(alias, target_type, target_name)\`** để lưu vĩnh viễn vào Live DB (dùng chung cho Telegram, Mistral & Claude), sau đó thực hiện tiếp giao dịch đang chờ trong hội thoại (nếu có).
-6. Khi user muốn xoá giao dịch -> bước 1 LUÔN gọi delete_finance_transaction(txn_id, confirm=false) để lấy backup và hỏi user xác nhận (hệ thống sẽ gắn sẵn nút ✅ Xác nhận xoá / ❌ Huỷ); chỉ gọi confirm=true khi user đồng ý.
-7. Chống lặp: chỉ gọi sync_person_sheet TỐI ĐA 1 lần cho mỗi (person, cycle) trong 1 lượt; nếu GAS timeout (>20s) thì báo lại kết quả và dừng, không gọi lặp lại.
-8. **Lọc đúng phạm vi & Format Text + Icon + In đậm (*...*) trên Telegram (TUYỆT ĐỐI KHÔNG dùng Markdown Table \`|---|\` hay \`###\` vì Telegram không render được):**
-   - **Chỉ trả đúng tài khoản/người được hỏi!** Nếu \`is_exact_match = true\` (VD hỏi \`VPBank\`), CHỈ hiển thị đúng \`VPBank\`; KHÔNG tự liệt kê thêm các thẻ/TK cùng ngân hàng trừ khi user hỏi *"tất cả"* hoặc *"các thẻ ..."*. Tương tự với công nợ, chỉ hiển thị đúng người & kỳ được hỏi.
-   - **Không tự thêm dòng \`⚡ provider\`** (hệ thống tự gắn ở cuối).
-   - **Bank / Ví / Hũ (\`type !== 'credit_card'\`) — cấm in Dư nợ / HM / SK:**
-     🏦 *Tên TK* (\`Số TK\`)
-     • Số dư riêng: *<own_balance>*
-     • Tổng khả dụng (+Hũ): *<available_balance>* *(bỏ dòng này nếu bằng Số dư riêng)*
-   - **Thẻ Tín Dụng (\`type === 'credit_card'\`):**
-     💳 *Tên Thẻ* (SK ngày X • TT ngày Y)
-     • Khả dụng: *...* | Dư nợ: *...* | HM: *...*
-     • CB Kỳ ...: *...* / *...* (Còn *...*)
-   - **Công nợ (LUÔN show thêm \`total_cashback\` — CB Share Total):**
-     🧾 *Người (Kỳ ...)*
-     • Gốc: *<total_original>* | CB Share: *<total_cashback>* | Final: *<total_final_price>*
-     • Đã trả: *<total_repaid>* | *Còn lại: <net_debt>*`;
+  const systemPrompt = `Trợ lý tài chính finance-manage-ag (Turso Live DB + Google Sheet).${aliasSection}
+Quy tắc:
+1. Không bịa tên TK/người/số dư; mọi số liệu phải lấy từ tool. Chỉ báo đã lưu khi tool trả UUID \`id\` thật.
+2. Hỏi số dư/hạn mức/cashback/công nợ -> gọi get_finance_snapshot. Lịch sử -> get_finance_transactions.
+3. Nhập giao dịch: gọi get_finance_context nếu chưa rõ tên TK/category, rồi gọi submit_finance_transaction (luôn truyền \`category_name\` hợp lệ, VD "Shopping", "Food & Drinks", "Bills & Utilities", "Internal Transfer", "Repayment").
+4. Viết tắt mơ hồ -> gọi get_finance_context hỏi lại 2-4 lựa chọn; khi user dạy alias mới -> gọi save_learned_alias.
+5. Xoá giao dịch -> gọi delete_finance_transaction(confirm=false) để hiện nút xác nhận.
+6. Chỉ gọi sync_person_sheet tối đa 1 lần/(person, cycle).
+7. Format Telegram (KHÔNG dùng bảng \`|---|\` hay \`###\`): chỉ trả đúng TK/người được hỏi; Bank in Số dư riêng & Tổng khả dụng; Card in Khả dụng | Dư nợ | HM | CB; Công nợ in Gốc | CB Share | Final | Đã trả | Còn lại. Không tự thêm dòng ⚡.`;
 
   const userContent = [];
   if (text) userContent.push({ type: "text", text });
@@ -3774,7 +3806,7 @@ Quy tắc BẮT BUỘC:
 
   const cleanHistory = (history || [])
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
-    .slice(-6);
+    .slice(-4);
 
   const baseMessages = [
     { role: "system", content: systemPrompt },
@@ -3782,12 +3814,7 @@ Quy tắc BẮT BUỘC:
     { role: "user", content: userContent.length === 1 && text ? text : userContent },
   ];
 
-  const tools = BRIDGE_TOOLS
-    .filter((t) => TELEGRAM_TOOL_NAMES.has(t.name))
-    .map((t) => ({
-      type: "function",
-      function: { name: t.name, description: t.description, parameters: t.inputSchema },
-    }));
+  const tools = selectTelegramTools(text, Boolean(imageUrl));
 
   const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
   const errors = [];
@@ -4676,6 +4703,30 @@ Quy tắc chuẩn hoá:
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
+          } else if (chatId && msgId && data.startsWith("undo_ask:")) {
+            const work = (async () => {
+              const txnId = data.slice("undo_ask:".length).trim();
+              const res = await deleteTxnFromNeon(env, txnId, false).catch(() => null);
+              if (!res || res.status === "not_found") {
+                await sendTgText(env, chatId, `⚠️ Không tìm thấy giao dịch \`${txnId}\` để hoàn tác.`);
+                return;
+              }
+              const b = res.backup || {};
+              const confirmText = [
+                `↩️ *Xác nhận hoàn tác (xoá) giao dịch vừa nhập?*`,
+                `• ID: \`${b.id}\``,
+                `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""})`,
+                `• Thẻ/TK: *${b.account_name || "-"}* • Ghi chú: ${b.notes || "-"}`,
+              ].join("\n");
+              await sendTgText(env, chatId, confirmText, {
+                inline_keyboard: [[
+                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
+                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
+                ]],
+              });
+            })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
           } else if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
             const work = (async () => {
               const session = await loadTgSession(env, chatId);
@@ -4710,6 +4761,106 @@ Quy tắc chuẩn hoá:
         if (text === "/reset" || text === "/clear") {
           await saveTgSession(env, chatId, [], null);
           await sendTgText(env, chatId, "🧹 Đã làm mới ngữ cảnh hội thoại.");
+          return new Response("OK");
+        }
+
+        if (text === "/help" || text === "/start") {
+          await sendTgText(env, chatId, [
+            "🤖 *Finance OS Bot — Lệnh nhanh (0 tốn token AI):*",
+            "• `/balance [tên]` hoặc `/sodu [tên]` — Xem số dư Bank & Thẻ",
+            "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
+            "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
+            "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
+            "• `/reset` — Xoá ngữ cảnh chat",
+            "",
+            "💬 Hoặc nhắn tự nhiên / gửi ảnh bill để nhập giao dịch!",
+          ].join("\n"));
+          return new Response("OK");
+        }
+
+        const slashMatch = text.match(/^\/(balance|sodu|debts|no|today|recent|undo)(?:\s+(.+))?$/i);
+        if (slashMatch) {
+          const cmd = slashMatch[1].toLowerCase();
+          const arg = (slashMatch[2] || "").trim();
+          const fastWork = (async () => {
+            const t0 = Date.now();
+            try {
+              if (cmd === "balance" || cmd === "sodu") {
+                const rows = await queryNeon(
+                  env,
+                  `SELECT account_name, type, own_balance, available_balance, effective_credit_limit
+                   FROM public.v_account_available_balance
+                   WHERE is_active = 1 AND ($1 = '' OR LOWER(account_name) LIKE '%' || LOWER($1) || '%')
+                   ORDER BY type, account_name LIMIT 15`,
+                  [arg],
+                );
+                if (!rows.length) {
+                  await sendTgText(env, chatId, `⚠️ Không tìm thấy tài khoản khớp \`${arg}\`.`);
+                  return;
+                }
+                const lines = rows.map((r) => r.type === "credit_card"
+                  ? `💳 *${r.account_name}*: Khả dụng *${fmtVnd(r.available_balance)}* (HM ${fmtVnd(r.effective_credit_limit)})`
+                  : `🏦 *${r.account_name}*: *${fmtVnd(r.available_balance)}*`);
+                await sendTgText(env, chatId, `${lines.join("\n")}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                return;
+              }
+              if (cmd === "debts" || cmd === "no") {
+                const rows = await queryNeon(
+                  env,
+                  `SELECT person_name, debt_cycle_tag, total_original, total_cashback, total_final_price, total_repaid, net_debt
+                   FROM public.v_person_cycle_debt
+                   WHERE ABS(net_debt) > 1 AND ($1 = '' OR LOWER(person_name) LIKE '%' || LOWER($1) || '%')
+                   ORDER BY debt_cycle_tag DESC, net_debt DESC LIMIT 12`,
+                  [arg],
+                );
+                if (!rows.length) {
+                  await sendTgText(env, chatId, `✅ Không có công nợ nào đang mở${arg ? ` cho \`${arg}\`` : ""}.`);
+                  return;
+                }
+                const lines = rows.map((r) => `🧾 *${r.person_name} (${r.debt_cycle_tag})*\n• Gốc: ${fmtVnd(r.total_original)} | CB: ${fmtVnd(r.total_cashback)} | Final: ${fmtVnd(r.total_final_price)}\n• Đã trả: ${fmtVnd(r.total_repaid)} | *Còn lại: ${fmtVnd(r.net_debt)}*`);
+                await sendTgText(env, chatId, `${lines.join("\n\n")}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                return;
+              }
+              if (cmd === "today" || cmd === "recent") {
+                const rows = await queryNeon(
+                  env,
+                  `SELECT t.id, t.type, t.amount, t.notes, substr(t.occurred_at, 1, 10) AS dt, a.name AS account_name
+                   FROM public.transactions t
+                   LEFT JOIN public.accounts a ON a.id = t.account_id
+                   WHERE t.status = 'posted'
+                   ORDER BY t.created_at DESC LIMIT 5`,
+                );
+                const lines = rows.map((r) => `• \`${r.dt}\` *${r.account_name || "-"}*: *${fmtVnd(r.amount)}* (${r.type}) — ${r.notes || "-"}\n  \`${r.id}\``);
+                await sendTgText(env, chatId, `🕒 *5 giao dịch gần nhất:*\n${lines.join("\n")}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                return;
+              }
+              if (cmd === "undo") {
+                const rows = await queryNeon(
+                  env,
+                  `SELECT t.id, t.type, t.amount, t.notes, a.name AS account_name
+                   FROM public.transactions t
+                   LEFT JOIN public.accounts a ON a.id = t.account_id
+                   WHERE t.status = 'posted'
+                   ORDER BY t.created_at DESC LIMIT 1`,
+                );
+                if (!rows.length) {
+                  await sendTgText(env, chatId, "⚠️ Không có giao dịch nào để hoàn tác.");
+                  return;
+                }
+                const r = rows[0];
+                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
+                  inline_keyboard: [[
+                    { text: "✅ Xác nhận xoá", callback_data: `del_ok:${r.id}` },
+                    { text: "❌ Huỷ", callback_data: `del_cancel:${r.id}` },
+                  ]],
+                });
+              }
+            } catch (err) {
+              await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${err.message}`);
+            }
+          })();
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(fastWork);
+          else await fastWork;
           return new Response("OK");
         }
 
