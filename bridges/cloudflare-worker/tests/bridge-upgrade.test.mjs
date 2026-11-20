@@ -12,7 +12,7 @@ const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
-const EXPECTED_TOOL_COUNT = 37;
+const EXPECTED_TOOL_COUNT = 42;
 let worker;
 let fallbackWorker;
 
@@ -300,7 +300,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.5"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.6"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -757,4 +757,130 @@ test("opening balance dry-run and isolated confirmed write stay append-only and 
   const audit = await callTool("get_finance_admin_audit", { resource: "balance_adjustment", record_id: created.id });
   assert.equal(audit.count, 1);
   assert.equal(audit.entries[0].reason, "isolated local integration test");
+});
+
+test("create finance tools validate, preview, create and reject duplicates", async () => {
+  const invalidCard = await rpcTool("create_finance_account", {
+    name: "QA Invalid Card",
+    type: "credit_card",
+  });
+  assert.equal(invalidCard.error.data.error_code, "VALIDATION_ERROR");
+  assert.match(invalidCard.error.message, /credit_limit.*billing_day.*payment_due_day|credit_limit is required/);
+  const unknownField = await rpcTool("create_finance_shop", {
+    name: "QA Strict Shop",
+    unsupported: true,
+  });
+  assert.equal(unknownField.error.data.error_code, "VALIDATION_ERROR");
+  assert.match(unknownField.error.message, /Unrecognized key/);
+
+  const accountPreview = await callTool("create_finance_account", {
+    name: "QA Parent Bank",
+    type: "bank",
+    initial_balance: 250000,
+    account_number: "QA-001",
+  });
+  assert.equal(accountPreview.status, "confirmation_required");
+  assert.equal(accountPreview.insert_payload.name, "QA Parent Bank");
+  const existingBefore = await rawSql("SELECT id FROM accounts WHERE name = 'QA Parent Bank'");
+  assert.equal(existingBefore.length, 0);
+
+  const account = await callTool("create_finance_account", {
+    name: "QA Parent Bank",
+    type: "bank",
+    initial_balance: 250000,
+    account_number: "QA-001",
+    confirm: true,
+    reason: "create tool integration test",
+  });
+  assert.equal(account.status, "created");
+  assert.match(account.id, /^[0-9a-f-]{36}$/i);
+  assert.equal(account.record.name, "QA Parent Bank");
+  assert.equal(account.record.cashback_type, "standard");
+  assert.ok(Number.isFinite(account.db_ms));
+  assert.ok(Number.isFinite(account.duration_ms));
+
+  const duplicateAccount = await rpcTool("create_finance_account", {
+    name: "QA Parent Bank",
+    type: "bank",
+    confirm: true,
+  });
+  assert.equal(duplicateAccount.error.data.error_code, "DUPLICATE_RESOURCE");
+
+  const pocketPreview = await callTool("create_finance_account", {
+    name: "QA Yield Pocket",
+    type: "investment",
+    parent_name: "QA Parent Bank",
+  });
+  assert.equal(pocketPreview.status, "confirmation_required");
+  assert.equal(pocketPreview.resolved.parent_id, account.id);
+  const pocket = await callTool("create_finance_account", {
+    name: "QA Yield Pocket",
+    type: "investment",
+    parent_name: "QA Parent Bank",
+    confirm: true,
+  });
+  assert.equal(pocket.record.parent_id, account.id);
+
+  const personPreview = await callTool("create_finance_person", {
+    name: "QA Person",
+    label: "QA",
+    repay_account_id: account.id,
+  });
+  assert.equal(personPreview.resolved.repay_account_id, account.id);
+  const person = await callTool("create_finance_person", {
+    name: "QA Person",
+    label: "QA",
+    repay_account_id: account.id,
+    confirm: true,
+  });
+  assert.equal(person.record.name, "QA Person");
+  assert.equal(person.record.sheet_mode, "cycle");
+
+  const category = await callTool("create_finance_category", {
+    name: "QA Category",
+    code: "qa_category",
+    type: "expense",
+    confirm: true,
+  });
+  assert.equal(category.record.code, "qa_category");
+
+  const shop = await callTool("create_finance_shop", {
+    name: "QA Merchant",
+    image_url: null,
+    confirm: true,
+  });
+  assert.equal(shop.record.name, "QA Merchant");
+
+  const rulePreview = await callTool("create_finance_cashback_rule", {
+    account_name: "QA Parent Bank",
+    category_name: "QA Category",
+    rate: 0.01,
+    max_budget: 10000,
+    merchant_match: "QA",
+  });
+  assert.equal(rulePreview.status, "confirmation_required");
+  assert.equal(rulePreview.resolved.account_id, account.id);
+  assert.equal(rulePreview.resolved.category_id, category.id);
+  const rule = await callTool("create_finance_cashback_rule", {
+    account_name: "QA Parent Bank",
+    category_name: "QA Category",
+    rate: 0.01,
+    max_budget: 10000,
+    merchant_match: "QA",
+    confirm: true,
+  });
+  assert.equal(rule.record.account_id, account.id);
+  assert.equal(rule.record.category_id, category.id);
+  const duplicateRule = await rpcTool("create_finance_cashback_rule", {
+    account_id: account.id,
+    category_id: category.id,
+    rate: 0.02,
+    merchant_match: "QA",
+    confirm: true,
+  });
+  assert.equal(duplicateRule.error.data.error_code, "DUPLICATE_RESOURCE");
+
+  const audit = await callTool("get_finance_admin_audit", { resource: "account", record_id: account.id });
+  assert.equal(audit.entries[0].action, "create");
+  assert.match(audit.entries[0].reason, /create tool integration test/);
 });

@@ -97,7 +97,7 @@ Các tool diagnostics/admin bổ sung:
 
 ## 8. ChatGPT full-power upgrade 2026-11-19 (Bridge `2026.11.19.3`)
 
-- Tổng **37 tools** (23 cũ giữ nguyên tên/tham số/shape + 14 mới read-only): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`. Code: `bridges/cloudflare-worker/src/fullpower.mjs`.
+- Tổng **42 tools** (legacy + full-power analytics/audit + 5 guarded create tools): ngoài các tool hiện có còn có `create_finance_account`, `create_finance_person`, `create_finance_category`, `create_finance_cashback_rule`, `create_finance_shop`. Create tools dùng strict Zod preview/confirm, Turso-only write flow và audit. Code: `bridges/cloudflare-worker/src/finance_create.mjs`.
 - DB layer: Turso primary, timeout 10s; khi Turso lỗi chỉ **read** (SELECT/WITH/PRAGMA) fallback sang D1 (`DB_READ_FALLBACK_ENABLED`), **write fail-closed** (không bao giờ ghi D1 khi chạy Turso) → không lệch 2 DB.
 - Migration `database/d1/05_add_write_reliability.sql` (đã apply Turso + D1, additive): `finance_idempotency`, `transaction_audit_log` + 3 trigger insert/update/delete trên `transactions`.
 - Write tools nhận `idempotency_key`, validate amount/type/account/category; lỗi trả `error.data.error_code`.

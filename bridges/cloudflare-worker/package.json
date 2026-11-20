@@ -1,6 +1,7 @@
 {
   "dependencies": {
-    "@libsql/client": "^0.18.0"
+    "@libsql/client": "^0.18.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "wrangler": "4.165.0"

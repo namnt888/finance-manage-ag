@@ -13,7 +13,7 @@
   - `skills/wealth/`: `wealth-gold.md`
 
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
-1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (37 tools) và `get_finance_database_status` để biết DB thực tế phục vụ. Research/analytics/audit: xem [skills/reports/research-analytics.md](skills/reports/research-analytics.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
+1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (42 tools) và `get_finance_database_status` để biết DB thực tế phục vụ. Research/analytics/audit: xem [skills/reports/research-analytics.md](skills/reports/research-analytics.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
 2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Live DB (Turso) và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
 3. **Chống chạy lặp gây chậm & Tri-Backend (`Turso | D1 | legacy Postgres`):**
    - Chỉ gọi `sync-sheet` **tối đa 1 lần** cho mỗi `(person, cycle)` trong 1 lượt (GAS thường mất 30–60s; **KHÔNG** chạy lại lần 2 hoặc `curl` probe URL GAS).

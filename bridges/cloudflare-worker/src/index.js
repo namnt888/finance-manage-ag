@@ -2,6 +2,7 @@ import { createClient } from "@libsql/client/web";
 import { translatePgToSqlite } from "./sql_compat.mjs";
 import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
+import { createFinanceCreateTools } from "./finance_create.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -1814,7 +1815,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.20.5";
+const BRIDGE_VERSION = "2026.11.20.6";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -2735,7 +2736,7 @@ const BRIDGE_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        resource: { type: "string", enum: ["account", "cashback_rule", "person", "deploy_config", "balance_adjustment"] },
+        resource: { type: "string", enum: ["account", "cashback_rule", "person", "category", "shop", "deploy_config", "balance_adjustment"] },
         record_id: { type: "string" },
         limit: { type: "integer", default: 50, minimum: 1, maximum: 200 },
       },
@@ -3029,6 +3030,15 @@ const BRIDGE_TOOLS = [
   },
 ];
 
+const CREATE_FINANCE = createFinanceCreateTools({
+  queryPrimary,
+  executeSqlTransaction,
+  assertPrimaryWritable: async (env) => {
+    await queryPrimary(env, "SELECT 1 AS ok");
+  },
+});
+BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
+
 const FULL_POWER = createFullPowerTools({
   queryNeon,
   runtime: DATABASE_RUNTIME,
@@ -3046,6 +3056,7 @@ const IDEMPOTENT_WRITE_TOOLS = new Set([
 ]);
 
 async function executeBridgeTool(env, toolName, args = {}) {
+  if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
@@ -3663,7 +3674,7 @@ async function runTelegramAgent(env, { text, imageUrl, history = [] }) {
     : "";
 
   const systemPrompt = `Bạn là trợ lý tài chính cá nhân cho hệ thống finance-manage-ag (Live DB + Google Sheet).
-Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, update_finance_account, get_finance_health, get_finance_statement, get_finance_credit_pay_coverage, get_finance_data_quality, set_account_opening_balance, get_finance_cashback_rules, update_finance_cashback_rule, get_finance_people, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
+Bạn có các tools: get_finance_context, get_finance_snapshot, get_finance_transactions, get_finance_accounts, create_finance_account, update_finance_account, get_finance_health, get_finance_statement, get_finance_credit_pay_coverage, get_finance_data_quality, set_account_opening_balance, get_finance_cashback_rules, create_finance_cashback_rule, update_finance_cashback_rule, get_finance_people, create_finance_person, update_finance_person, get_finance_deploy_configs, update_finance_deploy_config, get_finance_admin_audit, create_finance_category, create_finance_shop, submit_finance_transaction, submit_finance_transactions_batch, update_finance_transaction, delete_finance_transaction, sync_person_sheet, save_learned_alias.${aliasSection}
 Quy tắc BẮT BUỘC:
 1. TUYỆT ĐỐI KHÔNG BAO GIỜ tự bịa tên người, tên thẻ/tài khoản, số dư, hoặc xác nhận "Đã ghi nhận" khi chưa gọi tool ghi dữ liệu và nhận lại UUID \`id\` thật từ Live DB. Mọi số liệu, tên thẻ, tên người PHẢI lấy nguyên văn từ output của tool.
 2. Khi user hỏi số dư, hạn mức, cashback, công nợ, deadline -> LUÔN gọi get_finance_snapshot để lấy số liệu thật. Khi cần lịch sử giao dịch để đối soát -> gọi get_finance_transactions với filter account/person/date/cycle, không quét Drive.
