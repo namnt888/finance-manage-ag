@@ -3724,6 +3724,28 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         content: JSON.stringify(out),
       });
     }
+    if (writeReceipts.length > 0) {
+      if (!replyMarkup && writeReceipts[0].id && writeReceipts[0].action !== "delete") {
+        replyMarkup = {
+          inline_keyboard: [[
+            { text: "📋 Xem thêm logs", callback_data: `show_log:${writeReceipts[0].id}` },
+            { text: "↩️ Hoàn tác", callback_data: `undo_ask:${writeReceipts[0].id}` },
+          ]],
+        };
+      }
+      const footer = formatTelegramTelemetryFooter({
+        providerName: provider.name,
+        model: provider.model,
+        elapsedMs: Date.now() - startedAt,
+        usage,
+        rateLimit: lastRateLimit,
+      });
+      return {
+        text: `${formatCompactWriteSummary(writeReceipts)}\n\n${footer}`,
+        pendingAction,
+        replyMarkup,
+      };
+    }
   }
   return { text: `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`, pendingAction, replyMarkup };
 }
