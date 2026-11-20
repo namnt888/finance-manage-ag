@@ -62,24 +62,43 @@ jobs:
           const token = process.env.BRIDGE_API_TOKEN;
           if (!token) throw new Error("BRIDGE_API_TOKEN secret is required for production smoke verification");
 
-          async function call(name) {
+          async function rpc(method, params = {}) {
+            const started = performance.now();
             const response = await fetch(endpoint, {
               method: "POST",
               headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
               body: JSON.stringify({
                 jsonrpc: "2.0",
-                id: `verify-${name}`,
-                method: "tools/call",
-                params: { name, arguments: {} },
+                id: `verify-${method}`,
+                method,
+                params,
               }),
-              signal: AbortSignal.timeout(20000),
+              signal: AbortSignal.timeout(10000),
             });
             const body = await response.json();
-            if (!response.ok || body.error) throw new Error(`${name} failed: ${JSON.stringify(body.error || body)}`);
-            return JSON.parse(body.result.content[0].text);
+            if (!response.ok || body.error) throw new Error(`${method} failed: ${JSON.stringify(body.error || body)}`);
+            return { result: body.result, duration_ms: Math.round(performance.now() - started) };
+          }
+
+          async function call(name) {
+            const response = await rpc("tools/call", { name, arguments: {} });
+            const result = response.result;
+            return JSON.parse(result.content[0].text);
           }
 
           (async () => {
+            const initialized = await rpc("initialize", {
+              protocolVersion: "2024-11-05",
+              capabilities: {},
+              clientInfo: { name: "finance-deploy-smoke", version: "1.0.0" },
+            });
+            const listed = await rpc("tools/list", {});
+            if (initialized.result.serverInfo.version < "2026.11.20.1") {
+              throw new Error(`Initialize version is too old: ${initialized.result.serverInfo.version}`);
+            }
+            if (listed.result.tools.length !== 37) {
+              throw new Error(`tools/list returned ${listed.result.tools.length} tools`);
+            }
             const ping = await call("ping");
             const status = await call("get_finance_database_status");
             const health = await call("get_finance_health");
@@ -94,7 +113,16 @@ jobs:
               throw new Error(`Health does not report Turso: ${JSON.stringify(health)}`);
             }
             console.log(JSON.stringify({
-              ping: { bridge_version: ping.bridge_version, tool_count: ping.tool_count },
+              initialize: {
+                bridge_version: initialized.result.serverInfo.version,
+                duration_ms: initialized.duration_ms,
+              },
+              tools_list: { tool_count: listed.result.tools.length, duration_ms: listed.duration_ms },
+              ping: {
+                bridge_version: ping.bridge_version,
+                tool_count: ping.tool_count,
+                duration_ms: ping.duration_ms,
+              },
               status: {
                 active_database: status.active_database,
                 is_primary_connected: status.is_primary_connected,
@@ -103,6 +131,8 @@ jobs:
                 bridge_version: status.bridge_version,
                 schema_version: status.schema_version,
                 latency_ms: status.latency_ms,
+                db_ms: status.db_ms,
+                duration_ms: status.duration_ms,
               },
               health: {
                 backend: health.backend,
@@ -111,6 +141,8 @@ jobs:
                 schema_version: health.schema_version,
                 tool_count: health.tool_count,
                 latency_ms: health.latency_ms,
+                db_ms: health.db_ms,
+                duration_ms: health.duration_ms,
               },
             }, null, 2));
           })().catch((error) => {

@@ -1,7 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.20.3";
+export const SCHEMA_VERSION = "2026.11.20.4";
 export const MIGRATION_VERSION = "05_add_write_reliability";
 export const CURRENCY = "VND";
 
@@ -210,6 +210,8 @@ export function createFullPowerTools(deps) {
       migration_version: migration,
       migration_target: MIGRATION_VERSION,
       latency_ms: latency,
+      db_ms: latency,
+      duration_ms: latency,
       bridge_version: bridgeVersion,
       runtime_dependencies: {
         turso_libsql: configuredBackend === "turso",
@@ -821,6 +823,7 @@ export function createFullPowerTools(deps) {
   }
 
   async function ping(env) {
+    const started = performance.now();
     return {
       status: "ok",
       bridge_version: bridgeVersion,
@@ -828,6 +831,8 @@ export function createFullPowerTools(deps) {
       configured_backend: getDbBackend(env),
       tool_count: listToolNames().length,
       tools: listToolNames(),
+      db_ms: 0,
+      duration_ms: Math.round(performance.now() - started),
     };
   }
 
@@ -846,13 +851,13 @@ export function createFullPowerTools(deps) {
   const tools = [
     {
       name: "ping",
-      description: "Cheap connectivity check. Returns bridge_version, server_time, configured backend and the full tool list. Read-only. Example input: {}.",
+      description: "Cheap connectivity check. Returns bridge_version, server_time, configured backend, duration_ms and the full tool list without touching the database. Read-only. Example input: {}.",
       inputSchema: { type: "object", properties: {} },
       handler: ping,
     },
     {
       name: "get_finance_database_status",
-      description: "Database diagnostics: active_database actually serving requests (turso or d1 fallback), configured_primary (turso), is_primary_connected, is_fallback_active, fallback_database, last_successful_query, last_error code, schema_version, migration_version, latency_ms and runtime dependencies. Never returns credentials, tokens or connection strings. Example input: {}.",
+      description: "Database diagnostics: active_database actually serving requests (turso or d1 fallback), configured_primary, connectivity/fallback state, last query/error, schema/migration versions, latency_ms/db_ms/duration_ms and runtime dependencies. Never returns credentials. Example input: {}.",
       inputSchema: { type: "object", properties: {} },
       handler: databaseStatus,
     },
@@ -1173,9 +1178,26 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
     throw new BridgeError("IDEMPOTENCY_IN_PROGRESS", "could not claim idempotency_key");
   }
 
+  const persistCompleted = async (completedResponse) => {
+    const transactionId = completedResponse?.id
+      || completedResponse?.transaction?.id
+      || completedResponse?.results?.[0]?.transaction?.id
+      || completedResponse?.after?.id
+      || completedResponse?.deleted_backup?.id
+      || completedResponse?.backup?.id
+      || null;
+    await queryNeon(
+      env,
+      `UPDATE public.finance_idempotency
+       SET state = 'completed', transaction_id = $3, response_json = $4, completed_at = now()
+       WHERE operation = $1 AND idempotency_key = $2`,
+      [operation, key, transactionId ? String(transactionId) : null, JSON.stringify({ fingerprint, response: completedResponse })]
+    );
+  };
+
   let response;
   try {
-    response = await execute();
+    response = await execute(persistCompleted);
   } catch (error) {
     await queryNeon(
       env,
@@ -1184,13 +1206,21 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
     ).catch(() => {});
     throw error;
   }
-  const transactionId = response?.id || response?.transaction?.id || response?.after?.id || response?.deleted_backup?.id || response?.backup?.id || null;
-  await queryNeon(
-    env,
-    `UPDATE public.finance_idempotency
-     SET state = 'completed', transaction_id = $3, response_json = $4, completed_at = now()
-     WHERE operation = $1 AND idempotency_key = $2`,
-    [operation, key, transactionId ? String(transactionId) : null, JSON.stringify({ fingerprint, response })]
-  );
+  try {
+    await persistCompleted(response);
+  } catch (error) {
+    try {
+      await persistCompleted(response);
+    } catch (retryError) {
+      const warning = `Idempotency completion could not be persisted after the database write: ${String(retryError?.message || retryError)}`;
+      return {
+        ...(response && typeof response === "object" ? response : { result: response }),
+        idempotent_replay: false,
+        idempotency_key: key,
+        idempotency_persisted: false,
+        warning,
+      };
+    }
+  }
   return { ...(response && typeof response === "object" ? response : { result: response }), idempotent_replay: false, idempotency_key: key };
 }

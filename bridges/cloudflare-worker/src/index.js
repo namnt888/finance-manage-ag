@@ -1,6 +1,7 @@
 import { createClient } from "@libsql/client/web";
 import { translatePgToSqlite } from "./sql_compat.mjs";
 import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
+import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -143,7 +144,7 @@ async function executeSqlTransaction(env, statements) {
             const translated = translatePgToSqlite(sql, params);
             return { sql: translated.sql, args: translated.params };
           }),
-          "transaction"
+          "write"
         ),
         10000
       );
@@ -155,10 +156,13 @@ async function executeSqlTransaction(env, statements) {
     return;
   }
   if (useD1(env)) {
-    await env.DB.batch(statements.map(({ sql, params = [] }) => {
-      const translated = translatePgToSqlite(sql, params);
-      return env.DB.prepare(translated.sql).bind(...translated.params);
-    }));
+    await withTimeout(
+      env.DB.batch(statements.map(({ sql, params = [] }) => {
+        const translated = translatePgToSqlite(sql, params);
+        return env.DB.prepare(translated.sql).bind(...translated.params);
+      })),
+      10000
+    );
     recordDatabaseSuccess("d1", true);
     return;
   }
@@ -253,6 +257,11 @@ function foldVietnameseText(value) {
     .toLowerCase();
 }
 
+function gasSyncTimeoutMs(env) {
+  const configured = Number.parseInt(String(env.GAS_SYNC_TIMEOUT_MS || ""), 10);
+  return Number.isFinite(configured) ? Math.min(15000, Math.max(3000, configured)) : 5000;
+}
+
 async function syncPersonSheetFromWorker(env, personName, cycleTag) {
   if (!personName) return null;
   const pRows = await queryNeon(
@@ -329,10 +338,7 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
       ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
       : "";
 
-  const configuredTimeout = Number.parseInt(String(env.GAS_SYNC_TIMEOUT_MS || ""), 10);
-  const gasTimeoutMs = Number.isFinite(configuredTimeout)
-    ? Math.min(15000, Math.max(3000, configuredTimeout))
-    : 8000;
+  const gasTimeoutMs = gasSyncTimeoutMs(env);
   try {
     const gasRes = await fetch(person.gas_url, {
       method: "POST",
@@ -464,33 +470,42 @@ function computeCycleTagJs(isoStr, billingDay) {
   return `${y}-${String(m).padStart(2, "0")}`;
 }
 
-async function submitParsedTxnToSqlite(env, parsed) {
-  const acctRows = await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
+async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
+  const accountName = String(parsed.account_name || "").trim().toLowerCase();
+  const acctRows = lookup
+    ? [lookup.accountsByName.get(accountName)].filter(Boolean)
+    : await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
   if (!acctRows.length) throw new Error(`Account not found: ${parsed.account_name}`);
   let execAcct = acctRows[0];
   const amount = Math.abs(Number(parsed.amount || 0));
   const txnType = String(parsed.type || "expense").toLowerCase();
   const occurredAt = normalizeOccurredAt(parsed.occurred_at);
   const notes = parsed.notes || "Auto-submitted via Online Bridge";
+  const statements = [];
 
   if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
-    const pRows = await queryNeon(env, "SELECT id, name, type, billing_day FROM public.accounts WHERE id = $1 LIMIT 1", [execAcct.parent_id]);
+    const pRows = lookup
+      ? [lookup.accountsById.get(String(execAcct.parent_id))].filter(Boolean)
+      : await queryNeon(env, "SELECT id, name, type, billing_day FROM public.accounts WHERE id = $1 LIMIT 1", [execAcct.parent_id]);
     if (pRows.length) {
       const parentAcct = pRows[0];
-      const xferCat = await queryNeon(env, "SELECT id FROM public.categories WHERE LOWER(name) = 'internal transfer' LIMIT 1");
+      const xferCat = lookup
+        ? [lookup.categoriesByName.get("internal transfer")].filter(Boolean)
+        : await queryNeon(env, "SELECT id FROM public.categories WHERE LOWER(name) = 'internal transfer' LIMIT 1");
       const xferCatId = xferCat[0]?.id || null;
+      if (!xferCatId) throw new BridgeError("CATEGORY_NOT_FOUND", "Category not found: Internal Transfer");
       const cycNow = computeCycleTagJs(occurredAt, null);
-      await queryNeon(
-        env,
-        `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
-         VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7)`,
-        [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes})`, cycNow]
-      );
-      await queryNeon(
-        env,
-        `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
-         VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7)`,
-        [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes})`, cycNow]
+      statements.push(
+        {
+          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
+                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7)`,
+          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes})`, cycNow],
+        },
+        {
+          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
+                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7)`,
+          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes})`, cycNow],
+        },
       );
       execAcct = parentAcct;
     }
@@ -500,21 +515,28 @@ async function submitParsedTxnToSqlite(env, parsed) {
   if (parsed.person_name) {
     const personKey = String(parsed.person_name).trim();
     const personFold = foldVietnameseText(personKey);
-    const pRows = await queryNeon(
-      env,
-      `SELECT id FROM public.people
-       WHERE LOWER(name) = LOWER(TRIM($1))
-          OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1))
-          OR LOWER(name) = $2
-          OR LOWER(COALESCE(label,'')) = $2
-       LIMIT 1`,
-      [personKey, personFold]
-    );
+    const pRows = lookup
+      ? [lookup.people.find((person) =>
+          foldVietnameseText(person.name) === personFold
+          || foldVietnameseText(person.label || "") === personFold)].filter(Boolean)
+      : await queryNeon(
+          env,
+          `SELECT id FROM public.people
+           WHERE LOWER(name) = LOWER(TRIM($1))
+              OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1))
+              OR LOWER(name) = $2
+              OR LOWER(COALESCE(label,'')) = $2
+           LIMIT 1`,
+          [personKey, personFold]
+        );
     if (pRows.length) personId = pRows[0].id;
   }
   let shopId = null;
   if (parsed.shop_source) {
-    const sRows = await queryNeon(env, "SELECT id FROM public.shops WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.shop_source]);
+    const shopKey = String(parsed.shop_source).trim().toLowerCase();
+    const sRows = lookup
+      ? [lookup.shopsByName.get(shopKey)].filter(Boolean)
+      : await queryNeon(env, "SELECT id FROM public.shops WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.shop_source]);
     if (sRows.length) shopId = sRows[0].id;
   }
 
@@ -526,193 +548,229 @@ async function submitParsedTxnToSqlite(env, parsed) {
     ? Math.max(0, Math.round(Number(parsed.final_price)))
     : Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
   const categoryName = inferCategoryName(parsed);
-  const categoryRows = await queryNeon(
-    env,
-    `SELECT id, name FROM public.categories
-     WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
-     LIMIT 1`,
-    [categoryName]
-  );
+  const categoryKey = String(categoryName).trim().toLowerCase();
+  const categoryRows = lookup
+    ? [lookup.categoriesByName.get(categoryKey) || lookup.categoriesByCode.get(categoryKey)].filter(Boolean)
+    : await queryNeon(
+        env,
+        `SELECT id, name FROM public.categories
+         WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
+         LIMIT 1`,
+        [categoryName]
+      );
   if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
   const txnId = crypto.randomUUID();
 
-  await queryNeon(
-    env,
-    `INSERT INTO public.transactions (
-       id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
-       occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-       cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
-    [
+  statements.push({
+    sql: `INSERT INTO public.transactions (
+            id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
+            occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+            cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
+    params: [
       txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
       personId, shopId, parsed.shop_source || null, occurredAt, notes,
       persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
       categoryRows[0].id,
-    ]
-  );
+    ],
+  });
 
   return {
-    id: txnId,
-    executed_account: execAcct.name,
-    type: txnType,
-    amount,
-    final_price: finalPrice,
-    category_id: categoryRows[0].id,
-    category_name: categoryRows[0].name,
-    persisted_cycle_tag: persistedCycle,
-    debt_cycle_tag: debtCycle,
+    statements,
+    result: {
+      id: txnId,
+      executed_account: execAcct.name,
+      type: txnType,
+      amount,
+      final_price: finalPrice,
+      category_id: categoryRows[0].id,
+      category_name: categoryRows[0].name,
+      persisted_cycle_tag: persistedCycle,
+      debt_cycle_tag: debtCycle,
+      person_name: parsed.person_name || null,
+      is_sync_sheet: parsed.is_sync_sheet !== false,
+    },
   };
 }
 
-async function submitParsedTxnToNeon(env, parsed) {
+async function submitParsedTxnToSqlite(env, parsed) {
+  const prepared = await prepareParsedTxnToSqlite(env, parsed);
+  await executeSqlTransaction(env, prepared.statements);
+  return prepared.result;
+}
+
+async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
   const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
-  let txnResult;
-  if (useD1(env) || useTurso(env)) {
-    txnResult = await submitParsedTxnToSqlite(env, parsed);
-  } else {
-    const rows = await queryNeon(
-      env,
-      `SELECT public.submit_agent_txn(
-        $1::numeric, $2::text, $3::text, $4::text, $5::text,
-        COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
-      ) AS result`,
-      [
-        Number(parsed.amount),
-        parsed.type || "expense",
-        parsed.account_name,
-        parsed.person_name || null,
-        parsed.notes || "Auto-submitted via Online Bridge",
-        occurredAt,
-        parsed.subtype || null,
-        parsed.shop_source || null,
-        Number(parsed.cashback_share_percent || 0),
-        Number(parsed.cashback_share_fixed || 0),
-        parsed.persisted_cycle_tag || null,
-        parsed.debt_cycle_tag || null,
-      ]
-    );
-    txnResult = rows[0]?.result || rows[0];
-  }
-  const txnId = txnResult?.id;
-  const explicitCat = parsed.category_name || parsed.category;
-  if (txnId) {
-    const existingRows = await queryNeon(env, `SELECT category_id FROM public.transactions WHERE id = $1::uuid LIMIT 1`, [txnId]).catch(() => []);
-    const currentCatId = existingRows[0]?.category_id || txnResult?.category_id || null;
-    const catLookup = explicitCat || (!currentCatId ? inferCategoryName(parsed) : null);
-
-    const sets = [];
-    const upParams = [];
-    if (catLookup) {
-      let catRows = await queryNeon(
-        env,
-        `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
-        [String(catLookup).trim()]
-      );
-      if (!catRows[0]?.id) {
-        const fallback = inferCategoryName({ ...parsed, category_name: null, category: null });
-        catRows = await queryNeon(
-          env,
-          `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER($1) OR LOWER(COALESCE(code,'')) = LOWER($1) LIMIT 1`,
-          [fallback]
-        );
-      }
-      if (catRows[0]?.id) {
-        upParams.push(catRows[0].id);
-        sets.push(`category_id = $${upParams.length}::uuid`);
-        txnResult.category_id = catRows[0].id;
-        txnResult.category_name = catRows[0].name;
-      }
-    } else if (currentCatId) {
-      const curCat = await queryNeon(env, `SELECT name FROM public.categories WHERE id = $1::uuid LIMIT 1`, [currentCatId]).catch(() => []);
-      if (curCat[0]?.name) txnResult.category_name = curCat[0].name;
-    }
-    if (parsed.is_sync_sheet === false) {
-      sets.push("is_sync_sheet = false");
-      txnResult.is_sync_sheet = false;
-    }
-    if (sets.length) {
-      upParams.push(txnId);
-      await queryNeon(env, `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = $${upParams.length}::uuid`, upParams);
-    }
-  }
-
-  let sheetSync = null;
-  if (parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false) {
-    const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
-    sheetSync = await syncPersonSheetFromWorker(env, parsed.person_name, cycleTag).catch((e) => ({
-      status: "error",
-      error: e.message,
-    }));
-  }
-  const targetAcct = txnResult?.executed_account || parsed.account_name;
-  const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
-  const [updatedAccount, updatedDebt] = await Promise.all([
-    parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct),
-    parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag) : Promise.resolve(null),
-  ]);
   const warnings = String(occurredAt || "").slice(0, 10) > isoDateTodayVietnam()
     ? ["future_occurred_at"]
     : [];
-  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount, updated_debt: updatedDebt, warnings };
+  return await runSubmissionPipeline({
+    commit: async () => {
+      let txnResult;
+      if (useD1(env) || useTurso(env)) {
+        txnResult = await submitParsedTxnToSqlite(env, parsed);
+      } else {
+        const rows = await queryNeon(
+          env,
+          `SELECT public.submit_agent_txn(
+            $1::numeric, $2::text, $3::text, $4::text, $5::text,
+            COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
+          ) AS result`,
+          [
+            Number(parsed.amount),
+            parsed.type || "expense",
+            parsed.account_name,
+            parsed.person_name || null,
+            parsed.notes || "Auto-submitted via Online Bridge",
+            occurredAt,
+            parsed.subtype || null,
+            parsed.shop_source || null,
+            Number(parsed.cashback_share_percent || 0),
+            Number(parsed.cashback_share_fixed || 0),
+            parsed.persisted_cycle_tag || null,
+            parsed.debt_cycle_tag || null,
+          ]
+        );
+        txnResult = rows[0]?.result || rows[0];
+        if (txnResult?.id) {
+          const categoryName = inferCategoryName(parsed);
+          const categoryRows = await queryNeon(
+            env,
+            `SELECT id, name FROM public.categories
+             WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
+             LIMIT 1`,
+            [categoryName]
+          );
+          if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
+          await queryNeon(
+            env,
+            "UPDATE public.transactions SET category_id = $1::uuid WHERE id = $2::uuid",
+            [categoryRows[0].id, txnResult.id]
+          );
+          txnResult.category_id = categoryRows[0].id;
+          txnResult.category_name = categoryRows[0].name;
+        }
+        if (txnResult?.id && parsed.is_sync_sheet === false) {
+          await queryNeon(env, "UPDATE public.transactions SET is_sync_sheet = false WHERE id = $1::uuid", [txnResult.id]);
+          txnResult.is_sync_sheet = false;
+        }
+      }
+      return { ...txnResult, warnings };
+    },
+    readCommitted: async (txnResult) => {
+      const targetAcct = txnResult?.executed_account || parsed.account_name;
+      const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
+      const [updatedAccount, updatedDebt] = await Promise.all([
+        parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct),
+        parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag) : Promise.resolve(null),
+      ]);
+      return { updated_account: updatedAccount, updated_debt: updatedDebt };
+    },
+    syncSheet: (txnResult) => syncPersonSheetFromWorker(
+      env,
+      parsed.person_name,
+      txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag
+    ),
+    sheetEnabled: Boolean(parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
+    sheetTimeoutMs: gasSyncTimeoutMs(env),
+    onCommitted,
+  });
 }
 
-async function submitBatchTxnsToNeon(env, args = {}) {
+async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
   const items = Array.isArray(args.transactions) ? args.transactions : [];
   if (!items.length) throw new Error("transactions array is required and must be non-empty");
   const doSyncSheet = args.sync_sheet !== false;
-
-  const catRows = await queryNeon(env, "SELECT id, name, code FROM public.categories");
-  const catMap = {};
-  for (const c of catRows) {
-    if (c.id) catMap[String(c.id).toLowerCase()] = c.id;
-    if (c.name) catMap[String(c.name).trim().toLowerCase()] = c.id;
-    if (c.code) catMap[String(c.code).trim().toLowerCase()] = c.id;
-  }
-
-  const results = [];
   const syncTargets = new Set();
   const touchedAccounts = new Set();
+  const debtTargets = new Set();
 
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    const catKey = it.category_name || it.category;
-    const catUuid = catKey ? catMap[String(catKey).trim().toLowerCase()] : null;
-    const res = await submitParsedTxnToNeon(env, {
-      ...it,
-      category_name: null,
-      skip_sheet_sync: true,
-      skip_account_summary: true,
-    });
-    if (res?.id && catUuid) {
-      await queryNeon(env, "UPDATE public.transactions SET category_id = $1::uuid WHERE id = $2::uuid", [catUuid, res.id]);
-      res.category_id = catUuid;
-    }
-    if (it.person_name && doSyncSheet && it.is_sync_sheet !== false) {
-      const cyc = res?.debt_cycle_tag || res?.persisted_cycle_tag;
-      if (cyc) syncTargets.add(`${it.person_name}|||${cyc}`);
-    }
-    if (res?.executed_account) touchedAccounts.add(res.executed_account);
-    if (it.account_name) touchedAccounts.add(it.account_name);
-    results.push({ index: i, transaction: res });
-  }
+  return await runSubmissionPipeline({
+    commit: async () => {
+      const results = [];
+      if (useTurso(env) || useD1(env)) {
+        const [accounts, people, categories, shops] = await Promise.all([
+          queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts"),
+          queryNeon(env, "SELECT id, name, label FROM public.people"),
+          queryNeon(env, "SELECT id, name, code FROM public.categories"),
+          queryNeon(env, "SELECT id, name FROM public.shops"),
+        ]);
+        const lookup = {
+          accountsByName: new Map(accounts.map((row) => [String(row.name).trim().toLowerCase(), row])),
+          accountsById: new Map(accounts.map((row) => [String(row.id), row])),
+          people,
+          categoriesByName: new Map(categories.map((row) => [String(row.name).trim().toLowerCase(), row])),
+          categoriesByCode: new Map(categories.filter((row) => row.code).map((row) => [String(row.code).trim().toLowerCase(), row])),
+          shopsByName: new Map(shops.map((row) => [String(row.name).trim().toLowerCase(), row])),
+        };
+        const prepared = await Promise.all(items.map((item) => prepareParsedTxnToSqlite(env, item, lookup)));
+        await executeSqlTransaction(env, prepared.flatMap((entry) => entry.statements));
+        for (let index = 0; index < prepared.length; index += 1) {
+          results.push({ index, transaction: { ...prepared[index].result } });
+        }
+      } else {
+        for (let index = 0; index < items.length; index += 1) {
+          const transaction = await submitParsedTxnToNeon(env, {
+            ...items[index],
+            skip_sheet_sync: true,
+            skip_account_summary: true,
+          });
+          results.push({ index, transaction });
+        }
+      }
 
-  const sheetSyncs = await Promise.all([...syncTargets].map(async (key) => {
-    const [pName, cyc] = key.split("|||");
-    const result = await syncPersonSheetFromWorker(env, pName, cyc).catch((e) => ({ status: "error", error: e.message }));
-    return { person: pName, cycle: cyc, result };
-  }));
-
-  const updatedAccounts = [];
-  for (const acctName of touchedAccounts) {
-    const sum = await getAccountCardSummary(env, acctName);
-    if (sum) updatedAccounts.push(sum);
-  }
-  for (const item of results) {
-    const accountName = String(item.transaction?.executed_account || "").toLowerCase();
-    item.transaction.updated_account = updatedAccounts.find((account) => String(account.account_name || "").toLowerCase() === accountName) || null;
-  }
-
-  return { count: results.length, results, sheet_syncs: sheetSyncs, updated_accounts: updatedAccounts };
+      for (let index = 0; index < results.length; index += 1) {
+        const item = items[index];
+        const result = results[index].transaction;
+        if (result?.executed_account) touchedAccounts.add(result.executed_account);
+        if (item.account_name) touchedAccounts.add(item.account_name);
+        const cycle = result?.debt_cycle_tag || result?.persisted_cycle_tag;
+        if (item.person_name && cycle) {
+          debtTargets.add(`${item.person_name}|||${cycle}`);
+          if (doSyncSheet && item.is_sync_sheet !== false) syncTargets.add(`${item.person_name}|||${cycle}`);
+        }
+      }
+      return { count: results.length, results };
+    },
+    readCommitted: async (committed) => {
+      const [updatedAccounts, updatedDebts] = await Promise.all([
+        Promise.all([...touchedAccounts].map((name) => getAccountCardSummary(env, name))),
+        Promise.all([...debtTargets].map((key) => {
+          const [personName, cycleTag] = key.split("|||");
+          return getPersonDebtSummary(env, personName, cycleTag)
+            .then((debt) => ({ person_name: personName, cycle_tag: cycleTag, debt }));
+        })),
+      ]);
+      const accounts = updatedAccounts.filter(Boolean);
+      for (const item of committed.results) {
+        const accountName = String(item.transaction?.executed_account || "").toLowerCase();
+        item.transaction.updated_account = accounts.find((account) =>
+          String(account.account_name || "").toLowerCase() === accountName
+        ) || null;
+        const personName = String(item.transaction?.person_name || items[item.index]?.person_name || "").toLowerCase();
+        const cycleTag = String(item.transaction?.debt_cycle_tag || item.transaction?.persisted_cycle_tag || "");
+        item.transaction.updated_debt = updatedDebts.find((entry) =>
+          String(entry.person_name).toLowerCase() === personName && String(entry.cycle_tag) === cycleTag
+        )?.debt || null;
+      }
+      return {
+        updated_accounts: accounts,
+        updated_debts: updatedDebts,
+      };
+    },
+    syncSheet: async () => await Promise.all([...syncTargets].map(async (key) => {
+      const [person, cycle] = key.split("|||");
+      return {
+        person,
+        cycle,
+        result: await syncPersonSheetFromWorker(env, person, cycle),
+      };
+    })),
+    sheetEnabled: doSyncSheet && items.some((item) => item.person_name && item.is_sync_sheet !== false),
+    sheetTimeoutMs: gasSyncTimeoutMs(env),
+    sheetResponseKey: "sheet_syncs",
+    onCommitted,
+  });
 }
 
 async function getAccountCardSummary(env, accountName) {
@@ -1540,7 +1598,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.20.3";
+const BRIDGE_VERSION = "2026.11.20.4";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -1588,13 +1646,14 @@ function previousMonths(months, anchor = currentFinanceMonth()) {
 
 async function getFinanceHealth(env) {
   const started = performance.now();
-  const backend = getDbBackend(env);
   const tableQueries = ["accounts", "transactions", "people"].map(async (table) => {
     const tableStart = performance.now();
     const rows = await queryNeon(env, `SELECT COUNT(*) AS count FROM public.${table}`);
     return [table, { count: Number(rows[0]?.count || 0), latency_ms: Math.round(performance.now() - tableStart) }];
   });
   const counts = Object.fromEntries(await Promise.all(tableQueries));
+  const backend = DATABASE_RUNTIME.activeDatabase || getDbBackend(env);
+  const dbMs = Math.round(performance.now() - started);
   return {
     status: "ok",
     backend,
@@ -1608,7 +1667,9 @@ async function getFinanceHealth(env) {
     ],
     bridge_version: BRIDGE_VERSION,
     schema_version: SCHEMA_VERSION,
-    latency_ms: Math.round(performance.now() - started),
+    latency_ms: dbMs,
+    db_ms: dbMs,
+    duration_ms: dbMs,
     counts,
     tool_count: BRIDGE_TOOLS.length,
     tools: BRIDGE_TOOLS.map((tool) => tool.name),
@@ -2383,7 +2444,7 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "get_finance_health",
-    description: "Diagnose Bridge/backend health, configured fallback availability, record counts, schema version, latency, and current tool list. The tool is read-only and never returns secrets.",
+    description: "Diagnose Bridge/backend health, configured fallback availability, record counts, schema version, db_ms/duration_ms latency, and current tool list. Read-only; never returns secrets.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -2587,7 +2648,7 @@ const BRIDGE_TOOLS = [
   },
     {
     name: "submit_finance_transaction",
-    description: "Submit a transaction to the live Turso/libSQL ledger (never written to the D1 fallback), validate amount/type/account/category, auto-route Yield Pockets, auto-assign category_name (required — never leave NULL), auto-sync Google Sheet if person_name is provided, and return the updated card/account balance and remaining cashback.",
+    description: "Atomically submit one transaction to Turso/libSQL (never the D1 fallback), then return UUID, updated account/debt and db_ms/sheet_ms/duration_ms. Google Sheet runs only after DB commit and timeout never rolls back the transaction.",
     inputSchema: {
       type: "object",
       required: ["amount", "type", "account_name", "category_name"],
@@ -2613,7 +2674,7 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "submit_finance_transactions_batch",
-    description: "Submit multiple transactions in ONE fast batch call (supports occurred_at, category_name, is_sync_sheet, auto yield-pocket routing, and consolidated Google Sheet sync).",
+    description: "Atomically submit multiple transactions in ONE Turso/libSQL batch, then consolidate Google Sheet sync. Returns all UUIDs, updated balances/debts, timings and idempotent replay status; never writes D1 fallback when Turso is unavailable.",
     inputSchema: {
       type: "object",
       required: ["transactions"],
@@ -2774,16 +2835,22 @@ async function executeBridgeTool(env, toolName, args = {}) {
     const isDryRunWrite = (toolName === "delete_finance_transaction" || toolName === "update_finance_transaction") && args.confirm !== true;
     if (!isDryRunWrite && args.idempotency_key) {
       const { idempotency_key: _key, ...writeArgs } = args;
-      return await runIdempotent(queryNeon, env, toolName, args, () => executeLedgerWrite(env, toolName, writeArgs));
+      return await runIdempotent(
+        queryNeon,
+        env,
+        toolName,
+        args,
+        (onCommitted) => executeLedgerWrite(env, toolName, writeArgs, onCommitted)
+      );
     }
     return await executeLedgerWrite(env, toolName, args);
   }
   return await executeLegacyTool(env, toolName, args);
 }
 
-async function executeLedgerWrite(env, toolName, args) {
-  if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args);
-  if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args);
+async function executeLedgerWrite(env, toolName, args, onCommitted = null) {
+  if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args, onCommitted);
+  if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args, onCommitted);
   if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
   return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
 }

@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
@@ -258,6 +259,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
   assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.1"));
+  assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 });
 
 test("transaction diagnostics explain final_price and future dates", async () => {
@@ -277,6 +279,8 @@ test("health, statement, credit coverage, data quality and stale cashback", asyn
   assert.equal(health.fallback_active, true);
   assert.equal(health.counts.transactions.count, 6);
   assert.equal(health.tool_count, EXPECTED_TOOL_COUNT);
+  assert.ok(Number.isFinite(health.db_ms));
+  assert.ok(Number.isFinite(health.duration_ms));
 
   const statement = await callTool("get_finance_statement", {
     account_name: "VIB mom", from_date: "2026-01-01", to_date: "2026-01-31", order: "asc",
@@ -332,11 +336,15 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
   assert.equal(status.migration_version, "05_add_write_reliability");
+  assert.ok(Number.isFinite(status.db_ms));
+  assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
   assert.doesNotMatch(JSON.stringify(status), new RegExp(token));
 
   const ping = await callTool("ping");
   assert.equal(ping.tool_count, EXPECTED_TOOL_COUNT);
+  assert.ok(Number.isFinite(ping.duration_ms));
+  assert.equal(ping.db_ms, 0);
 
   const monthly = await callTool("get_finance_monthly_summary", { start_date: "2026-01-01", end_date: "2026-12-31" });
   assert.equal(monthly.currency, "VND");
@@ -400,6 +408,47 @@ test("Turso outage: reads fall back to D1, writes fail closed", async () => {
   assert.ok(write.error, "write must fail while Turso is down");
   const stats = await callTool("get_finance_statistics");
   assert.equal(stats.transactions.total_count, 6);
+});
+
+test("GAS timeout preserves committed transaction and post-commit summaries", async () => {
+  const marker = `gas-timeout-preserves-db-${Date.now()}`;
+  let checkpoint = null;
+  const result = await runSubmissionPipeline({
+    commit: async () => await callTool("submit_finance_transaction", {
+      amount: 4321,
+      type: "expense",
+      account_name: "VIB mom",
+      category_name: "Uncategorized",
+      person_name: "Lam",
+      notes: marker,
+      occurred_at: "2026-11-20T09:00:00+07:00",
+      is_sync_sheet: false,
+    }),
+    readCommitted: async (committed) => ({
+      updated_account: committed.updated_account,
+      updated_debt: committed.updated_debt,
+    }),
+    onCommitted: async (committed) => { checkpoint = committed; },
+    syncSheet: async () => await new Promise(() => {}),
+    sheetTimeoutMs: 25,
+  });
+
+  assert.match(result.id, /^[0-9a-f-]{36}$/i);
+  assert.ok(result.updated_account);
+  assert.ok(result.updated_debt);
+  assert.equal(checkpoint.id, result.id);
+  assert.equal(checkpoint.sheet_sync.status, "pending");
+  assert.ok(checkpoint.updated_account);
+  assert.equal(result.sheet_sync.status, "timeout");
+  assert.match(result.sheet_sync.message, /DB đã được lưu/);
+  assert.ok(result.db_ms >= 0);
+  assert.ok(result.duration_ms >= result.sheet_ms);
+
+  const persisted = await callTool("get_finance_transactions", { keyword: marker, exact_match: true });
+  assert.equal(persisted.total_count, 1);
+  assert.equal(persisted.transactions[0].id, result.id);
+  const deleted = await callTool("delete_finance_transaction", { txn_id: result.id, confirm: true });
+  assert.equal(deleted.status, "deleted");
 });
 
 test("write validation and idempotency keys prevent duplicates", async () => {
@@ -502,6 +551,8 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   assert.equal(second.id, first.id);
   const reused = await rpcTool("submit_finance_transaction", { ...payload, amount: 999 });
   assert.equal(reused.error.data.error_code, "IDEMPOTENCY_KEY_REUSED");
+  assert.ok(Number.isFinite(first.db_ms));
+  assert.ok(Number.isFinite(first.duration_ms));
 
   const stats = await callTool("get_finance_statistics");
   assert.equal(stats.transactions.total_count, 7);
@@ -517,6 +568,40 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   assert.equal(deletedAgain.idempotent_replay, true);
   const finalStats = await callTool("get_finance_statistics");
   assert.equal(finalStats.transactions.total_count, 6);
+});
+
+test("batch submit is atomic and idempotent", async () => {
+  const payload = {
+    transactions: [
+      { amount: 1111, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "batch atomic 1", occurred_at: "2026-03-01T10:00:00+07:00", is_sync_sheet: false },
+      { amount: 2222, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "batch atomic 2", occurred_at: "2026-03-02T10:00:00+07:00", is_sync_sheet: false },
+    ],
+    sync_sheet: false,
+    idempotency_key: "batch-atomic-0001",
+  };
+  const first = await callTool("submit_finance_transactions_batch", payload);
+  const replay = await callTool("submit_finance_transactions_batch", payload);
+  assert.equal(first.count, 2);
+  assert.equal(first.idempotent_replay, false);
+  assert.equal(replay.idempotent_replay, true);
+  assert.deepEqual(
+    replay.results.map((entry) => entry.transaction.id),
+    first.results.map((entry) => entry.transaction.id),
+  );
+  const reused = await rpcTool("submit_finance_transactions_batch", {
+    ...payload,
+    transactions: [{ ...payload.transactions[0], amount: 9999 }],
+  });
+  assert.equal(reused.error.data.error_code, "IDEMPOTENCY_KEY_REUSED");
+  assert.ok(Number.isFinite(first.db_commit_ms));
+  assert.ok(Number.isFinite(first.db_ms));
+  assert.equal(first.sheet_ms, 0);
+  assert.ok(Number.isFinite(first.duration_ms));
+  for (const entry of first.results) {
+    assert.ok(entry.transaction.updated_account);
+    const deleted = await callTool("delete_finance_transaction", { txn_id: entry.transaction.id, confirm: true });
+    assert.equal(deleted.status, "deleted");
+  }
 });
 
 test("opening balance dry-run and isolated confirmed write stay append-only and audited", async () => {
