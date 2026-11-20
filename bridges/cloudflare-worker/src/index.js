@@ -45,6 +45,16 @@ function getTursoClient(env) {
   return tursoClient;
 }
 
+function resetTursoClient() {
+  const staleClient = tursoClient;
+  tursoClient = null;
+  tursoClientKey = null;
+  try {
+    const closeResult = staleClient?.close();
+    if (closeResult && typeof closeResult.catch === "function") closeResult.catch(() => {});
+  } catch {}
+}
+
 const DATABASE_RUNTIME = {
   configuredPrimary: "turso",
   activeDatabase: null,
@@ -69,9 +79,11 @@ function sanitizeDatabaseError(error) {
 
 async function withTimeout(promise, timeoutMs = 10000) {
   let timer;
+  const operation = Promise.resolve(promise);
+  operation.catch(() => {});
   try {
     return await Promise.race([
-      promise,
+      operation,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(`Database query timed out after ${timeoutMs}ms`)), timeoutMs);
       }),
@@ -95,10 +107,10 @@ async function executeD1(env, sql, params = []) {
   const returnsRows = /\bRETURNING\b/i.test(sSql);
   const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
   if (isWrite && !returnsRows) {
-    await stmt.run();
+    await withTimeout(stmt.run(), 10000);
     return [];
   }
-  const res = await stmt.all();
+  const res = await withTimeout(stmt.all(), 10000);
   return res.results || [];
 }
 
@@ -124,13 +136,21 @@ async function executeSqlTransaction(env, statements) {
   if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
   if (useTurso(env)) {
     const client = getTursoClient(env);
-    await client.batch(
-      statements.map(({ sql, params = [] }) => {
-        const translated = translatePgToSqlite(sql, params);
-        return { sql: translated.sql, args: translated.params };
-      }),
-      "transaction"
-    );
+    try {
+      await withTimeout(
+        client.batch(
+          statements.map(({ sql, params = [] }) => {
+            const translated = translatePgToSqlite(sql, params);
+            return { sql: translated.sql, args: translated.params };
+          }),
+          "transaction"
+        ),
+        10000
+      );
+    } catch (error) {
+      if (/timed out/i.test(String(error?.message || error))) resetTursoClient();
+      throw error;
+    }
     recordDatabaseSuccess("turso", false);
     return;
   }
@@ -154,6 +174,7 @@ async function queryNeon(env, sql, params = []) {
       return result.rows.map((row) => ({ ...row }));
     } catch (error) {
       const errorCode = sanitizeDatabaseError(error);
+      if (errorCode === "database_timeout" || errorCode === "database_unavailable") resetTursoClient();
       DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
       const allowReadFallback = String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false";
       if (isReadOnlySql(sql) && env.DB && allowReadFallback) {
@@ -308,6 +329,10 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
       ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
       : "";
 
+  const configuredTimeout = Number.parseInt(String(env.GAS_SYNC_TIMEOUT_MS || ""), 10);
+  const gasTimeoutMs = Number.isFinite(configuredTimeout)
+    ? Math.min(15000, Math.max(3000, configuredTimeout))
+    : 8000;
   try {
     const gasRes = await fetch(person.gas_url, {
       method: "POST",
@@ -325,7 +350,7 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
         },
       }),
       redirect: "follow",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(gasTimeoutMs),
     });
     const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
     if (!gasRes.ok) {
@@ -347,12 +372,17 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
       gas: gasJson,
     };
   } catch (err) {
+    const timedOut = err?.name === "TimeoutError" || /timeout|timed out|abort/i.test(String(err?.message || err));
     return {
-      status: "timeout",
+      status: timedOut ? "timeout" : "error",
       person: person.name,
       cycle_tag: cycleTag,
       count: records.length,
-      message: `GAS phản hồi chậm (>20s): ${err.message}. Không gọi lại để tránh treo.`,
+      timeout_ms: gasTimeoutMs,
+      error: String(err?.message || err),
+      message: timedOut
+        ? `GAS không phản hồi trong ${gasTimeoutMs}ms. Giao dịch DB đã được giữ; không tự gọi lại.`
+        : `GAS sync thất bại: ${err.message}. Giao dịch DB đã được giữ.`,
     };
   }
 }
@@ -495,6 +525,15 @@ async function submitParsedTxnToSqlite(env, parsed) {
   const finalPrice = parsed.final_price !== undefined && parsed.final_price !== null
     ? Math.max(0, Math.round(Number(parsed.final_price)))
     : Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
+  const categoryName = inferCategoryName(parsed);
+  const categoryRows = await queryNeon(
+    env,
+    `SELECT id, name FROM public.categories
+     WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
+     LIMIT 1`,
+    [categoryName]
+  );
+  if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
   const txnId = crypto.randomUUID();
 
   await queryNeon(
@@ -502,12 +541,13 @@ async function submitParsedTxnToSqlite(env, parsed) {
     `INSERT INTO public.transactions (
        id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
        occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-       cashback_share_percent, cashback_share_fixed, is_sync_sheet
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16)`,
+       cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
     [
       txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
       personId, shopId, parsed.shop_source || null, occurredAt, notes,
       persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
+      categoryRows[0].id,
     ]
   );
 
@@ -517,6 +557,8 @@ async function submitParsedTxnToSqlite(env, parsed) {
     type: txnType,
     amount,
     final_price: finalPrice,
+    category_id: categoryRows[0].id,
+    category_name: categoryRows[0].name,
     persisted_cycle_tag: persistedCycle,
     debt_cycle_tag: debtCycle,
   };
@@ -603,11 +645,15 @@ async function submitParsedTxnToNeon(env, parsed) {
     }));
   }
   const targetAcct = txnResult?.executed_account || parsed.account_name;
-  const updatedAccount = parsed.skip_account_summary ? null : await getAccountCardSummary(env, targetAcct);
+  const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
+  const [updatedAccount, updatedDebt] = await Promise.all([
+    parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct),
+    parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag) : Promise.resolve(null),
+  ]);
   const warnings = String(occurredAt || "").slice(0, 10) > isoDateTodayVietnam()
     ? ["future_occurred_at"]
     : [];
-  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount, warnings };
+  return { ...txnResult, sheet_sync: sheetSync, updated_account: updatedAccount, updated_debt: updatedDebt, warnings };
 }
 
 async function submitBatchTxnsToNeon(env, args = {}) {
@@ -650,12 +696,11 @@ async function submitBatchTxnsToNeon(env, args = {}) {
     results.push({ index: i, transaction: res });
   }
 
-  const sheetSyncs = [];
-  for (const key of syncTargets) {
+  const sheetSyncs = await Promise.all([...syncTargets].map(async (key) => {
     const [pName, cyc] = key.split("|||");
-    const sr = await syncPersonSheetFromWorker(env, pName, cyc).catch((e) => ({ status: "error", error: e.message }));
-    sheetSyncs.push({ person: pName, cycle: cyc, result: sr });
-  }
+    const result = await syncPersonSheetFromWorker(env, pName, cyc).catch((e) => ({ status: "error", error: e.message }));
+    return { person: pName, cycle: cyc, result };
+  }));
 
   const updatedAccounts = [];
   for (const acctName of touchedAccounts) {
@@ -721,14 +766,29 @@ async function resolveTransactionForMutation(env, args = {}) {
     const ref = add(`%${String(args.account_name).trim()}%`);
     predicates.push(`LOWER(COALESCE(a.name, '')) LIKE LOWER(${ref})`);
   }
-  const amount = args.amount !== undefined ? Number(args.amount) : (args.final_price !== undefined ? Number(args.final_price) : null);
-  if (amount !== null && Number.isFinite(amount) && amount > 0) {
+  if (args.person_name) {
+    const ref = add(`%${String(args.person_name).trim()}%`);
+    predicates.push(`(LOWER(COALESCE(p.name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(p.label, '')) LIKE LOWER(${ref}))`);
+  }
+  if (args.amount !== undefined) {
+    const amount = Number(args.amount);
     const ref = add(amount);
     predicates.push(`(ABS(t.amount - ${ref}) < 0.01 OR ABS(t.final_price - ${ref}) < 0.01)`);
   }
+  if (args.final_price !== undefined) {
+    const finalPrice = Number(args.final_price);
+    const ref = add(finalPrice);
+    predicates.push(`ABS(t.final_price - ${ref}) < 0.01`);
+  }
   if (args.notes || args.keyword) {
     const ref = add(`%${String(args.notes || args.keyword).trim()}%`);
-    predicates.push(`(LOWER(COALESCE(t.notes, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(s.name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref}))`);
+    predicates.push(`(LOWER(COALESCE(t.notes, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(s.name, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(a.name, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(c.name, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(p.name, '')) LIKE LOWER(${ref})
+      OR LOWER(COALESCE(p.label, '')) LIKE LOWER(${ref}))`);
   }
   if (args.occurred_at) {
     const date = String(args.occurred_at).slice(0, 10);
@@ -1144,17 +1204,14 @@ async function updateTxnInNeon(env, args = {}) {
     sheetTargets.set(resolvedPersonName, afterCycle);
   }
   if (sheetTargets.size) {
-    sheetSync = [];
-    for (const [personName, cycleTag] of sheetTargets.entries()) {
-      sheetSync.push({
+    sheetSync = await Promise.all([...sheetTargets.entries()].map(async ([personName, cycleTag]) => ({
         person: personName,
         cycle: cycleTag,
         ...(await syncPersonSheetFromWorker(env, personName, cycleTag).catch((e) => ({
           status: "error",
           error: e.message,
         }))),
-      });
-    }
+      })));
   }
   const [updatedAccount, updatedTargetAccount] = await Promise.all([
     getAccountCardSummary(env, resolvedAccountName || before.account_name),
@@ -1164,12 +1221,29 @@ async function updateTxnInNeon(env, args = {}) {
   const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
     || before.debt_cycle_tag || before.persisted_cycle_tag;
   const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag);
+  const afterRows = updated[0] ? await queryNeon(
+    env,
+    `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
+            t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
+            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            t.debt_cycle_tag, t.persisted_cycle_tag,
+            a.name AS account_name, fa.name AS target_account_name,
+            p.name AS person_name, c.name AS category_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
+     LEFT JOIN public.people p ON p.id = t.person_id
+     LEFT JOIN public.categories c ON c.id = t.category_id
+     WHERE t.id = $1::uuid
+     LIMIT 1`,
+    [txnId]
+  ) : [];
   return {
     status: "updated",
     txn_id: txnId,
     changed_fields: changedFields,
     before,
-    after: updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null,
+    after: afterRows[0] || (updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null),
     sheet_sync: sheetSync,
     updated_account: updatedAccount,
     updated_target_account: updatedTargetAccount,
@@ -1466,7 +1540,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.20.2";
+const BRIDGE_VERSION = "2026.11.20.3";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();

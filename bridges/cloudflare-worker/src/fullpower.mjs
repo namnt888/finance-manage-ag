@@ -1,7 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026-11-19.5";
+export const SCHEMA_VERSION = "2026.11.20.3";
 export const MIGRATION_VERSION = "05_add_write_reliability";
 export const CURRENCY = "VND";
 
@@ -1090,6 +1090,20 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     if (categoryUpdate) await assertCategory(categoryUpdate, "category_name");
     const accountNameUpdate = changeValue("account_name");
     if (accountNameUpdate) await assertAccount(accountNameUpdate, "account_name");
+    const targetAccountNameUpdate = changeValue("target_account_name");
+    if (targetAccountNameUpdate) await assertAccount(targetAccountNameUpdate, "target_account_name");
+    for (const field of ["persisted_cycle_tag", "debt_cycle_tag"]) {
+      const value = changeValue(field);
+      if (value !== undefined && value !== null && value !== "" && !/^\d{4}-\d{2}$/.test(String(value).trim())) {
+        throw new BridgeError("VALIDATION_ERROR", `${field} must use YYYY-MM format`);
+      }
+    }
+    for (const field of ["cashback_share_percent", "cashback_share_fixed"]) {
+      const value = changeValue(field);
+      if (value !== undefined && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
+        throw new BridgeError("VALIDATION_ERROR", `${field} must be zero or a positive number`);
+      }
+    }
     return;
   }
   if (toolName === "delete_finance_transaction") {

@@ -222,6 +222,25 @@ test("transaction pagination, total count, exact matching and order", async () =
   assert.ok(exact.transactions.every((row) => row.account_name === "ACB Platinum"));
 });
 
+test("consecutive health, context and transaction calls remain isolated", async () => {
+  const sequence = [
+    ["ping", {}],
+    ["get_finance_context", {}],
+    ["get_finance_health", {}],
+    ["get_finance_database_status", {}],
+    ["get_finance_transactions", { account_name: "ACB Platinum", exact_match: true, limit: 1 }],
+    ["ping", {}],
+  ];
+  for (const [name, args] of sequence) {
+    const result = await callTool(name, args);
+    assert.ok(result && typeof result === "object", `${name} must return an object`);
+  }
+  const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+    callTool(index % 2 ? "ping" : "get_finance_database_status")));
+  assert.equal(parallel.length, 8);
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.1"));
+});
+
 test("transaction diagnostics explain final_price and future dates", async () => {
   const result = await callTool("get_finance_transactions", { account_id: "a0000000-0000-4000-8000-000000000002", limit: 10 });
   const mismatch = result.transactions.find((row) => row.id.endsWith("0004"));
@@ -429,6 +448,11 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   assert.equal(combined.after.debt_cycle_tag, "2026-11");
   assert.equal(combined.after.subtype, "lent");
   assert.equal(combined.after.is_sync_sheet, 1);
+  assert.equal(combined.after.account_name, "VIB mom");
+  assert.equal(combined.after.person_name, "Lam");
+  assert.equal(combined.after.category_name, "Uncategorized");
+  assert.equal(combined.after.type, "expense");
+  assert.equal(combined.after.cashback_share_fixed, 123);
 
   const smart = await callTool("update_finance_transaction", {
     person_name: "Lam",
