@@ -1075,13 +1075,21 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
       if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");
     }
-    if (args.amount !== undefined && args.amount !== null) validateAmount(args.amount, "amount");
-    if (args.final_price !== undefined && args.final_price !== null) {
-      const finalPrice = Number(args.final_price);
+    const changes = args.changes && typeof args.changes === "object" ? args.changes : {};
+    const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field) ? changes[field] : args[field];
+    const amountUpdate = changeValue("amount");
+    const finalPriceUpdate = changeValue("final_price");
+    if (amountUpdate !== undefined && amountUpdate !== null) validateAmount(amountUpdate, "amount");
+    if (finalPriceUpdate !== undefined && finalPriceUpdate !== null) {
+      const finalPrice = Number(finalPriceUpdate);
       if (!Number.isFinite(finalPrice) || finalPrice < 0) throw new BridgeError("VALIDATION_ERROR", "final_price must be zero or a positive number");
     }
-    if (args.type !== undefined && args.type !== null) validateType(args.type, "type");
-    if (args.category_name) await assertCategory(args.category_name, "category_name");
+    const typeUpdate = changeValue("type");
+    if (typeUpdate !== undefined && typeUpdate !== null) validateType(typeUpdate, "type");
+    const categoryUpdate = changeValue("category_name");
+    if (categoryUpdate) await assertCategory(categoryUpdate, "category_name");
+    const accountNameUpdate = changeValue("account_name");
+    if (accountNameUpdate) await assertAccount(accountNameUpdate, "account_name");
     return;
   }
   if (toolName === "delete_finance_transaction") {

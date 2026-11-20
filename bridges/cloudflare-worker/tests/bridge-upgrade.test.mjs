@@ -377,17 +377,66 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   const separateFinal = await callTool("update_finance_transaction", {
     txn_id: "t0000000-0000-4000-8000-000000000004",
     final_price: 210288,
+    confirm: true,
   });
   assert.equal(separateFinal.before.amount, 100000);
   assert.equal(separateFinal.after.amount, 100000);
   assert.equal(separateFinal.after.final_price, 210288);
+
+  const preview = await callTool("update_finance_transaction", {
+    txn_id: "t0000000-0000-4000-8000-000000000004",
+    amount: 210288,
+  });
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.before.amount, 100000);
+  assert.equal(preview.after_preview.amount, 210288);
+  assert.equal(preview.after_preview.final_price, preview.before.final_price);
+
+  const amountOnly = await callTool("update_finance_transaction", {
+    txn_id: "t0000000-0000-4000-8000-000000000002",
+    amount: 210288,
+    confirm: true,
+  });
+  assert.equal(amountOnly.status, "updated");
+  assert.equal(amountOnly.before.amount, 100000);
+  assert.equal(amountOnly.after.amount, 210288);
+  assert.equal(amountOnly.after.final_price, 100000);
+
+  const combined = await callTool("update_finance_transaction", {
+    txn_id: "t0000000-0000-4000-8000-000000000002",
+    changes: {
+      notes: "updated note",
+      shop_source: "Updated Shop",
+      account_name: "VIB mom",
+      target_account_name: "ACB Platinum",
+      person_name: "Lam",
+      occurred_at: "2026-11-18T16:58:00+07:00",
+      persisted_cycle_tag: "2026-11",
+      debt_cycle_tag: "2026-11",
+      category_name: "Uncategorized",
+      subtype: "lent",
+      type: "expense",
+      is_sync_sheet: true,
+      cashback_share_fixed: 123,
+    },
+    confirm: true,
+  });
+  assert.equal(combined.status, "updated");
+  assert.equal(combined.after.notes, "updated note");
+  assert.equal(combined.after.shop_source, "Updated Shop");
+  assert.equal(combined.after.target_account_name, "ACB Platinum");
+  assert.equal(combined.after.persisted_cycle_tag, "2026-11");
+  assert.equal(combined.after.debt_cycle_tag, "2026-11");
+  assert.equal(combined.after.subtype, "lent");
+  assert.equal(combined.after.is_sync_sheet, 1);
 
   const smart = await callTool("update_finance_transaction", {
     person_name: "Lam",
     notes: "fixture opening flow",
     amount: 20000,
     account_name: "VIB mom",
-    final_price: 210288,
+    changes: { final_price: 210288 },
+    confirm: true,
   });
   assert.equal(smart.status, "updated");
   assert.equal(smart.before.amount, 20000);
@@ -417,8 +466,8 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   assert.ok(audit.transaction_audit.total_count >= 1);
   assert.ok(audit.transaction_audit.entries.some((entry) => entry.operation === "insert" && entry.after_json.amount === 1234));
 
-  const preview = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: false });
-  assert.equal(preview.status, "confirmation_required");
+  const deletePreview = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: false });
+  assert.equal(deletePreview.status, "confirmation_required");
   const deleted = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: true, idempotency_key: "test-del-0001" });
   assert.equal(deleted.status, "deleted");
   const deletedAgain = await callTool("delete_finance_transaction", { txn_id: first.id, confirm: true, idempotency_key: "test-del-0001" });
@@ -428,14 +477,14 @@ test("write validation and idempotency keys prevent duplicates", async () => {
 });
 
 test("opening balance dry-run and isolated confirmed write stay append-only and audited", async () => {
-  const preview = await callTool("set_account_opening_balance", {
+  const openingPreview = await callTool("set_account_opening_balance", {
     account_name: "VIB mom", opening_date: "2026-01-01", occurred_at: "2026-01-01T06:59:00+07:00",
     target_balance: 90000, confirm: false,
   });
-  assert.equal(preview.status, "confirmation_required");
-  assert.equal(preview.adjustment.type, "expense");
-  assert.equal(preview.adjustment.amount, 10000);
-  assert.equal(preview.projected_balance, 90000);
+  assert.equal(openingPreview.status, "confirmation_required");
+  assert.equal(openingPreview.adjustment.type, "expense");
+  assert.equal(openingPreview.adjustment.amount, 10000);
+  assert.equal(openingPreview.projected_balance, 90000);
 
   const created = await callTool("set_account_opening_balance", {
     account_name: "VIB mom", opening_date: "2026-01-01", occurred_at: "2026-01-01T12:00:00+07:00",
