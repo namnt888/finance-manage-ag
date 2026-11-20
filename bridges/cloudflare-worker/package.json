@@ -2,6 +2,9 @@
   "dependencies": {
     "@libsql/client": "^0.18.0"
   },
+  "devDependencies": {
+    "wrangler": "4.165.0"
+  },
   "scripts": {
     "test": "node --test --test-force-exit tests/*.test.mjs"
   }
