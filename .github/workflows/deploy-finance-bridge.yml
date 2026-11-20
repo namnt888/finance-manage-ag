@@ -41,3 +41,69 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: pnpm exec wrangler deploy
+
+      - name: Verify production Turso bridge
+        env:
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+        run: |
+          node <<'NODE'
+          const endpoint = "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
+          const token = process.env.BRIDGE_API_TOKEN;
+          if (!token) throw new Error("BRIDGE_API_TOKEN secret is required for production smoke verification");
+
+          async function call(name) {
+            const response = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: `verify-${name}`,
+                method: "tools/call",
+                params: { name, arguments: {} },
+              }),
+              signal: AbortSignal.timeout(20000),
+            });
+            const body = await response.json();
+            if (!response.ok || body.error) throw new Error(`${name} failed: ${JSON.stringify(body.error || body)}`);
+            return JSON.parse(body.result.content[0].text);
+          }
+
+          (async () => {
+            const ping = await call("ping");
+            const status = await call("get_finance_database_status");
+            const health = await call("get_finance_health");
+            if (ping.tool_count !== 37) throw new Error(`Unexpected tool count: ${ping.tool_count}`);
+            if (String(ping.bridge_version || status.bridge_version || "") < "2026.11.20.1") {
+              throw new Error(`Bridge version is too old: ${ping.bridge_version || status.bridge_version}`);
+            }
+            if (status.active_database !== "turso" || status.is_fallback_active) {
+              throw new Error(`Turso primary not active: ${JSON.stringify(status)}`);
+            }
+            if (health.backend !== "turso" || health.fallback_active) {
+              throw new Error(`Health does not report Turso: ${JSON.stringify(health)}`);
+            }
+            console.log(JSON.stringify({
+              ping: { bridge_version: ping.bridge_version, tool_count: ping.tool_count },
+              status: {
+                active_database: status.active_database,
+                is_primary_connected: status.is_primary_connected,
+                is_fallback_active: status.is_fallback_active,
+                connection_status: status.connection_status,
+                bridge_version: status.bridge_version,
+                schema_version: status.schema_version,
+                latency_ms: status.latency_ms,
+              },
+              health: {
+                backend: health.backend,
+                fallback_active: health.fallback_active,
+                bridge_version: health.bridge_version,
+                schema_version: health.schema_version,
+                tool_count: health.tool_count,
+                latency_ms: health.latency_ms,
+              },
+            }, null, 2));
+          })().catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
