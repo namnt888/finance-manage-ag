@@ -3375,27 +3375,91 @@ async function tgApi(env, method, payload) {
   return res.json().catch(() => ({ ok: false }));
 }
 
+function extractUniqueUuids(text = "", maxCount = 6) {
+  const matches = String(text || "").match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
+  const seen = new Set();
+  const out = [];
+  for (const m of matches) {
+    const id = m.toLowerCase();
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= maxCount) break;
+    }
+  }
+  return out;
+}
+
+function attachAutoCopyUuidButtons(text, replyMarkup = null) {
+  const uuids = extractUniqueUuids(text, 6);
+  if (!uuids.length) return replyMarkup;
+  const existingRows = Array.isArray(replyMarkup?.inline_keyboard)
+    ? replyMarkup.inline_keyboard.map((row) => [...row])
+    : [];
+  const hasCopyAlready = existingRows.some((row) => row.some((btn) => btn && btn.copy_text));
+  if (hasCopyAlready) return { inline_keyboard: existingRows };
+
+  if (uuids.length === 1) {
+    existingRows.unshift([{ text: "📎 Copy ID", copy_text: { text: uuids[0] } }]);
+  } else {
+    const copyRows = [];
+    for (let i = 0; i < uuids.length; i += 2) {
+      const row = [];
+      for (const offset of [0, 1]) {
+        const id = uuids[i + offset];
+        if (!id) break;
+        row.push({ text: `📎 Copy #${i + offset + 1} (${id.slice(0, 6)})`, copy_text: { text: id } });
+      }
+      if (row.length) copyRows.push(row);
+    }
+    existingRows.push(...copyRows);
+  }
+  return { inline_keyboard: existingRows };
+}
+
+function stripCopyTextButtons(replyMarkup = null) {
+  if (!Array.isArray(replyMarkup?.inline_keyboard)) return null;
+  const rows = replyMarkup.inline_keyboard
+    .map((row) => row.filter((btn) => btn && !btn.copy_text))
+    .filter((row) => row.length > 0);
+  return rows.length ? { inline_keyboard: rows } : null;
+}
+
 async function sendTgText(env, chatId, text, replyMarkup = null) {
+  const enrichedMarkup = attachAutoCopyUuidButtons(text, replyMarkup);
   const payload = { chat_id: chatId, text, parse_mode: "Markdown" };
-  if (replyMarkup) payload.reply_markup = replyMarkup;
+  if (enrichedMarkup) payload.reply_markup = enrichedMarkup;
   let data = await tgApi(env, "sendMessage", payload);
   if (!data.ok) {
     const plain = { chat_id: chatId, text };
-    if (replyMarkup) plain.reply_markup = replyMarkup;
+    if (enrichedMarkup) plain.reply_markup = enrichedMarkup;
     data = await tgApi(env, "sendMessage", plain);
+  }
+  if (!data.ok && enrichedMarkup) {
+    const fallbackMarkup = stripCopyTextButtons(replyMarkup);
+    const fallbackPayload = { chat_id: chatId, text };
+    if (fallbackMarkup) fallbackPayload.reply_markup = fallbackMarkup;
+    data = await tgApi(env, "sendMessage", fallbackPayload);
   }
   return data?.result?.message_id || null;
 }
 
 async function editTgText(env, chatId, messageId, text, replyMarkup = null) {
   if (!messageId) return sendTgText(env, chatId, text, replyMarkup);
+  const enrichedMarkup = attachAutoCopyUuidButtons(text, replyMarkup);
   const payload = { chat_id: chatId, message_id: messageId, text, parse_mode: "Markdown" };
-  if (replyMarkup) payload.reply_markup = replyMarkup;
+  if (enrichedMarkup) payload.reply_markup = enrichedMarkup;
   let data = await tgApi(env, "editMessageText", payload);
   if (!data.ok) {
     const plain = { chat_id: chatId, message_id: messageId, text };
-    if (replyMarkup) plain.reply_markup = replyMarkup;
+    if (enrichedMarkup) plain.reply_markup = enrichedMarkup;
     data = await tgApi(env, "editMessageText", plain);
+  }
+  if (!data.ok && enrichedMarkup) {
+    const fallbackMarkup = stripCopyTextButtons(replyMarkup);
+    const fallbackPayload = { chat_id: chatId, message_id: messageId, text };
+    if (fallbackMarkup) fallbackPayload.reply_markup = fallbackMarkup;
+    data = await tgApi(env, "editMessageText", fallbackPayload);
   }
   if (!data.ok) {
     return sendTgText(env, chatId, text, replyMarkup);
