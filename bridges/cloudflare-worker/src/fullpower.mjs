@@ -1,7 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.20.4";
+export const SCHEMA_VERSION = "2026.11.20.5";
 export const MIGRATION_VERSION = "05_add_write_reliability";
 export const CURRENCY = "VND";
 
@@ -1112,6 +1112,11 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     return;
   }
   if (toolName === "delete_finance_transaction") {
+    if (Array.isArray(args.txn_ids)) {
+      if (!args.txn_ids.length) throw new BridgeError("VALIDATION_ERROR", "txn_ids must not be empty");
+      if (args.txn_ids.length > 100) throw new BridgeError("VALIDATION_ERROR", "txn_ids accepts at most 100 transaction IDs");
+      return;
+    }
     if (!String(args.txn_id || "").trim()) {
       const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
       if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");

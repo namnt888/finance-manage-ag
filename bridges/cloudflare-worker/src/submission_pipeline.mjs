@@ -18,7 +18,8 @@ function asSheetError(error, timeoutMs) {
 
 async function callSheetSync(syncSheet, result, timeoutMs) {
   let timer;
-  const operation = Promise.resolve().then(() => syncSheet(result));
+  const controller = new AbortController();
+  const operation = Promise.resolve().then(() => syncSheet(result, controller.signal));
   operation.catch(() => {});
   try {
     return await Promise.race([
@@ -27,6 +28,7 @@ async function callSheetSync(syncSheet, result, timeoutMs) {
         timer = setTimeout(() => {
           const error = new Error(`GAS sync timed out after ${timeoutMs}ms`);
           error.code = "SHEET_SYNC_TIMEOUT";
+          controller.abort(error);
           reject(error);
         }, timeoutMs);
       }),

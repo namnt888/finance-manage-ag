@@ -137,8 +137,9 @@ async function executeSqlTransaction(env, statements) {
   if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
   if (useTurso(env)) {
     const client = getTursoClient(env);
+    let results;
     try {
-      await withTimeout(
+      results = await withTimeout(
         client.batch(
           statements.map(({ sql, params = [] }) => {
             const translated = translatePgToSqlite(sql, params);
@@ -153,10 +154,10 @@ async function executeSqlTransaction(env, statements) {
       throw error;
     }
     recordDatabaseSuccess("turso", false);
-    return;
+    return results;
   }
   if (useD1(env)) {
-    await withTimeout(
+    const results = await withTimeout(
       env.DB.batch(statements.map(({ sql, params = [] }) => {
         const translated = translatePgToSqlite(sql, params);
         return env.DB.prepare(translated.sql).bind(...translated.params);
@@ -164,9 +165,27 @@ async function executeSqlTransaction(env, statements) {
       10000
     );
     recordDatabaseSuccess("d1", true);
-    return;
+    return results;
   }
   throw new Error("atomic finance writes require Turso or D1; legacy Postgres is recovery-only");
+}
+
+async function queryPrimary(env, sql, params = []) {
+  if (!useTurso(env)) return await queryNeon(env, sql, params);
+  const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
+  try {
+    const result = await withTimeout(
+      getTursoClient(env).execute({ sql: sSql, args: sParams }),
+      10000
+    );
+    recordDatabaseSuccess("turso", false);
+    return result.rows.map((row) => ({ ...row }));
+  } catch (error) {
+    const errorCode = sanitizeDatabaseError(error);
+    if (errorCode === "database_timeout" || errorCode === "database_unavailable") resetTursoClient();
+    DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
+    throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; stale fallback reads are disabled for post-commit sync`);
+  }
 }
 
 async function queryNeon(env, sql, params = []) {
@@ -259,13 +278,47 @@ function foldVietnameseText(value) {
 
 function gasSyncTimeoutMs(env) {
   const configured = Number.parseInt(String(env.GAS_SYNC_TIMEOUT_MS || ""), 10);
-  return Number.isFinite(configured) ? Math.min(15000, Math.max(3000, configured)) : 5000;
+  return Number.isFinite(configured) ? Math.min(5000, Math.max(3000, configured)) : 5000;
 }
 
-async function syncPersonSheetFromWorker(env, personName, cycleTag) {
+async function readBoundedJson(response, maxBytes = 65536) {
+  const contentLength = Number.parseInt(response.headers.get("Content-Length") || "", 10);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel();
+    throw new Error(`GAS response exceeded ${maxBytes} bytes`);
+  }
+  if (!response.body) return { status: response.status };
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error(`GAS response exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  const buffer = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(buffer);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { status: response.status, body: text.slice(0, 512) };
+  }
+}
+
+async function syncPersonSheetFromWorker(env, personName, cycleTag, externalSignal = null) {
   if (!personName) return null;
-  const pRows = await queryNeon(
-    env,
+  const querySheet = (sql, params = []) => queryPrimary(env, sql, params);
+  const pRows = await querySheet(
     `SELECT
        p.id, p.name,
        COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
@@ -296,8 +349,7 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
     };
   }
   const person = pRows[0];
-  const txns = await queryNeon(
-    env,
+  const txns = await querySheet(
     `SELECT
        t.id, t.type, t.subtype,
        t.occurred_at,
@@ -356,9 +408,11 @@ async function syncPersonSheetFromWorker(env, personName, cycleTag) {
         },
       }),
       redirect: "follow",
-      signal: AbortSignal.timeout(gasTimeoutMs),
+      signal: externalSignal
+        ? AbortSignal.any([externalSignal, AbortSignal.timeout(gasTimeoutMs)])
+        : AbortSignal.timeout(gasTimeoutMs),
     });
-    const gasJson = await gasRes.json().catch(() => ({ status: gasRes.status }));
+    const gasJson = await readBoundedJson(gasRes);
     if (!gasRes.ok) {
       return {
         status: "error",
@@ -471,6 +525,7 @@ function computeCycleTagJs(isoStr, billingDay) {
 }
 
 async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
+  const txnId = crypto.randomUUID();
   const accountName = String(parsed.account_name || "").trim().toLowerCase();
   const acctRows = lookup
     ? [lookup.accountsByName.get(accountName)].filter(Boolean)
@@ -499,12 +554,12 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
         {
           sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
                 VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7)`,
-          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes})`, cycNow],
+          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes}) [txn:${txnId}]`, cycNow],
         },
         {
           sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
                 VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7)`,
-          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes})`, cycNow],
+          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`, cycNow],
         },
       );
       execAcct = parentAcct;
@@ -559,8 +614,6 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
         [categoryName]
       );
   if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
-  const txnId = crypto.randomUUID();
-
   statements.push({
     sql: `INSERT INTO public.transactions (
             id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
@@ -661,15 +714,16 @@ async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
       const targetAcct = txnResult?.executed_account || parsed.account_name;
       const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
       const [updatedAccount, updatedDebt] = await Promise.all([
-        parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct),
-        parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag) : Promise.resolve(null),
+          parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct, true),
+          parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true) : Promise.resolve(null),
       ]);
       return { updated_account: updatedAccount, updated_debt: updatedDebt };
     },
-    syncSheet: (txnResult) => syncPersonSheetFromWorker(
+    syncSheet: (txnResult, signal) => syncPersonSheetFromWorker(
       env,
       parsed.person_name,
-      txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag
+      txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag,
+      signal
     ),
     sheetEnabled: Boolean(parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
     sheetTimeoutMs: gasSyncTimeoutMs(env),
@@ -734,10 +788,10 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
     },
     readCommitted: async (committed) => {
       const [updatedAccounts, updatedDebts] = await Promise.all([
-        Promise.all([...touchedAccounts].map((name) => getAccountCardSummary(env, name))),
+        Promise.all([...touchedAccounts].map((name) => getAccountCardSummary(env, name, true))),
         Promise.all([...debtTargets].map((key) => {
           const [personName, cycleTag] = key.split("|||");
-          return getPersonDebtSummary(env, personName, cycleTag)
+          return getPersonDebtSummary(env, personName, cycleTag, true)
             .then((debt) => ({ person_name: personName, cycle_tag: cycleTag, debt }));
         })),
       ]);
@@ -758,12 +812,12 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
         updated_debts: updatedDebts,
       };
     },
-    syncSheet: async () => await Promise.all([...syncTargets].map(async (key) => {
+    syncSheet: async (_committed, signal) => await Promise.all([...syncTargets].map(async (key) => {
       const [person, cycle] = key.split("|||");
       return {
         person,
         cycle,
-        result: await syncPersonSheetFromWorker(env, person, cycle),
+        result: await syncPersonSheetFromWorker(env, person, cycle, signal),
       };
     })),
     sheetEnabled: doSyncSheet && items.some((item) => item.person_name && item.is_sync_sheet !== false),
@@ -773,9 +827,10 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
   });
 }
 
-async function getAccountCardSummary(env, accountName) {
+async function getAccountCardSummary(env, accountName, primaryOnly = false) {
   if (!accountName) return null;
-  const balances = await queryNeon(
+  const read = primaryOnly ? queryPrimary : queryNeon;
+  const balances = await read(
     env,
     `SELECT b.account_id, b.account_name, b.type, b.own_balance, b.available_balance,
             (SELECT COALESCE(SUM(yb.own_balance), 0)
@@ -795,7 +850,7 @@ async function getAccountCardSummary(env, accountName) {
   if (!balances.length) return null;
   const balance = balances[0];
   const cashback = balance.type === "credit_card"
-    ? await queryNeon(
+    ? await read(
         env,
         `SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap,
                 remaining_cb_cap, is_min_spend_met, min_spend_needed
@@ -889,9 +944,10 @@ async function resolveTransactionForMutation(env, args = {}) {
   return { status: "not_found", txn_id: null, candidates: [] };
 }
 
-async function getPersonDebtSummary(env, personName, cycleTag) {
+async function getPersonDebtSummary(env, personName, cycleTag, primaryOnly = false) {
   if (!personName) return null;
-  const rows = await queryNeon(
+  const read = primaryOnly ? queryPrimary : queryNeon;
+  const rows = await read(
     env,
     `SELECT person_id, person_name, person_label, debt_cycle_tag,
             total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count
@@ -929,6 +985,7 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
     `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.notes,
             t.cashback_share_percent, t.cashback_share_fixed,
             t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
+            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
             a.name AS account_name, p.name AS person_name, s.name AS shop_name
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -960,14 +1017,14 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
     [backup.amount, backup.occurred_at]
   ).catch(() => []);
   let sheetSync = null;
-  if (backup.person_name) {
+  if (backup.person_name && Boolean(backup.is_sync_sheet)) {
     const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
     sheetSync = await syncPersonSheetFromWorker(env, backup.person_name, cycleTag).catch((e) => ({
       status: "error",
       error: e.message,
     }));
   }
-  const updatedAccount = await getAccountCardSummary(env, backup.account_name);
+  const updatedAccount = await getAccountCardSummary(env, backup.account_name, true);
   return {
     status: "deleted",
     deleted_backup: backup,
@@ -975,6 +1032,164 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
     sheet_sync: sheetSync,
     updated_account: updatedAccount,
   };
+}
+
+function validateTxnIds(txnIds) {
+  if (!Array.isArray(txnIds) || !txnIds.length) {
+    throw new BridgeError("VALIDATION_ERROR", "txn_ids must be a non-empty UUID array");
+  }
+  if (txnIds.length > 100) {
+    throw new BridgeError("VALIDATION_ERROR", "txn_ids accepts at most 100 transaction IDs");
+  }
+  const unique = [...new Set(txnIds.map((id) => String(id || "").trim()))];
+  if (unique.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))) {
+    throw new BridgeError("VALIDATION_ERROR", "txn_ids must contain only full UUIDs");
+  }
+  return unique;
+}
+
+async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
+  const started = performance.now();
+  const txnIds = validateTxnIds(args.txn_ids);
+  const refs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
+  const backups = await queryPrimary(
+    env,
+    `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
+            t.cashback_share_percent, t.cashback_share_fixed,
+            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
+            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            a.name AS account_name, p.name AS person_name, s.name AS shop_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     LEFT JOIN public.people p ON p.id = t.person_id
+     LEFT JOIN public.shops s ON s.id = t.shop_id
+     WHERE t.id IN (${refs})`,
+    txnIds
+  );
+  const foundIds = new Set(backups.map((row) => String(row.id)));
+  const missingIds = txnIds.filter((id) => !foundIds.has(id));
+  const cascadeParams = [];
+  const cascadePredicates = backups.map((row) => {
+    const markerRef = `$${txnIds.length + cascadeParams.push(`%[txn:${row.id}]%`)}`;
+    return `(notes LIKE ${markerRef}
+      AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%'))`;
+  });
+  const cascadeBackups = cascadePredicates.length
+    ? await queryPrimary(
+        env,
+        `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
+                t.cashback_share_percent, t.cashback_share_fixed,
+                t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
+                COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+                a.name AS account_name, p.name AS person_name, s.name AS shop_name
+         FROM public.transactions t
+         LEFT JOIN public.accounts a ON a.id = t.account_id
+         LEFT JOIN public.people p ON p.id = t.person_id
+         LEFT JOIN public.shops s ON s.id = t.shop_id
+         WHERE t.id NOT IN (${refs})
+           AND (${cascadePredicates.join(" OR ")})`,
+        [...txnIds, ...cascadeParams]
+      )
+    : [];
+  if (args.confirm !== true) {
+    return {
+      status: "confirmation_required",
+      txn_ids: txnIds,
+      backup: backups,
+      cascade_backup: cascadeBackups,
+      deleted_preview_ids: [...cascadeBackups.map((row) => row.id), ...backups.map((row) => row.id)],
+      missing_ids: missingIds,
+      message: "Chưa xoá. Hãy xem backup/missing_ids, sau đó gọi lại cùng txn_ids với confirm=true.",
+      duration_ms: Math.round(performance.now() - started),
+    };
+  }
+  if (missingIds.length) {
+    return {
+      status: "not_found",
+      txn_ids: txnIds,
+      missing_ids: missingIds,
+      backup: backups,
+      message: "Một hoặc nhiều transaction không tồn tại; không có bản ghi nào bị xoá.",
+      duration_ms: Math.round(performance.now() - started),
+    };
+  }
+
+  const accountNames = new Set(
+    [...backups, ...cascadeBackups].map((row) => row.account_name).filter(Boolean)
+  );
+  const debtTargets = new Set(backups
+    .filter((row) => row.person_name)
+    .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
+  const sheetTargets = new Set(backups
+    .filter((row) => row.person_name && Boolean(row.is_sync_sheet))
+    .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
+
+  return await runSubmissionPipeline({
+    commit: async () => {
+      const exactRefs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
+      const exactGuard = `(SELECT COUNT(*) FROM public.transactions WHERE id IN (${exactRefs})) = ${txnIds.length}`;
+      const transactionResults = await executeSqlTransaction(env, [
+        {
+          sql: `DELETE FROM public.transactions
+                WHERE ${exactGuard}
+                  AND id NOT IN (${exactRefs})
+                  AND (${cascadePredicates.join(" OR ")})
+                RETURNING id`,
+          params: [...txnIds, ...cascadeParams],
+        },
+        {
+          sql: `DELETE FROM public.transactions
+                WHERE ${exactGuard}
+                  AND id IN (${exactRefs})
+                RETURNING id`,
+          params: txnIds,
+        },
+      ]);
+      const exactResult = transactionResults?.[1];
+      const exactDeleted = (exactResult?.rows || exactResult?.results || []).map((row) => String(row.id));
+      if (exactDeleted.length !== txnIds.length) {
+        throw new BridgeError("ATOMIC_DELETE_CONFLICT", "Not every requested transaction was present at commit time; no transaction was deleted");
+      }
+      const cascadeResult = transactionResults?.[0];
+      const cascadeDeleted = (cascadeResult?.rows || cascadeResult?.results || []).map((row) => String(row.id));
+      return {
+        status: "deleted",
+        requested_ids: txnIds,
+        deleted_ids: [...cascadeDeleted, ...exactDeleted],
+        cascade_deleted_ids: cascadeDeleted,
+        deleted_backups: [...cascadeBackups, ...backups],
+      };
+    },
+    readCommitted: async () => {
+      const [updatedAccounts, updatedDebts] = await Promise.all([
+        Promise.all([...accountNames].map((name) => getAccountCardSummary(env, name, true))),
+        Promise.all([...debtTargets].map(async (key) => {
+          const [personName, cycleTag] = key.split("|||");
+          return {
+            person_name: personName,
+            cycle_tag: cycleTag || null,
+            debt: await getPersonDebtSummary(env, personName, cycleTag || null, true),
+          };
+        })),
+      ]);
+      return {
+        updated_accounts: updatedAccounts.filter(Boolean),
+        updated_debts: updatedDebts,
+      };
+    },
+    syncSheet: async (_committed, signal) => await Promise.all([...sheetTargets].map(async (key) => {
+      const [person, cycle] = key.split("|||");
+      return {
+        person,
+        cycle,
+        result: await syncPersonSheetFromWorker(env, person, cycle || null, signal),
+      };
+    })),
+    sheetEnabled: sheetTargets.size > 0,
+    sheetTimeoutMs: gasSyncTimeoutMs(env),
+    sheetResponseKey: "sheet_syncs",
+    onCommitted,
+  });
 }
 
 async function updateTxnInNeon(env, args = {}) {
@@ -1252,7 +1467,8 @@ async function updateTxnInNeon(env, args = {}) {
 
   let sheetSync = null;
   const sheetTargets = new Map();
-  if (before.person_name && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
+  if (before.person_name && isSyncSheetUpdate !== false
+      && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
     sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
   }
   if (resolvedPersonName && isSyncSheetUpdate !== false) {
@@ -1272,14 +1488,14 @@ async function updateTxnInNeon(env, args = {}) {
       })));
   }
   const [updatedAccount, updatedTargetAccount] = await Promise.all([
-    getAccountCardSummary(env, resolvedAccountName || before.account_name),
-    resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName) : Promise.resolve(null),
+    getAccountCardSummary(env, resolvedAccountName || before.account_name, true),
+    resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true) : Promise.resolve(null),
   ]);
   const debtPersonName = resolvedPersonName || before.person_name;
   const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
     || before.debt_cycle_tag || before.persisted_cycle_tag;
-  const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag);
-  const afterRows = updated[0] ? await queryNeon(
+  const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true);
+  const afterRows = updated[0] ? await queryPrimary(
     env,
     `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
             t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
@@ -1598,7 +1814,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.20.4";
+const BRIDGE_VERSION = "2026.11.20.5";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -2025,7 +2241,7 @@ async function setAccountOpeningBalance(env, args = {}) {
       params: [auditId, txnId, JSON.stringify(before), JSON.stringify(after), args.reason],
     },
   ]);
-  const updatedAccount = await getAccountCardSummary(env, account.name);
+  const updatedAccount = await getAccountCardSummary(env, account.name, true);
   return {
     status: "created",
     id: txnId,
@@ -2766,11 +2982,12 @@ const BRIDGE_TOOLS = [
   },
   {
     name: "delete_finance_transaction",
-    description: "Safely delete by UUID or smart context. Call confirm=false first for backup/candidates, then confirm=true after approval. Returns updated balance and Sheet sync status.",
+    description: "Safely delete one UUID/smart match, or many UUIDs with txn_ids. confirm=false previews backups; confirm=true deletes the list atomically in one DB transaction and returns deleted_ids, updated_accounts, timings and Sheet sync status.",
     inputSchema: {
       type: "object",
       properties: {
         txn_id: { type: "string", description: "Full UUID (optional when smart resolver is unambiguous)" },
+        txn_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 100, description: "Full transaction UUIDs for one atomic preview/delete operation; preferred for cleanup" },
         person_name: { type: "string", description: "Resolver person name" },
         notes: { type: "string", description: "Resolver note/keyword" },
         keyword: { type: "string", description: "Resolver keyword" },
@@ -2852,6 +3069,9 @@ async function executeLedgerWrite(env, toolName, args, onCommitted = null) {
   if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args, onCommitted);
   if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args, onCommitted);
   if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
+  if (toolName === "delete_finance_transaction" && Array.isArray(args.txn_ids)) {
+    return await deleteTxnsBatchFromNeon(env, args, onCommitted);
+  }
   return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
 }
 
@@ -3725,28 +3945,51 @@ async function handleOauthRoutes(request, env, url, cors) {
   return null;
 }
 
+function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {} } = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...cors,
+      ...headers,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 async function handleMcpRequest(request, env, cors) {
   const token = new URL(request.url).searchParams.get("token")
     || request.headers.get("X-Bridge-Token")
     || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
-    return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }), {
+    return mcpJsonResponse({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }, {
       status: 401,
+      cors,
       headers: {
-        ...cors,
-        "Content-Type": "application/json",
         "WWW-Authenticate": `Bearer resource_metadata="${MCP_RESOURCE_URL.replace("/mcp", "/.well-known/oauth-protected-resource/mcp")}"`,
       },
     });
   }
 
-  const rpc = await request.json();
+  let rpc;
+  try {
+    rpc = await request.json();
+  } catch {
+    return mcpJsonResponse({
+      jsonrpc: "2.0",
+      error: { code: -32700, message: "Parse error" },
+      id: null,
+    }, { cors });
+  }
   const id = rpc.id ?? null;
   const method = rpc.method;
   const params = rpc.params || {};
 
   if (method === "notifications/initialized" || method === "notifications/cancelled") {
-    return new Response(null, { status: 202, headers: cors });
+    return new Response(null, {
+      status: 202,
+      headers: { ...cors, "Cache-Control": "no-store" },
+    });
   }
 
   let result;
@@ -3770,22 +4013,24 @@ async function handleMcpRequest(request, env, cors) {
       const message = String(err?.message || err);
       const errorCode = err?.code || (message.match(/^([A-Z][A-Z0-9_]{2,}):/) || [])[1] || "TOOL_EXECUTION_ERROR";
       const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
-      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: rpcCode, message, data: { error_code: errorCode, tool: toolName } }, id }), {
-        headers: { ...cors, "Content-Type": "application/json" },
-      });
+      return mcpJsonResponse({
+        jsonrpc: "2.0",
+        error: { code: rpcCode, message, data: { error_code: errorCode, tool: toolName } },
+        id,
+      }, { cors });
     }
     result = {
       content: [{ type: "text", text: JSON.stringify(payload) }],
     };
   } else {
-    return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: `Method not found: ${method}` }, id }), {
-      headers: { ...cors, "Content-Type": "application/json" },
-    });
+    return mcpJsonResponse({
+      jsonrpc: "2.0",
+      error: { code: -32601, message: `Method not found: ${method}` },
+      id,
+    }, { cors });
   }
 
-  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), {
-    headers: { ...cors, "Content-Type": "application/json" },
-  });
+  return mcpJsonResponse({ jsonrpc: "2.0", id, result }, { cors });
 }
 
 function renderOpenApiSpec(origin) {

@@ -49,6 +49,17 @@ async function rpcTool(name, args = {}, url = endpoint) {
   return await response.json();
 }
 
+async function rawSql(query, params = [], url = endpoint.replace("/mcp", "/api/sql")) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+    body: JSON.stringify({ query, params }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200, body.error);
+  return body.rows || [];
+}
+
 async function callTool(name, args = {}, url = endpoint) {
   const response = await fetch(url, {
     method: "POST",
@@ -135,6 +146,37 @@ test("unauthenticated MCP challenge exposes OAuth resource metadata", async () =
     response.headers.get("www-authenticate") || "",
     /resource_metadata="https:\/\/finance-manage-ag-bridge\.namnt05\.workers\.dev\/\.well-known\/oauth-protected-resource\/mcp"/,
   );
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.match(response.headers.get("content-type") || "", /^application\/json; charset=utf-8$/);
+});
+
+test("initialize and tools/list are direct in-memory JSON responses", async () => {
+  for (const method of ["initialize", "tools/list"]) {
+    const started = performance.now();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Bridge-Token": token,
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: `transport-${method}`,
+        method,
+        params: method === "initialize"
+          ? { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "transport-test", version: "1" } }
+          : {},
+      }),
+    });
+    const elapsed = performance.now() - started;
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") || "", /^application\/json; charset=utf-8$/);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.ok(body.result);
+    assert.ok(elapsed < 50, `${method} took ${Math.round(elapsed)}ms`);
+  }
 });
 
 test("OAuth authorization and token exchange validate S256 PKCE without data writes", async () => {
@@ -258,8 +300,12 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.1"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.5"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
+
+  const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
+  assert.equal(skippedSheet.status, "skipped");
+  assert.match(skippedSheet.reason, /No GAS Web App URL/);
 });
 
 test("transaction diagnostics explain final_price and future dates", async () => {
@@ -451,6 +497,20 @@ test("GAS timeout preserves committed transaction and post-commit summaries", as
   assert.equal(deleted.status, "deleted");
 });
 
+test("disabled Sheet sync performs no GAS work", async () => {
+  let calls = 0;
+  const result = await runSubmissionPipeline({
+    commit: async () => ({ id: "committed-id" }),
+    readCommitted: async () => ({ updated_account: { account_name: "VIB mom" } }),
+    syncSheet: async () => { calls += 1; throw new Error("must not run"); },
+    sheetEnabled: false,
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.sheet_sync, null);
+  assert.equal(result.sheet_ms, 0);
+  assert.equal(result.id, "committed-id");
+});
+
 test("write validation and idempotency keys prevent duplicates", async () => {
   const badCategory = await rpcTool("submit_finance_transaction", { amount: 1000, type: "expense", account_name: "VIB mom", category_name: "Nope" });
   assert.equal(badCategory.error.data.error_code, "CATEGORY_NOT_FOUND");
@@ -602,6 +662,78 @@ test("batch submit is atomic and idempotent", async () => {
     const deleted = await callTool("delete_finance_transaction", { txn_id: entry.transaction.id, confirm: true });
     assert.equal(deleted.status, "deleted");
   }
+});
+
+test("batch delete previews and removes UUIDs in one atomic transaction", async () => {
+  const created = await callTool("submit_finance_transactions_batch", {
+    transactions: [
+      { amount: 3333, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "batch delete 1", occurred_at: "2026-04-01T10:00:00+07:00", is_sync_sheet: false },
+      { amount: 4444, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "batch delete 2", occurred_at: "2026-04-02T10:00:00+07:00", is_sync_sheet: false },
+    ],
+    sync_sheet: false,
+  });
+  const ids = created.results.map((entry) => entry.transaction.id);
+  const routingRows = [
+    { amount: 3333, occurred: "2026-04-01T10:00:00+07:00", notes: `Rút batch-pocket -> VIB mom [txn:${ids[0]}]`, type: "expense" },
+    { amount: 3333, occurred: "2026-04-01T10:00:00+07:00", notes: `Từ batch-pocket chuyển sang VIB mom [txn:${ids[0]}]`, type: "income" },
+    { amount: 4444, occurred: "2026-04-02T10:00:00+07:00", notes: `Rút batch-pocket -> VIB mom 2 [txn:${ids[1]}]`, type: "expense" },
+    { amount: 4444, occurred: "2026-04-02T10:00:00+07:00", notes: `Từ batch-pocket chuyển sang VIB mom 2 [txn:${ids[1]}]`, type: "income" },
+  ];
+  for (const row of routingRows) {
+    await rawSql(
+      `INSERT INTO transactions
+       (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, is_sync_sheet)
+       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'posted', '2026-04', 0)`,
+      [
+        crypto.randomUUID(),
+        row.amount,
+        row.type,
+        "a0000000-0000-4000-8000-000000000001",
+        "e2443534-cf57-4e0b-a8f7-d797af865094",
+        row.occurred,
+        row.notes,
+      ]
+    );
+  }
+  const preview = await callTool("delete_finance_transaction", { txn_ids: ids, confirm: false });
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.backup.length, 2);
+  assert.equal(preview.cascade_backup.length, 4);
+  assert.equal(preview.deleted_preview_ids.length, 6);
+  assert.deepEqual(preview.missing_ids, []);
+
+  const partial = await callTool("delete_finance_transaction", {
+    txn_ids: [ids[0], "11111111-1111-4111-8111-111111111111"],
+    confirm: true,
+  });
+  assert.equal(partial.status, "not_found");
+  const stillThere = await callTool("get_finance_transactions", { keyword: "batch delete 1", exact_match: true });
+  assert.equal(stillThere.total_count, 1);
+
+  const confirmed = await callTool("delete_finance_transaction", {
+    txn_ids: ids,
+    confirm: true,
+    idempotency_key: "batch-delete-0001",
+  });
+  assert.equal(confirmed.status, "deleted");
+  assert.equal(confirmed.deleted_ids.length, 6);
+  assert.ok(ids.every((id) => confirmed.deleted_ids.includes(id)));
+  assert.equal(confirmed.cascade_deleted_ids.length, 4);
+  assert.ok(confirmed.updated_accounts.length >= 1);
+  assert.equal(confirmed.sheet_ms, 0);
+  assert.ok(Number.isFinite(confirmed.db_commit_ms));
+  assert.ok(Number.isFinite(confirmed.db_ms));
+  assert.ok(Number.isFinite(confirmed.duration_ms));
+
+  const replay = await callTool("delete_finance_transaction", {
+    txn_ids: ids,
+    confirm: true,
+    idempotency_key: "batch-delete-0001",
+  });
+  assert.equal(replay.idempotent_replay, true);
+  assert.equal(replay.deleted_ids.length, 6);
+  const remainingRouting = await callTool("get_finance_transactions", { keyword: "batch-pocket", exact_match: true });
+  assert.equal(remainingRouting.total_count, 0);
 });
 
 test("opening balance dry-run and isolated confirmed write stay append-only and audited", async () => {
