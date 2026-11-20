@@ -3757,7 +3757,10 @@ function compactJsonSchema(schema) {
   if (!schema || typeof schema !== "object") return schema;
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
-    if (k === "description") continue;
+    if (k === "description") {
+      if (typeof v === "string" && v.length <= 45) out[k] = v;
+      continue;
+    }
     if (k === "properties" && v && typeof v === "object") {
       out.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, compactJsonSchema(pv)]));
     } else if (k === "items" && v && typeof v === "object") {
