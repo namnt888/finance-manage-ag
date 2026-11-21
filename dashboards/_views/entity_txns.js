@@ -56,18 +56,6 @@ class EntityPageView {
       pageSize: 50,
       colFilters: [],
     };
-    try {
-      const navRaw = window.__epGlobalNavTarget || JSON.parse(localStorage.getItem("ep_global_nav_target") || "null");
-      if (navRaw && navRaw.query && (Date.now() - Number(navRaw.ts || 0)) < 20000) {
-        const navTarget = String(navRaw.targetName || "").trim().toLowerCase();
-        if (!navTarget || navTarget === this.targetLower || this.targetLower.includes(navTarget) || navTarget.includes(this.targetLower)) {
-          this.state.search = String(navRaw.query);
-          this.state.periodScope = navRaw.cycle || "ALL";
-          window.__epGlobalNavTarget = null;
-          localStorage.removeItem("ep_global_nav_target");
-        }
-      }
-    } catch (e) {}
     this.colVis = this.loadColumnPrefs();
     this.colOrder = this.loadColOrder();
     this.colWidths = this.loadColWidths();
@@ -844,6 +832,7 @@ class EntityPageView {
       };
       this.getDerivedYear = getDerivedYear;
 
+      const defaultYr = (this.currentCycle || "").slice(0, 4) || "ALL";
       const initYr = getDerivedYear(this.state.periodScope);
       this.yearPicker = this.ui.createAutocompleteSelect({
         options: [
@@ -851,8 +840,10 @@ class EntityPageView {
           ...this.allYears.map((y) => ({ value: y, label: `🗓️ ${this.tr("Năm", "Year")} ${y}` })),
         ],
         value: initYr,
+        defaultValue: defaultYr,
         placeholder: this.tr("Chọn năm...", "Year..."),
         width: "130px",
+        tooltipPrefix: this.tr("Năm", "Year"),
         onChange: (newYr) => {
           this.state.periodScope = newYr === "ALL" ? "ALL" : `YEAR_${newYr}`;
           this.state.page = 1;
@@ -864,8 +855,10 @@ class EntityPageView {
       this.cyclePicker = this.ui.createAutocompleteSelect({
         options: this.buildCycleOptionsForYear(initYr),
         value: this.state.periodScope,
+        defaultValue: "CURRENT_CYCLE",
         placeholder: this.tr("Chọn kỳ...", "Cycle..."),
         width: "195px",
+        tooltipPrefix: this.tr("Kỳ", "Cycle"),
         onChange: (newScope) => {
           this.state.periodScope = newScope;
           this.state.page = 1;
@@ -1548,7 +1541,14 @@ class EntityPageView {
       const navRaw = window.__epGlobalNavTarget || JSON.parse(localStorage.getItem("ep_global_nav_target") || "null");
       if (navRaw && navRaw.query && (Date.now() - Number(navRaw.ts || 0)) < 30000) {
         const navTarget = String(navRaw.targetName || "").trim().toLowerCase();
-        const matches = !navTarget || !this.targetLower || navTarget === this.targetLower || this.targetLower.includes(navTarget) || navTarget.includes(this.targetLower);
+        const navWiki = String(navRaw.wikiPath || "").trim().toLowerCase();
+        const activePath = String(this.app?.workspace?.getActiveFile?.()?.path || "").replace(/\.md$/i, "").toLowerCase();
+        const matches = !navTarget
+          || !this.targetLower
+          || navTarget === this.targetLower
+          || this.targetLower.includes(navTarget)
+          || navTarget.includes(this.targetLower)
+          || (navWiki && activePath && (activePath === navWiki || activePath.endsWith(navWiki)));
         if (matches) {
           this.state.search = String(navRaw.query);
           this.state.periodScope = navRaw.cycle || "ALL";
@@ -1822,8 +1822,20 @@ class EntityPageView {
     const sortTh = (colKey, prefix, label, isNum = true, widthStyle = "") => {
       const desc = `${prefix}_DESC`;
       const asc = `${prefix}_ASC`;
-      const arrow = this.state.sort === desc ? " ▾" : (this.state.sort === asc ? " ▴" : " ⇅");
-      return `<th class="${isNum ? "num " : ""}ep-th-sort ep-th-drag" draggable="true" data-col-key="${colKey}" data-sort="${prefix}"${widthStyle} title="Click sắp xếp • Kéo để đổi vị trí cột">${label}<span style="opacity:0.7;font-size:10px;">${arrow}</span><span class="ep-col-resizer" data-resize-col="${colKey}"></span></th>`;
+      const isDesc = this.state.sort === desc;
+      const isAsc = this.state.sort === asc;
+      const isActive = isDesc || isAsc;
+      const arrow = isDesc ? " ↓" : (isAsc ? " ↑" : " ⇅");
+      const tipText = isDesc
+        ? `Sort: ${label} (DESC) — Click to switch to ASC`
+        : (isAsc ? `Sort: ${label} (ASC) — Click to switch to DESC` : `Sort by ${label} (DESC / ASC)`);
+      const activeStyle = isActive
+        ? `background:color-mix(in srgb, var(--interactive-accent) 18%, transparent);color:var(--interactive-accent);`
+        : "";
+      const mergedStyle = widthStyle
+        ? widthStyle.replace(/style="([^"]*)"/, `style="$1${activeStyle}"`)
+        : (activeStyle ? ` style="${activeStyle}"` : "");
+      return `<th class="${isNum ? "num " : ""}ep-th-sort ep-th-drag" draggable="true" data-col-key="${colKey}" data-sort="${prefix}"${mergedStyle} title="${escAttr(tipText)}">${label}<span style="opacity:${isActive ? "1" : "0.65"};font-size:10px;">${arrow}</span><span class="ep-col-resizer" data-resize-col="${colKey}"></span></th>`;
     };
 
     if (this.txnsCountSpan) {
@@ -1843,6 +1855,8 @@ class EntityPageView {
       });
 
     const sortMap = { time: "DATE", amount: "AMT", back_share: "BACK", total_back: "TOTAL_BACK", profit: "PROFIT", final_price: "FINAL" };
+    const activeSortColKey = Object.entries(sortMap).find(([, prefix]) => this.state.sort === `${prefix}_DESC` || this.state.sort === `${prefix}_ASC`)?.[0] || null;
+    const sortColBg = (colKey) => colKey === activeSortColKey ? "background:color-mix(in srgb, var(--interactive-accent) 9%, transparent);" : "";
     const thHtml = activeCols.map((c) => {
       const w = this.colWidths[c.key];
       const wStyle = w ? ` style="width:${w}px;min-width:${w}px;max-width:${w}px;"` : "";
@@ -1942,18 +1956,18 @@ class EntityPageView {
 
               const cellByCol = {
                 id: `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>`,
-                time: `<td style="white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--text-normal);font-variant-numeric:tabular-nums;">${ddmm}${dateInfo}</td>`,
+                time: `<td style="white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--text-normal);font-variant-numeric:tabular-nums;${sortColBg("time")}">${ddmm}${dateInfo}</td>`,
                 cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
                 type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>`,
                 account: `<td>${acctCell}</td>`,
                 notes: `<td><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
                 person: `<td>${personCell}</td>`,
                 shop: `<td style="text-align:center;">${shopCell}</td>`,
-                amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;">${cls.sign}${fmtVND(t.amount)}</td>`,
-                back_share: `<td class="num" style="white-space:nowrap;">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>`,
-                total_back: `<td class="num" style="color:#0284c7;font-weight:700;">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>`,
-                profit: `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>`,
-                final_price: `<td class="num" style="font-weight:700;">${fmtVND(t.final_price)}</td>`,
+                amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;${sortColBg("amount")}">${cls.sign}${fmtVND(t.amount)}</td>`,
+                back_share: `<td class="num" style="white-space:nowrap;${sortColBg("back_share")}">${cls.isWaitingRefund ? "—" : fmtBackShare(t)}</td>`,
+                total_back: `<td class="num" style="color:#0284c7;font-weight:700;${sortColBg("total_back")}">${totalBack > 0 ? fmtVND(totalBack) : "—"}</td>`,
+                profit: `<td class="num" style="color:${profitVal >= 0 ? "#16a34a" : "#e11d48"};font-weight:700;${sortColBg("profit")}">${(!cls.isWaitingRefund && (totalBack > 0 || Number(t.computed_sum_back || 0) > 0)) ? fmtVND(profitVal) : "—"}</td>`,
+                final_price: `<td class="num" style="font-weight:700;${sortColBg("final_price")}">${fmtVND(t.final_price)}</td>`,
                 category: `<td>${catCell}</td>`,
               };
 
@@ -2612,6 +2626,7 @@ class EntityPageView {
       this.app.vault.on("modify", onModify);
     }
 
+    this.applyPendingGlobalNav();
     this.renderReportAndTxns();
   }
 }

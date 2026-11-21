@@ -44,6 +44,7 @@ try {
     actionFilter: "UNPAID", // UNPAID | ALL | PAID | HAS_SHEET
     sortKey: "net_debt",
     sortDir: "desc",
+    personSorts: {}, // per-person independent sort: { [personName]: { key, dir } }
   };
 
   const root = dv.el("div", "");
@@ -213,17 +214,52 @@ try {
   updateEntireBtn();
   filterBar.appendChild(entireBtn);
 
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.textContent = "↺ Reset";
+  resetBtn.title = "Đưa toàn bộ bộ lọc & sắp xếp về mặc định";
+  resetBtn.style.cssText = "height:32px;padding:0 10px;border-radius:7px;cursor:pointer;font-size:12px;font-weight:700;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);";
+  resetBtn.onclick = () => {
+    state.mode = "person";
+    state.search = "";
+    state.year = "ALL";
+    state.cycle = "ALL";
+    state.person = "ALL";
+    state.actionFilter = "UNPAID";
+    state.sortKey = "net_debt";
+    state.sortDir = "desc";
+    state.personSorts = {};
+    searchInput.value = "";
+    modePicker.setValue("person");
+    personPicker.setValue("ALL");
+    actionPicker.setValue("UNPAID");
+    sortPicker.setValue("net_debt:desc");
+    yearPicker.setValue("ALL");
+    cyclePicker.setOptions(buildCycleOptionsForYear("ALL"), "ALL");
+    updateEntireBtn();
+    render();
+  };
+  filterBar.appendChild(resetBtn);
+
   root.appendChild(filterBar);
 
   const bodyDiv = document.createElement("div");
   root.appendChild(bodyDiv);
 
-  function sortIcon(key) {
-    if (state.sortKey !== key) return "↕";
-    return state.sortDir === "desc" ? "↓" : "↑";
+  function sortIconFor(curKey, curDir, key) {
+    if (curKey !== key) return "↕";
+    return curDir === "desc" ? "↓" : "↑";
   }
 
-  function toggleSort(key) {
+  function toggleSort(key, personName = null) {
+    if (personName) {
+      const prev = state.personSorts[personName] || { key: state.sortKey, dir: state.sortDir };
+      state.personSorts[personName] = prev.key === key
+        ? { key, dir: prev.dir === "desc" ? "asc" : "desc" }
+        : { key, dir: "desc" };
+      render();
+      return;
+    }
     if (state.sortKey === key) {
       state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
     } else {
@@ -234,22 +270,28 @@ try {
     render();
   }
 
-  function numCmp(a, b, key) {
+  function numCmp(a, b, key, dir = state.sortDir) {
     const va = Number(a[key] || 0);
     const vb = Number(b[key] || 0);
-    return state.sortDir === "desc" ? vb - va : va - vb;
+    return dir === "desc" ? vb - va : va - vb;
   }
 
-  function thSort(key, label) {
-    const isActive = state.sortKey === key;
-    const dirLabel = state.sortDir === "desc" ? "Giảm dần" : "Tăng dần";
+  function thSort(key, label, personName = null) {
+    const cur = personName ? (state.personSorts[personName] || { key: state.sortKey, dir: state.sortDir }) : { key: state.sortKey, dir: state.sortDir };
+    const isActive = cur.key === key;
+    const curDirUpper = cur.dir.toUpperCase();
+    const nextDirUpper = cur.dir === "desc" ? "ASC" : "DESC";
     const bg = isActive ? "background:color-mix(in srgb, var(--interactive-accent) 18%, transparent);color:var(--interactive-accent);border-radius:4px;" : "";
-    const tip = isActive ? `Đang sắp xếp theo: ${label} (${dirLabel}) — bấm để đảo chiều` : `Bấm để sắp xếp toàn bộ theo ${label}`;
-    return `<th class="dm-sort-th" data-sort="${key}" title="${tip}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;padding:4px 6px;${bg}">${label} <span>${sortIcon(key)}</span></th>`;
+    const tip = isActive
+      ? `Sort: ${label} (${curDirUpper}) — Click to switch to ${nextDirUpper}`
+      : `Sort by ${label} (DESC / ASC)`;
+    const pAttr = personName ? ` data-person-sort="${ui.escHtml(personName)}"` : "";
+    return `<th class="dm-sort-th" data-sort="${key}"${pAttr} title="${tip}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;padding:4px 6px;${bg}">${label} <span>${sortIconFor(cur.key, cur.dir, key)}</span></th>`;
   }
 
-  function tdSortBg(key) {
-    return state.sortKey === key ? "background:color-mix(in srgb, var(--interactive-accent) 9%, transparent);" : "";
+  function tdSortBg(key, personName = null) {
+    const cur = personName ? (state.personSorts[personName] || { key: state.sortKey, dir: state.sortDir }) : { key: state.sortKey, dir: state.sortDir };
+    return cur.key === key ? "background:color-mix(in srgb, var(--interactive-accent) 9%, transparent);" : "";
   }
 
   function render() {
@@ -300,10 +342,13 @@ try {
         byPerson[p].cycles.push(d);
       });
 
-      const groups = Object.values(byPerson).sort((a, b) => numCmp(a, b, state.sortKey));
-      groups.forEach((g) => g.cycles.sort((a, b) => numCmp(a, b, state.sortKey)));
+      const groups = Object.values(byPerson).sort((a, b) => numCmp(a, b, state.sortKey, state.sortDir));
+      groups.forEach((g) => {
+        const ps = state.personSorts[g.person_name] || { key: state.sortKey, dir: state.sortDir };
+        g.cycles.sort((a, b) => numCmp(a, b, ps.key, ps.dir));
+      });
 
-      const activeSortLbl = `${sortLabels[state.sortKey] || state.sortKey} (${state.sortDir === "desc" ? "Giảm dần ↓" : "Tăng dần ↑"})`;
+      const activeSortLbl = `${sortLabels[state.sortKey] || state.sortKey} (${state.sortDir.toUpperCase()})`;
       const renderGroupList = (arr, startOpenIdx = 5) => arr.map((g, i) => `
         <details style="background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:10px;margin-bottom:8px;padding:8px 12px;" ${i < startOpenIdx ? "open" : ""}>
           <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;gap:8px;flex-wrap:wrap;">
@@ -313,17 +358,17 @@ try {
               <span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">${g.cycles.length} kỳ</span>
               ${g.sheet_url ? `<a href="${ui.escHtml(g.sheet_url)}" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Sheet</a>` : ""}
             </span>
-            <span title="Đang sắp xếp tổng theo: ${activeSortLbl}" style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g[state.sortKey])} ₫</span>
+            <span title="Sort Total: ${activeSortLbl}" style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g[state.sortKey])} ₫</span>
           </summary>
           <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">
             <thead>
               <tr>
                 <th style="text-align:left;">Kỳ nợ</th>
-                ${thSort("total_original", "Tổng gốc")}
-                ${thSort("total_cashback", "Cashback")}
-                ${thSort("total_final_price", "Phải trả")}
-                ${thSort("total_repaid", "Đã trả")}
-                ${thSort("net_debt", "Còn nợ")}
+                ${thSort("total_original", "Tổng gốc", g.person_name)}
+                ${thSort("total_cashback", "Cashback", g.person_name)}
+                ${thSort("total_final_price", "Phải trả", g.person_name)}
+                ${thSort("total_repaid", "Đã trả", g.person_name)}
+                ${thSort("net_debt", "Còn nợ", g.person_name)}
                 <th style="text-align:right;">Thao tác</th>
               </tr>
             </thead>
@@ -331,11 +376,11 @@ try {
               ${g.cycles.map((c) => `
                 <tr>
                   <td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">${ui.escHtml(c.debt_cycle_tag)}</span></td>
-                  <td style="text-align:right;padding:4px 6px;${tdSortBg("total_original")}">${fmtVND(c.total_original)}</td>
-                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_cashback")}">${fmtVND(c.total_cashback)}</td>
-                  <td style="text-align:right;padding:4px 6px;font-weight:600;${tdSortBg("total_final_price")}">${fmtVND(c.total_final_price)}</td>
-                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_repaid")}">${fmtVND(c.total_repaid)}</td>
-                  <td style="text-align:right;padding:4px 6px;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};${tdSortBg("net_debt")}">${fmtVND(c.net_debt)}</td>
+                  <td style="text-align:right;padding:4px 6px;${tdSortBg("total_original", g.person_name)}">${fmtVND(c.total_original)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_cashback", g.person_name)}">${fmtVND(c.total_cashback)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:600;${tdSortBg("total_final_price", g.person_name)}">${fmtVND(c.total_final_price)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_repaid", g.person_name)}">${fmtVND(c.total_repaid)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};${tdSortBg("net_debt", g.person_name)}">${fmtVND(c.net_debt)}</td>
                   <td style="text-align:right;">${Number(c.net_debt) > 0 ? `<button type="button" class="dm-repay-btn" data-person="${ui.escHtml(g.person_name)}" data-cycle="${ui.escHtml(c.debt_cycle_tag)}" data-amt="${Math.round(Number(c.net_debt))}" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>` : "✅"}</td>
                 </tr>
               `).join("")}
@@ -397,7 +442,7 @@ try {
     }
 
     bodyDiv.querySelectorAll(".dm-sort-th").forEach((th) => {
-      th.onclick = () => toggleSort(th.getAttribute("data-sort"));
+      th.onclick = () => toggleSort(th.getAttribute("data-sort"), th.getAttribute("data-person-sort"));
     });
     bodyDiv.querySelectorAll(".dm-repay-btn").forEach((btn) => {
       btn.onclick = async () => {
