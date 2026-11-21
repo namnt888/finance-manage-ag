@@ -69,8 +69,64 @@ function injectAutocompleteStyles() {
     .fin-ac-opt-left { display: flex; align-items: center; gap: 7px; overflow: hidden; }
     .fin-ac-opt-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fin-ac-opt-sub { font-size: 10.5px; color: var(--text-muted); flex-shrink: 0; }
+    .fin-float-tip {
+      position: fixed; background: #0f172a; color: #f8fafc; padding: 5px 9px;
+      border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+      z-index: 99999; pointer-events: none; box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+      border: 1px solid rgba(148,163,184,0.35);
+    }
+    .fin-search-box {
+      flex: 1; min-width: 190px; height: 32px; box-sizing: border-box;
+      display: flex; align-items: center; gap: 6px;
+      background: var(--background-primary); border: 1.5px solid var(--interactive-accent);
+      border-radius: 7px; padding: 0 8px 0 10px;
+    }
+    .fin-search-box input {
+      border: none !important; background: transparent !important; width: 100%; height: 100%;
+      font-size: 12.5px; color: var(--text-normal); outline: none; box-shadow: none !important; padding: 0;
+    }
+    .fin-clear-btn {
+      display: none; align-items: center; justify-content: center; flex-shrink: 0;
+      width: 18px; height: 18px; padding: 0; border-radius: 50%; border: none;
+      background: rgba(148,163,184,0.22); color: var(--text-muted); cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+    }
+    .fin-clear-btn.visible { display: inline-flex; }
+    .fin-clear-btn:hover { background: rgba(225,29,72,0.16); color: #e11d48; transform: scale(1.06); }
   `;
   document.head.appendChild(st);
+}
+
+const CLEAR_ICON_SVG = `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5"/></svg>`;
+
+function bindFloatingTooltips(container) {
+  if (!container) return;
+  injectAutocompleteStyles();
+  const hideTip = () => document.querySelectorAll(".fin-float-tip").forEach((el) => el.remove());
+  container.querySelectorAll(".fin-tip[data-tip], .ep-tip[data-tip]").forEach((el) => {
+    if (el.dataset.finTipBound === "1") return;
+    el.dataset.finTipBound = "1";
+    el.addEventListener("mouseenter", () => {
+      hideTip();
+      const text = el.getAttribute("data-tip");
+      if (!text) return;
+      const tip = document.createElement("div");
+      tip.className = "fin-float-tip";
+      tip.textContent = text;
+      document.body.appendChild(tip);
+      const r = el.getBoundingClientRect();
+      const tr = tip.getBoundingClientRect();
+      let top = r.top - tr.height - 6;
+      if (top < 6) top = r.bottom + 6;
+      let left = r.left + r.width / 2 - tr.width / 2;
+      left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, left));
+      tip.style.top = `${top}px`;
+      tip.style.left = `${left}px`;
+    });
+    el.addEventListener("mouseleave", hideTip);
+    el.addEventListener("mousedown", hideTip);
+    el.addEventListener("click", hideTip);
+  });
 }
 
 function createAutocompleteSelect({ options = [], value = "", defaultValue = undefined, placeholder = "Chọn...", width = "180px", showAvatar = false, tooltipPrefix = "", onChange = null } = {}) {
@@ -106,7 +162,9 @@ function createAutocompleteSelect({ options = [], value = "", defaultValue = und
     const lbl = found ? found.label : (placeholder || "—");
     const isNonDefault = String(currentValue) !== String(defVal);
     trigger.classList.toggle("fin-ac-active", isNonDefault);
-    trigger.title = tooltipPrefix ? `${tooltipPrefix}: ${lbl}` : lbl;
+    const tipStr = tooltipPrefix ? `${tooltipPrefix}: ${lbl}` : lbl;
+    trigger.classList.add("fin-tip");
+    trigger.setAttribute("data-tip", tipStr);
     const avatar = showAvatar && found ? renderAvatarHtml(found.img, found.label, 18) : "";
     trigger.innerHTML = `<span class="fin-ac-val">${avatar}<span>${escHtml(lbl)}</span></span><span style="opacity:0.6;font-size:10px;">▾</span>`;
   }
@@ -158,6 +216,7 @@ function createAutocompleteSelect({ options = [], value = "", defaultValue = und
   document.addEventListener("click", onDocClick);
 
   renderTrigger();
+  bindFloatingTooltips(wrap);
 
   return {
     el: wrap,
@@ -174,4 +233,4 @@ function createAutocompleteSelect({ options = [], value = "", defaultValue = und
   };
 }
 
-return { createAutocompleteSelect, renderAvatarHtml, foldVi, escHtml };
+return { createAutocompleteSelect, renderAvatarHtml, foldVi, escHtml, bindFloatingTooltips, CLEAR_ICON_SVG };

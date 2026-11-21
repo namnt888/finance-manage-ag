@@ -53,12 +53,30 @@ try {
   const filterBar = document.createElement("div");
   filterBar.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--background-secondary);padding:10px 12px;border-radius:10px;margin-bottom:14px;border:1px solid var(--background-modifier-border);";
 
+  const searchBox = document.createElement("div");
+  searchBox.className = "fin-search-box";
+  searchBox.innerHTML = `<span style="opacity:0.75;font-size:12px;">🔍</span>`;
   const searchInput = document.createElement("input");
   searchInput.type = "text";
-  searchInput.placeholder = "🔍 Tìm tên người, kỳ nợ, số tiền...";
-  searchInput.style.cssText = "flex:1;min-width:190px;height:32px;padding:0 10px;border-radius:7px;border:1.5px solid var(--interactive-accent);background:var(--background-primary);color:var(--text-normal);font-size:12.5px;";
-  searchInput.oninput = (e) => { state.search = e.target.value; render(); };
-  filterBar.appendChild(searchInput);
+  searchInput.placeholder = "Tìm tên người, kỳ nợ, số tiền...";
+  const clearSearchBtn = document.createElement("button");
+  clearSearchBtn.type = "button";
+  clearSearchBtn.className = "fin-clear-btn fin-tip";
+  clearSearchBtn.setAttribute("data-tip", "Xoá từ khoá tìm kiếm");
+  clearSearchBtn.setAttribute("aria-label", "Xoá từ khoá tìm kiếm");
+  clearSearchBtn.innerHTML = ui.CLEAR_ICON_SVG;
+  const syncClearBtn = () => clearSearchBtn.classList.toggle("visible", String(searchInput.value || "").length > 0);
+  searchInput.oninput = (e) => { state.search = e.target.value; syncClearBtn(); render(); };
+  clearSearchBtn.onclick = () => {
+    searchInput.value = "";
+    state.search = "";
+    syncClearBtn();
+    render();
+    searchInput.focus();
+  };
+  searchBox.appendChild(searchInput);
+  searchBox.appendChild(clearSearchBtn);
+  filterBar.appendChild(searchBox);
 
   const modePicker = ui.createAutocompleteSelect({
     options: [
@@ -230,6 +248,7 @@ try {
     state.sortDir = "desc";
     state.personSorts = {};
     searchInput.value = "";
+    syncClearBtn();
     modePicker.setValue("person");
     personPicker.setValue("ALL");
     actionPicker.setValue("UNPAID");
@@ -240,6 +259,7 @@ try {
     render();
   };
   filterBar.appendChild(resetBtn);
+  ui.bindFloatingTooltips(filterBar);
 
   root.appendChild(filterBar);
 
@@ -283,10 +303,10 @@ try {
     const nextDirUpper = cur.dir === "desc" ? "ASC" : "DESC";
     const bg = isActive ? "background:color-mix(in srgb, var(--interactive-accent) 18%, transparent);color:var(--interactive-accent);border-radius:4px;" : "";
     const tip = isActive
-      ? `Sort: ${label} (${curDirUpper}) — Click to switch to ${nextDirUpper}`
-      : `Sort by ${label} (DESC / ASC)`;
+      ? `Sort: ${label} (${curDirUpper}) — Click để đổi sang ${nextDirUpper}`
+      : `Click để sort theo ${label} (DESC / ASC)`;
     const pAttr = personName ? ` data-person-sort="${ui.escHtml(personName)}"` : "";
-    return `<th class="dm-sort-th" data-sort="${key}"${pAttr} title="${tip}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;padding:4px 6px;${bg}">${label} <span>${sortIconFor(cur.key, cur.dir, key)}</span></th>`;
+    return `<th class="dm-sort-th fin-tip" data-sort="${key}"${pAttr} data-tip="${ui.escHtml(tip)}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;padding:4px 6px;${bg}">${label} <span>${sortIconFor(cur.key, cur.dir, key)}</span></th>`;
   }
 
   function tdSortBg(key, personName = null) {
@@ -358,7 +378,7 @@ try {
               <span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">${g.cycles.length} kỳ</span>
               ${g.sheet_url ? `<a href="${ui.escHtml(g.sheet_url)}" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Sheet</a>` : ""}
             </span>
-            <span title="Sort Total: ${activeSortLbl}" style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g[state.sortKey])} ₫</span>
+            <span class="fin-tip" data-tip="Sort Total: ${ui.escHtml(activeSortLbl)}" style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g[state.sortKey])} ₫</span>
           </summary>
           <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">
             <thead>
@@ -392,7 +412,7 @@ try {
       bodyDiv.innerHTML = `
         <div style="margin-bottom:10px;font-size:13px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
           <span>📌 Tổng công nợ theo bộ lọc: <b style="color:${totalNet > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(totalNet)} ₫</b> (${groups.length} người / ${filtered.length} kỳ)</span>
-          <span title="Sắp xếp toàn bộ danh sách người theo tổng ${activeSortLbl}" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb, var(--interactive-accent) 16%, transparent);color:var(--interactive-accent);font-weight:700;">⇅ Sort Total: ${activeSortLbl}</span>
+          <span class="fin-tip" data-tip="Sắp xếp danh sách người theo tổng ${ui.escHtml(activeSortLbl)}" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb, var(--interactive-accent) 16%, transparent);color:var(--interactive-accent);font-weight:700;">⇅ Sort Total: ${activeSortLbl}</span>
         </div>
         ${groups.length ? renderGroupList(groups, 5) : `<div style="padding:16px;text-align:center;color:var(--text-muted);">Không có bản ghi công nợ nào khớp bộ lọc.</div>`}
       `;
@@ -427,11 +447,11 @@ try {
                     </span>
                   </td>
                   <td><span style="padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">${ui.escHtml(c.debt_cycle_tag)}</span></td>
-                  <td style="text-align:right;">${fmtVND(c.total_original)}</td>
-                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_cashback)}</td>
-                  <td style="text-align:right;font-weight:600;">${fmtVND(c.total_final_price)}</td>
-                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_repaid)}</td>
-                  <td style="text-align:right;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(c.net_debt)}</td>
+                  <td style="text-align:right;padding:4px 6px;${tdSortBg("total_original")}">${fmtVND(c.total_original)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_cashback")}">${fmtVND(c.total_cashback)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:600;${tdSortBg("total_final_price")}">${fmtVND(c.total_final_price)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_repaid")}">${fmtVND(c.total_repaid)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};${tdSortBg("net_debt")}">${fmtVND(c.net_debt)}</td>
                   <td style="text-align:right;">${Number(c.net_debt) > 0 ? `<button type="button" class="dm-repay-btn" data-person="${ui.escHtml(c.person_name)}" data-cycle="${ui.escHtml(c.debt_cycle_tag)}" data-amt="${Math.round(Number(c.net_debt))}" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>` : "✅"}</td>
                 </tr>
               `;
@@ -444,6 +464,7 @@ try {
     bodyDiv.querySelectorAll(".dm-sort-th").forEach((th) => {
       th.onclick = () => toggleSort(th.getAttribute("data-sort"), th.getAttribute("data-person-sort"));
     });
+    ui.bindFloatingTooltips(bodyDiv);
     bodyDiv.querySelectorAll(".dm-repay-btn").forEach((btn) => {
       btn.onclick = async () => {
         const p = btn.getAttribute("data-person");

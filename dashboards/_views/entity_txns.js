@@ -128,6 +128,8 @@ class EntityPageView {
         tip.style.left = `${left}px`;
       });
       el.addEventListener("mouseleave", hideTip);
+      el.addEventListener("mousedown", hideTip);
+      el.addEventListener("click", hideTip);
     });
   }
 
@@ -285,11 +287,11 @@ class EntityPageView {
       .ep-repay-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: none; background: #15803d; color: #ffffff; font-size: 11.5px; font-weight: 700; cursor: pointer; }
       .ep-repay-btn:hover { background: #166534; }
       .ep-filter-grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-      .ep-search-box { flex: 1; min-width: 220px; height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; background: var(--background-primary); border: 1.5px solid var(--interactive-accent); border-radius: 7px; padding: 0 10px; }
-      .ep-search-box input { border: none !important; background: transparent !important; width: 100%; height: 100%; font-size: 12.5px; color: var(--text-normal); outline: none; box-shadow: none !important; }
-      .ep-clear-btn { display: none; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 12px; padding: 0 3px; line-height: 1; }
-      .ep-clear-btn.visible { display: inline-flex; align-items: center; }
-      .ep-clear-btn:hover { color: #e11d48; }
+      .ep-search-box { flex: 1; min-width: 220px; height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; background: var(--background-primary); border: 1.5px solid var(--interactive-accent); border-radius: 7px; padding: 0 8px 0 10px; }
+      .ep-search-box input { border: none !important; background: transparent !important; width: 100%; height: 100%; font-size: 12.5px; color: var(--text-normal); outline: none; box-shadow: none !important; padding: 0; }
+      .ep-clear-btn { display: none; align-items: center; justify-content: center; flex-shrink: 0; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: none; background: rgba(148,163,184,0.22); color: var(--text-muted); cursor: pointer; transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease; }
+      .ep-clear-btn.visible { display: inline-flex; }
+      .ep-clear-btn:hover { background: rgba(225,29,72,0.16); color: #e11d48; transform: scale(1.06); }
       .ep-reset-btn { display: inline-flex; align-items: center; gap: 4px; height: 32px; box-sizing: border-box; padding: 0 11px; border-radius: 7px; border: 1px solid #f59e0b; background: rgba(245,158,11,0.14); color: #d97706; font-size: 12px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; }
       .ep-reset-btn:hover:not(:disabled) { background: rgba(245,158,11,0.24); }
       .ep-reset-btn:disabled { opacity: 0.42; cursor: not-allowed; border-color: var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); }
@@ -772,9 +774,10 @@ class EntityPageView {
     this.searchInput.placeholder = this.tr("Tìm theo ID, ghi chú, shop, người nợ, số tiền...", "Search ID, notes, shop, person, amount...");
     this.clearSearchBtn = document.createElement("button");
     this.clearSearchBtn.type = "button";
-    this.clearSearchBtn.className = "ep-clear-btn";
-    this.clearSearchBtn.title = this.tr("Xoá từ khoá tìm kiếm", "Clear search");
-    this.clearSearchBtn.textContent = "✖";
+    this.clearSearchBtn.className = "ep-clear-btn ep-tip";
+    this.clearSearchBtn.setAttribute("data-tip", this.tr("Xoá từ khoá tìm kiếm", "Clear search"));
+    this.clearSearchBtn.setAttribute("aria-label", this.tr("Xoá từ khoá tìm kiếm", "Clear search"));
+    this.clearSearchBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5"/></svg>`;
     this.searchInput.oninput = (e) => {
       this.state.search = e.target.value;
       this.state.page = 1;
@@ -789,6 +792,7 @@ class EntityPageView {
     };
     searchBox.appendChild(this.searchInput);
     searchBox.appendChild(this.clearSearchBtn);
+    this.bindFloatingTooltips(searchBox);
     grid.appendChild(searchBox);
 
     const billingDay = this.acct ? this.acct.billing_day : null;
@@ -1827,15 +1831,15 @@ class EntityPageView {
       const isActive = isDesc || isAsc;
       const arrow = isDesc ? " ↓" : (isAsc ? " ↑" : " ⇅");
       const tipText = isDesc
-        ? `Sort: ${label} (DESC) — Click to switch to ASC`
-        : (isAsc ? `Sort: ${label} (ASC) — Click to switch to DESC` : `Sort by ${label} (DESC / ASC)`);
+        ? `Sort: ${label} (DESC) — Click để đổi sang ASC`
+        : (isAsc ? `Sort: ${label} (ASC) — Click để đổi sang DESC` : `Click để sort theo ${label} (DESC / ASC)`);
       const activeStyle = isActive
         ? `background:color-mix(in srgb, var(--interactive-accent) 18%, transparent);color:var(--interactive-accent);`
         : "";
       const mergedStyle = widthStyle
         ? widthStyle.replace(/style="([^"]*)"/, `style="$1${activeStyle}"`)
         : (activeStyle ? ` style="${activeStyle}"` : "");
-      return `<th class="${isNum ? "num " : ""}ep-th-sort ep-th-drag" draggable="true" data-col-key="${colKey}" data-sort="${prefix}"${mergedStyle} title="${escAttr(tipText)}">${label}<span style="opacity:${isActive ? "1" : "0.65"};font-size:10px;">${arrow}</span><span class="ep-col-resizer" data-resize-col="${colKey}"></span></th>`;
+      return `<th class="${isNum ? "num " : ""}ep-th-sort ep-th-drag ep-tip" draggable="true" data-col-key="${colKey}" data-sort="${prefix}" data-tip="${escAttr(tipText)}"${mergedStyle}>${label}<span style="opacity:${isActive ? "1" : "0.65"};font-size:10px;">${arrow}</span><span class="ep-col-resizer" data-resize-col="${colKey}"></span></th>`;
     };
 
     if (this.txnsCountSpan) {

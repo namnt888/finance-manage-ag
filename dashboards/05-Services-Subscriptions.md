@@ -34,6 +34,12 @@ style.textContent = `
 root.appendChild(style);
 
 const BRIDGE_URL = "https://finance-manage-ag-bridge.namnt05.workers.dev";
+const DEFAULT_PAY_SCHEDULE = {
+  google_one: { pay_day: 1, amount: 145456, enabled: true },
+  icloud: { pay_day: 18, amount: 308900, enabled: true },
+  youtube: { pay_day: 20, amount: 175456, enabled: true },
+};
+let payScheduleMap = { ...DEFAULT_PAY_SCHEDULE };
 let snap = null;
 async function loadSnapFromDiskOrLive(forceLive = false) {
   const tok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch { return ""; } })();
@@ -58,6 +64,28 @@ async function loadSnapFromDiskOrLive(forceLive = false) {
       }
     } catch (e) {}
   }
+  if (tok) {
+    try {
+      const sRes = await fetch(`${BRIDGE_URL}/api/settings?_t=${Date.now()}`, {
+        headers: { "X-Bridge-Token": tok },
+      });
+      if (sRes.ok) {
+        const sJson = await sRes.json();
+        const items = sJson?.settings?.services_digi?.items;
+        if (items && typeof items === "object") {
+          payScheduleMap = { ...DEFAULT_PAY_SCHEDULE, ...items };
+        }
+      }
+    } catch (e) {}
+  }
+}
+function resolveServicePayInfo(srv) {
+  const code = String(srv.code || "").toLowerCase().trim();
+  const name = String(srv.name || "").toLowerCase().trim();
+  if (code === "go" || code === "google_one" || name.includes("google")) return payScheduleMap.google_one || DEFAULT_PAY_SCHEDULE.google_one;
+  if (code === "ic" || code === "icloud" || name.includes("icloud")) return payScheduleMap.icloud || DEFAULT_PAY_SCHEDULE.icloud;
+  if (code === "yt" || code === "youtube" || name.includes("youtube")) return payScheduleMap.youtube || DEFAULT_PAY_SCHEDULE.youtube;
+  return null;
 }
 await loadSnapFromDiskOrLive(false);
 
@@ -130,13 +158,25 @@ if (!snap) {
       ${services.map(srv => {
         const srvSubs = subs.filter(s => s.service_id === srv.id).sort((a, b) => Number(a.slot_number) - Number(b.slot_number));
         const perSlot = Math.round(Number(srv.price_per_cycle || 0) / Math.max(1, Number(srv.total_slots || 1)));
+        const payInfo = resolveServicePayInfo(srv);
+        const payDayStr = payInfo?.pay_day ? `Ngày ${String(payInfo.pay_day).padStart(2, "0")} hàng tháng` : "Chưa cấu hình";
+        const billedAmt = payInfo?.amount ? Number(payInfo.amount) : Number(srv.price_per_cycle || 0);
+        const autoPayOn = payInfo ? payInfo.enabled !== false : Boolean(srv.is_active);
         return `<div class="srv-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <b style="font-size:14.5px;">🔁 ${srv.name} <code style="font-size:11px;">${srv.code || ""}</code></b>
-            <span class="srv-pill" style="background:${srv.is_active ? '#15803d' : '#475569'};">${srv.is_active ? 'ACTIVE' : 'PAUSED'}</span>
+            <div style="display:inline-flex;align-items:center;gap:5px;">
+              <span class="srv-pill" style="background:${autoPayOn ? '#0369a1' : '#64748b'};" title="Ngày trừ tiền dịch vụ hàng tháng">📅 Paid: ${payDayStr}</span>
+              <span class="srv-pill" style="background:${srv.is_active ? '#15803d' : '#475569'};">${srv.is_active ? 'ACTIVE' : 'PAUSED'}</span>
+            </div>
           </div>
-          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
-            Tổng gói: <b>${fmtVND(srv.price_per_cycle)}/tháng</b> • Mỗi slot: <b style="color:#d97706;">${fmtVND(perSlot)}</b> (${srv.total_slots} slots)
+          <div style="font-size:12px;color:var(--text-muted);margin-top:5px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <span>Tổng gói: <b>${fmtVND(srv.price_per_cycle)}/tháng</b></span>
+            <span>•</span>
+            <span>Mỗi slot: <b style="color:#d97706;">${fmtVND(perSlot)}</b> (${srv.total_slots} slots)</span>
+            ${billedAmt && billedAmt !== Number(srv.price_per_cycle || 0) ? `<span>•</span><span>Thực trả VCB Digi: <b style="color:#e11d48;">${fmtVND(billedAmt)} ₫</b></span>` : ""}
+            <span>•</span>
+            <span style="color:${autoPayOn ? '#16a34a' : '#94a3b8'};font-weight:700;">${autoPayOn ? "🔔 Auto-pay ON" : "🔕 Auto-pay OFF"}</span>
           </div>
           <div class="srv-slots">
             ${srvSubs.map(slot => {
