@@ -179,41 +179,53 @@ function renderUI() {
       </div>
     </div>
 
-    <div style="display:flex;gap:10px;align-items:center;">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <button id="sys-save-btn" style="${btnStyle}">💾 Lưu Settings lên Live DB</button>
-      <button id="sys-reload-btn" style="${inputStyle}cursor:pointer;">🔄 Tải lại</button>
+      <button id="sys-discard-btn" style="${inputStyle}cursor:pointer;">↩️ Huỷ thay đổi</button>
       <span id="sys-status" style="font-size:12.5px;color:var(--text-muted);"></span>
     </div>
   `;
 
+  const markDirty = () => {
+    const el = root.querySelector("#sys-status");
+    if (el) { el.style.color = "#d97706"; el.textContent = "⚠️ Có thay đổi chưa lưu — bấm '💾 Lưu Settings' để áp dụng (hoặc '↩️ Huỷ thay đổi')."; }
+  };
+
   const salAcctPicker = ui.createAutocompleteSelect({
     options: bankOptions,
     value: sal.account_name || "Vcb Salad",
+    defaultValue: sal.account_name || "Vcb Salad",
     placeholder: "Chọn tài khoản nhận lương...",
     width: "100%",
     showAvatar: true,
+    onChange: markDirty,
   });
   root.querySelector("#sal-acct-slot").appendChild(salAcctPicker.el);
 
   const svcSrcPicker = ui.createAutocompleteSelect({
     options: bankOptions,
     value: svc.source_account || "Vcb Salad",
+    defaultValue: svc.source_account || "Vcb Salad",
     placeholder: "Chọn TK nguồn...",
     width: "100%",
     showAvatar: true,
+    onChange: markDirty,
   });
   root.querySelector("#svc-src-slot").appendChild(svcSrcPicker.el);
 
   const svcTgtPicker = ui.createAutocompleteSelect({
     options: bankOptions,
     value: svc.target_account || "Vcb Digi",
+    defaultValue: svc.target_account || "Vcb Digi",
     placeholder: "Chọn TK đích...",
     width: "100%",
     showAvatar: true,
+    onChange: markDirty,
   });
   root.querySelector("#svc-tgt-slot").appendChild(svcTgtPicker.el);
 
-  root.querySelector("#sys-reload-btn").onclick = () => fetchSettings();
+  root.querySelectorAll("input").forEach((inp) => inp.addEventListener("change", markDirty));
+  root.querySelector("#sys-discard-btn").onclick = () => { renderUI(); new Notice("↩️ Đã hoàn tác các thay đổi chưa lưu."); };
   root.querySelector("#sys-save-btn").onclick = async () => {
     const statusEl = root.querySelector("#sys-status");
     statusEl.textContent = "⏳ Đang lưu lên Turso Live DB...";

@@ -33,12 +33,33 @@ style.textContent = `
 `;
 root.appendChild(style);
 
+const BRIDGE_URL = "https://finance-manage-ag-bridge.namnt05.workers.dev";
 let snap = null;
-try {
-  if (await app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
-    snap = JSON.parse(await app.vault.adapter.read(SNAPSHOT_REL_PATH));
+async function loadSnapFromDiskOrLive(forceLive = false) {
+  const tok = (() => { try { return localStorage.getItem("ep_bridge_token") || ""; } catch { return ""; } })();
+  if (!forceLive) {
+    try {
+      if (await app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
+        snap = JSON.parse(await app.vault.adapter.read(SNAPSHOT_REL_PATH));
+      }
+    } catch (e) {}
   }
-} catch (e) {}
+  if ((forceLive || !snap || !(snap.services && snap.services.length)) && tok) {
+    try {
+      const res = await fetch(`${BRIDGE_URL}/api/full-snapshot?_t=${Date.now()}`, {
+        headers: { "X-Bridge-Token": tok },
+      });
+      if (res.ok) {
+        const fresh = await res.json();
+        if (Array.isArray(fresh.services)) {
+          snap = fresh;
+          try { await app.vault.adapter.write(SNAPSHOT_REL_PATH, JSON.stringify(fresh)); } catch {}
+        }
+      }
+    } catch (e) {}
+  }
+}
+await loadSnapFromDiskOrLive(false);
 
 if (!snap) {
   root.innerHTML += "<div class='srv-sec'>⚠️ Chưa có Snapshot.</div>";
@@ -71,11 +92,21 @@ if (!snap) {
       <div class="srv-kpi"><div class="lbl">🛡️ Slot Đã Đóng Trước (Prepaid)</div><div class="val" style="color:#16a34a">${prepaidSubs.length} slots</div></div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center;">
+      <button type="button" class="srv-btn" id="btn-srv-refresh" style="background:#0f766e;">🔄 Refresh Live DB</button>
       <button type="button" class="srv-btn" id="btn-cron-dry" style="background:#0369a1;">🔍 Copy Prompt Preview Cron</button>
       <button type="button" class="srv-btn" id="btn-cron-exec" style="background:#15803d;">⚡ Copy Prompt Chạy Cron Tháng Mới</button>
     </div>
   `;
   root.appendChild(secSum);
+
+  secSum.querySelector("#btn-srv-refresh").onclick = async () => {
+    const btn = secSum.querySelector("#btn-srv-refresh");
+    btn.textContent = "⏳ Đang tải Live DB...";
+    await loadSnapFromDiskOrLive(true);
+    new Notice("✅ Đã đồng bộ Services & Subscriptions từ Live DB! Đang tải lại trang...");
+    if (app?.workspace?.activeLeaf?.rebuildView) app.workspace.activeLeaf.rebuildView();
+    else location.reload();
+  };
 
   secSum.querySelector("#btn-cron-dry").onclick = async () => {
     const promptTxt = "Chạy preview (dry-run) cron dịch vụ tháng mới theo skill `services-cron` (`run-services-cron` không execute) để kiểm tra danh sách slot sẽ tạo.";

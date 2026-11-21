@@ -65,8 +65,10 @@ try {
       { value: "cycle", label: "📅 Chi tiết theo Kỳ" },
     ],
     value: state.mode,
+    defaultValue: "person",
     placeholder: "Chế độ",
-    width: "160px",
+    width: "155px",
+    tooltipPrefix: "Chế độ xem",
     onChange: (v) => { state.mode = v; render(); },
   });
   filterBar.appendChild(modePicker.el);
@@ -81,9 +83,11 @@ try {
   const personPicker = ui.createAutocompleteSelect({
     options: personOptions,
     value: state.person,
+    defaultValue: "ALL",
     placeholder: "Chọn người...",
-    width: "175px",
+    width: "170px",
     showAvatar: true,
+    tooltipPrefix: "Lọc người",
     onChange: (v) => { state.person = v; render(); },
   });
   filterBar.appendChild(personPicker.el);
@@ -96,11 +100,44 @@ try {
       { value: "ALL", label: "📋 Tất cả trạng thái" },
     ],
     value: state.actionFilter,
+    defaultValue: "UNPAID",
     placeholder: "Thao tác / Trạng thái",
-    width: "185px",
+    width: "180px",
+    tooltipPrefix: "Lọc trạng thái",
     onChange: (v) => { state.actionFilter = v; render(); },
   });
   filterBar.appendChild(actionPicker.el);
+
+  const sortLabels = {
+    net_debt: "Còn nợ",
+    total_original: "Tổng gốc",
+    total_cashback: "Cashback",
+    total_final_price: "Phải trả",
+    total_repaid: "Đã trả",
+  };
+  const sortPicker = ui.createAutocompleteSelect({
+    options: [
+      { value: "net_debt:desc", label: "⇅ Còn nợ (Lớn → Nhỏ)" },
+      { value: "net_debt:asc", label: "⇅ Còn nợ (Nhỏ → Lớn)" },
+      { value: "total_original:desc", label: "⇅ Tổng gốc (Lớn → Nhỏ)" },
+      { value: "total_original:asc", label: "⇅ Tổng gốc (Nhỏ → Lớn)" },
+      { value: "total_cashback:desc", label: "⇅ Cashback (Lớn → Nhỏ)" },
+      { value: "total_final_price:desc", label: "⇅ Phải trả (Lớn → Nhỏ)" },
+      { value: "total_repaid:desc", label: "⇅ Đã trả (Lớn → Nhỏ)" },
+    ],
+    value: `${state.sortKey}:${state.sortDir}`,
+    defaultValue: "net_debt:desc",
+    placeholder: "Sắp xếp theo...",
+    width: "185px",
+    tooltipPrefix: "Đang sắp xếp theo",
+    onChange: (v) => {
+      const [k, d] = String(v).split(":");
+      state.sortKey = k || "net_debt";
+      state.sortDir = d || "desc";
+      render();
+    },
+  });
+  filterBar.appendChild(sortPicker.el);
 
   const buildCycleOptionsForYear = (yr) => {
     const filteredCycles = yr === "ALL" ? allCycles : allCycles.filter((c) => c.startsWith(`${yr}-`));
@@ -193,6 +230,7 @@ try {
       state.sortKey = key;
       state.sortDir = "desc";
     }
+    sortPicker.setValue(`${state.sortKey}:${state.sortDir}`);
     render();
   }
 
@@ -203,7 +241,15 @@ try {
   }
 
   function thSort(key, label) {
-    return `<th class="dm-sort-th" data-sort="${key}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;">${label} <span style="opacity:0.7;">${sortIcon(key)}</span></th>`;
+    const isActive = state.sortKey === key;
+    const dirLabel = state.sortDir === "desc" ? "Giảm dần" : "Tăng dần";
+    const bg = isActive ? "background:color-mix(in srgb, var(--interactive-accent) 18%, transparent);color:var(--interactive-accent);border-radius:4px;" : "";
+    const tip = isActive ? `Đang sắp xếp theo: ${label} (${dirLabel}) — bấm để đảo chiều` : `Bấm để sắp xếp toàn bộ theo ${label}`;
+    return `<th class="dm-sort-th" data-sort="${key}" title="${tip}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;padding:4px 6px;${bg}">${label} <span>${sortIcon(key)}</span></th>`;
+  }
+
+  function tdSortBg(key) {
+    return state.sortKey === key ? "background:color-mix(in srgb, var(--interactive-accent) 9%, transparent);" : "";
   }
 
   function render() {
@@ -257,10 +303,8 @@ try {
       const groups = Object.values(byPerson).sort((a, b) => numCmp(a, b, state.sortKey));
       groups.forEach((g) => g.cycles.sort((a, b) => numCmp(a, b, state.sortKey)));
 
-      const sheetGroups = groups.filter((g) => Boolean(g.sheet_url));
-      const otherGroups = groups.filter((g) => !g.sheet_url);
-
-      const renderGroupList = (arr, startOpenIdx = 4) => arr.map((g, i) => `
+      const activeSortLbl = `${sortLabels[state.sortKey] || state.sortKey} (${state.sortDir === "desc" ? "Giảm dần ↓" : "Tăng dần ↑"})`;
+      const renderGroupList = (arr, startOpenIdx = 5) => arr.map((g, i) => `
         <details style="background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:10px;margin-bottom:8px;padding:8px 12px;" ${i < startOpenIdx ? "open" : ""}>
           <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;gap:8px;flex-wrap:wrap;">
             <span style="display:inline-flex;align-items:center;gap:8px;">
@@ -269,7 +313,7 @@ try {
               <span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">${g.cycles.length} kỳ</span>
               ${g.sheet_url ? `<a href="${ui.escHtml(g.sheet_url)}" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Sheet</a>` : ""}
             </span>
-            <span style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g.net_debt)} ₫</span>
+            <span title="Đang sắp xếp tổng theo: ${activeSortLbl}" style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g[state.sortKey])} ₫</span>
           </summary>
           <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">
             <thead>
@@ -287,11 +331,11 @@ try {
               ${g.cycles.map((c) => `
                 <tr>
                   <td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">${ui.escHtml(c.debt_cycle_tag)}</span></td>
-                  <td style="text-align:right;">${fmtVND(c.total_original)}</td>
-                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_cashback)}</td>
-                  <td style="text-align:right;font-weight:600;">${fmtVND(c.total_final_price)}</td>
-                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_repaid)}</td>
-                  <td style="text-align:right;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(c.net_debt)}</td>
+                  <td style="text-align:right;padding:4px 6px;${tdSortBg("total_original")}">${fmtVND(c.total_original)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_cashback")}">${fmtVND(c.total_cashback)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:600;${tdSortBg("total_final_price")}">${fmtVND(c.total_final_price)}</td>
+                  <td style="text-align:right;padding:4px 6px;color:#16a34a;font-weight:600;${tdSortBg("total_repaid")}">${fmtVND(c.total_repaid)}</td>
+                  <td style="text-align:right;padding:4px 6px;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};${tdSortBg("net_debt")}">${fmtVND(c.net_debt)}</td>
                   <td style="text-align:right;">${Number(c.net_debt) > 0 ? `<button type="button" class="dm-repay-btn" data-person="${ui.escHtml(g.person_name)}" data-cycle="${ui.escHtml(c.debt_cycle_tag)}" data-amt="${Math.round(Number(c.net_debt))}" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>` : "✅"}</td>
                 </tr>
               `).join("")}
@@ -300,13 +344,12 @@ try {
         </details>
       `).join("");
 
-      const sheetSum = sheetGroups.reduce((s, g) => s + g.net_debt, 0);
-      const otherSum = otherGroups.reduce((s, g) => s + g.net_debt, 0);
       bodyDiv.innerHTML = `
-        <div style="margin-bottom:10px;font-size:13px;">📌 Tổng công nợ theo bộ lọc: <b style="color:${totalNet > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(totalNet)} ₫</b> (${groups.length} người / ${filtered.length} kỳ)</div>
-        ${sheetGroups.length ? `<h4 style="margin:10px 0 8px 0;font-size:12.5px;text-transform:uppercase;color:#0369a1;">📄 Nhóm Có Google Sheet (${sheetGroups.length} người · ${fmtVND(sheetSum)} ₫)</h4>${renderGroupList(sheetGroups, 4)}` : ""}
-        ${otherGroups.length ? `<h4 style="margin:14px 0 8px 0;font-size:12.5px;text-transform:uppercase;color:#64748b;">👥 Nhóm Không Dùng Google Sheet (${otherGroups.length} người · ${fmtVND(otherSum)} ₫)</h4>${renderGroupList(otherGroups, 2)}` : ""}
-        ${!groups.length ? `<div style="padding:16px;text-align:center;color:var(--text-muted);">Không có bản ghi công nợ nào khớp bộ lọc.</div>` : ""}
+        <div style="margin-bottom:10px;font-size:13px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
+          <span>📌 Tổng công nợ theo bộ lọc: <b style="color:${totalNet > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(totalNet)} ₫</b> (${groups.length} người / ${filtered.length} kỳ)</span>
+          <span title="Sắp xếp toàn bộ danh sách người theo tổng ${activeSortLbl}" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb, var(--interactive-accent) 16%, transparent);color:var(--interactive-accent);font-weight:700;">⇅ Sort Total: ${activeSortLbl}</span>
+        </div>
+        ${groups.length ? renderGroupList(groups, 5) : `<div style="padding:16px;text-align:center;color:var(--text-muted);">Không có bản ghi công nợ nào khớp bộ lọc.</div>`}
       `;
     } else {
       const sorted = [...filtered].sort((a, b) => numCmp(a, b, state.sortKey));

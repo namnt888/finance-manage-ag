@@ -35,6 +35,12 @@ function addDaysIso(isoDate, deltaDays) {
   return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
 
+function nextMonthTag(cycleMonth) {
+  const [y, m] = cycleMonth.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 function clampDueDate(cycleMonth, dueDay) {
   const [y, m] = cycleMonth.split("-").map(Number);
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -698,16 +704,16 @@ export function createAutopayCycleTools({
     const action = parts[0];
 
     if (action === "autopay_home") {
-      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
-      const home = await formatAutopayOverviewCard(env, cycleMonth);
+      const navScope = parts[1] === "UPCOMING" ? null : (parts[1] || null);
+      const home = await formatAutopayOverviewCard(env, navScope);
       await editTgText(env, chatId, msgId, home.text, home.replyMarkup);
       return;
     }
 
     if (action === "autopay_view") {
-      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
+      const navScope = parts[1] === "UPCOMING" ? null : (parts[1] || null);
       const idx = Number(parts[2]);
-      const clusters = await discoverCardClusters(env, cycleMonth);
+      const { clusters } = await discoverUpcomingClusters(env, navScope);
       const cluster = clusters[idx];
       if (!cluster) {
         await editTgText(env, chatId, msgId, "⚠️ Không tìm thấy cụm thẻ này.");
@@ -743,12 +749,12 @@ export function createAutopayCycleTools({
     }
 
     if (action === "autopay_wiz_next") {
-      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
-      const clusters = await discoverCardClusters(env, cycleMonth);
+      const navScope = parts[1] === "UPCOMING" ? null : (parts[1] || null);
+      const { displayLabel, clusters } = await discoverUpcomingClusters(env, navScope);
       const nextMissing = clusters.find((c) => c.status === "missing_batch");
       if (!nextMissing) {
-        const home = formatAutopayHomeCard(clusters, cycleMonth);
-        await editTgText(env, chatId, msgId, `🎉 *Tất cả cụm thẻ kỳ \`${cycleMonth}\` đã được xử lý!*\n\n${home.text}`, home.replyMarkup);
+        const home = formatAutopayHomeCard(clusters, displayLabel, navScope || "UPCOMING");
+        await editTgText(env, chatId, msgId, `🎉 *Tất cả cụm thẻ sắp tới (${displayLabel}) đã được xử lý!*\n\n${home.text}`, home.replyMarkup);
         return;
       }
       await ensureCycleRow(env, nextMissing);
@@ -975,10 +981,10 @@ export function createAutopayCycleTools({
     return null;
   }
 
-  function formatAutopayHomeCard(clusters, cycleMonth) {
+  function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMING") {
     if (!clusters.length) {
       return {
-        text: `ℹ️ Không tìm thấy cụm thẻ nào có \`payment_due_day\` trong tháng \`${cycleMonth}\`.`,
+        text: `ℹ️ Không tìm thấy cụm thẻ nào có \`payment_due_day\` trong kỳ \`${displayLabel}\`.`,
         replyMarkup: null,
       };
     }
@@ -1001,9 +1007,9 @@ export function createAutopayCycleTools({
     };
 
     const text = [
-      `💳 *Auto-Pay Dashboard — Kỳ \`${cycleMonth}\`*`,
+      `💳 *Auto-Pay Dashboard — ${displayLabel}*`,
       `────────────────────`,
-      `📊 Tổng: *${clusters.length} cụm thẻ*`,
+      `📊 Tổng: *${clusters.length} cụm thẻ sắp tới hạn*`,
       `• 📝 Chưa nhập Batch: *${counts.missing}* | 📦 Đã nhập: *${counts.ready}*`,
       `• ✅ Đủ tiền: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | 🎉 Xong: *${counts.done}*`,
       `💰 Tổng Batch chờ trả: *${fmtVnd(totalPendingAmt)}*`,
@@ -1018,17 +1024,17 @@ export function createAutopayCycleTools({
         const cl = clusters[i + offset];
         if (!cl) break;
         const icon = shortIcon[cl.status] || "📝";
-        const dayStr = String(cl.payment_due_day).padStart(2, "0");
-        const shortName = cl.cluster_name.replace(/^Cụm \d+ thẻ /i, "").slice(0, 16);
+        const dm = `${cl.due_date.slice(8, 10)}/${cl.due_date.slice(5, 7)}`;
+        const shortName = cl.cluster_name.replace(/^Cụm \d+ thẻ /i, "").slice(0, 14);
         row.push({
-          text: `${icon} ${dayStr}•${shortName}`,
-          callback_data: `autopay_view:${cycleMonth}:${i + offset}`,
+          text: `${icon} ${dm}•${shortName}`,
+          callback_data: `autopay_view:${navScope}:${i + offset}`,
         });
       }
       if (row.length) rows.push(row);
     }
     if (counts.missing > 0) {
-      rows.push([{ text: `➕ Nhập Batch nhanh (${counts.missing} cụm chưa nhập)`, callback_data: `autopay_wiz_next:${cycleMonth}` }]);
+      rows.push([{ text: `➕ Nhập Batch nhanh (${counts.missing} cụm chưa nhập)`, callback_data: `autopay_wiz_next:${navScope}` }]);
     }
     return { text, replyMarkup: { inline_keyboard: rows } };
   }
@@ -1184,9 +1190,34 @@ export function createAutopayCycleTools({
     return true;
   }
 
-  async function formatAutopayOverviewCard(env, cycleMonth = getVnDateParts().cycleMonth) {
-    const clusters = await discoverCardClusters(env, cycleMonth);
-    return formatAutopayHomeCard(clusters, cycleMonth);
+  async function discoverUpcomingClusters(env, explicitMonth = null, now = new Date()) {
+    const vn = getVnDateParts(now);
+    if (explicitMonth) {
+      return {
+        displayLabel: explicitMonth,
+        clusters: await discoverCardClusters(env, explicitMonth),
+      };
+    }
+    const curMonth = vn.cycleMonth;
+    const nxtMonth = nextMonthTag(curMonth);
+    const [curClusters, nxtClusters] = await Promise.all([
+      discoverCardClusters(env, curMonth),
+      discoverCardClusters(env, nxtMonth),
+    ]);
+    const nxtByKey = new Map(nxtClusters.map((c) => [c.cluster_key, c]));
+    const merged = curClusters.map((c) => {
+      if (c.due_date < vn.isoDate && nxtByKey.has(c.cluster_key)) {
+        return nxtByKey.get(c.cluster_key);
+      }
+      return c;
+    });
+    merged.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.cluster_name.localeCompare(b.cluster_name));
+    return { displayLabel: `Từ ${vn.isoDate}`, clusters: merged };
+  }
+
+  async function formatAutopayOverviewCard(env, cycleMonth = null) {
+    const { displayLabel, clusters } = await discoverUpcomingClusters(env, cycleMonth || null);
+    return formatAutopayHomeCard(clusters, displayLabel, cycleMonth || "UPCOMING");
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {

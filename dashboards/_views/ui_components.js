@@ -22,10 +22,10 @@ function escHtml(s) {
 
 function renderAvatarHtml(img, label, size = 20) {
   if (img) {
-    return `<img src="${escHtml(img)}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--background-modifier-border);" onerror="this.style.display='none'" />`;
+    return `<img src="${escHtml(img)}" style="width:${size}px;height:${size}px;border-radius:4px;object-fit:contain;background:#ffffff;padding:1px;flex-shrink:0;border:1px solid var(--background-modifier-border);" onerror="this.style.display='none'" />`;
   }
   const ch = String(label || "?").replace(/^[^a-zA-Z0-9À-ỹ]+/, "").slice(0, 1).toUpperCase() || "•";
-  return `<span style="width:${size}px;height:${size}px;border-radius:50%;background:var(--interactive-accent);color:var(--text-on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:${Math.max(10, size - 9)}px;font-weight:700;flex-shrink:0;">${escHtml(ch)}</span>`;
+  return `<span style="width:${size}px;height:${size}px;border-radius:4px;background:var(--interactive-accent);color:var(--text-on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:${Math.max(10, size - 8)}px;font-weight:700;flex-shrink:0;">${escHtml(ch)}</span>`;
 }
 
 function injectAutocompleteStyles() {
@@ -41,6 +41,12 @@ function injectAutocompleteStyles() {
       color: var(--text-normal); font-size: 12.5px; font-weight: 600; width: 100%; box-sizing: border-box;
     }
     .fin-ac-trigger:hover { border-color: var(--interactive-accent); }
+    .fin-ac-trigger.fin-ac-active {
+      border: 2px solid var(--interactive-accent);
+      background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+      font-weight: 800;
+      color: var(--interactive-accent);
+    }
     .fin-ac-val { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fin-ac-pop {
       display: none; position: absolute; top: calc(100% + 4px); left: 0; min-width: 230px; max-width: 320px; width: 100%;
@@ -67,10 +73,11 @@ function injectAutocompleteStyles() {
   document.head.appendChild(st);
 }
 
-function createAutocompleteSelect({ options = [], value = "", placeholder = "Chọn...", width = "180px", showAvatar = false, onChange = null } = {}) {
+function createAutocompleteSelect({ options = [], value = "", defaultValue = undefined, placeholder = "Chọn...", width = "180px", showAvatar = false, tooltipPrefix = "", onChange = null } = {}) {
   injectAutocompleteStyles();
   let currentOptions = Array.isArray(options) ? [...options] : [];
   let currentValue = value;
+  const defVal = defaultValue !== undefined ? defaultValue : (currentOptions[0]?.value ?? "");
 
   const wrap = document.createElement("div");
   wrap.className = "fin-ac-wrap";
@@ -97,6 +104,9 @@ function createAutocompleteSelect({ options = [], value = "", placeholder = "Ch�
   function renderTrigger() {
     const found = currentOptions.find((o) => String(o.value) === String(currentValue));
     const lbl = found ? found.label : (placeholder || "—");
+    const isNonDefault = String(currentValue) !== String(defVal);
+    trigger.classList.toggle("fin-ac-active", isNonDefault);
+    trigger.title = tooltipPrefix ? `${tooltipPrefix}: ${lbl}` : lbl;
     const avatar = showAvatar && found ? renderAvatarHtml(found.img, found.label, 18) : "";
     trigger.innerHTML = `<span class="fin-ac-val">${avatar}<span>${escHtml(lbl)}</span></span><span style="opacity:0.6;font-size:10px;">▾</span>`;
   }

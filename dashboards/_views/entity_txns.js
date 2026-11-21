@@ -803,18 +803,6 @@ class EntityPageView {
     searchBox.appendChild(this.clearSearchBtn);
     grid.appendChild(searchBox);
 
-    this.globalSearchBtn = document.createElement("button");
-    this.globalSearchBtn.type = "button";
-    this.globalSearchBtn.className = `ep-quick-btn ${this.state.globalSearch ? "active" : ""}`;
-    this.globalSearchBtn.title = this.tr("Tìm toàn cục trên mọi tài khoản / thẻ / người nợ và mở trang đích", "Global search across all accounts/cards/people");
-    this.globalSearchBtn.textContent = "🌐 Global";
-    this.globalSearchBtn.onclick = () => {
-      this.state.globalSearch = !this.state.globalSearch;
-      this.globalSearchBtn.classList.toggle("active", this.state.globalSearch);
-      this.renderReportAndTxns();
-    };
-    grid.appendChild(this.globalSearchBtn);
-
     const billingDay = this.acct ? this.acct.billing_day : null;
     this.selScope = document.createElement("select");
     this.selScope.className = "ep-select";
@@ -918,7 +906,34 @@ class EntityPageView {
       <option value="waiting_refund">${this.tr("⏳ Chờ hoàn", "⏳ Refunding")}</option>
     `;
     this.selColor.onchange = (e) => { this.state.color = e.target.value; this.state.page = 1; this.renderReportAndTxns(); };
-    grid.appendChild(this.selColor);
+
+    const attachAcProxy = (selectEl, defaultValue, placeholder, width, tooltipPrefix, onChangeFn) => {
+      if (!this.ui || typeof this.ui.createAutocompleteSelect !== "function") {
+        grid.appendChild(selectEl);
+        return null;
+      }
+      selectEl.style.display = "none";
+      grid.appendChild(selectEl);
+      const opts = Array.from(selectEl.options).map((o) => ({ value: o.value, label: o.textContent.trim() }));
+      const picker = this.ui.createAutocompleteSelect({
+        options: opts,
+        value: selectEl.value,
+        defaultValue,
+        placeholder,
+        width,
+        tooltipPrefix,
+        onChange: (val) => {
+          selectEl.value = val;
+          onChangeFn(val);
+        },
+      });
+      grid.appendChild(picker.el);
+      return picker;
+    };
+
+    this.colorPicker = attachAcProxy(this.selColor, "ALL", this.tr("Lọc loại...", "Filter type..."), "155px", this.tr("Đang lọc loại", "Filtered by"), (v) => {
+      this.state.color = v; this.state.page = 1; this.renderReportAndTxns();
+    });
 
     this.selTopN = document.createElement("select");
     this.selTopN.className = "ep-select";
@@ -929,7 +944,9 @@ class EntityPageView {
       <option value="ALL">📊 ${this.tr("Report: Tất cả", "Report: All")}</option>
     `;
     this.selTopN.onchange = (e) => { this.state.topN = e.target.value; this.renderReportAndTxns(); };
-    grid.appendChild(this.selTopN);
+    this.topNPicker = attachAcProxy(this.selTopN, "5", "Top N...", "140px", "Report", (v) => {
+      this.state.topN = v; this.renderReportAndTxns();
+    });
 
     this.selSort = document.createElement("select");
     this.selSort.className = "ep-select";
@@ -948,7 +965,9 @@ class EntityPageView {
       <option value="FINAL_ASC">↕️ Final Price ↑</option>
     `;
     this.selSort.onchange = (e) => { this.state.sort = e.target.value; this.state.page = 1; this.renderReportAndTxns(); };
-    grid.appendChild(this.selSort);
+    this.sortPicker = attachAcProxy(this.selSort, "DATE_DESC", this.tr("Sắp xếp...", "Sort..."), "150px", this.tr("Đang sắp xếp theo", "Sorted by"), (v) => {
+      this.state.sort = v; this.state.page = 1; this.renderReportAndTxns();
+    });
 
     this.resetBtn = document.createElement("button");
     this.resetBtn.type = "button";
@@ -1499,6 +1518,9 @@ class EntityPageView {
       this.yearPicker.setValue(yr);
       this.cyclePicker.setOptions(this.buildCycleOptionsForYear(yr), this.state.periodScope);
     }
+    if (this.colorPicker) this.colorPicker.setValue(this.state.color);
+    if (this.topNPicker) this.topNPicker.setValue(this.state.topN);
+    if (this.sortPicker) this.sortPicker.setValue(this.state.sort);
     if (this.entireCycleBtn) {
       this.entireCycleBtn.classList.toggle("active", this.state.periodScope === "ALL");
     }
@@ -1521,9 +1543,29 @@ class EntityPageView {
     }
   }
 
+  applyPendingGlobalNav() {
+    try {
+      const navRaw = window.__epGlobalNavTarget || JSON.parse(localStorage.getItem("ep_global_nav_target") || "null");
+      if (navRaw && navRaw.query && (Date.now() - Number(navRaw.ts || 0)) < 30000) {
+        const navTarget = String(navRaw.targetName || "").trim().toLowerCase();
+        const matches = !navTarget || !this.targetLower || navTarget === this.targetLower || this.targetLower.includes(navTarget) || navTarget.includes(this.targetLower);
+        if (matches) {
+          this.state.search = String(navRaw.query);
+          this.state.periodScope = navRaw.cycle || "ALL";
+          this.state.page = 1;
+          if (this.searchInput) this.searchInput.value = this.state.search;
+          window.__epGlobalNavTarget = null;
+          localStorage.removeItem("ep_global_nav_target");
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   navigateWithGlobalPrefill(wikiPath, targetName, query) {
     if (!wikiPath) return;
-    const payload = { query: String(query || ""), cycle: "ALL", targetName: String(targetName || ""), ts: Date.now() };
+    const payload = { query: String(query || ""), cycle: "ALL", targetName: String(targetName || ""), wikiPath: String(wikiPath), ts: Date.now() };
     window.__epGlobalNavTarget = payload;
     try { localStorage.setItem("ep_global_nav_target", JSON.stringify(payload)); } catch (e) {}
     if (this.app?.workspace?.openLinkText) {
@@ -2050,6 +2092,8 @@ class EntityPageView {
       const cleanupLeaf = () => {
         if (!this.secTxns.isConnected) {
           floatWrap.style.display = "none";
+        } else if (this.applyPendingGlobalNav()) {
+          this.renderReportAndTxns();
         }
       };
       this.app.workspace.on("active-leaf-change", cleanupLeaf);
@@ -2107,7 +2151,7 @@ class EntityPageView {
       floatWrap.style.display = selectedIds.size > 0 ? "inline-flex" : "none";
       const makeChip = (lbl, val, valStyle = "") => {
         const raw = Math.round(Number(val || 0));
-        return `<span class="ep-bulk-chip">${lbl}: <b style="${valStyle}">${fmtVND(val)}</b><button type="button" class="ep-chip-copy" data-lbl="${escAttr(lbl)}" data-val="${raw}" title="Copy ${escAttr(lbl)}">📋</button></span>`;
+        return `<button type="button" class="ep-bulk-chip ep-chip-copy" data-lbl="${escAttr(lbl)}" data-val="${raw}" title="Bấm để copy ${escAttr(lbl)}: ${raw}" style="border:1px solid rgba(148,163,184,0.3);background:rgba(255,255,255,0.08);color:#f8fafc;cursor:pointer;padding:4px 9px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;font-size:11.5px;transition:background .15s;"><span>${lbl}:</span><b style="${valStyle}">${fmtVND(val)}</b><span style="opacity:0.7;font-size:11px;">⧉</span></button>`;
       };
       bulkMetrics.innerHTML = `
         <span>✅ ${this.tr("Đã chọn", "Selected")} <b>${selectedIds.size}</b> ${this.tr("GD", "txns")}${skippedWait > 0 ? ` <span style="color:#c4b5fd">(${skippedWait} ${this.tr("chờ hoàn", "refunding")})</span>` : ""}</span>
