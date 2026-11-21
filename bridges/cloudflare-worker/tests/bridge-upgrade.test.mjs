@@ -990,15 +990,24 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
   assert.equal(roundUpTopup(42100), 50000);
   assert.equal(roundUpTopup(2999000), 3000000);
 
-  const initial = await callTool("get_card_autopay_cycles", { cycle_month: "2026-11" });
-  assert.equal(initial.cycle_month, "2026-11");
+  const testMonth = "2028-11";
+  const initial = await callTool("get_card_autopay_cycles", { cycle_month: testMonth });
+  assert.equal(initial.cycle_month, testMonth);
   assert.ok(initial.cluster_count >= 1);
   const firstCluster = initial.clusters[0];
   const firstCard = firstCluster.cards[0];
-  assert.ok(firstCard.zero_debt_reminder, "0-debt card must include check-app reminder");
+
+  // Explicitly save 0-debt first to verify No-Silent-Card reminder is deterministic across repeated runs
+  const zeroSaved = await callTool("upsert_card_autopay_batch", {
+    cycle_month: testMonth,
+    items: [{ card_name: firstCard.card_name, amount: 0 }],
+    confirm: true,
+  });
+  assert.equal(zeroSaved.status, "saved");
+  assert.ok(zeroSaved.items[0].zero_debt_reminder, "0-debt card must include check-app reminder");
 
   const preview = await callTool("upsert_card_autopay_batch", {
-    cycle_month: "2026-11",
+    cycle_month: testMonth,
     items: [{ card_name: firstCard.card_name, amount: 2500000 }],
     confirm: false,
   });
@@ -1006,14 +1015,14 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
   assert.equal(preview.total_amount, 2500000);
 
   const saved = await callTool("upsert_card_autopay_batch", {
-    cycle_month: "2026-11",
+    cycle_month: testMonth,
     items: [{ card_name: firstCard.card_name, amount: 2500000 }],
     confirm: true,
   });
   assert.equal(saved.status, "saved");
   assert.equal(saved.total_amount, 2500000);
 
-  const after = await callTool("get_card_autopay_cycles", { cycle_month: "2026-11" });
+  const after = await callTool("get_card_autopay_cycles", { cycle_month: testMonth });
   const updatedCluster = after.clusters.find((c) => c.cluster_key === saved.cluster_key);
   assert.equal(updatedCluster.status, "batch_ready");
   assert.equal(updatedCluster.total_amount, 2500000);

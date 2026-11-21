@@ -5058,7 +5058,7 @@ Quy tắc chuẩn hoá:
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
           } else if (chatId && msgId && data.startsWith("autopay_")) {
-            const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data });
+            const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
           } else if (chatId && msgId && (data === "draft_ok" || data === "draft_cancel" || data === "draft_pick_acc" || data.startsWith("draft_acc:"))) {
@@ -5254,8 +5254,8 @@ Quy tắc chuẩn hoá:
             try {
               if (cmd === "autopay") {
                 const cycleMonth = /^\d{4}-\d{2}$/.test(arg) ? arg : undefined;
-                const overview = await AUTOPAY_CYCLE.formatAutopayOverviewText(env, cycleMonth);
-                await sendTgText(env, chatId, `${overview}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                const overview = await AUTOPAY_CYCLE.formatAutopayOverviewCard(env, cycleMonth);
+                await sendTgText(env, chatId, `${overview.text}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`, overview.replyMarkup);
                 return;
               }
               if (cmd === "balance" || cmd === "sodu") {
@@ -5356,6 +5356,17 @@ Quy tắc chuẩn hoá:
             const session = await loadTgSession(env, chatId);
             const pending = session.pending_action;
             const norm = text.toLowerCase();
+
+            // Continuous Batch Input Wizard fast-path (0 AI tokens, never breaks chat flow)
+            if (pending && pending.type === "autopay_input" && !imageUrl) {
+              const handled = await AUTOPAY_CYCLE.handleAutopayTextInput(env, { chatId, text, session, saveTgSession });
+              if (handled) {
+                if (placeholderMsgId) {
+                  await tgApi(env, "deleteMessage", { chat_id: chatId, message_id: placeholderMsgId }).catch(() => {});
+                }
+                return;
+              }
+            }
 
             // Deterministic fast-path for explicit "xóa txn <uuid>"
             const delMatch = !imageUrl && text.match(/^(?:xo[aá]|delete)\s+(?:txn\s+|giao\s*d[iị]ch\s+)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);

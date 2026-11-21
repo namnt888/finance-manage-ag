@@ -274,7 +274,7 @@ export function createAutopayCycleTools({
       const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
       const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
       const bankYieldBalance = Math.max(0, bankAvailableBalance - bankOwnBalance);
-      const exactShortfall = Math.max(0, Math.round(totalBatch - bankOwnBalance));
+      const exactShortfall = totalBatch > 0 ? Math.max(0, Math.round(totalBatch - bankOwnBalance)) : 0;
       const roundedShortfall = roundUpTopup(exactShortfall);
 
       clusters.push({
@@ -668,9 +668,128 @@ export function createAutopayCycleTools({
     return { status: "ok", stage, today: todayIso, sent_count: sent.length, sent };
   }
 
-  async function handleAutopayCallback(env, { chatId, msgId, data }) {
+  async function handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession }) {
     await ensureAutopayTables(env);
-    const [action, cycleId] = String(data || "").split(":");
+    const parts = String(data || "").split(":");
+    const action = parts[0];
+
+    if (action === "autopay_home") {
+      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
+      const home = await formatAutopayOverviewCard(env, cycleMonth);
+      await editTgText(env, chatId, msgId, home.text, home.replyMarkup);
+      return;
+    }
+
+    if (action === "autopay_view") {
+      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
+      const idx = Number(parts[2]);
+      const clusters = await discoverCardClusters(env, cycleMonth);
+      const cluster = clusters[idx];
+      if (!cluster) {
+        await editTgText(env, chatId, msgId, "⚠️ Không tìm thấy cụm thẻ này.");
+        return;
+      }
+      await ensureCycleRow(env, cluster);
+      const detail = formatClusterDetailCard(cluster);
+      await editTgText(env, chatId, msgId, detail.text, detail.replyMarkup);
+      return;
+    }
+
+    if (action === "autopay_wiz_cancel") {
+      if (loadTgSession && saveTgSession) {
+        const session = await loadTgSession(env, chatId);
+        await saveTgSession(env, chatId, session.history || [], null);
+      }
+      await editTgText(env, chatId, msgId, "❎ Đã dừng phiên nhập Batch.");
+      return;
+    }
+
+    if (action === "autopay_wiz_zero" || action === "autopay_wiz_db") {
+      if (!loadTgSession || !saveTgSession) return;
+      const session = await loadTgSession(env, chatId);
+      const wiz = session?.pending_action;
+      if (!wiz || wiz.type !== "autopay_input") {
+        await editTgText(env, chatId, msgId, "⚠️ Phiên nhập Batch đã hết hạn. Gõ `/autopay` để mở lại.");
+        return;
+      }
+      const card = wiz.cards[wiz.idx];
+      const amount = action === "autopay_wiz_db" ? Number(card.utilized_debt_db || 0) : 0;
+      await advanceWizardStep(env, { chatId, msgId, amount, session, saveTgSession });
+      return;
+    }
+
+    if (action === "autopay_wiz_next") {
+      const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
+      const clusters = await discoverCardClusters(env, cycleMonth);
+      const nextMissing = clusters.find((c) => c.status === "missing_batch");
+      if (!nextMissing) {
+        const home = formatAutopayHomeCard(clusters, cycleMonth);
+        await editTgText(env, chatId, msgId, `🎉 *Tất cả cụm thẻ kỳ \`${cycleMonth}\` đã được xử lý!*\n\n${home.text}`, home.replyMarkup);
+        return;
+      }
+      await ensureCycleRow(env, nextMissing);
+      const wiz = {
+        type: "autopay_input",
+        cycle_id: nextMissing.cycle_id,
+        cycle_month: nextMissing.cycle_month,
+        cluster_key: nextMissing.cluster_key,
+        cluster_name: nextMissing.cluster_name,
+        idx: 0,
+        amounts: {},
+        msg_id: msgId,
+        cards: nextMissing.cards.map((c) => ({
+          card_account_id: c.card_account_id,
+          card_name: c.card_name,
+          utilized_debt_db: c.utilized_debt_db,
+        })),
+      };
+      if (loadTgSession && saveTgSession) {
+        const session = await loadTgSession(env, chatId);
+        await saveTgSession(env, chatId, session.history || [], wiz);
+      }
+      const stepUi = formatWizardStepPrompt(wiz);
+      await editTgText(env, chatId, msgId, stepUi.text, stepUi.replyMarkup);
+      return;
+    }
+
+    if (action === "autopay_input") {
+      const cycleId = parts[1];
+      const cycleRows = await queryPrimary(env, "SELECT * FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1", [cycleId]);
+      if (!cycleRows.length) {
+        await editTgText(env, chatId, msgId, "⚠️ Không tìm thấy chu kỳ thanh toán này trong DB.");
+        return;
+      }
+      const clusters = await discoverCardClusters(env, cycleRows[0].cycle_month);
+      const cluster = clusters.find((c) => c.cycle_id === cycleId || c.cluster_key === cycleRows[0].cluster_key);
+      if (!cluster) {
+        await editTgText(env, chatId, msgId, "⚠️ Không tìm thấy cụm thẻ.");
+        return;
+      }
+      const wiz = {
+        type: "autopay_input",
+        cycle_id: cycleId,
+        cycle_month: cluster.cycle_month,
+        cluster_key: cluster.cluster_key,
+        cluster_name: cluster.cluster_name,
+        idx: 0,
+        amounts: {},
+        msg_id: msgId,
+        cards: cluster.cards.map((c) => ({
+          card_account_id: c.card_account_id,
+          card_name: c.card_name,
+          utilized_debt_db: c.utilized_debt_db,
+        })),
+      };
+      if (loadTgSession && saveTgSession) {
+        const session = await loadTgSession(env, chatId);
+        await saveTgSession(env, chatId, session.history || [], wiz);
+      }
+      const stepUi = formatWizardStepPrompt(wiz);
+      await editTgText(env, chatId, msgId, stepUi.text, stepUi.replyMarkup);
+      return;
+    }
+
+    const cycleId = parts[1];
     if (!cycleId) return;
 
     const cycleRows = await queryPrimary(env, "SELECT * FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1", [cycleId]);
@@ -699,11 +818,23 @@ export function createAutopayCycleTools({
         sql: "UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = $1",
         params: [cycleId],
       }]);
+      if (loadTgSession && saveTgSession) {
+        const session = await loadTgSession(env, chatId);
+        if (session?.pending_action?.type === "autopay_input") {
+          await saveTgSession(env, chatId, session.history || [], null);
+        }
+      }
       await editTgText(
         env,
         chatId,
         msgId,
         `⚪ *Đã đánh dấu kỳ này không nợ (0đ):* *${cycleRow.cluster_name}* (\`${cycleRow.cycle_month}\`)\n🔕 Tin nhắn nhắc lúc 17:00 chiều sẽ không hiển thị cho cụm này.`,
+        {
+          inline_keyboard: [[
+            { text: "➡️ Cụm 0đ tiếp theo", callback_data: `autopay_wiz_next:${cycleRow.cycle_month}` },
+            { text: "⬅️ Tất cả cụm", callback_data: `autopay_home:${cycleRow.cycle_month}` },
+          ]],
+        },
       );
       return;
     }
@@ -801,29 +932,242 @@ export function createAutopayCycleTools({
     }
   }
 
-  async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {
-    const clusters = await discoverCardClusters(env, cycleMonth);
-    if (!clusters.length) return `ℹ️ Không tìm thấy cụm thẻ nào có \`payment_due_day\` trong tháng \`${cycleMonth}\`.`;
-    const statusIcon = {
-      missing_batch: "📝 Chưa nhập Batch",
-      batch_ready: "📦 Đã có Batch",
-      funded_ready: "✅ Đã đủ tiền (chờ 17h)",
-      skipped_zero: "⚪ Không nợ kỳ này",
-      completed: "🎉 Đã tất toán",
+  function parseVndInput(raw) {
+    const cleaned = String(raw || "").trim().toLowerCase().replace(/\s+/g, "");
+    if (!cleaned) return null;
+    if (/^(0|0đ|0d|khong|không|no|skip)$/.test(cleaned)) return 0;
+    const trMatch = cleaned.match(/^(\d+(?:[.,]\d+)?)tr(?:(\d+))?$/);
+    if (trMatch) {
+      const base = Number(trMatch[1].replace(",", ".")) * 1000000;
+      const tail = trMatch[2] ? Number(trMatch[2].padEnd(3, "0").slice(0, 3)) * 1000 : 0;
+      return Math.round(base + tail);
+    }
+    const kMatch = cleaned.match(/^(\d+(?:[.,]\d+)?)k$/);
+    if (kMatch) {
+      return Math.round(Number(kMatch[1].replace(",", ".")) * 1000);
+    }
+    const digits = cleaned.replace(/[.,₫đd]/g, "");
+    if (/^\d+$/.test(digits)) return Number(digits);
+    return null;
+  }
+
+  function formatAutopayHomeCard(clusters, cycleMonth) {
+    if (!clusters.length) {
+      return {
+        text: `ℹ️ Không tìm thấy cụm thẻ nào có \`payment_due_day\` trong tháng \`${cycleMonth}\`.`,
+        replyMarkup: null,
+      };
+    }
+    const counts = {
+      missing: clusters.filter((c) => c.status === "missing_batch").length,
+      ready: clusters.filter((c) => c.status === "batch_ready").length,
+      funded: clusters.filter((c) => c.status === "funded_ready").length,
+      skipped: clusters.filter((c) => c.status === "skipped_zero").length,
+      done: clusters.filter((c) => c.status === "completed").length,
     };
-    const blocks = clusters.map((c) => {
-      const st = statusIcon[c.status] || c.status;
-      const shortfall = c.exact_shortfall > 0
-        ? ` | Thiếu: \`${fmtVnd(c.exact_shortfall)}\` (Nạp: *${fmtVnd(c.rounded_shortfall)}*)`
-        : "";
-      const cardsSummary = c.cards.map((card) =>
-        card.statement_amount > 0
-          ? `  • ${card.card_name}: *${fmtVnd(card.statement_amount)}*`
-          : `  • ${card.card_name}: \`0 ₫\` _(check app)_`
-      ).join("\n");
-      return `📅 *Ngày ${String(c.payment_due_day).padStart(2, "0")}* — *${c.cluster_name}* [${st}]\n• Tổng Batch: *${fmtVnd(c.total_amount)}*${shortfall}\n${cardsSummary}`;
+    const totalPendingAmt = clusters
+      .filter((c) => c.status !== "completed" && c.status !== "skipped_zero")
+      .reduce((s, c) => s + Number(c.total_amount || 0), 0);
+    const shortIcon = {
+      missing_batch: "📝",
+      batch_ready: "📦",
+      funded_ready: "✅",
+      skipped_zero: "⚪",
+      completed: "🎉",
+    };
+
+    const text = [
+      `💳 *Auto-Pay Dashboard — Kỳ \`${cycleMonth}\`*`,
+      `────────────────────`,
+      `📊 Tổng: *${clusters.length} cụm thẻ*`,
+      `• 📝 Chưa nhập Batch: *${counts.missing}* | 📦 Đã nhập: *${counts.ready}*`,
+      `• ✅ Đủ tiền: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | 🎉 Xong: *${counts.done}*`,
+      `💰 Tổng Batch chờ trả: *${fmtVnd(totalPendingAmt)}*`,
+      ``,
+      `👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*`,
+    ].join("\n");
+
+    const rows = [];
+    for (let i = 0; i < clusters.length; i += 2) {
+      const row = [];
+      for (const offset of [0, 1]) {
+        const cl = clusters[i + offset];
+        if (!cl) break;
+        const icon = shortIcon[cl.status] || "📝";
+        const dayStr = String(cl.payment_due_day).padStart(2, "0");
+        const shortName = cl.cluster_name.replace(/^Cụm \d+ thẻ /i, "").slice(0, 16);
+        row.push({
+          text: `${icon} ${dayStr}•${shortName}`,
+          callback_data: `autopay_view:${cycleMonth}:${i + offset}`,
+        });
+      }
+      if (row.length) rows.push(row);
+    }
+    if (counts.missing > 0) {
+      rows.push([{ text: `➕ Nhập Batch nhanh (${counts.missing} cụm chưa nhập)`, callback_data: `autopay_wiz_next:${cycleMonth}` }]);
+    }
+    return { text, replyMarkup: { inline_keyboard: rows } };
+  }
+
+  function formatClusterDetailCard(cluster) {
+    const statusLabel = {
+      missing_batch: "📝 Chưa nhập Batch",
+      batch_ready: "📦 Đã nhập Batch",
+      funded_ready: "✅ Đã đủ tiền (chờ 17h)",
+      skipped_zero: "⚪ Kỳ này không nợ (0đ)",
+      completed: "🎉 Đã tất toán xong",
+    }[cluster.status] || cluster.status;
+
+    const cardLines = formatCardLines(cluster.cards, { useDbFallback: cluster.status === "missing_batch" });
+    const bankLabel = cluster.source_bank_name || "Chưa gắn Bank";
+    const lines = [
+      `💳 *${cluster.cluster_name}*`,
+      `📅 Hạn TT: *${cluster.due_date}* • Trạng thái: *${statusLabel}*`,
+      `────────────────────`,
+      ...cardLines,
+      `────────────────────`,
+      `∑ *Tổng Batch:* *${fmtVnd(cluster.total_amount)}*`,
+      `🏦 *Số dư riêng \`${bankLabel}\`:* *${fmtVnd(cluster.bank_own_balance)}*`,
+    ];
+    if (cluster.bank_yield_balance > 0) {
+      lines.push(`🌱 *Hũ sinh lời:* *${fmtVnd(cluster.bank_yield_balance)}* (Tổng: ${fmtVnd(cluster.bank_available_balance)})`);
+    }
+    if (cluster.total_amount > 0) {
+      if (cluster.exact_shortfall > 0) {
+        lines.push(`⚠️ *Thiếu thực tế:* \`${fmtVnd(cluster.exact_shortfall)}\` → *Nạp tròn:* *${fmtVnd(cluster.rounded_shortfall)}*`);
+      } else {
+        lines.push(`✅ *Số dư \`${bankLabel}\` đã đủ!*`);
+      }
+    }
+
+    const kb = [
+      [{ text: "✏️ Nhập / Sửa Batch cho cụm này", callback_data: `autopay_input:${cluster.cycle_id}` }],
+      [
+        { text: "✅ Đủ tiền TK", callback_data: `autopay_funded:${cluster.cycle_id}` },
+        { text: "⚪ Không nợ (0đ)", callback_data: `autopay_skip:${cluster.cycle_id}` },
+      ],
+    ];
+    if (cluster.total_amount > 0 && cluster.status !== "completed") {
+      kb.push([{ text: "💳 Đã trả xong — Tạo luồng Txn Repay", callback_data: `autopay_exec:${cluster.cycle_id}` }]);
+    }
+    kb.push([
+      { text: "🔄 Check số dư", callback_data: `autopay_refresh:${cluster.cycle_id}` },
+      { text: "⬅️ Tất cả cụm", callback_data: `autopay_home:${cluster.cycle_month}` },
+    ]);
+    return { text: lines.join("\n"), replyMarkup: { inline_keyboard: kb } };
+  }
+
+  function formatWizardStepPrompt(wiz) {
+    const card = wiz.cards[wiz.idx];
+    const doneLines = wiz.cards.slice(0, wiz.idx).map((c) => {
+      const a = Number(wiz.amounts[c.card_account_id] || 0);
+      return `  ✓ ${c.card_name}: *${fmtVnd(a)}*`;
     });
-    return `💳 *Lịch Auto-Pay Thẻ Tín Dụng (\`${cycleMonth}\`):*\n\n${blocks.join("\n\n")}`;
+    const text = [
+      `✏️ *Nhập Batch — ${wiz.cluster_name}* (\`${wiz.cycle_month}\`)`,
+      `📌 Đang nhập thẻ *${wiz.idx + 1}/${wiz.cards.length}*: *${card.card_name}*`,
+      ...(doneLines.length ? ["", ...doneLines] : []),
+      ``,
+      `📊 Dư nợ DB tạm tính: *${fmtVnd(card.utilized_debt_db || 0)}*`,
+      `👉 *Nhắn số tiền cần trả* (VD: \`3000000\`, \`3tr\`, \`500k\`, hoặc \`0\`), hoặc bấm nút bên dưới:`,
+    ].join("\n");
+
+    const row1 = [{ text: "⚪ Dư nợ = 0 ₫", callback_data: "autopay_wiz_zero" }];
+    if (Number(card.utilized_debt_db || 0) > 0) {
+      row1.push({ text: `📋 Lấy DB (${fmtVnd(card.utilized_debt_db)})`, callback_data: "autopay_wiz_db" });
+    }
+    return {
+      text,
+      replyMarkup: {
+        inline_keyboard: [
+          row1,
+          [
+            { text: "⚪ Cả cụm không nợ (0đ)", callback_data: `autopay_skip:${wiz.cycle_id}` },
+            { text: "❌ Dừng nhập", callback_data: "autopay_wiz_cancel" },
+          ],
+        ],
+      },
+    };
+  }
+
+  async function finalizeWizardBatch(env, wiz, chatId, msgId, saveTgSession, sessionHistory) {
+    const items = wiz.cards.map((c) => ({
+      card_name: c.card_name,
+      amount: Number(wiz.amounts[c.card_account_id] || 0),
+    }));
+    const total = items.reduce((s, i) => s + i.amount, 0);
+    await handleUpsertBatch(env, {
+      cycle_month: wiz.cycle_month,
+      items,
+      confirm: true,
+    });
+    if (total === 0) {
+      await executeSqlTransaction(env, [{
+        sql: "UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = $1",
+        params: [wiz.cycle_id],
+      }]);
+    }
+    await saveTgSession(env, chatId, sessionHistory, null);
+    const clusters = await discoverCardClusters(env, wiz.cycle_month);
+    const updated = clusters.find((c) => c.cycle_id === wiz.cycle_id || c.cluster_key === wiz.cluster_key);
+    if (!updated) {
+      await editTgText(env, chatId, msgId, `✅ Đã lưu Batch cho *${wiz.cluster_name}* (\`${fmtVnd(total)}\`).`);
+      return;
+    }
+    const cardView = formatClusterDetailCard(updated);
+    const remainingMissing = clusters.filter((c) => c.status === "missing_batch").length;
+    if (remainingMissing > 0 && cardView.replyMarkup?.inline_keyboard) {
+      cardView.replyMarkup.inline_keyboard.push([
+        { text: `➡️ Nhập cụm 0đ tiếp theo (còn ${remainingMissing})`, callback_data: `autopay_wiz_next:${wiz.cycle_month}` },
+      ]);
+    }
+    await editTgText(env, chatId, msgId, `✅ *Đã lưu Batch thành công!*\n\n${cardView.text}`, cardView.replyMarkup);
+  }
+
+  async function advanceWizardStep(env, { chatId, msgId, amount, session, saveTgSession }) {
+    const wiz = session?.pending_action;
+    if (!wiz || wiz.type !== "autopay_input") return false;
+    const card = wiz.cards[wiz.idx];
+    const nextAmounts = { ...(wiz.amounts || {}), [card.card_account_id]: amount };
+    const nextIdx = wiz.idx + 1;
+    const targetMsgId = msgId || wiz.msg_id;
+    if (nextIdx >= wiz.cards.length) {
+      await finalizeWizardBatch(env, { ...wiz, amounts: nextAmounts }, chatId, targetMsgId, saveTgSession, session.history || []);
+      return true;
+    }
+    const nextWiz = { ...wiz, idx: nextIdx, amounts: nextAmounts, msg_id: targetMsgId };
+    await saveTgSession(env, chatId, session.history || [], nextWiz);
+    const stepUi = formatWizardStepPrompt(nextWiz);
+    await editTgText(env, chatId, targetMsgId, stepUi.text, stepUi.replyMarkup);
+    return true;
+  }
+
+  async function handleAutopayTextInput(env, { chatId, text, session, saveTgSession }) {
+    const wiz = session?.pending_action;
+    if (!wiz || wiz.type !== "autopay_input") return false;
+    const norm = String(text || "").trim().toLowerCase();
+    if (/^(huỷ|hủy|huy|cancel|dừng|dung|thôi|thoi)$/i.test(norm)) {
+      await saveTgSession(env, chatId, session.history || [], null);
+      await sendTgText(env, chatId, "❎ Đã dừng nhập Batch.");
+      return true;
+    }
+    const parsedAmt = parseVndInput(text);
+    if (parsedAmt === null) {
+      await sendTgText(env, chatId, `⚠️ Chưa nhận diện được số tiền \`${text}\`. Hãy nhập số (VD: \`3000000\`, \`3tr\`, \`500k\`, \`0\`) hoặc bấm nút bên trên.`);
+      return true;
+    }
+    await advanceWizardStep(env, { chatId, msgId: wiz.msg_id, amount: parsedAmt, session, saveTgSession });
+    return true;
+  }
+
+  async function formatAutopayOverviewCard(env, cycleMonth = getVnDateParts().cycleMonth) {
+    const clusters = await discoverCardClusters(env, cycleMonth);
+    return formatAutopayHomeCard(clusters, cycleMonth);
+  }
+
+  async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {
+    const card = await formatAutopayOverviewCard(env, cycleMonth);
+    return card.text;
   }
 
   return {
@@ -834,6 +1178,8 @@ export function createAutopayCycleTools({
     },
     runAutopayCron,
     handleAutopayCallback,
+    handleAutopayTextInput,
+    formatAutopayOverviewCard,
     formatAutopayOverviewText,
     discoverCardClusters,
   };
