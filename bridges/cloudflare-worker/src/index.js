@@ -3,6 +3,7 @@ import { translatePgToSqlite } from "./sql_compat.mjs";
 import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
+import { createAutopayCycleTools } from "./autopay_cycle.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -3039,6 +3040,18 @@ const CREATE_FINANCE = createFinanceCreateTools({
 });
 BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
 
+const AUTOPAY_CYCLE = createAutopayCycleTools({
+  queryPrimary,
+  executeSqlTransaction,
+  assertPrimaryWritable: async (env) => {
+    await queryPrimary(env, "SELECT 1 AS ok");
+  },
+  submitRepayLeg: (env, payload) => submitParsedTxnToNeon(env, payload),
+  sendTgText,
+  editTgText,
+});
+BRIDGE_TOOLS.push(...AUTOPAY_CYCLE.tools);
+
 const FULL_POWER = createFullPowerTools({
   queryNeon,
   runtime: DATABASE_RUNTIME,
@@ -3057,6 +3070,7 @@ const IDEMPOTENT_WRITE_TOOLS = new Set([
 
 async function executeBridgeTool(env, toolName, args = {}) {
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
+  if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
@@ -5043,6 +5057,10 @@ Quy tắc chuẩn hoá:
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
+          } else if (chatId && msgId && data.startsWith("autopay_")) {
+            const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data });
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
           } else if (chatId && msgId && (data === "draft_ok" || data === "draft_cancel" || data === "draft_pick_acc" || data.startsWith("draft_acc:"))) {
             const work = (async () => {
               const session = await loadTgSession(env, chatId);
@@ -5215,6 +5233,7 @@ Quy tắc chuẩn hoá:
             "• `/balance [tên]` hoặc `/sodu [tên]` — Xem số dư Bank & Thẻ",
             "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
             "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
+            "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
             "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
             "• `/reset` — Xoá ngữ cảnh chat",
             "",
@@ -5226,13 +5245,19 @@ Quy tắc chuẩn hoá:
         const naturalRecent = /^(?:cho\s+(?:tui|tôi|mình)\s+)?(?:xem\s+)?(?:các\s+)?(?:txn|giao\s*d[iị]ch)\s+(?:vừa\s+(?:submit|nhập|tạo|lưu|ghi)|gần\s+(?:nhất|đây)|mới\s+nhất)\s*[?!.]*$/i.test(text);
         const slashMatch = naturalRecent
           ? ["/today", "today", ""]
-          : text.match(/^\/(balance|sodu|debts|no|today|recent|undo)(?:\s+(.+))?$/i);
+          : text.match(/^\/(balance|sodu|debts|no|today|recent|undo|autopay)(?:\s+(.+))?$/i);
         if (slashMatch) {
           const cmd = slashMatch[1].toLowerCase();
           const arg = (slashMatch[2] || "").trim();
           const fastWork = (async () => {
             const t0 = Date.now();
             try {
+              if (cmd === "autopay") {
+                const cycleMonth = /^\d{4}-\d{2}$/.test(arg) ? arg : undefined;
+                const overview = await AUTOPAY_CYCLE.formatAutopayOverviewText(env, cycleMonth);
+                await sendTgText(env, chatId, `${overview}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                return;
+              }
               if (cmd === "balance" || cmd === "sodu") {
                 const rows = await queryNeon(
                   env,
@@ -5480,9 +5505,19 @@ Quy tắc chuẩn hoá:
       });
     }
   },
-  async scheduled(_event, env, ctx) {
-    if (!useTurso(env)) return;
-    const keepalive = getTursoClient(env).execute("SELECT 1 AS ok");
-    ctx.waitUntil(keepalive);
+  async scheduled(event, env, ctx) {
+    const tasks = [];
+    if (useTurso(env)) {
+      tasks.push(getTursoClient(env).execute("SELECT 1 AS ok").catch(() => {}));
+    }
+    const cronExpr = String(event?.cron || "");
+    if (cronExpr === "0 1 * * *") {
+      tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "08h" }).catch(() => {}));
+    } else if (cronExpr === "0 10 * * *") {
+      tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "17h" }).catch(() => {}));
+    }
+    if (tasks.length) {
+      ctx.waitUntil(Promise.all(tasks));
+    }
   },
 };

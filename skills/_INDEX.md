@@ -17,6 +17,7 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 | [salary-flow.md](banking/salary-flow.md) | Luồng nhận lương `Vcb Salad`, trả thẻ `VCB Visa Signature`, phân phối tiền sang `Vcb Digi` / Hũ | `/salary` · `neon_cli.py submit-batch` |
 | [services-cron.md](banking/services-cron.md) | Luồng 3 bước `Vcb Digi` & dịch vụ monthly (Holding -> `run-services-cron` -> `Bills & Utilities`) | `/services-cron` · `neon_cli.py run-services-cron` |
 | [batch-transfer.md](banking/batch-transfer.md) | Tạo file Batch Excel MBB/VIB và quản lý `pending_auto_debit` | `/batch` · `scripts/batch_xlsx.py` |
+| [card-autopay-cycle.md](banking/card-autopay-cycle.md) | Chu trình 3 bước nhắc hạn & tự động hạch toán cụm thẻ (`T-10` Batch -> `08:00` Check số dư -> `17:00` Auto-Pay Repay) | `/autopay` · MCP & CF Worker Cron |
 | [yield-interest.md](banking/yield-interest.md) | Theo dõi số dư & rút/nạp Hũ sinh lời (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`) | `/interest` · `neon_cli.py balances` |
 
 ## 3. Công Nợ Cá Nhân (`debt/`)

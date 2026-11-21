@@ -9,7 +9,7 @@ GITHUB_REPO = "namnt888/finance-manage-ag"
 GITHUB_BRANCH = "main"
 
 [triggers]
-crons = ["0 0 */3 * *"]
+crons = ["0 0 */3 * *", "0 1 * * *", "0 10 * * *"]
 
 [[d1_databases]]
 binding = "DB"

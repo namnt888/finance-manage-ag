@@ -12,7 +12,7 @@ const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
-const EXPECTED_TOOL_COUNT = 43;
+const EXPECTED_TOOL_COUNT = 45;
 let worker;
 let fallbackWorker;
 
@@ -982,4 +982,39 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
   });
   assert.equal(delConfirmed.status, "deleted");
   assert.equal(delConfirmed.id, tempAcc.id);
+});
+
+test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible, and round topup", async () => {
+  const { roundUpTopup } = await import("../src/autopay_cycle.mjs");
+  assert.equal(roundUpTopup(0), 0);
+  assert.equal(roundUpTopup(42100), 50000);
+  assert.equal(roundUpTopup(2999000), 3000000);
+
+  const initial = await callTool("get_card_autopay_cycles", { cycle_month: "2026-11" });
+  assert.equal(initial.cycle_month, "2026-11");
+  assert.ok(initial.cluster_count >= 1);
+  const firstCluster = initial.clusters[0];
+  const firstCard = firstCluster.cards[0];
+  assert.ok(firstCard.zero_debt_reminder, "0-debt card must include check-app reminder");
+
+  const preview = await callTool("upsert_card_autopay_batch", {
+    cycle_month: "2026-11",
+    items: [{ card_name: firstCard.card_name, amount: 2500000 }],
+    confirm: false,
+  });
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.total_amount, 2500000);
+
+  const saved = await callTool("upsert_card_autopay_batch", {
+    cycle_month: "2026-11",
+    items: [{ card_name: firstCard.card_name, amount: 2500000 }],
+    confirm: true,
+  });
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.total_amount, 2500000);
+
+  const after = await callTool("get_card_autopay_cycles", { cycle_month: "2026-11" });
+  const updatedCluster = after.clusters.find((c) => c.cluster_key === saved.cluster_key);
+  assert.equal(updatedCluster.status, "batch_ready");
+  assert.equal(updatedCluster.total_amount, 2500000);
 });

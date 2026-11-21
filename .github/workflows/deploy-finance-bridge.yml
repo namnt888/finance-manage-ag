@@ -106,13 +106,13 @@ jobs:
             if (initialized.result.serverInfo.version < "2026.11.20.6") {
               throw new Error(`Initialize version is too old: ${initialized.result.serverInfo.version}`);
             }
-            if (listed.result.tools.length !== 43) {
+            if (listed.result.tools.length !== 45) {
               throw new Error(`tools/list returned ${listed.result.tools.length} tools`);
             }
             const ping = await call("ping");
             const status = await call("get_finance_database_status");
             const health = await call("get_finance_health");
-            if (ping.tool_count !== 43) throw new Error(`Unexpected tool count: ${ping.tool_count}`);
+            if (ping.tool_count !== 45) throw new Error(`Unexpected tool count: ${ping.tool_count}`);
             if (String(ping.bridge_version || status.bridge_version || "") < "2026.11.20.6") {
               throw new Error(`Bridge version is too old: ${ping.bridge_version || status.bridge_version}`);
             }

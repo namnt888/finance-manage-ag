@@ -205,6 +205,37 @@ CREATE TABLE IF NOT EXISTS telegram_sessions (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS card_autopay_cycles (
+  id TEXT PRIMARY KEY,
+  cycle_month TEXT NOT NULL,
+  cluster_key TEXT NOT NULL,
+  cluster_name TEXT NOT NULL,
+  source_bank_id TEXT,
+  payment_due_day INTEGER NOT NULL,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'missing_batch',
+  total_amount REAL DEFAULT 0,
+  funded_confirmed_at TEXT,
+  completed_at TEXT,
+  last_notified_stage TEXT,
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(cycle_month, cluster_key)
+);
+
+CREATE TABLE IF NOT EXISTS card_autopay_items (
+  id TEXT PRIMARY KEY,
+  cycle_id TEXT NOT NULL,
+  card_account_id TEXT NOT NULL,
+  statement_amount REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  bank_out_txn_id TEXT,
+  card_in_txn_id TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(cycle_id, card_account_id)
+);
+
 CREATE TABLE IF NOT EXISTS agent_aliases (
   alias TEXT PRIMARY KEY,
   target_type TEXT NOT NULL DEFAULT 'account',
