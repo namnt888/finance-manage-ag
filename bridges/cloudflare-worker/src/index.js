@@ -6,6 +6,7 @@ import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools } from "./autopay_cycle.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { MCP_CONTRACT, assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
+import { formatTelegramBalanceCards, resolveTelegramBalanceIntent } from "./telegram_balance.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -1894,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.2";
+const BRIDGE_VERSION = "2026.11.21.4";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -3699,6 +3700,56 @@ async function saveTgSession(env, chatId, history, pendingAction) {
 
 function needsToolGrounding(text) {
   return /(\d+|xoá|xóa|delete|sửa|update|số dư|hạn mức|khả dụng|công nợ|nợ|cashback|hoàn tiền|nhập|chi|thu|chuyển|lãi|interest|yield|hũ|bank|card|thẻ|stk|tk|vpbank|vpb|vcb|vib|acb|shinhan|sh|mbb|msb|bidv|techcombank|tcb|hdbank|sacombank|today|hôm nay|qua|repay|trả nợ|sync|sheet|giao dịch|txn|viết tắt|nhớ|learn|alias|là )/i.test(text || "");
+}
+
+async function handleTelegramBalanceFastPath(env, text, startedAt = Date.now()) {
+  const accounts = await queryNeon(
+    env,
+    "SELECT id, name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name",
+  );
+  const intent = resolveTelegramBalanceIntent(text, accounts);
+  if (!intent) return null;
+  if (intent.ambiguous) {
+    return {
+      handled: true,
+      text: `💬 ${intent.reason}`,
+    };
+  }
+
+  const names = intent.matchedAccounts.map((account) => account.name);
+  const placeholders = names.map((_, index) => `$${index + 1}`);
+  const rows = await queryNeon(
+    env,
+    `WITH ranked_cb AS (
+       SELECT account_name, remaining_cb_cap,
+              ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
+       FROM public.v_card_cycle_cashback
+       WHERE cycle_tag IS NOT NULL
+     )
+     SELECT v.account_name, v.type, v.own_balance, v.available_balance,
+            CASE WHEN v.type = 'credit_card'
+              THEN (COALESCE(v.effective_credit_limit, 0) - COALESCE(v.available_balance, 0))
+              ELSE NULL
+            END AS utilized_debt,
+            CASE WHEN v.type = 'credit_card' THEN v.effective_credit_limit ELSE NULL END AS effective_credit_limit,
+            cb.remaining_cb_cap
+     FROM public.v_account_available_balance v
+     LEFT JOIN ranked_cb cb ON cb.account_name = v.account_name AND cb.rn = 1
+     WHERE v.is_active = 1
+       AND LOWER(v.account_name) IN (${placeholders.map((placeholder) => `LOWER(${placeholder})`).join(", ")})
+     ORDER BY v.type, v.account_name`,
+    names,
+  );
+  if (!rows.length) {
+    return {
+      handled: true,
+      text: "⚠️ Live DB không trả về số dư cho lựa chọn này. Bạn nhắn lại tên tài khoản/thẻ đầy đủ để mình kiểm tra.",
+    };
+  }
+  return {
+    handled: true,
+    text: formatTelegramBalanceCards(rows, Date.now() - startedAt),
+  };
 }
 
 function extractWriteReceipts(fnName, fnArgs, out) {
@@ -5518,22 +5569,17 @@ Quy tắc chuẩn hoá:
                 return;
               }
               if (cmd === "balance" || cmd === "sodu") {
-                const rows = await queryNeon(
+                const balanceReply = await handleTelegramBalanceFastPath(
                   env,
-                  `SELECT account_name, type, own_balance, available_balance, effective_credit_limit
-                   FROM public.v_account_available_balance
-                   WHERE is_active = 1 AND ($1 = '' OR LOWER(account_name) LIKE '%' || LOWER($1) || '%')
-                   ORDER BY type, account_name LIMIT 15`,
-                  [arg],
+                  arg ? `số dư ${arg}` : "số dư",
+                  t0,
                 );
-                if (!rows.length) {
-                  await sendTgText(env, chatId, `⚠️ Không tìm thấy tài khoản khớp \`${arg}\`.`);
-                  return;
-                }
-                const lines = rows.map((r) => r.type === "credit_card"
-                  ? `💳 *${r.account_name}*: Khả dụng *${fmtVnd(r.available_balance)}* (HM ${fmtVnd(r.effective_credit_limit)})`
-                  : `🏦 *${r.account_name}*: *${fmtVnd(r.available_balance)}*`);
-                await sendTgText(env, chatId, `${lines.join("\n")}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`);
+                await sendTgText(
+                  env,
+                  chatId,
+                  balanceReply?.text || "💬 Bạn muốn xem tài khoản hoặc thẻ nào?",
+                  balanceReply?.replyMarkup || null,
+                );
                 return;
               }
               if (cmd === "debts" || cmd === "no") {
@@ -5597,6 +5643,29 @@ Quy tắc chuẩn hoá:
         }
 
         // Send immediate typing + waiting placeholder so user gets instant feedback
+        if (!msg.photo?.length) {
+          try {
+            const balanceReply = await handleTelegramBalanceFastPath(env, text);
+            if (balanceReply?.handled) {
+              const session = await loadTgSession(env, chatId);
+              await saveTgSession(env, chatId, [
+                ...session.history,
+                { role: "user", content: text },
+                { role: "assistant", content: balanceReply.text },
+              ], null);
+              await sendTgText(env, chatId, balanceReply.text, balanceReply.replyMarkup || null);
+              return new Response("OK");
+            }
+          } catch (balanceErr) {
+            await sendTgText(
+              env,
+              chatId,
+              `⚠️ Live DB chưa phản hồi kịp (${String(balanceErr?.message || balanceErr).slice(0, 160)}).\nBạn nhắn lại câu hỏi số dư sau vài giây nhé; bot chưa gọi AI để tránh trả sai.`,
+            );
+            return new Response("OK");
+          }
+        }
+
         await tgApi(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
         const placeholderMsgId = await sendTgText(env, chatId, "⏳ Chờ chút nhé, đang xử lý...");
 
