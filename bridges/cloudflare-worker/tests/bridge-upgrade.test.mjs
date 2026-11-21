@@ -119,6 +119,7 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     assert.equal(body.authorization_endpoint, `http://127.0.0.1:${port}/oauth/authorize`);
     assert.equal(body.token_endpoint, `http://127.0.0.1:${port}/oauth/token`);
     assert.ok(body.code_challenge_methods_supported.includes("S256"));
+    assert.ok(body.grant_types_supported.includes("refresh_token"));
   }
 
   const response = await fetch(`http://127.0.0.1:${port}/oauth/register`, {
@@ -233,10 +234,33 @@ test("OAuth authorization and token exchange validate S256 PKCE without data wri
   });
   assert.equal(tokenResponse.status, 200);
   const tokenBody = await tokenResponse.json();
-  assert.equal(tokenBody.access_token, token);
+  assert.notEqual(tokenBody.access_token, token);
+  assert.ok(tokenBody.refresh_token);
   assert.equal(tokenBody.token_type, "Bearer");
-  assert.equal(tokenBody.expires_in, 3600);
+  assert.equal(tokenBody.expires_in, 2592000);
   assert.equal(tokenBody.scope, "");
+
+  const signedTokenMcp = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenBody.access_token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "signed-token", method: "tools/list", params: {} }),
+  });
+  assert.equal(signedTokenMcp.status, 200);
+
+  const refreshResponse = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokenBody.refresh_token,
+      client_id: "test-client",
+    }),
+  });
+  assert.equal(refreshResponse.status, 200);
+  const refreshed = await refreshResponse.json();
+  assert.ok(refreshed.access_token);
+  assert.ok(refreshed.refresh_token);
+  assert.notEqual(refreshed.access_token, tokenBody.access_token);
 
   const badVerifier = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
     method: "POST",
@@ -310,7 +334,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.4"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.5"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });

@@ -1895,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.4";
+const BRIDGE_VERSION = "2026.11.21.5";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -4435,8 +4435,8 @@ async function oauthSignCode(data, secret) {
   return `${payload}.${await oauthHmacSign(payload, secret)}`;
 }
 
-async function oauthVerifyCode(code, secret) {
-  const parts = String(code).split(".");
+async function oauthVerifySignedToken(token, secret) {
+  const parts = String(token).split(".");
   if (parts.length !== 2) return null;
   const expected = await oauthHmacSign(parts[0], secret);
   if (parts[1] !== expected) return null;
@@ -4447,6 +4447,34 @@ async function oauthVerifyCode(code, secret) {
   } catch {
     return null;
   }
+}
+
+async function oauthVerifyCode(code, secret) {
+  const data = await oauthVerifySignedToken(code, secret);
+  return data?.kind === "authorization_code" ? data : null;
+}
+
+async function oauthIssueTokens(clientId, secret) {
+  const now = Date.now();
+  return {
+    access_token: await oauthSignCode({
+      kind: "access_token",
+      client_id: clientId || "",
+      exp: now + 30 * 24 * 60 * 60 * 1000,
+    }, secret),
+    refresh_token: await oauthSignCode({
+      kind: "refresh_token",
+      client_id: clientId || "",
+      exp: now + 180 * 24 * 60 * 60 * 1000,
+    }, secret),
+  };
+}
+
+async function isValidBridgeToken(token, secret) {
+  if (!secret || !token) return false;
+  if (token === secret) return true;
+  const data = await oauthVerifySignedToken(token, secret);
+  return data?.kind === "access_token";
 }
 
 async function pkceS256(verifier) {
@@ -4484,7 +4512,7 @@ async function handleOauthRoutes(request, env, url, cors) {
       token_endpoint: `${origin}/oauth/token`,
       registration_endpoint: `${origin}/oauth/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       code_challenge_methods_supported: ["S256"],
       scopes_supported: [],
@@ -4517,7 +4545,7 @@ async function handleOauthRoutes(request, env, url, cors) {
       client_id: clientId,
       client_id_issued_at: Math.floor(Date.now() / 1000),
       redirect_uris: redirectUris,
-      grant_types: ["authorization_code"],
+      grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
     }, 201, cors);
@@ -4574,6 +4602,7 @@ async function handleOauthRoutes(request, env, url, cors) {
         return jsonResponse({ error: "invalid_redirect_uri" }, 400, cors);
       }
       const code = await oauthSignCode({
+        kind: "authorization_code",
         redirect_uri: postedRedirectUri,
         challenge: postedChallenge,
         client_id: String(form.get("client_id") || ""),
@@ -4595,29 +4624,42 @@ async function handleOauthRoutes(request, env, url, cors) {
     } else {
       try { body = await request.json(); } catch { body = {}; }
     }
-    if (body.grant_type !== "authorization_code") {
+    if (body.grant_type !== "authorization_code" && body.grant_type !== "refresh_token") {
       return jsonResponse({ error: "unsupported_grant_type" }, 400, cors);
     }
     if (!env.BRIDGE_API_TOKEN) {
       return jsonResponse({ error: "server_error" }, 500, cors);
     }
-    const data = await oauthVerifyCode(body.code, env.BRIDGE_API_TOKEN);
-    if (!data) {
-      return jsonResponse({ error: "invalid_grant" }, 400, cors);
+    let clientId = String(body.client_id || "");
+    if (body.grant_type === "authorization_code") {
+      const data = await oauthVerifyCode(body.code, env.BRIDGE_API_TOKEN);
+      if (!data) return jsonResponse({ error: "invalid_grant" }, 400, cors);
+      if (body.redirect_uri && body.redirect_uri !== data.redirect_uri) {
+        return jsonResponse({ error: "invalid_grant" }, 400, cors);
+      }
+      if (body.client_id && data.client_id && body.client_id !== data.client_id) {
+        return jsonResponse({ error: "invalid_grant" }, 400, cors);
+      }
+      if (!body.code_verifier || await pkceS256(body.code_verifier) !== data.challenge) {
+        return jsonResponse({ error: "invalid_grant", error_description: "Invalid PKCE verifier" }, 400, cors);
+      }
+      clientId = data.client_id || clientId;
+    } else {
+      const data = await oauthVerifySignedToken(body.refresh_token, env.BRIDGE_API_TOKEN);
+      if (!data || data.kind !== "refresh_token") {
+        return jsonResponse({ error: "invalid_grant" }, 400, cors);
+      }
+      if (body.client_id && data.client_id && body.client_id !== data.client_id) {
+        return jsonResponse({ error: "invalid_grant" }, 400, cors);
+      }
+      clientId = data.client_id || clientId;
     }
-    if (body.redirect_uri && body.redirect_uri !== data.redirect_uri) {
-      return jsonResponse({ error: "invalid_grant" }, 400, cors);
-    }
-    if (body.client_id && data.client_id && body.client_id !== data.client_id) {
-      return jsonResponse({ error: "invalid_grant" }, 400, cors);
-    }
-    if (!body.code_verifier || await pkceS256(body.code_verifier) !== data.challenge) {
-      return jsonResponse({ error: "invalid_grant", error_description: "Invalid PKCE verifier" }, 400, cors);
-    }
+    const issued = await oauthIssueTokens(clientId, env.BRIDGE_API_TOKEN);
     return jsonResponse({
-      access_token: env.BRIDGE_API_TOKEN,
+      ...issued,
       token_type: "Bearer",
-      expires_in: 3600,
+      expires_in: 30 * 24 * 60 * 60,
+      refresh_expires_in: 180 * 24 * 60 * 60,
       scope: "",
     }, 200, cors);
   }
@@ -4645,7 +4687,7 @@ async function handleMcpRequest(request, env, cors) {
   const token = new URL(request.url).searchParams.get("token")
     || request.headers.get("X-Bridge-Token")
     || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+  if (env.BRIDGE_API_TOKEN && !await isValidBridgeToken(token, env.BRIDGE_API_TOKEN)) {
     return mcpJsonResponse({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }, {
       status: 401,
       cors,
