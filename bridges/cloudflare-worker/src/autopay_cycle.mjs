@@ -198,7 +198,6 @@ export function createAutopayCycleTools({
   }
 
   async function discoverCardClusters(env, cycleMonth) {
-    await ensureAutopayTables(env);
     const [cards, banks, balances, savedCycles, savedItems, cardIncomes] = await Promise.all([
       queryPrimary(env, "SELECT id, name, parent_id, billing_day, payment_due_day, account_number FROM public.accounts WHERE type = 'credit_card' AND is_active = 1 ORDER BY name"),
       queryPrimary(env, "SELECT id, name, parent_id, account_number FROM public.accounts WHERE type = 'bank' AND is_active = 1 ORDER BY name"),
@@ -637,6 +636,8 @@ export function createAutopayCycleTools({
     if (!env?.TELEGRAM_BOT_TOKEN) return { status: "skipped", reason: "TELEGRAM_BOT_TOKEN missing" };
     const chatId = await resolveDefaultChatId(env);
     if (!chatId) return { status: "skipped", reason: "No Telegram chat_id found" };
+    await assertPrimaryWritable(env);
+    await ensureAutopayTables(env);
 
     const vn = getVnDateParts(now);
     const todayIso = vn.isoDate;

@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
+import { createAutopayCycleTools } from "../src/autopay_cycle.mjs";
+import { MCP_CONTRACT, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
@@ -174,7 +176,10 @@ test("initialize and tools/list are direct in-memory JSON responses", async () =
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") || "", /^application\/json; charset=utf-8$/);
     assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("x-finance-tool-count"), String(EXPECTED_TOOL_COUNT));
+    assert.ok(response.headers.get("x-finance-registry-fingerprint"));
     assert.ok(body.result);
+    assert.equal(body.result._meta.tool_count, EXPECTED_TOOL_COUNT);
     assert.ok(elapsed < 50, `${method} took ${Math.round(elapsed)}ms`);
   }
 });
@@ -262,6 +267,10 @@ test("legacy 23 tool names and property surfaces remain present", async () => {
     assert.doesNotMatch(tool.description, /Neon/i, `${tool.name} still mentions Neon`);
   }
   assert.equal(new Set(body.result.tools.map((tool) => tool.name)).size, EXPECTED_TOOL_COUNT, "duplicate tool names");
+  const contract = validateMcpToolRegistry(body.result.tools);
+  assert.equal(contract.ok, true, contract.problems.join("; "));
+  assert.deepEqual(contract.missing_names, []);
+  for (const requiredName of MCP_CONTRACT.requiredToolNames) assert.ok(tools.has(requiredName), `missing ${requiredName}`);
   for (const [name, properties] of Object.entries(legacy)) {
     assert.ok(tools.has(name), `missing legacy tool ${name}`);
     const current = tools.get(name).inputSchema.properties || {};
@@ -300,7 +309,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.20.6"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.2"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -325,6 +334,8 @@ test("health, statement, credit coverage, data quality and stale cashback", asyn
   assert.equal(health.fallback_active, true);
   assert.equal(health.counts.transactions.count, 6);
   assert.equal(health.tool_count, EXPECTED_TOOL_COUNT);
+  assert.equal(health.connection_status, "degraded_fallback");
+  assert.equal(health.active_database, "d1");
   assert.ok(Number.isFinite(health.db_ms));
   assert.ok(Number.isFinite(health.duration_ms));
 
@@ -385,6 +396,7 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
+  assert.equal(status.connection_status, "degraded_fallback");
   assert.doesNotMatch(JSON.stringify(status), new RegExp(token));
 
   const ping = await callTool("ping");
@@ -1003,6 +1015,43 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
     items: [{ card_name: firstCard.card_name, amount: 0 }],
     confirm: true,
   });
+
+  test("autopay preview is read-only and confirmation is required before DDL/DML", async () => {
+    let writeCalls = 0;
+    let primaryChecks = 0;
+    const queries = async (_env, sql) => {
+      if (/FROM public\.accounts WHERE type = 'credit_card'/i.test(sql)) {
+        return [{ id: "card-1", name: "QA Card", parent_id: null, billing_day: 1, payment_due_day: 10, account_number: null }];
+      }
+      if (/FROM public\.accounts WHERE type = 'bank'/i.test(sql)) {
+        return [{ id: "bank-1", name: "QA Bank", parent_id: null, account_number: null }];
+      }
+      if (/v_account_available_balance/i.test(sql)) {
+        return [
+          { account_id: "card-1", account_name: "QA Card", type: "credit_card", own_balance: 0, available_balance: 0, effective_credit_limit: 1000000 },
+          { account_id: "bank-1", account_name: "QA Bank", type: "bank", own_balance: 5000000, available_balance: 5000000, effective_credit_limit: null },
+        ];
+      }
+      return [];
+    };
+    const cycleTools = createAutopayCycleTools({
+      queryPrimary: queries,
+      executeSqlTransaction: async () => { writeCalls += 1; return []; },
+      assertPrimaryWritable: async () => { primaryChecks += 1; },
+      submitRepayLeg: async () => null,
+      sendTgText: async () => null,
+      editTgText: async () => null,
+    });
+
+    const preview = await cycleTools.handlers.upsert_card_autopay_batch({}, {
+      cycle_month: "2028-12",
+      items: [{ card_name: "QA Card", amount: 100000 }],
+      confirm: false,
+    });
+    assert.equal(preview.status, "confirmation_required");
+    assert.equal(writeCalls, 0);
+    assert.equal(primaryChecks, 0);
+  });
   assert.equal(zeroSaved.status, "saved");
   assert.ok(zeroSaved.items[0].zero_debt_reminder, "0-debt card must include check-app reminder");
 
@@ -1067,4 +1116,61 @@ test("system settings API persists ON/OFF service toggles and recalculates activ
     body: JSON.stringify({ settings: resetPayload }),
   });
   assert.equal(resetRes.status, 200);
+});
+
+test("logical transfer writes linked expense and income legs atomically", async () => {
+  const missingTarget = await rpcTool("submit_finance_transaction", {
+    amount: 12345,
+    type: "transfer",
+    account_name: "ACB Platinum",
+    category_name: "Internal Transfer",
+    notes: "QA transfer without target",
+  });
+  assert.equal(missingTarget.error.data.error_code, "VALIDATION_ERROR");
+
+  const result = await callTool("submit_finance_transaction", {
+    amount: 12345,
+    type: "transfer",
+    account_name: "ACB Platinum",
+    target_account_name: "VIB mom",
+    category_name: "internal_transfer",
+    notes: "QA linked transfer",
+    is_sync_sheet: false,
+    idempotency_key: "linked-transfer-test-20261121",
+  });
+  assert.ok(result.id);
+  assert.ok(result.paired_transaction_id);
+  assert.notEqual(result.id, result.paired_transaction_id);
+  assert.equal(result.type, "transfer");
+  assert.equal(result.target_account_name, "VIB mom");
+  assert.equal(result.ledger_source_type, "expense");
+  assert.equal(result.ledger_target_type, "income");
+  assert.ok(result.updated_account);
+  assert.ok(result.updated_target_account);
+
+  try {
+    const legs = await rawSql(
+      `SELECT id, type, account_id, from_account_id
+       FROM public.transactions
+       WHERE id IN ($1, $2)
+       ORDER BY type`,
+      [result.id, result.paired_transaction_id],
+    );
+    assert.equal(legs.length, 2);
+    assert.equal(legs.find((leg) => leg.id === result.id).type, "expense");
+    assert.equal(legs.find((leg) => leg.id === result.paired_transaction_id).type, "income");
+    assert.notEqual(
+      legs.find((leg) => leg.id === result.id).from_account_id,
+      legs.find((leg) => leg.id === result.paired_transaction_id).from_account_id,
+    );
+  } finally {
+    await rawSql(
+      "DELETE FROM public.transactions WHERE id IN ($1, $2)",
+      [result.id, result.paired_transaction_id],
+    );
+    await rawSql(
+      "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2",
+      ["submit_finance_transaction", "linked-transfer-test-20261121"],
+    );
+  }
 });

@@ -202,11 +202,14 @@ def generate_vault_snapshot():
             GROUP BY transaction_id
         ),
         cb_rule_best AS (
-            SELECT DISTINCT ON (account_id, category_id)
-                account_id, category_id, rate, is_excluded
+            SELECT
+                account_id,
+                category_id,
+                MAX(rate) AS rate,
+                MIN(CASE WHEN is_excluded THEN 1 ELSE 0 END) AS is_excluded
             FROM public.cashback_rules
             WHERE category_id IS NOT NULL
-            ORDER BY account_id, category_id, rate DESC
+            GROUP BY account_id, category_id
         ),
         enriched_cb AS (
             SELECT
@@ -272,18 +275,39 @@ def generate_vault_snapshot():
 
     batches = run_sql("""
         SELECT
-            batch_item_id, batch_id, batch_name, month_year, phase_name,
-            source_bank_type, source_account_name, receiver_name, bank_code, bank_number,
-            amount, item_status, target_card_name, cleared_linked_bank_name, transfer_mode, note, created_at
-        FROM public.v_batch_pending_clear
-        ORDER BY created_at DESC
+            bi.id AS batch_item_id,
+            b.id AS batch_id,
+            b.name AS batch_name,
+            b.month_year,
+            bi.phase_name,
+            src.name AS source_bank_type,
+            src.name AS source_account_name,
+            bi.receiver_name,
+            bi.bank_code,
+            bi.bank_number,
+            bi.amount,
+            bi.status AS item_status,
+            tgt.name AS target_card_name,
+            clr.name AS cleared_linked_bank_name,
+            CASE WHEN bi.cleared_account_id IS NOT NULL
+                THEN 'LINKED_BANK_WAIT_DEBIT'
+                ELSE 'DIRECT_CARD_PAY'
+            END AS transfer_mode,
+            bi.note,
+            bi.created_at
+        FROM public.batch_items bi
+        JOIN public.batches b ON b.id = bi.batch_id
+        LEFT JOIN public.accounts src ON src.id = b.source_account_id
+        LEFT JOIN public.accounts tgt ON tgt.id = bi.target_account_id
+        LEFT JOIN public.accounts clr ON clr.id = bi.cleared_account_id
+        ORDER BY bi.created_at DESC
         LIMIT 150
     """).get("rows", [])
 
     services = run_sql("""
         SELECT
             s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active,
-            s.account_id, a.name AS account_name, s.last_charged_at
+            s.account_id, a.name AS account_name
         FROM public.services s
         LEFT JOIN public.accounts a ON a.id = s.account_id
         ORDER BY s.is_active DESC, s.name ASC
@@ -295,10 +319,10 @@ def generate_vault_snapshot():
             srv.price_per_cycle AS service_price, srv.total_slots,
             sub.slot_number, sub.person_id, p.name AS person_name, p.label AS person_label,
             sub.account_id, a.name AS account_name,
-            sub.frequency, sub.is_active, sub.is_synced,
-            to_char(sub.next_due, 'YYYY-MM-DD') AS next_due,
-            to_char(sub.prepaid_until, 'YYYY-MM-DD') AS prepaid_until,
-            to_char(sub.last_synced_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS last_synced_at
+            sub.is_active, sub.is_synced,
+            substr(CAST(sub.next_due AS TEXT), 1, 10) AS next_due,
+            substr(CAST(sub.prepaid_until AS TEXT), 1, 10) AS prepaid_until,
+            substr(CAST(sub.last_synced_at AS TEXT), 1, 16) AS last_synced_at
         FROM public.subscriptions sub
         LEFT JOIN public.services srv ON srv.id = sub.service_id
         LEFT JOIN public.people p ON p.id = sub.person_id
@@ -611,7 +635,35 @@ def cmd_cashback(args):
 
 
 def cmd_pending_batches(args):
-    q = "SELECT * FROM public.v_batch_pending_clear ORDER BY created_at DESC"
+    q = """
+        SELECT
+            bi.id AS batch_item_id,
+            b.id AS batch_id,
+            b.name AS batch_name,
+            b.month_year,
+            bi.phase_name,
+            src.name AS source_bank_type,
+            src.name AS source_account_name,
+            bi.receiver_name,
+            bi.bank_code,
+            bi.bank_number,
+            bi.amount,
+            bi.status AS item_status,
+            tgt.name AS target_card_name,
+            clr.name AS cleared_linked_bank_name,
+            CASE WHEN bi.cleared_account_id IS NOT NULL
+                THEN 'LINKED_BANK_WAIT_DEBIT'
+                ELSE 'DIRECT_CARD_PAY'
+            END AS transfer_mode,
+            bi.note,
+            bi.created_at
+        FROM public.batch_items bi
+        JOIN public.batches b ON b.id = bi.batch_id
+        LEFT JOIN public.accounts src ON src.id = b.source_account_id
+        LEFT JOIN public.accounts tgt ON tgt.id = bi.target_account_id
+        LEFT JOIN public.accounts clr ON clr.id = bi.cleared_account_id
+        ORDER BY bi.created_at DESC
+    """
     res = run_sql(q)
     print(json.dumps(res.get("rows", []), ensure_ascii=False, indent=2))
 
