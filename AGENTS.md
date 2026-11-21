@@ -26,6 +26,9 @@ All application UI and middleware have been replaced by:
    - **1 lần `sync-sheet` / `(person, cycle)` / lượt:** GAS Web App thường mất 30–60s phản hồi. Chỉ gọi `sync-sheet` **tối đa 1 lần**; **TUYỆT ĐỐI KHÔNG** chạy lặp lại lần 2 hoặc tự `curl` probe vào URL GAS trừ khi user yêu cầu debug GAS.
    - **Không grep/đọc lại source code (`neon_cli.py`, `Code.js`, schema SQL)** khi skill đã ghi rõ quy tắc. Chỉ query 1 lệnh SQL/CLI kiểm tra DB, hoàn thành tác vụ thông thường trong **≤ 3–4 tool calls**.
    - **Bắt buộc UUID Receipt:** Mọi lệnh tạo/sửa/xoá giao dịch đều phải in ra UUID `id` thật từ Live DB (Turso).
+6. **Git Branching Workflow (BẮT BUỘC — KHÔNG Push Trực Tiếp Lên `main`):**
+   - Mọi thay đổi code, Worker Bridge, SQL, Skill, hoặc **Obsidian Dashboard / UI (`dashboards/**`)** **BẮT BUỘC** phải tạo branch riêng từ `main` trước khi commit & push (ví dụ: `git checkout -b ui/obsidian-<slug>`, `feat/<slug>`, `fix/<slug>`, `docs/<slug>`).
+   - **TUYỆT ĐỐI KHÔNG** commit/push trực tiếp đè lên nhánh `main` ở mỗi lần sửa. Push lên branch mới và báo tên branch (hoặc link PR) để user kiểm tra trước; chỉ merge vào `main` khi user xác nhận rõ ràng.
 
 ---
 
@@ -37,6 +40,7 @@ All application UI and middleware have been replaced by:
 | `/salary`, nhận lương `Vcb Salad`, trả `VCB Visa Signature` | [skills/banking/salary-flow.md](skills/banking/salary-flow.md) | `python3 scripts/neon_cli.py submit-batch` |
 | `/services-cron`, `Vcb Digi`, Google One / YouTube / iCloud | [skills/banking/services-cron.md](skills/banking/services-cron.md) | `python3 scripts/neon_cli.py run-services-cron` |
 | `/batch`, xuất file batch MBB/VIB, thêm mẫu batch mới | [skills/banking/batch-transfer.md](skills/banking/batch-transfer.md) | `python3 scripts/batch_xlsx.py` |
+| `/autopay`, nhắc hạn & tự động hạch toán cụm thẻ tín dụng | [skills/banking/card-autopay-cycle.md](skills/banking/card-autopay-cycle.md) | Telegram `/autopay` · MCP `get_card_autopay_cycles` |
 | `/interest`, số dư sinh lời VPBank/MSB/Shinhan | [skills/banking/yield-interest.md](skills/banking/yield-interest.md) | `python3 scripts/neon_cli.py balances` |
 | `/repay`, tất toán công nợ theo người & kỳ | [skills/debt/repay-debt.md](skills/debt/repay-debt.md) | `python3 scripts/neon_cli.py repay-debt` |
 | `/rollover`, đáo nợ / chuyển kỳ nợ cá nhân | [skills/debt/debt-rollover.md](skills/debt/debt-rollover.md) | `python3 scripts/neon_cli.py rollover-debt` |

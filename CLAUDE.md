@@ -6,14 +6,14 @@
 - Hệ thống **KHÔNG còn dùng** `skills/<tên>/SKILL.md`.
 - Tất cả skill đã được phân nhóm theo domain và đặt tên theo chức năng: `skills/<domain>/<skill-name>.md`:
   - `skills/transactions/`: `submit-txn.md`, `samsung-image-to-txn.md`, `refund-flow.md`
-  - `skills/banking/`: `salary-flow.md` *(Vcb Salad)*, `services-cron.md` *(Vcb Digi & monthly services)*, `batch-transfer.md`, `yield-interest.md`
+  - `skills/banking/`: `salary-flow.md` *(Vcb Salad)*, `services-cron.md` *(Vcb Digi & monthly services)*, `batch-transfer.md`, `card-autopay-cycle.md` *(Auto-Pay 3 giai đoạn & `/autopay`)*, `yield-interest.md`
   - `skills/debt/`: `repay-debt.md`, `debt-rollover.md`
   - `skills/cards/`: `card-advisor.md`, `card-rule-fetcher.md`
-  - `skills/reports/`: `monthly-report.md`, `reconcile-statement.md`
+  - `skills/reports/`: `monthly-report.md`, `reconcile-statement.md`, `research-analytics.md`
   - `skills/wealth/`: `wealth-gold.md`
 
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
-1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (42 tools) và `get_finance_database_status` để biết DB thực tế phục vụ. Research/analytics/audit: xem [skills/reports/research-analytics.md](skills/reports/research-analytics.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
+1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (**45 tools**) và `get_finance_database_status` để biết DB thực tế phục vụ. Research/analytics/audit: xem [skills/reports/research-analytics.md](skills/reports/research-analytics.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.
 2. Sau khi ghi dữ liệu (`submit_finance_transaction` / `submit_finance_transactions_batch` / `submit-txn` / `submit-batch`), **BẮT BUỘC** in ra UUID `id` thật từ Live DB (Turso) và số dư cập nhật từ DB. Không tự tính nhẩm số dư hay xác nhận khi chưa có `id`.
 3. **Chống chạy lặp gây chậm & Tri-Backend (`Turso | D1 | legacy Postgres`):**
    - Chỉ gọi `sync-sheet` **tối đa 1 lần** cho mỗi `(person, cycle)` trong 1 lượt (GAS thường mất 30–60s; **KHÔNG** chạy lại lần 2 hoặc `curl` probe URL GAS).
@@ -22,4 +22,5 @@
 4. **Quy tắc hiển thị (Output Format):**
    - Chỉ trả đúng tài khoản/người được hỏi (không liệt kê lan man các thẻ cùng bank nếu không được yêu cầu).
    - Luôn trình bày số dư, cashback và công nợ bằng **Markdown Table** gọn gàng (tách riêng bảng **Bank/Hũ** chỉ có `Số dư riêng | Tổng khả dụng (+Hũ)` và bảng **Thẻ tín dụng** có `Khả dụng | Dư nợ | Hạn mức | CB Còn`).
-5. Với `Vcb Salad` (`9389191959`) xem [skills/banking/salary-flow.md](skills/banking/salary-flow.md); với `Vcb Digi` (`0441000804422`) & dịch vụ monthly xem [skills/banking/services-cron.md](skills/banking/services-cron.md).
+5. Với `Vcb Salad` (`9389191959`) xem [skills/banking/salary-flow.md](skills/banking/salary-flow.md); với `Vcb Digi` (`0441000804422`) & dịch vụ monthly xem [skills/banking/services-cron.md](skills/banking/services-cron.md); với chu trình Auto-Pay cụm thẻ xem [skills/banking/card-autopay-cycle.md](skills/banking/card-autopay-cycle.md).
+6. **Git Branching Rule (BẮT BUỘC):** Khi code/chỉnh sửa Obsidian UI (`dashboards/**`), Worker Bridge, scripts hoặc docs/skills, **BẮT BUỘC** tạo branch riêng từ `main` (`ui/...`, `feat/...`, `fix/...`, `docs/...`), commit & push lên branch đó để user review — **KHÔNG** commit/push trực tiếp đè lên `main` trừ khi user yêu cầu merge rõ ràng.

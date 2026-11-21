@@ -29,3 +29,4 @@
   - For large statement sets, use one chat per bank/card group and attach only that group's images/PDFs.
   - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
   - Call `sync_person_sheet` at most once per `(person, cycle)` per turn; never loop or retry if GAS is slow.
+  - **Git Branching Rule:** Whenever modifying Obsidian dashboards (`dashboards/**`), Worker code, scripts, or docs/skills, always create a dedicated branch (`ui/...`, `feat/...`, `fix/...`, `docs/...`) and push to that branch for user review — never commit/push directly onto `main` unless the user explicitly asks to merge/push to `main`.
