@@ -1,7 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.20.6";
+export const SCHEMA_VERSION = "2026.11.21.1";
 export const MIGRATION_VERSION = "05_add_write_reliability";
 export const CURRENCY = "VND";
 
@@ -139,7 +139,7 @@ const LEDGER_FROM = `FROM public.transactions t
   LEFT JOIN public.categories c ON c.id = t.category_id`;
 
 export function createFullPowerTools(deps) {
-  const { queryNeon, runtime, getDbBackend, bridgeVersion, listToolNames } = deps;
+  const { queryNeon, probeDatabase, runtime, getDbBackend, bridgeVersion, listToolNames } = deps;
 
   async function completeness(env, period, filter) {
     const params = [period.start_date, period.end_date];
@@ -174,25 +174,14 @@ export function createFullPowerTools(deps) {
   }
 
   async function databaseStatus(env) {
-    const started = performance.now();
-    let probeError = null;
-    let tables = [];
-    try {
-      tables = await queryNeon(
-        env,
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log')"
-      );
-    } catch (error) {
-      probeError = String(error?.message || error).split(":")[0];
-    }
-    const latency = Math.round(performance.now() - started);
-    const present = new Set(tables.map((row) => row.name));
+    const probe = await probeDatabase(env);
+    const present = new Set(probe.migration_tables);
     let migration = null;
     for (const [version, table] of EXPECTED_MIGRATION_TABLES) {
       if (present.has(table)) migration = version;
     }
     const configuredBackend = getDbBackend(env);
-    const active = probeError ? null : runtime.activeDatabase;
+    const active = probe.active_database;
     return {
       active_database: active,
       configured_primary: "turso",
@@ -202,16 +191,22 @@ export function createFullPowerTools(deps) {
       fallback_database: env.DB ? "d1" : null,
       read_fallback_enabled: String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false",
       write_fallback: "disabled (writes fail closed when Turso is unavailable)",
-      connection_status: probeError ? "error" : active === "turso" ? "connected" : "degraded_fallback",
+      connection_status: probe.connection_status,
       last_successful_query: runtime.lastSuccessfulQueryAt,
       last_successful_database: runtime.lastSuccessfulDatabase,
-      last_error: probeError ? { code: probeError, at: new Date().toISOString() } : runtime.lastError,
+      last_error: active
+        ? (probe.primary_error ? { code: probe.primary_error, at: new Date().toISOString(), fallback_active: true } : runtime.lastError)
+        : {
+            code: probe.primary_error || probe.fallback_error || "database_unavailable",
+            at: new Date().toISOString(),
+            fallback_error: probe.fallback_error,
+          },
       schema_version: SCHEMA_VERSION,
       migration_version: migration,
       migration_target: MIGRATION_VERSION,
-      latency_ms: latency,
-      db_ms: latency,
-      duration_ms: latency,
+      latency_ms: probe.latency_ms,
+      db_ms: probe.db_ms,
+      duration_ms: probe.duration_ms,
       bridge_version: bridgeVersion,
       runtime_dependencies: {
         turso_libsql: configuredBackend === "turso",
