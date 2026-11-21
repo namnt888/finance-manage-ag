@@ -5,6 +5,7 @@ import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools } from "./autopay_cycle.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
+import { MCP_CONTRACT, assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -104,17 +105,17 @@ function recordDatabaseSuccess(backend, fallbackActive) {
   DATABASE_RUNTIME.lastSuccessfulDatabase = backend;
 }
 
-async function executeD1(env, sql, params = []) {
+async function executeD1(env, sql, params = [], timeoutMs = 10000) {
   if (!env.DB) throw new Error("D1 fallback binding is unavailable");
   const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
   const stmt = env.DB.prepare(sSql).bind(...sParams);
   const returnsRows = /\bRETURNING\b/i.test(sSql);
   const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
   if (isWrite && !returnsRows) {
-    await withTimeout(stmt.run(), 10000);
+    await withTimeout(stmt.run(), timeoutMs);
     return [];
   }
-  const res = await withTimeout(stmt.all(), 10000);
+  const res = await withTimeout(stmt.all(), timeoutMs);
   return res.results || [];
 }
 
@@ -173,13 +174,13 @@ async function executeSqlTransaction(env, statements) {
   throw new Error("atomic finance writes require Turso or D1; legacy Postgres is recovery-only");
 }
 
-async function queryPrimary(env, sql, params = []) {
+async function queryPrimary(env, sql, params = [], timeoutMs = 10000) {
   if (!useTurso(env)) return await queryNeon(env, sql, params);
   const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
   try {
     const result = await withTimeout(
       getTursoClient(env).execute({ sql: sSql, args: sParams }),
-      10000
+      timeoutMs
     );
     recordDatabaseSuccess("turso", false);
     return result.rows.map((row) => ({ ...row }));
@@ -1893,7 +1894,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.20.6";
+const BRIDGE_VERSION = "2026.11.21.1";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -1939,21 +1940,90 @@ function previousMonths(months, anchor = currentFinanceMonth()) {
   }).reverse();
 }
 
-async function getFinanceHealth(env) {
+async function probeFinanceDatabase(env, { includeCounts = false } = {}) {
   const started = performance.now();
-  const tableQueries = ["accounts", "transactions", "people"].map(async (table) => {
-    const tableStart = performance.now();
-    const rows = await queryNeon(env, `SELECT COUNT(*) AS count FROM public.${table}`);
-    return [table, { count: Number(rows[0]?.count || 0), latency_ms: Math.round(performance.now() - tableStart) }];
-  });
-  const counts = Object.fromEntries(await Promise.all(tableQueries));
-  const backend = DATABASE_RUNTIME.activeDatabase || getDbBackend(env);
-  const dbMs = Math.round(performance.now() - started);
+  const selection = includeCounts
+    ? `SELECT
+         (SELECT COUNT(*) FROM public.accounts) AS accounts_count,
+         (SELECT COUNT(*) FROM public.transactions) AS transactions_count,
+         (SELECT COUNT(*) FROM public.people) AS people_count,
+         (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
+          WHERE type = 'table'
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log')) AS migration_tables`
+    : `SELECT
+         (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
+          WHERE type = 'table'
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log')) AS migration_tables`;
+  let activeDatabase = null;
+  let rows = [];
+  let primaryError = null;
+  let fallbackError = null;
+  if (getDbBackend(env) === "turso") {
+    try {
+      rows = await queryPrimary(env, selection, [], 3500);
+      activeDatabase = "turso";
+    } catch (error) {
+      primaryError = sanitizeDatabaseError(error);
+      DATABASE_RUNTIME.lastError = { code: primaryError, at: new Date().toISOString() };
+      const allowReadFallback = String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false";
+      if (env.DB && allowReadFallback) {
+        try {
+          rows = await executeD1(env, selection, [], 1500);
+          activeDatabase = "d1";
+          recordDatabaseSuccess("d1", true);
+        } catch (error2) {
+          fallbackError = sanitizeDatabaseError(error2);
+        }
+      }
+    }
+  } else {
+    try {
+      rows = getDbBackend(env) === "d1"
+        ? await executeD1(env, selection, [], 3500)
+        : await executePostgres(env, selection);
+      activeDatabase = getDbBackend(env);
+      recordDatabaseSuccess(activeDatabase, activeDatabase !== "turso");
+    } catch (error) {
+      primaryError = sanitizeDatabaseError(error);
+    }
+  }
+  const row = rows[0] || {};
+  const duration = Math.round(performance.now() - started);
+  const migrationTables = String(row.migration_tables || "").split(",").filter(Boolean);
   return {
-    status: "ok",
+    active_database: activeDatabase,
+    connection_status: activeDatabase === "turso"
+      ? "connected"
+      : activeDatabase
+        ? "degraded_fallback"
+        : "error",
+    is_primary_connected: activeDatabase === "turso",
+    is_fallback_active: Boolean(activeDatabase && activeDatabase !== "turso"),
+    counts: includeCounts ? {
+      accounts: { count: Number(row.accounts_count || 0) },
+      transactions: { count: Number(row.transactions_count || 0) },
+      people: { count: Number(row.people_count || 0) },
+    } : null,
+    migration_tables: migrationTables,
+    latency_ms: duration,
+    db_ms: duration,
+    duration_ms: duration,
+    primary_error: primaryError,
+    fallback_error: fallbackError,
+  };
+}
+
+async function getFinanceHealth(env) {
+  const probe = await probeFinanceDatabase(env, { includeCounts: true });
+  const backend = probe.active_database;
+  return {
+    status: backend === "turso" ? "ok" : backend ? "degraded" : "error",
     backend,
     primary_backend: "turso",
-    fallback_active: backend !== "turso",
+    active_database: backend,
+    connection_status: probe.connection_status,
+    is_primary_connected: probe.is_primary_connected,
+    fallback_active: probe.is_fallback_active,
     fallback_available: Boolean(env.DB || env.NEON_DATABASE_URL),
     configured_backends: [
       ...(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN ? ["turso"] : []),
@@ -1962,10 +2032,13 @@ async function getFinanceHealth(env) {
     ],
     bridge_version: BRIDGE_VERSION,
     schema_version: SCHEMA_VERSION,
-    latency_ms: dbMs,
-    db_ms: dbMs,
-    duration_ms: dbMs,
-    counts,
+    latency_ms: probe.latency_ms,
+    db_ms: probe.db_ms,
+    duration_ms: probe.duration_ms,
+    counts: probe.counts,
+    primary_error: probe.primary_error,
+    fallback_error: probe.fallback_error,
+    registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
     tool_count: BRIDGE_TOOLS.length,
     tools: BRIDGE_TOOLS.map((tool) => tool.name),
   };
@@ -3143,12 +3216,14 @@ const SYSTEM_AUTO = createSystemAutomation({
 
 const FULL_POWER = createFullPowerTools({
   queryNeon,
+  probeDatabase: probeFinanceDatabase,
   runtime: DATABASE_RUNTIME,
   getDbBackend,
   bridgeVersion: BRIDGE_VERSION,
   listToolNames: () => BRIDGE_TOOLS.map((tool) => tool.name),
 });
 BRIDGE_TOOLS.push(...FULL_POWER.tools);
+const MCP_REGISTRY = assertMcpToolRegistry(BRIDGE_TOOLS);
 
 const IDEMPOTENT_WRITE_TOOLS = new Set([
   "submit_finance_transaction",
@@ -4507,6 +4582,10 @@ function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {} } = {}
       ...headers,
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Finance-Bridge-Version": BRIDGE_VERSION,
+      "X-Finance-Schema-Version": SCHEMA_VERSION,
+      "X-Finance-Tool-Count": String(MCP_REGISTRY.tool_count),
+      "X-Finance-Registry-Fingerprint": registryFingerprint(BRIDGE_TOOLS),
     },
   });
 }
@@ -4549,14 +4628,37 @@ async function handleMcpRequest(request, env, cors) {
   let result;
   if (method === "initialize") {
     result = {
-      protocolVersion: "2024-11-05",
-      capabilities: { tools: {} },
+      protocolVersion: MCP_CONTRACT.protocolVersion,
+      capabilities: { tools: { listChanged: false } },
       serverInfo: { name: "finance-manage-ag-bridge", version: BRIDGE_VERSION },
+      instructions: "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change. Database and Sheet operations are isolated from initialize/tools/list/ping.",
+      _meta: {
+        bridge_version: BRIDGE_VERSION,
+        schema_version: SCHEMA_VERSION,
+        tool_count: MCP_REGISTRY.tool_count,
+        registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+      },
     };
   } else if (method === "ping") {
-    result = {};
+    result = {
+      status: "ok",
+      bridge_version: BRIDGE_VERSION,
+      schema_version: SCHEMA_VERSION,
+      tool_count: MCP_REGISTRY.tool_count,
+      registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+      server_time: new Date().toISOString(),
+      database_independent: true,
+    };
   } else if (method === "tools/list") {
-    result = { tools: BRIDGE_TOOLS };
+    result = {
+      tools: BRIDGE_TOOLS,
+      _meta: {
+        bridge_version: BRIDGE_VERSION,
+        schema_version: SCHEMA_VERSION,
+        tool_count: MCP_REGISTRY.tool_count,
+        registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+      },
+    };
   } else if (method === "tools/call") {
     const toolName = params.name;
     const args = params.arguments || {};
@@ -4569,7 +4671,20 @@ async function handleMcpRequest(request, env, cors) {
       const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
       return mcpJsonResponse({
         jsonrpc: "2.0",
-        error: { code: rpcCode, message, data: { error_code: errorCode, tool: toolName } },
+        error: {
+          code: rpcCode,
+          message,
+          data: {
+            error_code: errorCode,
+            tool: toolName,
+            bridge_version: BRIDGE_VERSION,
+            registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+            reconnect_required: errorCode === "UNKNOWN_TOOL",
+            hint: errorCode === "UNKNOWN_TOOL"
+              ? "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
+              : undefined,
+          },
+        },
         id,
       }, { cors });
     }
@@ -4723,7 +4838,7 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Bridge-Token, Mcp-Session-Id, Mcp-Protocol-Version",
-      "Access-Control-Expose-Headers": "Mcp-Session-Id",
+      "Access-Control-Expose-Headers": "Mcp-Session-Id, X-Finance-Bridge-Version, X-Finance-Schema-Version, X-Finance-Tool-Count, X-Finance-Registry-Fingerprint",
     };
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
