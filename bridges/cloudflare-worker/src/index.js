@@ -1894,7 +1894,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.1";
+const BRIDGE_VERSION = "2026.11.21.2";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();

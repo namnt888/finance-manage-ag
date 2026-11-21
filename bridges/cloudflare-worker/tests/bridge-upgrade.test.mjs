@@ -309,7 +309,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.1"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.2"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
