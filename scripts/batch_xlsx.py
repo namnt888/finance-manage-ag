@@ -627,6 +627,7 @@ def main():
     p_gen.add_argument("--template", help="Optional custom template .xlsx path")
     p_gen.add_argument("--batch-id", help="Load batch_items from Live DB (Turso) by batch UUID")
     p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Live DB (Turso)")
+    p_gen.add_argument("--from-autopay-month", help="Pre-fill Excel batch directly from card_autopay_cycles/items for YYYY-MM")
     p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
     p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
 
@@ -654,10 +655,40 @@ def main():
                     items = json.load(f)
             else:
                 items = json.loads(args.items_json)
+        elif args.from_autopay_month:
+            from scripts.neon_cli import run_sql
+            rows = run_sql(
+                """
+                SELECT i.statement_amount AS amount,
+                       c.cluster_name, c.cycle_month,
+                       card.name AS card_name, card.receiver_name AS card_receiver,
+                       card.account_number AS card_acc_num, card.bank_number AS card_bank_num,
+                       card.bank_receive AS card_bank_code,
+                       sb.name AS bank_name, sb.receiver_name AS bank_receiver, sb.account_number AS bank_acc_num
+                FROM public.card_autopay_items i
+                JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+                JOIN public.accounts card ON card.id = i.card_account_id
+                LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
+                WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'
+                ORDER BY c.payment_due_day ASC, card.name ASC
+                """,
+                [args.from_autopay_month],
+            ).get("rows", [])
+            if not rows:
+                raise SystemExit(f"No pending card_autopay_items found for month {args.from_autopay_month}")
+            items = []
+            for r in rows:
+                items.append({
+                    "receiver_name": r.get("bank_receiver") or r.get("card_receiver") or "NGUYEN THANH NAM",
+                    "bank_number": r.get("bank_acc_num") or r.get("card_bank_num") or r.get("card_acc_num") or "",
+                    "bank_code": r.get("card_bank_code") or (r.get("bank_name") or r.get("card_name") or "").split()[0].upper(),
+                    "amount": int(round(float(r.get("amount") or 0))),
+                    "note": f"Batch {args.from_autopay_month} {r.get('card_name')}",
+                })
         elif args.batch_id or args.latest_batch:
             _, items = fetch_batch_items_from_neon(batch_id=args.batch_id, bank_type=args.bank)
         else:
-            raise SystemExit("Must provide --items-json, --batch-id, or --latest-batch")
+            raise SystemExit("Must provide --items-json, --batch-id, --latest-batch, or --from-autopay-month")
 
         out_path = args.output or os.path.join(
             REPO_ROOT,

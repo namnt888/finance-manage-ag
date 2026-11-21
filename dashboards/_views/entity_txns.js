@@ -828,7 +828,66 @@ class EntityPageView {
     `;
     this.selScope.value = this.state.periodScope;
     this.selScope.onchange = (e) => { this.state.periodScope = e.target.value; this.state.page = 1; this.renderReportAndTxns(); };
-    grid.appendChild(this.selScope);
+
+    if (this.ui && typeof this.ui.createAutocompleteSelect === "function") {
+      this.selScope.style.display = "none";
+      grid.appendChild(this.selScope);
+
+      this.buildCycleOptionsForYear = (yr) => {
+        const filteredCycles = yr === "ALL" ? this.allCycles : this.allCycles.filter((c) => c.startsWith(`${yr}-`));
+        const opts = [
+          { value: yr === "ALL" ? "ALL" : `YEAR_${yr}`, label: yr === "ALL" ? `♾️ ${this.tr("Tất cả kỳ", "All cycles")}` : `♾️ ${this.tr("Cả năm", "Full Year")} ${yr}` },
+        ];
+        if (yr === "ALL" || (this.currentCycle && this.currentCycle.startsWith(`${yr}-`))) {
+          opts.push({ value: "CURRENT_CYCLE", label: `📅 ${this.tr("Kỳ mới nhất", "Latest")} (${this.formatCycleRange(this.currentCycle, billingDay)})` });
+        }
+        filteredCycles.forEach((c) => {
+          opts.push({ value: `CYCLE_${c}`, label: `📅 ${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(c, billingDay)}` });
+        });
+        return opts;
+      };
+
+      const getDerivedYear = (scope) => {
+        if (scope === "ALL") return "ALL";
+        if (scope === "CURRENT_CYCLE") return (this.currentCycle || "").slice(0, 4) || "ALL";
+        if (scope.startsWith("YEAR_")) return scope.slice(5);
+        if (scope.startsWith("CYCLE_")) return scope.slice(6, 10);
+        return "ALL";
+      };
+      this.getDerivedYear = getDerivedYear;
+
+      const initYr = getDerivedYear(this.state.periodScope);
+      this.yearPicker = this.ui.createAutocompleteSelect({
+        options: [
+          { value: "ALL", label: `♾️ ${this.tr("Tất cả năm", "All years")}` },
+          ...this.allYears.map((y) => ({ value: y, label: `🗓️ ${this.tr("Năm", "Year")} ${y}` })),
+        ],
+        value: initYr,
+        placeholder: this.tr("Chọn năm...", "Year..."),
+        width: "130px",
+        onChange: (newYr) => {
+          this.state.periodScope = newYr === "ALL" ? "ALL" : `YEAR_${newYr}`;
+          this.state.page = 1;
+          this.renderReportAndTxns();
+        },
+      });
+      grid.appendChild(this.yearPicker.el);
+
+      this.cyclePicker = this.ui.createAutocompleteSelect({
+        options: this.buildCycleOptionsForYear(initYr),
+        value: this.state.periodScope,
+        placeholder: this.tr("Chọn kỳ...", "Cycle..."),
+        width: "195px",
+        onChange: (newScope) => {
+          this.state.periodScope = newScope;
+          this.state.page = 1;
+          this.renderReportAndTxns();
+        },
+      });
+      grid.appendChild(this.cyclePicker.el);
+    } else {
+      grid.appendChild(this.selScope);
+    }
 
     this.entireCycleBtn = document.createElement("button");
     this.entireCycleBtn.type = "button";
@@ -1434,6 +1493,11 @@ class EntityPageView {
   updateFilterControlsUI() {
     if (this.selScope && this.selScope.value !== this.state.periodScope) {
       this.selScope.value = this.state.periodScope;
+    }
+    if (this.yearPicker && this.cyclePicker && this.getDerivedYear && this.buildCycleOptionsForYear) {
+      const yr = this.getDerivedYear(this.state.periodScope);
+      this.yearPicker.setValue(yr);
+      this.cyclePicker.setOptions(this.buildCycleOptionsForYear(yr), this.state.periodScope);
     }
     if (this.entireCycleBtn) {
       this.entireCycleBtn.classList.toggle("active", this.state.periodScope === "ALL");
@@ -2229,6 +2293,12 @@ class EntityPageView {
   }
 
   async mount() {
+    try {
+      if (await this.app.vault.adapter.exists("dashboards/_views/ui_components.js")) {
+        const uiCode = await this.app.vault.adapter.read("dashboards/_views/ui_components.js");
+        this.ui = new Function(uiCode)();
+      }
+    } catch (e) {}
     const root = this.dv.el("div", "", { cls: "ep-clean-root" });
     this.injectStyles(root);
 

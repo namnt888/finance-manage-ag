@@ -9,8 +9,12 @@ title: System Settings & Automation Control Center
 
 ```dataviewjs
 const BRIDGE_URL = "https://finance-manage-ag-bridge.namnt05.workers.dev";
+const SNAPSHOT_REL_PATH = "dashboards/_data/neon_snapshot.json";
+const uiCode = await app.vault.adapter.read("dashboards/_views/ui_components.js");
+const ui = new Function(uiCode)();
+
 const root = dv.el("div", "");
-root.style.cssText = "font-family:var(--font-interface);max-width:860px;display:flex;flex-direction:column;gap:14px;";
+root.style.cssText = "font-family:var(--font-interface);max-width:880px;display:flex;flex-direction:column;gap:14px;";
 
 const getToken = () => {
   try { return localStorage.getItem("ep_bridge_token") || ""; } catch { return ""; }
@@ -24,6 +28,20 @@ const inputStyle = "padding:6px 8px;border-radius:6px;border:1px solid var(--bac
 const btnStyle = "padding:7px 14px;border-radius:7px;border:1px solid var(--interactive-accent);background:var(--interactive-accent);color:var(--text-on-accent);font-weight:600;cursor:pointer;";
 
 let state = null;
+let bankOptions = [];
+try {
+  if (await app.vault.adapter.exists(SNAPSHOT_REL_PATH)) {
+    const snap = JSON.parse(await app.vault.adapter.read(SNAPSHOT_REL_PATH));
+    bankOptions = (snap.balances || [])
+      .filter((b) => b.is_active && b.type !== "credit_card")
+      .map((b) => ({
+        value: b.account_name,
+        label: b.account_name,
+        sublabel: b.account_number || b.type,
+        img: b.image_url || "",
+      }));
+  }
+} catch {}
 
 async function fetchSettings() {
   const tok = getToken();
@@ -76,7 +94,7 @@ function renderUI() {
     <div style="${cardStyle}">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <h3 style="margin:0;">💳 1. Lịch Nhắc & Auto-Pay Cụm Thẻ Tín Dụng</h3>
-        <span style="font-size:12px;color:var(--text-muted);">Cron giờ VN (Tự động đọc từ Live DB)</span>
+        <span style="font-size:12px;color:var(--text-muted);">Cron giờ VN (Đọc trực tiếp từ Live DB)</span>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
@@ -105,7 +123,7 @@ function renderUI() {
           <input id="sal-en" type="checkbox" ${sal.enabled ? "checked" : ""} /> Bật hỏi nhận lương
         </label>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
           Ngày hỏi hàng tháng
           <input id="sal-day" type="number" min="1" max="31" value="${sal.day_of_month ?? 30}" style="${inputStyle}" />
@@ -114,10 +132,10 @@ function renderUI() {
           Giờ hỏi (VN)
           <input id="sal-hour" type="number" min="0" max="23" value="${sal.hour_vn ?? 18}" style="${inputStyle}" />
         </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
-          Tài khoản nhận lương
-          <input id="sal-acct" type="text" value="${sal.account_name || "Vcb Salad"}" style="${inputStyle}" />
-        </label>
+        <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+          <span>Tài khoản nhận lương (Search & Select)</span>
+          <div id="sal-acct-slot"></div>
+        </div>
       </div>
     </div>
 
@@ -126,20 +144,30 @@ function renderUI() {
         <h3 style="margin:0;">🔁 3. Dịch Vụ Vcb Digi (Auto-Transfer Mùng 1 & Hỏi Paid Từng Gói)</h3>
         <span style="font-weight:700;color:var(--interactive-accent);">Tổng gánh đang BẬT: ${totalOn.toLocaleString("vi-VN")} ₫ / tháng</span>
       </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:12px;font-size:12px;">
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span>TK Nguồn Auto-Transfer (Mùng 1)</span>
+          <div id="svc-src-slot"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span>TK Đích Giữ Tiền Dịch Vụ</span>
+          <div id="svc-tgt-slot"></div>
+        </div>
+      </div>
       <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px;font-size:12.5px;">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="svc-autoxfer" type="checkbox" ${svc.auto_transfer_enabled ? "checked" : ""} />
-          Tự chuyển <b>${svc.source_account || "Vcb Salad"} &rarr; ${svc.target_account || "Vcb Digi"}</b> vào ngày
+          Tự động chuyển mùng
           <input id="svc-xferday" type="number" min="1" max="28" value="${svc.auto_transfer_day ?? 1}" style="${inputStyle}width:56px;" />
         </label>
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="svc-precheck" type="checkbox" ${svc.pre_check_enabled ? "checked" : ""} />
-          Check số dư Vcb Digi trước 1 ngày (chỉ báo khi thiếu)
+          Check số dư trước 1 ngày (chỉ báo khi thiếu)
         </label>
       </div>
       <div id="svc-items-list" style="display:flex;flex-direction:column;gap:8px;">
         ${items.map((it, idx) => `
-          <div style="display:grid;grid-template-columns:40px 1fr 130px 90px;gap:8px;align-items:center;padding:8px;border-radius:8px;background:var(--background-primary);border:1px solid var(--background-modifier-border);">
+          <div style="display:grid;grid-template-columns:40px 1fr 130px 95px;gap:8px;align-items:center;padding:8px;border-radius:8px;background:var(--background-primary);border:1px solid var(--background-modifier-border);">
             <input type="checkbox" class="svc-en" data-idx="${idx}" ${it.enabled ? "checked" : ""} title="Bật/Tắt dịch vụ này" />
             <input type="text" class="svc-name" data-idx="${idx}" value="${it.name}" style="${inputStyle}" />
             <input type="number" class="svc-amt" data-idx="${idx}" value="${it.amount}" style="${inputStyle}" />
@@ -157,6 +185,33 @@ function renderUI() {
       <span id="sys-status" style="font-size:12.5px;color:var(--text-muted);"></span>
     </div>
   `;
+
+  const salAcctPicker = ui.createAutocompleteSelect({
+    options: bankOptions,
+    value: sal.account_name || "Vcb Salad",
+    placeholder: "Chọn tài khoản nhận lương...",
+    width: "100%",
+    showAvatar: true,
+  });
+  root.querySelector("#sal-acct-slot").appendChild(salAcctPicker.el);
+
+  const svcSrcPicker = ui.createAutocompleteSelect({
+    options: bankOptions,
+    value: svc.source_account || "Vcb Salad",
+    placeholder: "Chọn TK nguồn...",
+    width: "100%",
+    showAvatar: true,
+  });
+  root.querySelector("#svc-src-slot").appendChild(svcSrcPicker.el);
+
+  const svcTgtPicker = ui.createAutocompleteSelect({
+    options: bankOptions,
+    value: svc.target_account || "Vcb Digi",
+    placeholder: "Chọn TK đích...",
+    width: "100%",
+    showAvatar: true,
+  });
+  root.querySelector("#svc-tgt-slot").appendChild(svcTgtPicker.el);
 
   root.querySelector("#sys-reload-btn").onclick = () => fetchSettings();
   root.querySelector("#sys-save-btn").onclick = async () => {
@@ -181,12 +236,12 @@ function renderUI() {
         enabled: root.querySelector("#sal-en").checked,
         day_of_month: Number(root.querySelector("#sal-day").value || 30),
         hour_vn: Number(root.querySelector("#sal-hour").value || 18),
-        account_name: root.querySelector("#sal-acct").value.trim() || "Vcb Salad",
+        account_name: salAcctPicker.getValue() || "Vcb Salad",
         default_amount: sal.default_amount || 0,
       },
       services_digi: {
-        source_account: svc.source_account || "Vcb Salad",
-        target_account: svc.target_account || "Vcb Digi",
+        source_account: svcSrcPicker.getValue() || "Vcb Salad",
+        target_account: svcTgtPicker.getValue() || "Vcb Digi",
         auto_transfer_enabled: root.querySelector("#svc-autoxfer").checked,
         auto_transfer_day: Number(root.querySelector("#svc-xferday").value || 1),
         pre_check_enabled: root.querySelector("#svc-precheck").checked,

@@ -193,7 +193,7 @@ export function createAutopayCycleTools({
 
   async function discoverCardClusters(env, cycleMonth) {
     await ensureAutopayTables(env);
-    const [cards, banks, balances, savedCycles, savedItems] = await Promise.all([
+    const [cards, banks, balances, savedCycles, savedItems, cardIncomes] = await Promise.all([
       queryPrimary(env, "SELECT id, name, parent_id, billing_day, payment_due_day, account_number FROM public.accounts WHERE type = 'credit_card' AND is_active = 1 ORDER BY name"),
       queryPrimary(env, "SELECT id, name, parent_id, account_number FROM public.accounts WHERE type = 'bank' AND is_active = 1 ORDER BY name"),
       queryPrimary(env, "SELECT account_id, account_name, type, own_balance, available_balance, effective_credit_limit FROM public.v_account_available_balance WHERE is_active = 1"),
@@ -205,7 +205,17 @@ export function createAutopayCycleTools({
          WHERE c.cycle_month = $1`,
         [cycleMonth],
       ).catch(() => []),
+      queryPrimary(
+        env,
+        `SELECT account_id, SUM(amount) AS paid_amount
+         FROM public.transactions
+         WHERE status = 'posted' AND type = 'income' AND substr(occurred_at, 1, 7) = $1
+         GROUP BY account_id`,
+        [cycleMonth],
+      ).catch(() => []),
     ]);
+
+    const paidByCardId = new Map(cardIncomes.map((r) => [r.account_id, Number(r.paid_amount || 0)]));
 
     const cardById = new Map(cards.map((c) => [c.id, c]));
     const balById = new Map(balances.map((b) => [b.account_id, b]));
@@ -254,13 +264,17 @@ export function createAutopayCycleTools({
         const savedItem = savedItemMap.get(card.id) || null;
         const statementAmount = savedItem ? Number(savedItem.statement_amount || 0) : 0;
         const hasStatement = Boolean(savedItem);
+        const paidInMonth = Number(paidByCardId.get(card.id) || 0);
+        const autoPaidDetected = statementAmount > 0 && paidInMonth >= statementAmount;
         return {
           card_account_id: card.id,
           card_name: card.name,
           statement_amount: statementAmount,
           has_statement: hasStatement,
           utilized_debt_db: utilizedDebt,
-          item_status: savedItem?.status || "pending",
+          paid_in_month: paidInMonth,
+          auto_paid_detected: autoPaidDetected,
+          item_status: autoPaidDetected ? "paid" : (savedItem?.status || "pending"),
           bank_out_txn_id: savedItem?.bank_out_txn_id || null,
           card_in_txn_id: savedItem?.card_in_txn_id || null,
           zero_debt_reminder: statementAmount <= 0 ? ZERO_DEBT_NOTE : null,
@@ -270,11 +284,16 @@ export function createAutopayCycleTools({
       const totalBatch = saved
         ? cardDetails.reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
         : 0;
+      const remainingUnpaid = saved
+        ? cardDetails.filter((c) => !c.auto_paid_detected && c.item_status !== "paid").reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
+        : 0;
+      const allDirectPaid = totalBatch > 0 && remainingUnpaid === 0;
+      const effectiveStatus = allDirectPaid ? "completed" : (saved?.status || "missing_batch");
       const bankBal = raw.source_bank ? balById.get(raw.source_bank.id) : null;
       const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
       const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
       const bankYieldBalance = Math.max(0, bankAvailableBalance - bankOwnBalance);
-      const exactShortfall = totalBatch > 0 ? Math.max(0, Math.round(totalBatch - bankOwnBalance)) : 0;
+      const exactShortfall = remainingUnpaid > 0 ? Math.max(0, Math.round(remainingUnpaid - bankOwnBalance)) : 0;
       const roundedShortfall = roundUpTopup(exactShortfall);
 
       clusters.push({
@@ -286,7 +305,9 @@ export function createAutopayCycleTools({
         source_bank_name: raw.source_bank?.name || null,
         payment_due_day: raw.payment_due_day,
         due_date: raw.due_date,
-        status: saved?.status || "missing_batch",
+        status: effectiveStatus,
+        all_direct_paid: allDirectPaid,
+        remaining_unpaid_amount: remainingUnpaid,
         total_amount: totalBatch,
         bank_own_balance: bankOwnBalance,
         bank_yield_balance: bankYieldBalance,
@@ -336,6 +357,9 @@ export function createAutopayCycleTools({
     return cards.map((c) => {
       const amt = c.has_statement ? c.statement_amount : (useDbFallback ? c.utilized_debt_db : 0);
       if (amt > 0) {
+        if (c.auto_paid_detected) {
+          return `• *${c.card_name}*: *${fmtVnd(amt)}* ✅ _(Đã paid trực tiếp — không nhắc lại)_`;
+        }
         const suffix = !c.has_statement && useDbFallback ? " _(dư nợ DB tạm tính)_" : "";
         return `• *${c.card_name}*: *${fmtVnd(amt)}*${suffix}`;
       }

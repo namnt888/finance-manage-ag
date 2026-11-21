@@ -1,14 +1,16 @@
 ---
-title: "02 — People Debt Matrix (Grouped by Person & Cycle Filter)"
+title: "02 — People Debt Matrix (Grouped by Person & Year/Cycle Cascade)"
 tags: [dashboard, people, debt, interactive]
 ---
 
-# 🤝 Bảng Công Nợ Cá Nhân (Gộp Theo Người & Lọc Theo Kỳ)
+# 🤝 Bảng Công Nợ Cá Nhân (Search, Avatar, Year↔Cycle Cascade & Sort)
 
-> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]]
+> 🔗 **Điều hướng nhanh:** [[dashboards/00-Command-Center|🏠 Command Center]] • [[people/_INDEX|🤝 Danh Bạ Công Nợ]] • [[accounts/banks/_INDEX|🗺️ Cheat Sheet Bank]] • [[dashboards/08-System-Settings|⚙️ System Settings]]
 
 ```dataviewjs
-const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0))) ;
+const fmtVND = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(Number(n || 0)));
+const uiCode = await app.vault.adapter.read("dashboards/_views/ui_components.js");
+const ui = new Function(uiCode)();
 
 function slugifyVi(str) {
   return String(str || "")
@@ -24,111 +26,350 @@ try {
   const rawSnap = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json");
   const snap = JSON.parse(rawSnap);
   const debts = snap.debts || [];
+  const peopleMeta = {};
+  (snap.people || []).forEach((p) => {
+    if (p.person_name) peopleMeta[String(p.person_name).toLowerCase()] = p;
+  });
+
+  const allCycles = Array.from(new Set(debts.map((d) => d.debt_cycle_tag).filter(Boolean))).sort().reverse();
+  const allYears = Array.from(new Set(allCycles.map((c) => c.slice(0, 4)).filter(Boolean))).sort().reverse();
+  const allPeopleNames = Array.from(new Set(debts.map((d) => d.person_name).filter(Boolean))).sort();
+
+  const state = {
+    mode: "person",
+    search: "",
+    year: "ALL",
+    cycle: "ALL",
+    person: "ALL",
+    actionFilter: "UNPAID", // UNPAID | ALL | PAID | HAS_SHEET
+    sortKey: "net_debt",
+    sortDir: "desc",
+  };
 
   const root = dv.el("div", "");
-  const allCycles = Array.from(new Set(debts.map(d => d.debt_cycle_tag).filter(Boolean))).sort().reverse();
-  const allPeople = Array.from(new Set(debts.map(d => d.person_name).filter(Boolean))).sort();
+  root.style.cssText = "font-family:var(--font-interface);";
 
   const filterBar = document.createElement("div");
-  filterBar.style.cssText = "display:flex;flex-wrap:wrap;gap:10px;background:var(--background-secondary);padding:10px 12px;border-radius:10px;margin-bottom:14px;border:1px solid var(--background-modifier-border);";
-  filterBar.innerHTML =
-    '<label style="font-size:12px;font-weight:600;">Chế độ: <select id="p-mode"><option value="person">👤 Gộp theo Người (Gọn)</option><option value="cycle">📅 Bảng chi tiết theo Kỳ</option></select></label>' +
-    '<label style="font-size:12px;font-weight:600;">Kỳ nợ: <select id="p-cycle"><option value="ALL">Tất cả kỳ</option>' + allCycles.map(c => '<option value="' + c + '">' + c + '</option>').join("") + '</select></label>' +
-    '<label style="font-size:12px;font-weight:600;">Người: <select id="p-person"><option value="ALL">Tất cả (' + allPeople.length + ')</option>' + allPeople.map(p => '<option value="' + p + '">' + p + '</option>').join("") + '</select></label>' +
-    '<label style="font-size:12px;font-weight:600;">Trạng thái: <select id="p-status"><option value="UNPAID">🔥 Còn dư nợ (!= 0)</option><option value="ALL">Tất cả (Gồm đã trả hết)</option></select></label>';
+  filterBar.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--background-secondary);padding:10px 12px;border-radius:10px;margin-bottom:14px;border:1px solid var(--background-modifier-border);";
+
+  const searchInput = document.createElement("input");
+  searchInput.type = "text";
+  searchInput.placeholder = "🔍 Tìm tên người, kỳ nợ, số tiền...";
+  searchInput.style.cssText = "flex:1;min-width:190px;height:32px;padding:0 10px;border-radius:7px;border:1.5px solid var(--interactive-accent);background:var(--background-primary);color:var(--text-normal);font-size:12.5px;";
+  searchInput.oninput = (e) => { state.search = e.target.value; render(); };
+  filterBar.appendChild(searchInput);
+
+  const modePicker = ui.createAutocompleteSelect({
+    options: [
+      { value: "person", label: "👤 Gộp theo Người" },
+      { value: "cycle", label: "📅 Chi tiết theo Kỳ" },
+    ],
+    value: state.mode,
+    placeholder: "Chế độ",
+    width: "160px",
+    onChange: (v) => { state.mode = v; render(); },
+  });
+  filterBar.appendChild(modePicker.el);
+
+  const personOptions = [
+    { value: "ALL", label: `Tất cả người (${allPeopleNames.length})`, img: "" },
+    ...allPeopleNames.map((name) => {
+      const meta = peopleMeta[name.toLowerCase()] || {};
+      return { value: name, label: name, sublabel: meta.person_label || "", img: meta.image_url || "" };
+    }),
+  ];
+  const personPicker = ui.createAutocompleteSelect({
+    options: personOptions,
+    value: state.person,
+    placeholder: "Chọn người...",
+    width: "175px",
+    showAvatar: true,
+    onChange: (v) => { state.person = v; render(); },
+  });
+  filterBar.appendChild(personPicker.el);
+
+  const actionPicker = ui.createAutocompleteSelect({
+    options: [
+      { value: "UNPAID", label: "🔥 Còn nợ (Cần Repay)" },
+      { value: "PAID", label: "✅ Đã trả hết (= 0)" },
+      { value: "HAS_SHEET", label: "📄 Có Google Sheet" },
+      { value: "ALL", label: "📋 Tất cả trạng thái" },
+    ],
+    value: state.actionFilter,
+    placeholder: "Thao tác / Trạng thái",
+    width: "185px",
+    onChange: (v) => { state.actionFilter = v; render(); },
+  });
+  filterBar.appendChild(actionPicker.el);
+
+  const buildCycleOptionsForYear = (yr) => {
+    const filteredCycles = yr === "ALL" ? allCycles : allCycles.filter((c) => c.startsWith(`${yr}-`));
+    return [
+      { value: "ALL", label: yr === "ALL" ? `♾️ Tất cả kỳ (${filteredCycles.length})` : `♾️ Cả năm ${yr} (${filteredCycles.length} kỳ)` },
+      ...filteredCycles.map((c) => ({ value: c, label: `📅 Kỳ ${c}` })),
+    ];
+  };
+
+  let cyclePicker = null;
+  const yearPicker = ui.createAutocompleteSelect({
+    options: [
+      { value: "ALL", label: "♾️ Tất cả năm" },
+      ...allYears.map((y) => ({ value: y, label: `🗓️ Năm ${y}` })),
+    ],
+    value: state.year,
+    placeholder: "Chọn năm...",
+    width: "140px",
+    onChange: (newYear) => {
+      state.year = newYear;
+      // Cascade Year -> Cycle consistently
+      if (newYear === "ALL") {
+        state.cycle = "ALL";
+      } else if (state.cycle !== "ALL" && !state.cycle.startsWith(`${newYear}-`)) {
+        state.cycle = "ALL";
+      }
+      cyclePicker.setOptions(buildCycleOptionsForYear(state.year), state.cycle);
+      updateEntireBtn();
+      render();
+    },
+  });
+  filterBar.appendChild(yearPicker.el);
+
+  cyclePicker = ui.createAutocompleteSelect({
+    options: buildCycleOptionsForYear(state.year),
+    value: state.cycle,
+    placeholder: "Chọn kỳ nợ...",
+    width: "170px",
+    onChange: (newCycle) => {
+      state.cycle = newCycle;
+      // Cascade Cycle -> Year consistently
+      if (newCycle !== "ALL") {
+        const yr = newCycle.slice(0, 4);
+        if (state.year !== yr) {
+          state.year = yr;
+          yearPicker.setValue(yr);
+          cyclePicker.setOptions(buildCycleOptionsForYear(yr), newCycle);
+        }
+      }
+      updateEntireBtn();
+      render();
+    },
+  });
+  filterBar.appendChild(cyclePicker.el);
+
+  const entireBtn = document.createElement("button");
+  entireBtn.type = "button";
+  entireBtn.textContent = "♾️ Entire Year / All";
+  entireBtn.style.cssText = "height:32px;padding:0 10px;border-radius:7px;cursor:pointer;font-size:12px;font-weight:700;border:1px solid var(--interactive-accent);";
+  function updateEntireBtn() {
+    const isAll = state.year === "ALL" && state.cycle === "ALL";
+    entireBtn.style.background = isAll ? "var(--interactive-accent)" : "var(--background-primary)";
+    entireBtn.style.color = isAll ? "var(--text-on-accent)" : "var(--text-normal)";
+  }
+  entireBtn.onclick = () => {
+    state.year = "ALL";
+    state.cycle = "ALL";
+    yearPicker.setValue("ALL");
+    cyclePicker.setOptions(buildCycleOptionsForYear("ALL"), "ALL");
+    updateEntireBtn();
+    render();
+  };
+  updateEntireBtn();
+  filterBar.appendChild(entireBtn);
+
   root.appendChild(filterBar);
 
   const bodyDiv = document.createElement("div");
   root.appendChild(bodyDiv);
 
-  function render() {
-    const mode = filterBar.querySelector("#p-mode").value;
-    const cycle = filterBar.querySelector("#p-cycle").value;
-    const person = filterBar.querySelector("#p-person").value;
-    const status = filterBar.querySelector("#p-status").value;
+  function sortIcon(key) {
+    if (state.sortKey !== key) return "↕";
+    return state.sortDir === "desc" ? "↓" : "↑";
+  }
 
-    const filtered = debts.filter(d => {
-      if (cycle !== "ALL" && d.debt_cycle_tag !== cycle) return false;
-      if (person !== "ALL" && d.person_name !== person) return false;
-      if (status === "UNPAID" && Math.round(Number(d.net_debt || 0)) === 0) return false;
+  function toggleSort(key) {
+    if (state.sortKey === key) {
+      state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+    } else {
+      state.sortKey = key;
+      state.sortDir = "desc";
+    }
+    render();
+  }
+
+  function numCmp(a, b, key) {
+    const va = Number(a[key] || 0);
+    const vb = Number(b[key] || 0);
+    return state.sortDir === "desc" ? vb - va : va - vb;
+  }
+
+  function thSort(key, label) {
+    return `<th class="dm-sort-th" data-sort="${key}" style="text-align:right;cursor:pointer;user-select:none;white-space:nowrap;">${label} <span style="opacity:0.7;">${sortIcon(key)}</span></th>`;
+  }
+
+  function render() {
+    const q = ui.foldVi(state.search);
+    const filtered = debts.filter((d) => {
+      if (state.year !== "ALL" && !String(d.debt_cycle_tag || "").startsWith(`${state.year}-`)) return false;
+      if (state.cycle !== "ALL" && d.debt_cycle_tag !== state.cycle) return false;
+      if (state.person !== "ALL" && d.person_name !== state.person) return false;
+      const net = Math.round(Number(d.net_debt || 0));
+      if (state.actionFilter === "UNPAID" && net <= 0) return false;
+      if (state.actionFilter === "PAID" && net !== 0) return false;
+      if (state.actionFilter === "HAS_SHEET" && !d.sheet_url) return false;
+      if (q) {
+        const meta = peopleMeta[String(d.person_name || "").toLowerCase()] || {};
+        const hay = ui.foldVi(`${d.person_name} ${meta.person_label || ""} ${d.debt_cycle_tag} ${Math.round(Number(d.net_debt || 0))} ${Math.round(Number(d.total_original || 0))}`);
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
 
     const totalNet = filtered.reduce((s, r) => s + Number(r.net_debt || 0), 0);
 
-    if (mode === "person") {
+    if (state.mode === "person") {
       const byPerson = {};
-      filtered.forEach(d => {
+      filtered.forEach((d) => {
         const p = d.person_name || "Khác";
-        if (!byPerson[p]) byPerson[p] = { person_name: p, wiki_path: d.wiki_path || ("people/" + slugifyVi(p)), sheet_url: d.sheet_url, total_net: 0, cycles: [] };
-        byPerson[p].total_net += Number(d.net_debt || 0);
+        const meta = peopleMeta[p.toLowerCase()] || {};
+        if (!byPerson[p]) {
+          byPerson[p] = {
+            person_name: p,
+            image_url: d.image_url || meta.image_url || "",
+            wiki_path: d.wiki_path || meta.wiki_path || ("people/" + slugifyVi(p)),
+            sheet_url: d.sheet_url || meta.sheet_url || null,
+            total_original: 0,
+            total_cashback: 0,
+            total_final_price: 0,
+            total_repaid: 0,
+            net_debt: 0,
+            cycles: [],
+          };
+        }
+        byPerson[p].total_original += Number(d.total_original || 0);
+        byPerson[p].total_cashback += Number(d.total_cashback || 0);
+        byPerson[p].total_final_price += Number(d.total_final_price || 0);
+        byPerson[p].total_repaid += Number(d.total_repaid || 0);
+        byPerson[p].net_debt += Number(d.net_debt || 0);
         if (!byPerson[p].sheet_url && d.sheet_url) byPerson[p].sheet_url = d.sheet_url;
         byPerson[p].cycles.push(d);
       });
-      const groups = Object.values(byPerson).sort((a, b) => b.total_net - a.total_net);
-      const sheetGroups = groups.filter(g => Boolean(g.sheet_url));
-      const otherGroups = groups.filter(g => !g.sheet_url);
-      const renderGroupList = (arr, startOpenIdx = 4) => arr.map((g, i) =>
-        '<details style="background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:10px;margin-bottom:8px;padding:8px 12px;" ' + (i < startOpenIdx ? "open" : "") + '>' +
-          '<summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;">' +
-            '<span style="display:inline-flex;align-items:center;gap:8px;">' +
-              '<a class="internal-link" data-href="' + g.wiki_path + '" style="display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;background:#b45309;color:#ffffff !important;font-weight:700;font-size:12px;text-decoration:none !important;">👤 ' + g.person_name + ' ↗</a>' +
-              '<span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">' + g.cycles.length + ' kỳ</span>' +
-              (g.sheet_url ? '<a href="' + g.sheet_url + '" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Google Sheet</a>' : '') +
-            '</span>' +
-            '<span style="display:inline-flex;padding:3px 10px;border-radius:999px;background:' + (g.total_net > 0 ? '#be123c' : '#15803d') + ';color:#ffffff !important;font-size:12px;font-weight:800;">' + fmtVND(g.total_net) + '</span>' +
-          '</summary>' +
-          '<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">' +
-            '<thead><tr><th style="text-align:left;">Kỳ nợ</th><th style="text-align:right;">Tổng gốc</th><th style="text-align:right;">Cashback</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th><th style="text-align:right;">Thao tác</th></tr></thead>' +
-            '<tbody>' +
-              g.cycles.map(c =>
-                '<tr>' +
-                  '<td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">' + c.debt_cycle_tag + '</span></td>' +
-                  '<td style="text-align:right;">' + fmtVND(c.total_original) + '</td>' +
-                  '<td style="text-align:right;color:#16a34a;font-weight:600;">' + fmtVND(c.total_cashback) + '</td>' +
-                  '<td style="text-align:right;font-weight:600;">' + fmtVND(c.total_final_price) + '</td>' +
-                  '<td style="text-align:right;color:#16a34a;font-weight:600;">' + fmtVND(c.total_repaid) + '</td>' +
-                  '<td style="text-align:right;font-weight:800;color:' + (Number(c.net_debt) > 0 ? '#e11d48' : '#16a34a') + ';">' + fmtVND(c.net_debt) + '</td>' +
-                  '<td style="text-align:right;">' + (Number(c.net_debt) > 0 ? '<button type="button" class="dm-repay-btn" data-person="' + g.person_name + '" data-cycle="' + c.debt_cycle_tag + '" data-amt="' + Math.round(Number(c.net_debt)) + '" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>' : '✅') + '</td>' +
-                '</tr>'
-              ).join("") +
-            '</tbody>' +
-          '</table>' +
-        '</details>'
-      ).join("");
-      const sheetSum = sheetGroups.reduce((s, g) => s + g.total_net, 0);
-      const otherSum = otherGroups.reduce((s, g) => s + g.total_net, 0);
-      bodyDiv.innerHTML =
-        '<div style="margin-bottom:10px;font-weight:800;">📌 Tổng Dư Nợ Đang Lọc: <span style="color:#e11d48;">' + fmtVND(totalNet) + '</span> (' + groups.length + ' người)</div>' +
-        (sheetGroups.length ? '<div style="font-size:12px;font-weight:800;margin:10px 0 6px;color:#0369a1;">📊 Nhóm Có Google Sheet (' + sheetGroups.length + ' người • ' + fmtVND(sheetSum) + ')</div>' + renderGroupList(sheetGroups, 6) : '') +
-        (otherGroups.length ? '<div style="font-size:12px;font-weight:800;margin:14px 0 6px;color:var(--text-muted);">👤 Nhóm Khác (' + otherGroups.length + ' người • ' + fmtVND(otherSum) + ')</div>' + renderGroupList(otherGroups, 2) : '');
-      bodyDiv.querySelectorAll(".dm-repay-btn").forEach(btn => {
-        btn.onclick = async () => {
-          const p = btn.getAttribute("data-person");
-          const cyc = btn.getAttribute("data-cycle");
-          const amt = btn.getAttribute("data-amt");
-          const promptText = "Ghi nhận trả nợ kỳ " + cyc + ": " + p + " đã trả " + fmtVND(amt) + " VND, rồi sync Google Sheet cho " + p + " kỳ " + cyc + " giúp mình.";
-          try { await navigator.clipboard.writeText(promptText); new Notice("📋 Đã copy Prompt Repay " + cyc + " cho " + p + "!"); }
-          catch (e) { new Notice(promptText); }
-        };
-      });
+
+      const groups = Object.values(byPerson).sort((a, b) => numCmp(a, b, state.sortKey));
+      groups.forEach((g) => g.cycles.sort((a, b) => numCmp(a, b, state.sortKey)));
+
+      const sheetGroups = groups.filter((g) => Boolean(g.sheet_url));
+      const otherGroups = groups.filter((g) => !g.sheet_url);
+
+      const renderGroupList = (arr, startOpenIdx = 4) => arr.map((g, i) => `
+        <details style="background:var(--background-secondary);border:1px solid var(--background-modifier-border);border-radius:10px;margin-bottom:8px;padding:8px 12px;" ${i < startOpenIdx ? "open" : ""}>
+          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;gap:8px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              ${ui.renderAvatarHtml(g.image_url, g.person_name, 26)}
+              <a class="internal-link" data-href="${ui.escHtml(g.wiki_path)}" style="display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;background:#b45309;color:#ffffff !important;font-weight:700;font-size:12px;text-decoration:none !important;">${ui.escHtml(g.person_name)} ↗</a>
+              <span style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#4338ca;color:#ffffff !important;font-size:11px;font-weight:700;">${g.cycles.length} kỳ</span>
+              ${g.sheet_url ? `<a href="${ui.escHtml(g.sheet_url)}" target="_blank" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#0369a1;color:#ffffff !important;font-size:11px;font-weight:700;text-decoration:none !important;">📄 Sheet</a>` : ""}
+            </span>
+            <span style="display:inline-flex;padding:3px 10px;border-radius:999px;background:${g.net_debt > 0 ? "#be123c" : "#15803d"};color:#ffffff !important;font-size:12px;font-weight:800;">${fmtVND(g.net_debt)} ₫</span>
+          </summary>
+          <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;">
+            <thead>
+              <tr>
+                <th style="text-align:left;">Kỳ nợ</th>
+                ${thSort("total_original", "Tổng gốc")}
+                ${thSort("total_cashback", "Cashback")}
+                ${thSort("total_final_price", "Phải trả")}
+                ${thSort("total_repaid", "Đã trả")}
+                ${thSort("net_debt", "Còn nợ")}
+                <th style="text-align:right;">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${g.cycles.map((c) => `
+                <tr>
+                  <td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">${ui.escHtml(c.debt_cycle_tag)}</span></td>
+                  <td style="text-align:right;">${fmtVND(c.total_original)}</td>
+                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_cashback)}</td>
+                  <td style="text-align:right;font-weight:600;">${fmtVND(c.total_final_price)}</td>
+                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_repaid)}</td>
+                  <td style="text-align:right;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(c.net_debt)}</td>
+                  <td style="text-align:right;">${Number(c.net_debt) > 0 ? `<button type="button" class="dm-repay-btn" data-person="${ui.escHtml(g.person_name)}" data-cycle="${ui.escHtml(c.debt_cycle_tag)}" data-amt="${Math.round(Number(c.net_debt))}" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>` : "✅"}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </details>
+      `).join("");
+
+      const sheetSum = sheetGroups.reduce((s, g) => s + g.net_debt, 0);
+      const otherSum = otherGroups.reduce((s, g) => s + g.net_debt, 0);
+      bodyDiv.innerHTML = `
+        <div style="margin-bottom:10px;font-size:13px;">📌 Tổng công nợ theo bộ lọc: <b style="color:${totalNet > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(totalNet)} ₫</b> (${groups.length} người / ${filtered.length} kỳ)</div>
+        ${sheetGroups.length ? `<h4 style="margin:10px 0 8px 0;font-size:12.5px;text-transform:uppercase;color:#0369a1;">📄 Nhóm Có Google Sheet (${sheetGroups.length} người · ${fmtVND(sheetSum)} ₫)</h4>${renderGroupList(sheetGroups, 4)}` : ""}
+        ${otherGroups.length ? `<h4 style="margin:14px 0 8px 0;font-size:12.5px;text-transform:uppercase;color:#64748b;">👥 Nhóm Không Dùng Google Sheet (${otherGroups.length} người · ${fmtVND(otherSum)} ₫)</h4>${renderGroupList(otherGroups, 2)}` : ""}
+        ${!groups.length ? `<div style="padding:16px;text-align:center;color:var(--text-muted);">Không có bản ghi công nợ nào khớp bộ lọc.</div>` : ""}
+      `;
     } else {
-      bodyDiv.innerHTML =
-        '<div style="margin-bottom:10px;font-weight:800;">📌 Tổng Dư Nợ Đang Lọc: <span style="color:#e11d48;">' + fmtVND(totalNet) + '</span></div>' +
-        '<table style="width:100%;border-collapse:collapse;font-size:12.5px;">' +
-          '<thead><tr><th style="text-align:left;">Người nợ</th><th style="text-align:left;">Kỳ</th><th style="text-align:right;">Phải trả</th><th style="text-align:right;">Đã trả</th><th style="text-align:right;">Còn nợ</th></tr></thead>' +
-          '<tbody>' +
-            filtered.map(c =>
-              '<tr><td><a class="internal-link" data-href="' + (c.wiki_path || ('people/' + slugifyVi(c.person_name))) + '" style="display:inline-flex;padding:2px 8px;border-radius:999px;background:#b45309;color:#ffffff !important;font-size:11.5px;font-weight:700;text-decoration:none !important;">👤 ' + c.person_name + ' ↗</a></td><td><span style="display:inline-flex;padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">' + c.debt_cycle_tag + '</span></td><td style="text-align:right;">' + fmtVND(c.total_final_price) + '</td><td style="text-align:right;color:#16a34a;">' + fmtVND(c.total_repaid) + '</td><td style="text-align:right;font-weight:800;color:' + (Number(c.net_debt) > 0 ? '#e11d48' : '#16a34a') + ';">' + fmtVND(c.net_debt) + '</td></tr>'
-            ).join("") +
-          '</tbody>' +
-        '</table>';
+      const sorted = [...filtered].sort((a, b) => numCmp(a, b, state.sortKey));
+      bodyDiv.innerHTML = `
+        <div style="margin-bottom:10px;font-size:13px;">📌 Tổng công nợ theo bộ lọc: <b style="color:${totalNet > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(totalNet)} ₫</b> (${sorted.length} dòng)</div>
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <thead>
+            <tr>
+              <th style="text-align:left;">Người</th>
+              <th style="text-align:left;">Kỳ nợ</th>
+              ${thSort("total_original", "Tổng gốc")}
+              ${thSort("total_cashback", "Cashback")}
+              ${thSort("total_final_price", "Phải trả")}
+              ${thSort("total_repaid", "Đã trả")}
+              ${thSort("net_debt", "Còn nợ")}
+              <th style="text-align:right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sorted.map((c) => {
+              const meta = peopleMeta[String(c.person_name || "").toLowerCase()] || {};
+              const wp = c.wiki_path || meta.wiki_path || ("people/" + slugifyVi(c.person_name));
+              const img = c.image_url || meta.image_url || "";
+              return `
+                <tr>
+                  <td>
+                    <span style="display:inline-flex;align-items:center;gap:6px;">
+                      ${ui.renderAvatarHtml(img, c.person_name, 22)}
+                      <a class="internal-link" data-href="${ui.escHtml(wp)}" style="font-weight:700;text-decoration:none;">${ui.escHtml(c.person_name)}</a>
+                    </span>
+                  </td>
+                  <td><span style="padding:2px 7px;border-radius:6px;background:#334155;color:#ffffff !important;font-size:11px;font-weight:700;">${ui.escHtml(c.debt_cycle_tag)}</span></td>
+                  <td style="text-align:right;">${fmtVND(c.total_original)}</td>
+                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_cashback)}</td>
+                  <td style="text-align:right;font-weight:600;">${fmtVND(c.total_final_price)}</td>
+                  <td style="text-align:right;color:#16a34a;font-weight:600;">${fmtVND(c.total_repaid)}</td>
+                  <td style="text-align:right;font-weight:800;color:${Number(c.net_debt) > 0 ? "#e11d48" : "#16a34a"};">${fmtVND(c.net_debt)}</td>
+                  <td style="text-align:right;">${Number(c.net_debt) > 0 ? `<button type="button" class="dm-repay-btn" data-person="${ui.escHtml(c.person_name)}" data-cycle="${ui.escHtml(c.debt_cycle_tag)}" data-amt="${Math.round(Number(c.net_debt))}" style="padding:2px 8px;border-radius:999px;border:none;background:#15803d;color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">💸 Repay</button>` : "✅"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
     }
+
+    bodyDiv.querySelectorAll(".dm-sort-th").forEach((th) => {
+      th.onclick = () => toggleSort(th.getAttribute("data-sort"));
+    });
+    bodyDiv.querySelectorAll(".dm-repay-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const p = btn.getAttribute("data-person");
+        const c = btn.getAttribute("data-cycle");
+        const amt = btn.getAttribute("data-amt");
+        const promptTxt = `Thu nợ cho ${p} kỳ ${c} số tiền ${Number(amt).toLocaleString("en-US")} theo skill repay-debt, sau đó sync Google Sheet.`;
+        await navigator.clipboard.writeText(promptTxt);
+        new Notice(`📋 Đã copy Prompt Repay ${p} (${c})!`);
+      };
+    });
   }
 
-  filterBar.querySelectorAll("select").forEach(s => { s.onchange = render; });
   render();
 } catch (err) {
-  dv.paragraph("⚠️ " + err.message);
+  dv.paragraph("⚠️ Lỗi hiển thị People Debt Matrix: " + err.message);
 }
 ```

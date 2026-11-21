@@ -4734,7 +4734,7 @@ export default {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const slugify = (s) => String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        const [balances, people, recent_txns, cashback, debts] = await Promise.all([
+        const [balances, people, recent_txns, cashback, debts, services, subscriptions] = await Promise.all([
           queryNeon(env, `
             WITH child_pockets AS (
               SELECT parent_id, array_agg(name ORDER BY name) AS pocket_names
@@ -4802,6 +4802,8 @@ export default {
             SELECT *, (total_back - COALESCE(computed_sum_back, 0)) AS profit FROM enriched_cb`),
           queryNeon(env, `SELECT c.account_id, c.account_name, c.billing_day, c.cashback_type, c.cycle_tag, c.spent_amount, c.min_spend_required, c.is_min_spend_met, c.min_spend_needed, c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap, c.shared_cashback, c.net_vol_profit, c.real_awarded, a.image_url FROM public.v_card_cycle_cashback c LEFT JOIN public.accounts a ON a.id = c.account_id WHERE c.cycle_tag IS NOT NULL ORDER BY c.cycle_tag DESC, c.spent_amount DESC LIMIT 200`),
           queryNeon(env, `SELECT d.person_id, d.person_name, d.person_label, d.debt_cycle_tag, d.total_original, d.total_cashback, d.total_final_price, d.total_repaid, d.net_debt, d.txn_count, d.sheet_url, p.image_url FROM public.v_person_cycle_debt d LEFT JOIN public.people p ON p.id = d.person_id ORDER BY d.debt_cycle_tag DESC, d.net_debt DESC`),
+          queryNeon(env, `SELECT s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active, s.account_id, a.name AS account_name, s.last_charged_at FROM public.services s LEFT JOIN public.accounts a ON a.id = s.account_id ORDER BY s.is_active DESC, s.name ASC`).catch(() => []),
+          queryNeon(env, `SELECT sub.id, sub.service_id, srv.name AS service_name, srv.code AS service_code, srv.price_per_cycle AS service_price, srv.total_slots, sub.slot_number, sub.person_id, p.name AS person_name, p.label AS person_label, sub.account_id, a.name AS account_name, sub.is_active, sub.is_synced, substr(sub.next_due, 1, 10) AS next_due, substr(sub.prepaid_until, 1, 10) AS prepaid_until, sub.last_synced_at FROM public.subscriptions sub LEFT JOIN public.services srv ON srv.id = sub.service_id LEFT JOIN public.people p ON p.id = sub.person_id LEFT JOIN public.accounts a ON a.id = sub.account_id ORDER BY srv.name ASC, sub.slot_number ASC`).catch(() => []),
         ]);
         for (const b of balances) {
           const slug = slugify(b.account_name);
@@ -4819,7 +4821,14 @@ export default {
         for (const p of people) {
           p.wiki_path = `people/${slugify(p.person_name)}`;
         }
-        return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts }), {
+        for (const s of services) {
+          s.is_active = Boolean(s.is_active);
+        }
+        for (const sub of subscriptions) {
+          sub.is_active = Boolean(sub.is_active);
+          sub.is_synced = Boolean(sub.is_synced);
+        }
+        return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts, services, subscriptions }), {
           headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store, no-cache, must-revalidate" },
         });
       }
