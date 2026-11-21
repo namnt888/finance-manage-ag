@@ -5368,6 +5368,12 @@ Quy tắc chuẩn hoá:
               }
             }
 
+            // Guard against accidental 1-2 char typos (e.g. "v", ".") burning LLM tokens on stale history
+            if (!imageUrl && !pending && text.length <= 2 && !/^(ok|co|có|ko|no|y|n|\d+)$/i.test(norm)) {
+              await editTgText(env, chatId, placeholderMsgId, `💬 Có vẻ bạn gõ nhầm (\`${text}\`) — bỏ qua để tiết kiệm token.\nGõ \`/help\` hoặc \`/autopay\` để dùng lệnh nhanh nhé!`);
+              return;
+            }
+
             // Deterministic fast-path for explicit "xóa txn <uuid>"
             const delMatch = !imageUrl && text.match(/^(?:xo[aá]|delete)\s+(?:txn\s+|giao\s*d[iị]ch\s+)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
             if (delMatch) {

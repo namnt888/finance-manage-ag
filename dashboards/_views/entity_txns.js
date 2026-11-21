@@ -50,11 +50,24 @@ class EntityPageView {
       topN: "5",
       sort: "DATE_DESC",
       search: "",
+      globalSearch: false,
       chartType: "bar",
       page: 1,
       pageSize: 50,
       colFilters: [],
     };
+    try {
+      const navRaw = window.__epGlobalNavTarget || JSON.parse(localStorage.getItem("ep_global_nav_target") || "null");
+      if (navRaw && navRaw.query && (Date.now() - Number(navRaw.ts || 0)) < 20000) {
+        const navTarget = String(navRaw.targetName || "").trim().toLowerCase();
+        if (!navTarget || navTarget === this.targetLower || this.targetLower.includes(navTarget) || navTarget.includes(this.targetLower)) {
+          this.state.search = String(navRaw.query);
+          this.state.periodScope = navRaw.cycle || "ALL";
+          window.__epGlobalNavTarget = null;
+          localStorage.removeItem("ep_global_nav_target");
+        }
+      }
+    } catch (e) {}
     this.colVis = this.loadColumnPrefs();
     this.colOrder = this.loadColOrder();
     this.colWidths = this.loadColWidths();
@@ -767,6 +780,7 @@ class EntityPageView {
     searchBox.innerHTML = `<span>🔍</span>`;
     this.searchInput = document.createElement("input");
     this.searchInput.type = "text";
+    this.searchInput.value = this.state.search || "";
     this.searchInput.placeholder = this.tr("Tìm theo ID, ghi chú, shop, người nợ, số tiền...", "Search ID, notes, shop, person, amount...");
     this.clearSearchBtn = document.createElement("button");
     this.clearSearchBtn.type = "button";
@@ -788,6 +802,18 @@ class EntityPageView {
     searchBox.appendChild(this.searchInput);
     searchBox.appendChild(this.clearSearchBtn);
     grid.appendChild(searchBox);
+
+    this.globalSearchBtn = document.createElement("button");
+    this.globalSearchBtn.type = "button";
+    this.globalSearchBtn.className = `ep-quick-btn ${this.state.globalSearch ? "active" : ""}`;
+    this.globalSearchBtn.title = this.tr("Tìm toàn cục trên mọi tài khoản / thẻ / người nợ và mở trang đích", "Global search across all accounts/cards/people");
+    this.globalSearchBtn.textContent = "🌐 Global";
+    this.globalSearchBtn.onclick = () => {
+      this.state.globalSearch = !this.state.globalSearch;
+      this.globalSearchBtn.classList.toggle("active", this.state.globalSearch);
+      this.renderReportAndTxns();
+    };
+    grid.appendChild(this.globalSearchBtn);
 
     const billingDay = this.acct ? this.acct.billing_day : null;
     this.selScope = document.createElement("select");
@@ -1431,10 +1457,104 @@ class EntityPageView {
     }
   }
 
+  navigateWithGlobalPrefill(wikiPath, targetName, query) {
+    if (!wikiPath) return;
+    const payload = { query: String(query || ""), cycle: "ALL", targetName: String(targetName || ""), ts: Date.now() };
+    window.__epGlobalNavTarget = payload;
+    try { localStorage.setItem("ep_global_nav_target", JSON.stringify(payload)); } catch (e) {}
+    if (this.app?.workspace?.openLinkText) {
+      this.app.workspace.openLinkText(wikiPath, "", false);
+    }
+  }
+
+  renderGlobalSearchSuggestions(localRowCount) {
+    if (!this.globalSuggestBox) {
+      this.globalSuggestBox = document.createElement("div");
+      this.globalSuggestBox.style.cssText = "display:none;margin:0 0 10px 0;padding:10px 12px;border-radius:8px;border:1px solid var(--interactive-accent);background:var(--background-secondary);font-size:12px;";
+      const filterEl = this.searchInput?.closest(".ep-filter-grid")?.parentElement;
+      if (filterEl) filterEl.appendChild(this.globalSuggestBox);
+    }
+    const q = String(this.state.search || "").trim();
+    const qLower = q.toLowerCase();
+    const shouldShow = q.length >= 2 && (this.state.globalSearch || localRowCount === 0);
+    if (!shouldShow || !this.snap) {
+      this.globalSuggestBox.style.display = "none";
+      this.globalSuggestBox.innerHTML = "";
+      return;
+    }
+
+    const allTxns = this.snap.recent_txns || [];
+    const matchedTxns = allTxns.filter((t) => {
+      const hay = [t.id, t.account_name, t.person_name, t.shop_name, t.notes, t.category_name, String(Math.round(Math.abs(Number(t.amount || 0))))]
+        .filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(qLower);
+    }).slice(0, 6);
+
+    const matchedEntities = [
+      ...(this.snap.balances || []).filter((b) => String(b.account_name || "").toLowerCase().includes(qLower)).slice(0, 3).map((b) => ({
+        icon: b.type === "credit_card" ? "💳" : "🏦",
+        name: b.account_name,
+        wiki: b.wiki_path,
+      })),
+      ...(this.snap.people || []).filter((p) => String(p.person_name || "").toLowerCase().includes(qLower) || String(p.person_label || "").toLowerCase().includes(qLower)).slice(0, 2).map((p) => ({
+        icon: "👤",
+        name: p.person_name,
+        wiki: p.wiki_path,
+      })),
+    ];
+
+    if (!matchedTxns.length && !matchedEntities.length) {
+      this.globalSuggestBox.style.display = this.state.globalSearch ? "block" : "none";
+      this.globalSuggestBox.innerHTML = `<div style="color:var(--text-muted);">🌐 Global Search: ${this.tr("Không tìm thấy giao dịch/trang nào khớp", "No global matches for")} <code>${escAttr(q)}</code>.</div>`;
+      return;
+    }
+
+    const header = localRowCount === 0
+      ? `🌐 <b>${this.tr("Không có trên trang này — Tìm thấy toàn cục (Global Search):", "Not on this page — Found globally:")}</b>`
+      : `🌐 <b>${this.tr("Kết quả tìm kiếm toàn cục (Global Search):", "Global Search results:")}</b>`;
+
+    const txnHtml = matchedTxns.map((t, idx) => {
+      const accObj = this.acctByName[String(t.account_name || "").toLowerCase()];
+      const accWiki = accObj?.wiki_path || "";
+      const pObj = t.person_name ? this.personByName[String(t.person_name || "").toLowerCase()] : null;
+      const pWiki = pObj?.wiki_path || "";
+      const dt = String(t.ngay || t.occurred_at || "").slice(0, 10);
+      return `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;margin-top:6px;border-radius:6px;background:var(--background-primary);border:1px solid var(--background-modifier-border);">
+        <div>
+          <code>${escAttr(String(t.id || "").slice(0, 8))}</code> · <b>${escAttr(t.account_name || "-")}</b> · <span>${dt}</span> · <b>${fmtVND(t.amount)} ₫</b>
+          <span style="color:var(--text-muted);"> — ${escAttr(t.notes || t.shop_name || "-")}</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${accWiki ? `<button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(accWiki)}" data-name="${escAttr(t.account_name)}" data-q="${escAttr(t.id)}">↗ ${this.tr("Mở", "Open")} ${escAttr(t.account_name)}</button>` : ""}
+          ${pWiki ? `<button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(pWiki)}" data-name="${escAttr(t.person_name)}" data-q="${escAttr(t.id)}">👤 ${escAttr(t.person_name)}</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+
+    const entHtml = matchedEntities.length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${matchedEntities.map((e) =>
+          e.wiki ? `<button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(e.wiki)}" data-name="${escAttr(e.name)}" data-q="">${e.icon} ${escAttr(e.name)} ↗</button>` : ""
+        ).join("")}</div>`
+      : "";
+
+    this.globalSuggestBox.style.display = "block";
+    this.globalSuggestBox.innerHTML = `${header}${txnHtml}${entHtml}`;
+    this.globalSuggestBox.querySelectorAll(".ep-gnav-btn").forEach((btn) => {
+      btn.onclick = () => {
+        this.navigateWithGlobalPrefill(
+          btn.getAttribute("data-wiki"),
+          btn.getAttribute("data-name"),
+          btn.getAttribute("data-q"),
+        );
+      };
+    });
+  }
+
   renderReportAndTxns() {
     this.updateFilterControlsUI();
     this.renderSummarySection();
     const rows = this.getFilteredRows();
+    this.renderGlobalSearchSuggestions(rows.length);
     let sumIn = 0, sumPersonalOut = 0, sumDebtOut = 0, sumCb = 0;
     const groupMap = {};
 
