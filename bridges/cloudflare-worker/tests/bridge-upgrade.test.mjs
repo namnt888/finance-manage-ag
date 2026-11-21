@@ -1133,7 +1133,7 @@ test("logical transfer writes linked expense and income legs atomically", async 
     type: "transfer",
     account_name: "ACB Platinum",
     target_account_name: "VIB mom",
-    category_name: "Internal Transfer",
+    category_name: "internal_transfer",
     notes: "QA linked transfer",
     is_sync_sheet: false,
     idempotency_key: "linked-transfer-test-20261121",

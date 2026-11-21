@@ -1009,6 +1009,7 @@ export function createFullPowerTools(deps) {
 // ---------------------------------------------------------------------------
 
 const TXN_TYPES = new Set(["expense", "income", "transfer"]);
+const INTERNAL_TRANSFER_CATEGORY_KEYS = new Set(["internal transfer", "internal_transfer"]);
 
 function validateAmount(value, field) {
   const amount = Number(value);
@@ -1061,7 +1062,7 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       } else {
         await assertAccount(targetName, "target_account_name");
       }
-      if (String(args.category_name).trim().toLowerCase() !== "internal transfer") {
+      if (!INTERNAL_TRANSFER_CATEGORY_KEYS.has(String(args.category_name).trim().toLowerCase())) {
         throw new BridgeError("VALIDATION_ERROR", "transfer category_name must be Internal Transfer");
       }
     }
@@ -1088,7 +1089,7 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
         } else {
           await assertAccount(item.target_account_name, `transactions[${index}].target_account_name`);
         }
-        if (String(category).trim().toLowerCase() !== "internal transfer") {
+        if (!INTERNAL_TRANSFER_CATEGORY_KEYS.has(String(category).trim().toLowerCase())) {
           throw new BridgeError("VALIDATION_ERROR", `transactions[${index}].category_name must be Internal Transfer`);
         }
       }
