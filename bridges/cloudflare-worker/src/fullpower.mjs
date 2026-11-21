@@ -1,7 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.21.2";
+export const SCHEMA_VERSION = "2026.11.21.5";
 export const MIGRATION_VERSION = "05_add_write_reliability";
 export const CURRENCY = "VND";
 

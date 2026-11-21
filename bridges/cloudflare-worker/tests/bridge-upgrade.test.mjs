@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 import { createAutopayCycleTools } from "../src/autopay_cycle.mjs";
 import { MCP_CONTRACT, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
+import { formatTelegramBalanceCards, resolveTelegramBalanceIntent } from "../src/telegram_balance.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
@@ -118,6 +119,7 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     assert.equal(body.authorization_endpoint, `http://127.0.0.1:${port}/oauth/authorize`);
     assert.equal(body.token_endpoint, `http://127.0.0.1:${port}/oauth/token`);
     assert.ok(body.code_challenge_methods_supported.includes("S256"));
+    assert.ok(body.grant_types_supported.includes("refresh_token"));
   }
 
   const response = await fetch(`http://127.0.0.1:${port}/oauth/register`, {
@@ -232,10 +234,33 @@ test("OAuth authorization and token exchange validate S256 PKCE without data wri
   });
   assert.equal(tokenResponse.status, 200);
   const tokenBody = await tokenResponse.json();
-  assert.equal(tokenBody.access_token, token);
+  assert.notEqual(tokenBody.access_token, token);
+  assert.ok(tokenBody.refresh_token);
   assert.equal(tokenBody.token_type, "Bearer");
-  assert.equal(tokenBody.expires_in, 3600);
+  assert.equal(tokenBody.expires_in, 2592000);
   assert.equal(tokenBody.scope, "");
+
+  const signedTokenMcp = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenBody.access_token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "signed-token", method: "tools/list", params: {} }),
+  });
+  assert.equal(signedTokenMcp.status, 200);
+
+  const refreshResponse = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokenBody.refresh_token,
+      client_id: "test-client",
+    }),
+  });
+  assert.equal(refreshResponse.status, 200);
+  const refreshed = await refreshResponse.json();
+  assert.ok(refreshed.access_token);
+  assert.ok(refreshed.refresh_token);
+  assert.notEqual(refreshed.access_token, tokenBody.access_token);
 
   const badVerifier = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
     method: "POST",
@@ -309,7 +334,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.2"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.5"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -1126,6 +1151,7 @@ test("logical transfer writes linked expense and income legs atomically", async 
     category_name: "Internal Transfer",
     notes: "QA transfer without target",
   });
+
   assert.equal(missingTarget.error.data.error_code, "VALIDATION_ERROR");
 
   const result = await callTool("submit_finance_transaction", {
@@ -1173,4 +1199,53 @@ test("logical transfer writes linked expense and income legs atomically", async 
       ["submit_finance_transaction", "linked-transfer-test-20261121"],
     );
   }
+});
+
+test("Telegram balance intent resolves exact scopes without AI providers", () => {
+  const accounts = [
+    { name: "VIB", type: "bank" },
+    { name: "VIB Online 2in1", type: "credit_card" },
+    { name: "VIB Super Card", type: "credit_card" },
+    { name: "VIB Travel Elite", type: "credit_card" },
+    { name: "Vib Max", type: "credit_card" },
+    { name: "VIB Online 2in1 - Mom", type: "credit_card" },
+    { name: "TPBank", type: "bank" },
+    { name: "Sacombank", type: "bank" },
+  ];
+
+  const personalVib = resolveTelegramBalanceIntent("Số dư thẻ vib của tui không phải mom", accounts);
+  assert.equal(personalVib.ambiguous, false);
+  assert.deepEqual(
+    personalVib.matchedAccounts.map((account) => account.name),
+    ["VIB Online 2in1", "VIB Super Card", "VIB Travel Elite", "Vib Max"],
+  );
+
+  const twoBanks = resolveTelegramBalanceIntent("Số dư tài khoản TPBank và Sacombank", accounts);
+  assert.equal(twoBanks.ambiguous, false);
+  assert.deepEqual(twoBanks.matchedAccounts.map((account) => account.name), ["TPBank", "Sacombank"]);
+
+  const ambiguous = resolveTelegramBalanceIntent("Số dư thẻ", accounts);
+  assert.equal(ambiguous.ambiguous, true);
+  assert.match(ambiguous.reason, /tài khoản|thẻ/i);
+
+  const formatted = formatTelegramBalanceCards([
+    {
+      account_name: "VIB Online 2in1",
+      type: "credit_card",
+      available_balance: 1000000,
+      utilized_debt: 2000000,
+      effective_credit_limit: 3000000,
+      remaining_cb_cap: 50000,
+    },
+    {
+      account_name: "TPBank",
+      type: "bank",
+      own_balance: 4000000,
+      available_balance: 4500000,
+    },
+  ], 42);
+  assert.match(formatted, /🏦 \*Tài khoản ngân hàng\*/);
+  assert.match(formatted, /💳 \*Thẻ tín dụng\*/);
+  assert.match(formatted, /1\.000\.000 ₫/);
+  assert.match(formatted, /0 token/);
 });
