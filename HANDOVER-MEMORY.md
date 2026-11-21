@@ -1,7 +1,7 @@
 ---
 doc_type: handover_memory
 project: finance-manage-ag
-updated_at: 2026-11-19
+updated_at: 2026-11-21
 active_branch: main
 db_migration_commit: d82a8cd
 db_backend: turso
@@ -103,5 +103,26 @@ Các tool diagnostics/admin bổ sung:
 - Write tools nhận `idempotency_key`, validate amount/type/account/category; lỗi trả `error.data.error_code`.
 - MCP endpoint không đổi. ChatGPT cache tool list cũ → phải Refresh/remove-add connector.
 - Rollback: `npx wrangler rollback` về version trước (`ec52b6c0-d4e3-49a3-967a-681a32842742`) hoặc redeploy commit `aa5cef5`. KHÔNG drop bảng/trigger mới (additive, code cũ bỏ qua). Nếu muốn tắt audit trigger: `DROP TRIGGER audit_transactions_insert|update|delete` (không ảnh hưởng số dư).
-- Test: `pnpm --dir bridges/cloudflare-worker test` (local D1 cô lập + worker giả lập Turso down để kiểm fallback).
+- Test: `cd bridges/cloudflare-worker && node --test --test-force-exit tests/*.test.mjs` (local D1 cô lập + worker giả lập Turso down để kiểm fallback — **22/22 pass**).
+
+## 9. Nâng cấp 2026-11-20 → 2026-11-21 (Auto-Pay Cycle, System Settings, Telegram & Obsidian UI)
+
+- **Git Branching Rule (Mới — Bắt buộc từ 2026-11-21):** Mọi agent khi code Obsidian UI (`dashboards/**`), Worker Bridge, scripts hoặc docs **BẮT BUỘC** tạo nhánh riêng (`ui/...`, `feat/...`, `fix/...`, `docs/...`) từ `main`, push lên nhánh đó để review — **KHÔNG** push trực tiếp đè lên `main` nữa.
+- **MCP Bridge (45 tools):**
+  - Bổ sung `delete_finance_account` (xoá cứng account chưa có giao dịch + xoá file Obsidian trên GitHub qua `bridges/cloudflare-worker/src/obsidian_sync.mjs`), `get_card_autopay_cycles`, `upsert_card_autopay_batch`.
+  - Auto-sync Obsidian notes lên GitHub khi tạo/xoá account/person (`FINANCE_GITHUB_TOKEN`).
+- **Card Auto-Pay 3-Stage Cycle & Telegram Bot (`bridges/cloudflare-worker/src/autopay_cycle.mjs`, `system_automation.mjs`):**
+  - Bảng mới trong `database/d1/01_schema.sql`: `card_autopay_cycles`, `card_autopay_items`.
+  - No-Silent-Card Rule (luôn hiện tất cả cụm thẻ kể cả dư nợ = 0), tự động chuyển kỳ tương lai (không tính ngày quá khứ), phát hiện Direct Card Pay (`auto_paid_detected`).
+  - Lệnh `/autopay` trên Telegram hiển thị dạng Card UI từng cụm + Batch Input Wizard 0-token (nhập liên tục hoặc đánh dấu `= 0`).
+  - Lệnh 0-token khác: `/balance`, `/debts`, `/today`, `/undo`, `/help`; guard chống typo 1–2 ký tự; Draft-First confirmation (`✅ Ghi DB` / `🔄 Chọn TK khác` / `❌ Huỷ`); tự gắn nút `📎 Copy ID`.
+  - Dynamic hourly cron (`0 * * * *` trong `wrangler.toml`): nhắc nhận lương ngày 30 lúc 18:00, tự chuyển `Vcb Salad → Vcb Digi` ngày 01, pre-check số dư `Vcb Digi` trước 1 ngày, hỏi xác nhận trừ tiền Google One (01) / iCloud (18) / YouTube (20) có công tắc ON/OFF.
+  - `scripts/batch_xlsx.py` hỗ trợ `--from-autopay-month YYYY-MM` để tự prefill file Excel batch từ Auto-Pay DB; `scripts/neon_cli.py run-services-cron` tự gửi báo cáo kết quả + trạng thái sync Sheet về Telegram.
+  - Tài liệu & bộ test kịch bản: `plans/card-autopay-cycle/PLAN.md`, `plans/phase-2-ui-batch-settings/PLAN.md`, `plans/phase-2-ui-batch-settings/TEST-CASES-AND-SEQUENCE.md`, `skills/banking/card-autopay-cycle.md`.
+- **Obsidian Dashboards & UI Polish (`dashboards/`):**
+  - `dashboards/08-System-Settings.md`: trang cấu hình tập trung (lịch nhắc, lương, dịch vụ ON/OFF, chọn tài khoản bằng Autocomplete có logo + cảnh báo chưa lưu & nút Huỷ).
+  - `dashboards/_views/ui_components.js`: component Searchable Autocomplete (logo bo góc 4px, tô đậm chỉ khi khác mặc định), shared `bindFloatingTooltips` & SVG clear button `×`.
+  - `dashboards/_views/entity_txns.js`: Global Search tự prefill khi mở trang đích, Year↔Cycle cascade, nút Clear `×` SVG gọn đẹp, floating tooltip tức thì cho mọi cột Sort (`ASC`/`DESC`) + tô màu cột đang sort.
+  - `dashboards/02-People-Debt-Matrix.md`: sort độc lập theo từng người, nút Reset, search box có nút Clear `×` SVG, floating tooltip tức thì cho cột Sort.
+  - `dashboards/05-Services-Subscriptions.md`: fix `/api/full-snapshot` (bỏ cột `s.last_charged_at` không tồn tại trên Turso), thêm nút `🔄 Refresh Live DB`, hiển thị badge **`📅 Paid: Ngày XX hàng tháng`**, trạng thái Auto-pay ON/OFF và mức thực trả VCB Digi trên từng card dịch vụ.
 
