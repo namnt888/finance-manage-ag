@@ -66,6 +66,13 @@ const ping = await callTool("ping");
 const status = await callTool("get_finance_database_status");
 const health = await callTool("get_finance_health");
 const autopay = await callTool("get_card_autopay_cycles", {});
+const previewCard = autopay.clusters?.[0]?.cards?.[0];
+if (!previewCard?.card_name) throw new Error("Autopay read did not return a card for preview verification");
+const autopayPreview = await callTool("upsert_card_autopay_batch", {
+  cycle_month: autopay.cycle_month,
+  items: [{ card_name: previewCard.card_name, amount: 0 }],
+  confirm: false,
+});
 
 const listedNames = listed.result.tools.map((tool) => tool.name);
 assertVersion(initialized.result.serverInfo.version);
@@ -81,6 +88,9 @@ if (ping.tool_count !== MCP_CONTRACT.toolCount || ping.tools.length !== MCP_CONT
 }
 if (status.active_database !== "turso" || status.is_fallback_active || status.connection_status !== "connected") {
   throw new Error(`Turso primary not connected: ${JSON.stringify(status)}`);
+}
+if (autopayPreview.status !== "confirmation_required") {
+  throw new Error(`Autopay preview did not require confirmation: ${JSON.stringify(autopayPreview)}`);
 }
 if (health.backend !== "turso" || health.fallback_active || health.connection_status !== "connected") {
   throw new Error(`Health does not report connected Turso: ${JSON.stringify(health)}`);
@@ -137,5 +147,7 @@ console.log(JSON.stringify({
     cluster_count: autopay.cluster_count,
     write_tool_present: listedNames.includes("upsert_card_autopay_batch"),
     request_duration_ms: autopay.request_duration_ms,
+    preview_status: autopayPreview.status,
+    preview_request_duration_ms: autopayPreview.request_duration_ms,
   },
 }, null, 2));
