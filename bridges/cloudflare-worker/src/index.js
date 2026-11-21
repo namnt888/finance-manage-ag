@@ -617,26 +617,94 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
         [categoryName]
       );
   if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
-  statements.push({
-    sql: `INSERT INTO public.transactions (
-            id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
-            occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-            cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
-    params: [
-      txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
-      personId, shopId, parsed.shop_source || null, occurredAt, notes,
-      persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-      categoryRows[0].id,
-    ],
-  });
+  let pairedTxnId = null;
+  let targetAccount = null;
+  if (txnType === "transfer") {
+    const targetName = String(parsed.target_account_name || "").trim();
+    const targetId = String(parsed.to_account_id || "").trim();
+    if (!targetName && !targetId) {
+      throw new BridgeError("VALIDATION_ERROR", "transfer requires target_account_name or to_account_id");
+    }
+    const targetRows = lookup
+      ? [
+          targetId
+            ? lookup.accountsById.get(targetId)
+            : lookup.accountsByName.get(targetName.toLowerCase()),
+        ].filter(Boolean)
+      : await queryNeon(
+          env,
+          targetId
+            ? "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE id = $1 LIMIT 1"
+            : "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1",
+          [targetId || targetName],
+        );
+    if (!targetRows.length) {
+      throw new BridgeError("ACCOUNT_NOT_FOUND", `Target account not found: ${targetId || targetName}`);
+    }
+    targetAccount = targetRows[0];
+    if (String(targetAccount.id) === String(execAcct.id)) {
+      throw new BridgeError("VALIDATION_ERROR", "transfer source and target accounts must be different");
+    }
+    const categoryKey = `${String(categoryRows[0].name || "").trim().toLowerCase()} ${String(categoryRows[0].code || "").trim().toLowerCase()}`;
+    if (!categoryKey.includes("internal transfer")) {
+      throw new BridgeError("VALIDATION_ERROR", "transfer category_name must be Internal Transfer");
+    }
+    pairedTxnId = crypto.randomUUID();
+    statements.push(
+      {
+        sql: `INSERT INTO public.transactions (
+                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
+                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
+              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16)`,
+        params: [
+          txnId, amount, parsed.subtype || null, execAcct.id, targetAccount.id,
+          personId, shopId, parsed.shop_source || null, occurredAt, notes,
+          persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
+          categoryRows[0].id,
+        ],
+      },
+      {
+        sql: `INSERT INTO public.transactions (
+                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
+                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
+              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16)`,
+        params: [
+          pairedTxnId, amount, parsed.subtype || null, targetAccount.id, execAcct.id,
+          personId, shopId, parsed.shop_source || null, occurredAt,
+          `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`,
+          persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
+          categoryRows[0].id,
+        ],
+      },
+    );
+  } else {
+    statements.push({
+      sql: `INSERT INTO public.transactions (
+              id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
+              occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
+      params: [
+        txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
+        personId, shopId, parsed.shop_source || null, occurredAt, notes,
+        persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
+        categoryRows[0].id,
+      ],
+    });
+  }
 
   return {
     statements,
     result: {
       id: txnId,
+      paired_transaction_id: pairedTxnId,
       executed_account: execAcct.name,
       type: txnType,
+      ledger_source_type: txnType === "transfer" ? "expense" : txnType,
+      ledger_target_type: txnType === "transfer" ? "income" : null,
+      target_account_name: targetAccount?.name || null,
       amount,
       final_price: finalPrice,
       category_id: categoryRows[0].id,
@@ -716,11 +784,14 @@ async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
     readCommitted: async (txnResult) => {
       const targetAcct = txnResult?.executed_account || parsed.account_name;
       const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
-      const [updatedAccount, updatedDebt] = await Promise.all([
+      const [updatedAccount, updatedTargetAccount, updatedDebt] = await Promise.all([
           parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct, true),
+          parsed.skip_account_summary || !txnResult?.target_account_name
+            ? Promise.resolve(null)
+            : getAccountCardSummary(env, txnResult.target_account_name, true),
           parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true) : Promise.resolve(null),
       ]);
-      return { updated_account: updatedAccount, updated_debt: updatedDebt };
+      return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt };
     },
     syncSheet: (txnResult, signal) => syncPersonSheetFromWorker(
       env,
@@ -780,6 +851,7 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
         const item = items[index];
         const result = results[index].transaction;
         if (result?.executed_account) touchedAccounts.add(result.executed_account);
+        if (result?.target_account_name) touchedAccounts.add(result.target_account_name);
         if (item.account_name) touchedAccounts.add(item.account_name);
         const cycle = result?.debt_cycle_tag || result?.persisted_cycle_tag;
         if (item.person_name && cycle) {
@@ -804,6 +876,10 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
         item.transaction.updated_account = accounts.find((account) =>
           String(account.account_name || "").toLowerCase() === accountName
         ) || null;
+        const targetAccountName = String(item.transaction?.target_account_name || "").toLowerCase();
+        item.transaction.updated_target_account = targetAccountName
+          ? accounts.find((account) => String(account.account_name || "").toLowerCase() === targetAccountName) || null
+          : null;
         const personName = String(item.transaction?.person_name || items[item.index]?.person_name || "").toLowerCase();
         const cycleTag = String(item.transaction?.debt_cycle_tag || item.transaction?.persisted_cycle_tag || "");
         item.transaction.updated_debt = updatedDebts.find((entry) =>
@@ -2867,7 +2943,7 @@ const BRIDGE_TOOLS = [
   },
     {
     name: "submit_finance_transaction",
-    description: "Atomically submit one transaction to Turso/libSQL (never the D1 fallback), then return UUID, updated account/debt and db_ms/sheet_ms/duration_ms. Google Sheet runs only after DB commit and timeout never rolls back the transaction.",
+    description: "Atomically submit one transaction to Turso/libSQL (never the D1 fallback). type=transfer requires target_account_name/to_account_id and creates linked expense+income legs in one batch, returning both UUIDs.",
     inputSchema: {
       type: "object",
       required: ["amount", "type", "account_name", "category_name"],
@@ -2875,6 +2951,8 @@ const BRIDGE_TOOLS = [
         amount: { type: "number", description: "Positive amount in VND" },
         type: { type: "string", enum: ["expense", "income", "transfer"] },
         account_name: { type: "string", description: "Exact account, card, or yield pocket name (e.g. Shinhan Supreme, Vpbank Premier)" },
+        target_account_name: { type: "string", description: "Required destination account for type=transfer" },
+        to_account_id: { type: "string", description: "Destination account UUID for type=transfer (takes precedence over target_account_name)" },
         category_name: { type: "string", description: "Exact category name or code from public.categories (e.g. Other Income, Salary, Food & Dining, Internal Transfer, Bills & Utilities, Repayment, Refund, Uncategorized)" },
         person_name: { type: "string", description: "Person name for debt/repayment (optional)" },
         notes: { type: "string", description: "Transaction note" },
@@ -2907,6 +2985,8 @@ const BRIDGE_TOOLS = [
               amount: { type: "number" },
               type: { type: "string", enum: ["expense", "income", "transfer"] },
               account_name: { type: "string" },
+              target_account_name: { type: "string", description: "Required destination account for type=transfer" },
+              to_account_id: { type: "string", description: "Destination account UUID for type=transfer" },
               person_name: { type: "string" },
               notes: { type: "string" },
               occurred_at: { type: "string", description: "ISO timestamp e.g. 2026-11-03T12:00:00+07:00" },

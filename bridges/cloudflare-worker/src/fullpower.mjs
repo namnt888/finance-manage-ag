@@ -1058,6 +1058,18 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     validateType(args.type, "type");
     await assertAccount(args.account_name, "account_name");
     await assertCategory(args.category_name, "category_name");
+    if (String(args.type).trim().toLowerCase() === "transfer") {
+      const targetName = String(args.target_account_name || "").trim();
+      if (args.to_account_id) {
+        const targetRows = await queryNeon(env, "SELECT id FROM public.accounts WHERE id = $1 LIMIT 1", [String(args.to_account_id).trim()]);
+        if (!targetRows.length) throw new BridgeError("ACCOUNT_NOT_FOUND", `Target account UUID not found: ${args.to_account_id}`);
+      } else {
+        await assertAccount(targetName, "target_account_name");
+      }
+      if (String(args.category_name).trim().toLowerCase() !== "internal transfer") {
+        throw new BridgeError("VALIDATION_ERROR", "transfer category_name must be Internal Transfer");
+      }
+    }
     return;
   }
   if (toolName === "submit_finance_transactions_batch") {
@@ -1072,6 +1084,19 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       const category = item.category_name || item.category;
       if (!String(category || "").trim()) throw new BridgeError("VALIDATION_ERROR", `transactions[${index}].category_name is required`);
       await assertCategory(category, `transactions[${index}].category_name`);
+      if (String(item.type).trim().toLowerCase() === "transfer") {
+        if (item.to_account_id) {
+          const targetRows = await queryNeon(env, "SELECT id FROM public.accounts WHERE id = $1 LIMIT 1", [String(item.to_account_id).trim()]);
+          if (!targetRows.length) {
+            throw new BridgeError("ACCOUNT_NOT_FOUND", `transactions[${index}].to_account_id not found: ${item.to_account_id}`);
+          }
+        } else {
+          await assertAccount(item.target_account_name, `transactions[${index}].target_account_name`);
+        }
+        if (String(category).trim().toLowerCase() !== "internal transfer") {
+          throw new BridgeError("VALIDATION_ERROR", `transactions[${index}].category_name must be Internal Transfer`);
+        }
+      }
     }
     return;
   }

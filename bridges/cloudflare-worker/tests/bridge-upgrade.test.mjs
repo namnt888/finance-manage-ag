@@ -1068,3 +1068,60 @@ test("system settings API persists ON/OFF service toggles and recalculates activ
   });
   assert.equal(resetRes.status, 200);
 });
+
+test("logical transfer writes linked expense and income legs atomically", async () => {
+  const missingTarget = await rpcTool("submit_finance_transaction", {
+    amount: 12345,
+    type: "transfer",
+    account_name: "ACB Platinum",
+    category_name: "Internal Transfer",
+    notes: "QA transfer without target",
+  });
+  assert.equal(missingTarget.error.data.error_code, "VALIDATION_ERROR");
+
+  const result = await callTool("submit_finance_transaction", {
+    amount: 12345,
+    type: "transfer",
+    account_name: "ACB Platinum",
+    target_account_name: "VIB mom",
+    category_name: "Internal Transfer",
+    notes: "QA linked transfer",
+    is_sync_sheet: false,
+    idempotency_key: "linked-transfer-test-20261121",
+  });
+  assert.ok(result.id);
+  assert.ok(result.paired_transaction_id);
+  assert.notEqual(result.id, result.paired_transaction_id);
+  assert.equal(result.type, "transfer");
+  assert.equal(result.target_account_name, "VIB mom");
+  assert.equal(result.ledger_source_type, "expense");
+  assert.equal(result.ledger_target_type, "income");
+  assert.ok(result.updated_account);
+  assert.ok(result.updated_target_account);
+
+  try {
+    const legs = await rawSql(
+      `SELECT id, type, account_id, from_account_id
+       FROM public.transactions
+       WHERE id IN ($1, $2)
+       ORDER BY type`,
+      [result.id, result.paired_transaction_id],
+    );
+    assert.equal(legs.length, 2);
+    assert.equal(legs.find((leg) => leg.id === result.id).type, "expense");
+    assert.equal(legs.find((leg) => leg.id === result.paired_transaction_id).type, "income");
+    assert.notEqual(
+      legs.find((leg) => leg.id === result.id).from_account_id,
+      legs.find((leg) => leg.id === result.paired_transaction_id).from_account_id,
+    );
+  } finally {
+    await rawSql(
+      "DELETE FROM public.transactions WHERE id IN ($1, $2)",
+      [result.id, result.paired_transaction_id],
+    );
+    await rawSql(
+      "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2",
+      ["submit_finance_transaction", "linked-transfer-test-20261121"],
+    );
+  }
+});
