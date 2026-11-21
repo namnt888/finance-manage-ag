@@ -1,9 +1,8 @@
 name: "Finance OS — Services Autopay (Vcb Digi)"
 
 on:
-  schedule:
-    # 00:10 UTC = 07:10 sáng giờ VN, chạy mỗi ngày; script tự lọc khoản đến hạn và chống ghi trùng
-    - cron: "10 0 * * *"
+  # Auto-transfer đầu tháng + hỏi xác nhận trả Google One/iCloud/YouTube đã chuyển sang Cloudflare Worker (đọc Toggle ON/OFF từ 08-System-Settings).
+  # Giữ workflow_dispatch để chạy thủ công khi cần.
   workflow_dispatch:
 
 permissions:

@@ -819,11 +819,48 @@ def cmd_run_services_cron(args):
     except Exception:
         pass
 
+    # Send Telegram Cron Report (PASS/FAIL + member split + Google Sheet sync status)
+    tg_notify = None
+    try:
+        bridge_tok = os.environ.get("BRIDGE_API_TOKEN") or _ENV.get("BRIDGE_API_TOKEN") or ""
+        bridge_base = (os.environ.get("BRIDGE_URL") or _ENV.get("BRIDGE_URL") or "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+        if bridge_tok:
+            has_err = any(
+                (v.get("status") == "error") for v in sheet_syncs.values() if isinstance(v, dict)
+            )
+            status_tag = "⚠️ PARTIAL" if has_err else "✅ PASS"
+            lines = [
+                f"🔁 *[Cron Ngày 01 — Chia Dịch Vụ {cycle_tag}] {status_tag}*",
+                f"• Số giao dịch `lent` đã tạo: *{len(created)}*",
+            ]
+            for c in created[:12]:
+                it = c.get("item") or {}
+                lines.append(f"  • {it.get('person') or '-'}: *{int(round(float(it.get('amount') or 0))):,} ₫* ({it.get('service') or it.get('note') or '-'})")
+            if sheet_syncs:
+                lines.append("──────────────")
+                lines.append("📄 *Kết quả Sync Google Sheet:*")
+                for pname, sres in sheet_syncs.items():
+                    ok = isinstance(sres, dict) and (sres.get("status") in ("ok", "synced") or sres.get("ok") is True)
+                    skipped = isinstance(sres, dict) and sres.get("status") == "skipped"
+                    icon = "✅ OK" if ok else ("⚪ Không có Sheet" if skipped else f"⚠️ Lỗi ({sres.get('error', sres)})")
+                    lines.append(f"  • *{pname}*: {icon}")
+            req = urllib.request.Request(
+                f"{bridge_base}/api/notify-telegram",
+                data=json.dumps({"text": "\n".join(lines)}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Bridge-Token": bridge_tok, "User-Agent": "finance-cli"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                tg_notify = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        tg_notify = {"status": "error", "error": str(e)}
+
     print(json.dumps({
         "mode": "executed",
         "as_of_date": target_date,
         "created_count": len(created),
         "sheet_syncs": sheet_syncs,
+        "telegram_notify": tg_notify,
     }, ensure_ascii=False, indent=2))
 
 

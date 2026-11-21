@@ -1027,3 +1027,44 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
   assert.equal(updatedCluster.status, "batch_ready");
   assert.equal(updatedCluster.total_amount, 2500000);
 });
+
+test("system settings API persists ON/OFF service toggles and recalculates active total", async () => {
+  const settingsUrl = `http://127.0.0.1:${port}/api/settings`;
+  const getRes = await fetch(settingsUrl, {
+    method: "GET",
+    headers: { "X-Bridge-Token": token },
+  });
+  assert.equal(getRes.status, 200);
+  const initial = await getRes.json();
+  assert.equal(initial.settings.services_digi.items.length, 3);
+
+  // Toggle YouTube OFF and update morning hour to 9
+  const updatedPayload = JSON.parse(JSON.stringify(initial.settings));
+  updatedPayload.autopay.morning_hour_vn = 9;
+  for (const it of updatedPayload.services_digi.items) {
+    it.enabled = it.key !== "youtube";
+  }
+
+  const postRes = await fetch(settingsUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+    body: JSON.stringify({ settings: updatedPayload }),
+  });
+  assert.equal(postRes.status, 200);
+  const saved = await postRes.json();
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.settings.autopay.morning_hour_vn, 9);
+  const newSum = saved.settings.services_digi.items.filter((i) => i.enabled).reduce((s, i) => s + i.amount, 0);
+  assert.equal(newSum, 454356);
+
+  // Restore defaults so local test DB stays clean
+  const resetPayload = JSON.parse(JSON.stringify(saved.settings));
+  resetPayload.autopay.morning_hour_vn = 8;
+  for (const it of resetPayload.services_digi.items) it.enabled = true;
+  const resetRes = await fetch(settingsUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+    body: JSON.stringify({ settings: resetPayload }),
+  });
+  assert.equal(resetRes.status, 200);
+});

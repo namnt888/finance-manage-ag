@@ -4,6 +4,7 @@ import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, valid
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools } from "./autopay_cycle.mjs";
+import { createSystemAutomation } from "./system_automation.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -3052,6 +3053,14 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
 });
 BRIDGE_TOOLS.push(...AUTOPAY_CYCLE.tools);
 
+const SYSTEM_AUTO = createSystemAutomation({
+  queryPrimary,
+  executeSqlTransaction,
+  submitTxn: (env, payload) => submitParsedTxnToNeon(env, payload),
+  sendTgText,
+  editTgText,
+});
+
 const FULL_POWER = createFullPowerTools({
   queryNeon,
   runtime: DATABASE_RUNTIME,
@@ -4815,6 +4824,48 @@ export default {
         });
       }
 
+      // 3b. System Settings & Telegram Notify Endpoints (Obsidian 08-System-Settings & GitHub Actions Cron)
+      if (url.pathname === "/api/settings" && (request.method === "GET" || request.method === "POST")) {
+        const token = request.headers.get("X-Bridge-Token") || url.searchParams.get("token") || "";
+        if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
+        }
+        if (request.method === "GET") {
+          const settings = await SYSTEM_AUTO.getSystemSettings(env);
+          return new Response(JSON.stringify({ status: "ok", settings }), {
+            headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+          });
+        }
+        const body = await request.json();
+        const saved = await SYSTEM_AUTO.saveSystemSettings(env, body.settings || body);
+        return new Response(JSON.stringify({ status: "saved", settings: saved }), {
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+
+      if (url.pathname === "/api/notify-telegram" && request.method === "POST") {
+        const token = request.headers.get("X-Bridge-Token") || "";
+        if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
+        }
+        const body = await request.json();
+        const message = String(body.text || "").trim();
+        if (!message) {
+          return new Response(JSON.stringify({ error: "Missing text" }), { status: 400, headers: { ...cors, "Content-Type": "application/json" } });
+        }
+        const rows = await queryPrimary(env, "SELECT chat_id FROM public.telegram_sessions ORDER BY updated_at DESC LIMIT 1").catch(() => []);
+        const chatId = env.TELEGRAM_CHAT_ID || rows?.[0]?.chat_id;
+        if (!chatId || !env.TELEGRAM_BOT_TOKEN) {
+          return new Response(JSON.stringify({ status: "skipped", reason: "Telegram chat_id or bot token missing" }), {
+            headers: { ...cors, "Content-Type": "application/json" },
+          });
+        }
+        const msgId = await sendTgText(env, chatId, message);
+        return new Response(JSON.stringify({ status: "sent", chat_id: chatId, message_id: msgId }), {
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
       // 3b. Multi-Backend SQL & Backup Export Endpoints (Turso primary; D1/Postgres fallback)
       if ((url.pathname === "/api/sql" || url.pathname === "/api/d1-sql") && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -5055,6 +5106,10 @@ Quy tắc chuẩn hoá:
               const cleanPrev = prevText.replace(/\n*📋 \*Full Live DB Log:\*[\s\S]*$/m, "").trim();
               await editTgText(env, chatId, msgId, `${cleanPrev}\n\n📋 *Full Live DB Log:*\n\`\`\`json\n${fullLog.slice(0, 2500)}\n\`\`\``);
             })();
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+            else await work;
+          } else if (chatId && msgId && (data.startsWith("sal_") || data.startsWith("svc_pay_"))) {
+            const work = SYSTEM_AUTO.handleSystemCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
           } else if (chatId && msgId && data.startsWith("autopay_")) {
@@ -5357,7 +5412,16 @@ Quy tắc chuẩn hoá:
             const pending = session.pending_action;
             const norm = text.toLowerCase();
 
-            // Continuous Batch Input Wizard fast-path (0 AI tokens, never breaks chat flow)
+            // Continuous Batch Input Wizard & Salary Input fast-path (0 AI tokens, never breaks chat flow)
+            if (pending && pending.type === "salary_input" && !imageUrl) {
+              const handled = await SYSTEM_AUTO.handleSalaryTextInput(env, { chatId, text, session, saveTgSession });
+              if (handled) {
+                if (placeholderMsgId) {
+                  await tgApi(env, "deleteMessage", { chat_id: chatId, message_id: placeholderMsgId }).catch(() => {});
+                }
+                return;
+              }
+            }
             if (pending && pending.type === "autopay_input" && !imageUrl) {
               const handled = await AUTOPAY_CYCLE.handleAutopayTextInput(env, { chatId, text, session, saveTgSession });
               if (handled) {
@@ -5528,7 +5592,9 @@ Quy tắc chuẩn hoá:
       tasks.push(getTursoClient(env).execute("SELECT 1 AS ok").catch(() => {}));
     }
     const cronExpr = String(event?.cron || "");
-    if (cronExpr === "0 1 * * *") {
+    if (cronExpr === "0 * * * *") {
+      tasks.push(SYSTEM_AUTO.runHourlySystemCron(env, { autopayCycle: AUTOPAY_CYCLE }).catch(() => {}));
+    } else if (cronExpr === "0 1 * * *") {
       tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "08h" }).catch(() => {}));
     } else if (cronExpr === "0 10 * * *") {
       tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "17h" }).catch(() => {}));
