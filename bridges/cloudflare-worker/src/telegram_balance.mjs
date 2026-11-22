@@ -18,8 +18,10 @@ const STOP_WORDS = new Set([
 
 export function isTelegramBalanceReconciliation(text) {
   const folded = foldText(text);
-  return /(^|\s)(so du|balance|kha dung)(\s|$)/.test(folded)
-    && /(real|thuc te|app|sao ke|lech|ch[e]?nh|du doan|tai sao|vi sao|khac|khop)/.test(folded);
+  const mentionsBalance = /(^|\s)(so du|balance|kha dung)(\s|$)/.test(folded);
+  const requestsTrace = /(^|\s)(trace|doi soat|track|kiem tra lech)(\s|$)/.test(folded);
+  return (mentionsBalance || requestsTrace)
+    && /(real|thuc te|app|sao ke|lech|ch[e]?nh|du doan|tai sao|vi sao|khac|khop|trace|doi soat)/.test(folded);
 }
 
 export function extractTelegramClaimedBalance(text) {

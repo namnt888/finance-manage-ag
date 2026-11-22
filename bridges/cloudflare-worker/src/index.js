@@ -1895,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.8";
+const BRIDGE_VERSION = "2026.11.21.9";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -3705,7 +3705,12 @@ function needsToolGrounding(text) {
 async function handleTelegramBalanceFastPath(env, text, startedAt = Date.now()) {
   if (isTelegramBalanceReconciliation(text)) {
     const claimedBalance = extractTelegramClaimedBalance(text);
-    if (!claimedBalance || !/(^|\s)vib(\s|$)/i.test(text)) return null;
+    if (!claimedBalance || !/(^|\s)vib(\s|$)/i.test(text)) {
+      return {
+        handled: true,
+        text: "🔎 Gửi số từ app để đối soát, ví dụ:\n`/trace VIB 224284848`\nMình sẽ tự so với Live DB, không sửa dữ liệu.",
+      };
+    }
     const [balanceRows, aggregateRows, recentRows] = await Promise.all([
       queryNeon(
         env,
@@ -4417,7 +4422,7 @@ Quy tắc:
 4. Viết tắt mơ hồ -> gọi get_finance_context hỏi lại 2-4 lựa chọn; khi user dạy alias mới -> gọi save_learned_alias.
 5. Xoá giao dịch -> gọi delete_finance_transaction(confirm=false) để hiện nút xác nhận.
 6. Chỉ gọi sync_person_sheet tối đa 1 lần/(person, cycle).
-7. Format Telegram (KHÔNG dùng bảng \`|---|\` hay \`###\`): chỉ trả đúng TK/người được hỏi; Bank in Số dư riêng & Tổng khả dụng; Card in Khả dụng | Dư nợ | HM | CB; Công nợ in Gốc | CB Share | Final | Đã trả | Còn lại. Không tự thêm dòng ⚡.`;
+7. Format Telegram: KHÔNG dùng Markdown table \`|---|\`, heading dài hoặc danh sách nguyên ledger. Chỉ giữ 3-7 dòng theo card. Mỗi số tiền phải format \`1.234.567 ₫\`. Với trace/reconcile: mở đầu bằng Kết luận, sau đó Gap Live DB, bằng chứng gần nhất, phần chưa khớp, và 1-2 câu yêu cầu evidence tiếp theo. Không tự thêm dòng ⚡.`;
 
   const userContent = [];
   if (text) userContent.push({ type: "text", text });
@@ -5873,6 +5878,7 @@ Quy tắc chuẩn hoá:
           await sendTgText(env, chatId, [
             "🤖 *Finance OS Bot — Lệnh nhanh (0 tốn token AI):*",
             "• `/balance [tên]` hoặc `/sodu [tên]` — Xem số dư Bank & Thẻ",
+            "• `/trace VIB 224284848` — Đối soát app với Live DB, không sửa dữ liệu",
             "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
             "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
             "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
@@ -5887,7 +5893,7 @@ Quy tắc chuẩn hoá:
         const naturalRecent = /^(?:cho\s+(?:tui|tôi|mình)\s+)?(?:xem\s+)?(?:các\s+)?(?:txn|giao\s*d[iị]ch)\s+(?:vừa\s+(?:submit|nhập|tạo|lưu|ghi)|gần\s+(?:nhất|đây)|mới\s+nhất)\s*[?!.]*$/i.test(text);
         const slashMatch = naturalRecent
           ? ["/today", "today", ""]
-          : text.match(/^\/(balance|sodu|debts|no|today|recent|undo|autopay)(?:\s+(.+))?$/i);
+          : text.match(/^\/(balance|sodu|trace|debts|no|today|recent|undo|autopay)(?:\s+(.+))?$/i);
         if (slashMatch) {
           const cmd = slashMatch[1].toLowerCase();
           const arg = (slashMatch[2] || "").trim();
@@ -5900,10 +5906,11 @@ Quy tắc chuẩn hoá:
                 await sendTgText(env, chatId, `${overview.text}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`, overview.replyMarkup);
                 return;
               }
-              if (cmd === "balance" || cmd === "sodu") {
+              if (cmd === "balance" || cmd === "sodu" || cmd === "trace") {
+                const query = cmd === "trace" ? `trace ${arg}` : (arg ? `số dư ${arg}` : "số dư");
                 const balanceReply = await handleTelegramBalanceFastPath(
                   env,
-                  arg ? `số dư ${arg}` : "số dư",
+                  query,
                   t0,
                 );
                 await sendTgText(

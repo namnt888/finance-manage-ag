@@ -444,7 +444,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.8"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.9"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -1379,4 +1379,7 @@ test("Telegram balance intent resolves exact scopes without AI providers", () =>
   assert.match(reconciliation, /19\.982\.570 ₫/);
   assert.match(reconciliation, /3\.528\.091 ₫/);
   assert.match(reconciliation, /Chưa đủ evidence/);
+
+  assert.equal(isTelegramBalanceReconciliation("Trace đối soát VIB 224284848, loại Mom"), true);
+  assert.equal(extractTelegramClaimedBalance("Trace đối soát VIB 224284848, loại Mom"), 224284848);
 });
