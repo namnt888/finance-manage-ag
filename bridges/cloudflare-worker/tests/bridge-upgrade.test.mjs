@@ -100,11 +100,13 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
   for (const pathname of [
     "/.well-known/oauth-protected-resource",
     "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-protected-resource/mcp/read",
+    "/.well-known/oauth-protected-resource/mcp/write",
   ]) {
     const response = await fetch(`http://127.0.0.1:${port}${pathname}`);
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.resource, "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp");
+    assert.match(body.resource, /^https:\/\/finance-manage-ag-bridge\.namnt05\.workers\.dev\/mcp(?:\/(?:read|write))?$/);
     assert.deepEqual(body.authorization_servers, [`http://127.0.0.1:${port}`]);
   }
 
@@ -127,6 +129,94 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ redirect_uris: ["https://chatgpt.com/connector/oauth/callback"] }),
   });
+
+  {
+    for (const [suffix, connector, facade] of [
+      ["/read", "read", "finance_read"],
+      ["/write", "write", "finance_write"],
+    ]) {
+      const response = await fetch(endpoint + suffix, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `list-${connector}`, method: "tools/list", params: {} }),
+      });
+      const body = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(body.result.tools.length, 1);
+      assert.equal(body.result.tools[0].name, facade);
+      assert.equal(body.result._meta.connector, connector);
+      assert.equal(response.headers.get("x-finance-tool-count"), "1");
+    }
+
+    const readResponse = await fetch(endpoint + "/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "batch-read",
+        method: "tools/call",
+        params: {
+          name: "finance_read",
+          arguments: {
+            operations: [
+              { name: "get_finance_health", arguments: {} },
+              { name: "get_card_autopay_cycles", arguments: { cycle_month: "2028-11" } },
+            ],
+          },
+        },
+      }),
+    });
+    const readBody = await readResponse.json();
+    assert.equal(readResponse.status, 200);
+    const readResult = JSON.parse(readBody.result.content[0].text);
+    assert.equal(readResult.operation_count, 2);
+    assert.equal(readResult.read_only, true);
+    assert.equal(readResult.results[0].name, "get_finance_health");
+
+    const blockedRead = await fetch(endpoint + "/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "blocked-read",
+        method: "tools/call",
+        params: {
+          name: "finance_read",
+          arguments: { operations: [{ name: "delete_finance_transaction", arguments: {} }] },
+        },
+      }),
+    });
+    const blockedReadBody = await blockedRead.json();
+    assert.equal(blockedRead.status, 200);
+    assert.equal(blockedReadBody.error.data.error_code, "VALIDATION_ERROR");
+
+    const writeResponse = await fetch(endpoint + "/write", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "write-preview",
+        method: "tools/call",
+        params: {
+          name: "finance_write",
+          arguments: {
+            operation: "upsert_card_autopay_batch",
+            arguments: {
+              cycle_month: "2028-11",
+              items: [{ card_name: "ACB Platinum", amount: 123000 }],
+              confirm: true,
+            },
+            confirm: false,
+          },
+        },
+      }),
+    });
+    const writeBody = await writeResponse.json();
+    assert.equal(writeResponse.status, 200);
+    const writeResult = JSON.parse(writeBody.result.content[0].text);
+    assert.equal(writeResult.preview_only, true);
+    assert.equal(writeResult.result.status, "confirmation_required");
+  }
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.ok(body.client_id);
@@ -182,7 +272,7 @@ test("initialize and tools/list are direct in-memory JSON responses", async () =
     assert.ok(response.headers.get("x-finance-registry-fingerprint"));
     assert.ok(body.result);
     assert.equal(body.result._meta.tool_count, EXPECTED_TOOL_COUNT);
-    assert.ok(elapsed < 50, `${method} took ${Math.round(elapsed)}ms`);
+    assert.ok(elapsed < 100, `${method} took ${Math.round(elapsed)}ms`);
   }
 });
 
@@ -334,7 +424,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.5"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.6"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });

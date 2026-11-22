@@ -1895,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.5";
+const BRIDGE_VERSION = "2026.11.21.6";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -4402,6 +4402,8 @@ Quy tắc:
 }
 
 const MCP_RESOURCE_URL = "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
+const MCP_READ_RESOURCE_URL = `${MCP_RESOURCE_URL}/read`;
+const MCP_WRITE_RESOURCE_URL = `${MCP_RESOURCE_URL}/write`;
 
 function base64UrlEncode(bytes) {
   const binary = typeof bytes === "string" ? bytes : String.fromCharCode(...new Uint8Array(bytes));
@@ -4495,9 +4497,16 @@ async function handleOauthRoutes(request, env, url, cors) {
   if (request.method === "GET" && (
     url.pathname === "/.well-known/oauth-protected-resource"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp"
+    || url.pathname === "/.well-known/oauth-protected-resource/mcp/read"
+    || url.pathname === "/.well-known/oauth-protected-resource/mcp/write"
   )) {
+    const resource = url.pathname.endsWith("/mcp/read")
+      ? MCP_READ_RESOURCE_URL
+      : url.pathname.endsWith("/mcp/write")
+        ? MCP_WRITE_RESOURCE_URL
+        : MCP_RESOURCE_URL;
     return jsonResponse({
-      resource: MCP_RESOURCE_URL,
+      resource,
       authorization_servers: [origin],
     }, 200, cors);
   }
@@ -4667,7 +4676,7 @@ async function handleOauthRoutes(request, env, url, cors) {
   return null;
 }
 
-function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {} } = {}) {
+function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {}, tools = BRIDGE_TOOLS } = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
@@ -4677,13 +4686,130 @@ function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {} } = {}
       "Cache-Control": "no-store",
       "X-Finance-Bridge-Version": BRIDGE_VERSION,
       "X-Finance-Schema-Version": SCHEMA_VERSION,
-      "X-Finance-Tool-Count": String(MCP_REGISTRY.tool_count),
-      "X-Finance-Registry-Fingerprint": registryFingerprint(BRIDGE_TOOLS),
+      "X-Finance-Tool-Count": String(tools.length),
+      "X-Finance-Registry-Fingerprint": registryFingerprint(tools),
     },
   });
 }
 
+const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
+  name === "ping"
+  || name === "get_finance_health"
+  || name === "get_finance_database_status"
+  || name.startsWith("get_")
+)));
+
+const WRITE_FACADE_OPERATIONS = Object.freeze([
+  "set_account_opening_balance",
+  "update_finance_account",
+  "update_finance_cashback_rule",
+  "update_finance_person",
+  "update_finance_deploy_config",
+  "submit_finance_transaction",
+  "submit_finance_transactions_batch",
+  "update_finance_transaction",
+  "delete_finance_transaction",
+  "sync_person_sheet",
+  "save_learned_alias",
+  "create_finance_account",
+  "create_finance_person",
+  "create_finance_category",
+  "create_finance_cashback_rule",
+  "create_finance_shop",
+  "delete_finance_account",
+  "upsert_card_autopay_batch",
+]);
+
+const MCP_READ_TOOLS = [{
+  name: "finance_read",
+  description: "One consolidated read-only action for Finance OS. Pass operations=[{name, arguments}] to run several read tools in one Gemini permission/action. DB balance, debt and cashback values always come from Turso. This action cannot write or sync Sheet.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["operations"],
+    properties: {
+      operations: {
+        type: "array",
+        minItems: 1,
+        maxItems: 12,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name"],
+          properties: {
+            name: { type: "string", enum: READ_FACADE_OPERATIONS },
+            arguments: { type: "object", default: {} },
+          },
+        },
+      },
+    },
+  },
+}];
+
+const MCP_WRITE_TOOLS = [{
+  name: "finance_write",
+  description: "One guarded Finance OS mutation action. It runs exactly one supported operation. confirm=false is forced by default and returns a preview; confirm=true is required only after explicit user approval. Transaction writes must return Live DB UUID receipts.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["operation"],
+    properties: {
+      operation: { type: "string", enum: WRITE_FACADE_OPERATIONS },
+      arguments: { type: "object", default: {} },
+      confirm: { type: "boolean", default: false, description: "false=preview only; true=execute after explicit approval" },
+    },
+  },
+}];
+
+function mcpProfileForPath(pathname) {
+  if (pathname === "/mcp/read") return { kind: "read", tools: MCP_READ_TOOLS, resource: MCP_READ_RESOURCE_URL };
+  if (pathname === "/mcp/write") return { kind: "write", tools: MCP_WRITE_TOOLS, resource: MCP_WRITE_RESOURCE_URL };
+  return { kind: "full", tools: BRIDGE_TOOLS, resource: MCP_RESOURCE_URL };
+}
+
+async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
+  if (profile.kind === "read" && toolName === "finance_read") {
+    const operations = Array.isArray(args.operations) ? args.operations : [];
+    if (!operations.length || operations.length > 12) {
+      throw new BridgeError("VALIDATION_ERROR", "finance_read.operations must contain 1-12 operations");
+    }
+    const results = [];
+    for (const operation of operations) {
+      const name = String(operation?.name || "").trim();
+      if (!READ_FACADE_OPERATIONS.includes(name)) {
+        throw new BridgeError("VALIDATION_ERROR", `Read connector does not allow operation: ${name || "<missing>"}`);
+      }
+      const started = performance.now();
+      results.push({
+        name,
+        result: await executeBridgeTool(env, name, operation?.arguments || {}),
+        duration_ms: Math.round(performance.now() - started),
+      });
+    }
+    return { status: "ok", read_only: true, operation_count: results.length, results };
+  }
+  if (profile.kind === "write" && toolName === "finance_write") {
+    const operation = String(args.operation || "").trim();
+    if (!WRITE_FACADE_OPERATIONS.includes(operation)) {
+      throw new BridgeError("VALIDATION_ERROR", `Write connector does not allow operation: ${operation || "<missing>"}`);
+    }
+    const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
+    if (args.confirm === true) operationArgs.confirm = true;
+    else operationArgs.confirm = false;
+    return {
+      operation,
+      preview_only: operationArgs.confirm !== true,
+      result: await executeBridgeTool(env, operation, operationArgs),
+    };
+  }
+  if (profile.kind !== "full") {
+    throw new BridgeError("UNKNOWN_TOOL", `Tool not available on ${profile.kind} connector: ${toolName}`);
+  }
+  return await executeBridgeTool(env, toolName, args);
+}
+
 async function handleMcpRequest(request, env, cors) {
+  const profile = mcpProfileForPath(new URL(request.url).pathname);
   const token = new URL(request.url).searchParams.get("token")
     || request.headers.get("X-Bridge-Token")
     || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -4691,8 +4817,9 @@ async function handleMcpRequest(request, env, cors) {
     return mcpJsonResponse({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }, {
       status: 401,
       cors,
+      tools: profile.tools,
       headers: {
-        "WWW-Authenticate": `Bearer resource_metadata="${MCP_RESOURCE_URL.replace("/mcp", "/.well-known/oauth-protected-resource/mcp")}"`,
+        "WWW-Authenticate": `Bearer resource_metadata="${profile.resource.replace(MCP_RESOURCE_URL, `${MCP_RESOURCE_URL.replace("/mcp", "/.well-known/oauth-protected-resource/mcp")}`)}"`,
       },
     });
   }
@@ -4705,7 +4832,7 @@ async function handleMcpRequest(request, env, cors) {
       jsonrpc: "2.0",
       error: { code: -32700, message: "Parse error" },
       id: null,
-    }, { cors });
+    }, { cors, tools: profile.tools });
   }
   const id = rpc.id ?? null;
   const method = rpc.method;
@@ -4723,13 +4850,18 @@ async function handleMcpRequest(request, env, cors) {
     result = {
       protocolVersion: MCP_CONTRACT.protocolVersion,
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: "finance-manage-ag-bridge", version: BRIDGE_VERSION },
-      instructions: "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change. Database and Sheet operations are isolated from initialize/tools/list/ping.",
+      serverInfo: { name: `finance-manage-ag-${profile.kind}`, version: BRIDGE_VERSION },
+      instructions: profile.kind === "read"
+        ? "Use the single finance_read action with operations[] for all read-only queries. Batch up to 12 reads in one permission action."
+        : profile.kind === "write"
+          ? "Use the single finance_write action. Omit confirm or set confirm=false for preview; execute only after explicit user approval."
+          : "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change.",
       _meta: {
         bridge_version: BRIDGE_VERSION,
         schema_version: SCHEMA_VERSION,
-        tool_count: MCP_REGISTRY.tool_count,
-        registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+        connector: profile.kind,
+        tool_count: profile.tools.length,
+        registry_fingerprint: registryFingerprint(profile.tools),
       },
     };
   } else if (method === "ping") {
@@ -4737,19 +4869,21 @@ async function handleMcpRequest(request, env, cors) {
       status: "ok",
       bridge_version: BRIDGE_VERSION,
       schema_version: SCHEMA_VERSION,
-      tool_count: MCP_REGISTRY.tool_count,
-      registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+      connector: profile.kind,
+      tool_count: profile.tools.length,
+      registry_fingerprint: registryFingerprint(profile.tools),
       server_time: new Date().toISOString(),
       database_independent: true,
     };
   } else if (method === "tools/list") {
     result = {
-      tools: BRIDGE_TOOLS,
+      tools: profile.tools,
       _meta: {
         bridge_version: BRIDGE_VERSION,
         schema_version: SCHEMA_VERSION,
-        tool_count: MCP_REGISTRY.tool_count,
-        registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+        connector: profile.kind,
+        tool_count: profile.tools.length,
+        registry_fingerprint: registryFingerprint(profile.tools),
       },
     };
   } else if (method === "tools/call") {
@@ -4757,7 +4891,7 @@ async function handleMcpRequest(request, env, cors) {
     const args = params.arguments || {};
     let payload;
     try {
-      payload = await executeBridgeTool(env, toolName, args);
+      payload = await executeMcpFacadeTool(env, profile, toolName, args);
     } catch (err) {
       const message = String(err?.message || err);
       const errorCode = err?.code || (message.match(/^([A-Z][A-Z0-9_]{2,}):/) || [])[1] || "TOOL_EXECUTION_ERROR";
@@ -4771,7 +4905,7 @@ async function handleMcpRequest(request, env, cors) {
             error_code: errorCode,
             tool: toolName,
             bridge_version: BRIDGE_VERSION,
-            registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
+            registry_fingerprint: registryFingerprint(profile.tools),
             reconnect_required: errorCode === "UNKNOWN_TOOL",
             hint: errorCode === "UNKNOWN_TOOL"
               ? "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
@@ -4779,7 +4913,7 @@ async function handleMcpRequest(request, env, cors) {
           },
         },
         id,
-      }, { cors });
+      }, { cors, tools: profile.tools });
     }
     result = {
       content: [{ type: "text", text: JSON.stringify(payload) }],
@@ -4789,10 +4923,10 @@ async function handleMcpRequest(request, env, cors) {
       jsonrpc: "2.0",
       error: { code: -32601, message: `Method not found: ${method}` },
       id,
-    }, { cors });
+    }, { cors, tools: profile.tools });
   }
 
-  return mcpJsonResponse({ jsonrpc: "2.0", id, result }, { cors });
+  return mcpJsonResponse({ jsonrpc: "2.0", id, result }, { cors, tools: profile.tools });
 }
 
 function renderOpenApiSpec(origin) {
@@ -4940,7 +5074,7 @@ export default {
       if (oauthResponse) return oauthResponse;
 
       // 0. Streamable HTTP MCP Endpoint (for Gemini, Claude & Mistral Custom Connectors)
-      if (url.pathname === "/mcp") {
+      if (url.pathname === "/mcp" || url.pathname === "/mcp/read" || url.pathname === "/mcp/write") {
         if (request.method === "POST") {
           return await handleMcpRequest(request, env, cors);
         }
