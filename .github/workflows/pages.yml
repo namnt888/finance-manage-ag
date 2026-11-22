@@ -15,7 +15,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  privacy-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report publication state
+        env:
+          PUBLISH_FINANCE_PAGES: ${{ vars.PUBLISH_FINANCE_PAGES }}
+        run: |
+          if [ "$PUBLISH_FINANCE_PAGES" != "true" ]; then
+            echo "::notice::Pages publish skipped: private finance content must not be exposed publicly. Set repository variable PUBLISH_FINANCE_PAGES=true only after confirming authenticated/private Pages is available."
+          fi
+
   build-and-deploy:
+    if: vars.PUBLISH_FINANCE_PAGES == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -36,8 +48,6 @@ jobs:
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
