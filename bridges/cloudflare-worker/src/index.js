@@ -6,7 +6,7 @@ import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools } from "./autopay_cycle.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { MCP_CONTRACT, assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
-import { formatTelegramBalanceCards, resolveTelegramBalanceIntent } from "./telegram_balance.mjs";
+import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation, isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "./telegram_balance.mjs";
 
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
@@ -1895,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.7";
+const BRIDGE_VERSION = "2026.11.21.8";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -3703,6 +3703,57 @@ function needsToolGrounding(text) {
 }
 
 async function handleTelegramBalanceFastPath(env, text, startedAt = Date.now()) {
+  if (isTelegramBalanceReconciliation(text)) {
+    const claimedBalance = extractTelegramClaimedBalance(text);
+    if (!claimedBalance || !/(^|\s)vib(\s|$)/i.test(text)) return null;
+    const [balanceRows, aggregateRows, recentRows] = await Promise.all([
+      queryNeon(
+        env,
+        `SELECT MAX(available_balance) AS available_balance
+         FROM public.v_account_available_balance
+         WHERE LOWER(account_name) IN ('vib max', 'vib online 2in1', 'vib super card', 'vib travel elite')`,
+      ),
+      queryNeon(
+        env,
+        `SELECT
+           COALESCE(SUM(CASE WHEN t.type='income'
+             AND LOWER(COALESCE(t.notes,'')) LIKE '%thanh toán sao kê%'
+             AND substr(t.occurred_at,1,10)>='2026-11-21' THEN t.amount ELSE 0 END),0) AS recent_payments,
+           COALESCE(SUM(CASE WHEN COALESCE(t.not_calculate_balance,0)=1
+             AND t.type='expense' THEN t.amount ELSE 0 END),0) AS excluded_installment_expenses
+         FROM public.transactions t
+         JOIN public.accounts a ON a.id=t.account_id
+         WHERE t.status='posted'
+           AND a.name IN ('Vib Max','VIB Online 2in1','VIB Super Card','VIB Travel Elite')`,
+      ),
+      queryNeon(
+        env,
+        `SELECT t.id,t.type,t.amount,substr(t.occurred_at,1,16) AS occurred_at,t.notes,a.name AS account_name
+         FROM public.transactions t
+         JOIN public.accounts a ON a.id=t.account_id
+         WHERE t.status='posted'
+           AND a.name IN ('Vib Max','VIB Online 2in1','VIB Super Card','VIB Travel Elite')
+         ORDER BY t.occurred_at DESC,t.created_at DESC
+         LIMIT 6`,
+      ),
+    ]);
+    const dbBalance = Number(balanceRows[0]?.available_balance || 0);
+    const gap = claimedBalance - dbBalance;
+    const recentPayments = Number(aggregateRows[0]?.recent_payments || 0);
+    return {
+      handled: true,
+      text: formatTelegramBalanceReconciliation({
+        claimedBalance,
+        dbBalance,
+        gap,
+        recentPayments,
+        residualGap: gap - recentPayments,
+        excludedInstallmentExpenses: Number(aggregateRows[0]?.excluded_installment_expenses || 0),
+        latestTransactions: recentRows,
+        elapsedMs: Date.now() - startedAt,
+      }),
+    };
+  }
   const accounts = await queryNeon(
     env,
     "SELECT id, name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name",
