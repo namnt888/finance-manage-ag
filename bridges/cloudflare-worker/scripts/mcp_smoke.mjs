@@ -3,7 +3,7 @@ import { MCP_CONTRACT } from "../src/mcp_contract.mjs";
 const endpoint = process.env.MCP_ENDPOINT
   || "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const token = process.env.BRIDGE_API_TOKEN;
-const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.21.5";
+const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.21.6";
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
 
 if (!token) throw new Error("BRIDGE_API_TOKEN is required for authenticated MCP smoke verification");
@@ -73,6 +73,32 @@ const autopayPreview = await callTool("upsert_card_autopay_batch", {
   items: [{ card_name: previewCard.card_name, amount: 0 }],
   confirm: false,
 });
+
+const facadeEndpoint = endpoint.replace(/\/mcp$/, "/mcp/read");
+const readFacadeResponse = await fetch(facadeEndpoint, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+  body: JSON.stringify({
+    jsonrpc: "2.0",
+    id: "facade-read-smoke",
+    method: "tools/call",
+    params: {
+      name: "finance_read",
+      arguments: {
+        operations: [
+          { name: "get_finance_database_status", arguments: {} },
+          { name: "get_finance_health", arguments: {} },
+        ],
+      },
+    },
+  }),
+  signal: AbortSignal.timeout(requestTimeoutMs),
+});
+const readFacadeBody = await readFacadeResponse.json();
+if (!readFacadeResponse.ok || readFacadeBody.error) {
+  throw new Error(`Read MCP facade failed: ${JSON.stringify(readFacadeBody.error || readFacadeBody)}`);
+}
+const readFacade = JSON.parse(readFacadeBody.result.content[0].text);
 
 const listedNames = listed.result.tools.map((tool) => tool.name);
 assertVersion(initialized.result.serverInfo.version);
@@ -149,5 +175,11 @@ console.log(JSON.stringify({
     request_duration_ms: autopay.request_duration_ms,
     preview_status: autopayPreview.status,
     preview_request_duration_ms: autopayPreview.request_duration_ms,
+  },
+  connectors: {
+    legacy_tool_count: MCP_CONTRACT.toolCount,
+    read_action_count: 1,
+    read_operation_count: readFacade.operation_count,
+    write_action_count: 1,
   },
 }, null, 2));
