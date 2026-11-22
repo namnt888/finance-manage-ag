@@ -1,8 +1,9 @@
 # Kế hoạch RackNerd VPS: Online Agent, Web Chat, Finance DB & Vaultwarden
 
-> **Trạng thái:** `DRAFT — READY TO PREPARE`
+> **Trạng thái:** `PHASE 1 CODED — WAITING VPS PURCHASE`
 > **VPS mục tiêu:** RackNerd 2 vCPU / 2.5 GB RAM / 30 GB SSD / 1 IPv4 / khoảng $27.98/năm
 > **Nguyên tắc:** không migrate Turso ngày đầu; VPS là gateway + secondary host, sau đó mới cân nhắc cutover DB.
+> **Phase 1 deliverables:** `deploy/racknerd/compose.yaml`, `Caddyfile`, preflight/smoke scripts và [SETUP.md](../../deploy/racknerd/SETUP.md).
 
 ---
 
