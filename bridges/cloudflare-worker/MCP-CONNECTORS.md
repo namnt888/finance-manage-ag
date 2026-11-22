@@ -1,8 +1,16 @@
 # Finance MCP Connectors for Gemini
 
-## Recommended
+## Recommended for testing first
 
-Add these as two separate Gemini apps:
+0. **Finance Simulator**
+   - URL: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/simulate`
+   - One permission action: `finance_simulate`
+   - `readOnlyHint=true`; never touches Turso, D1, GAS, or any account/transaction.
+   - Use `scenario="all"` to verify Gemini permission/UI before enabling the production write app.
+
+## Production
+
+Add these as separate Gemini apps after Simulator passes:
 
 1. **Finance Read**
    - URL: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/read`
@@ -15,6 +23,7 @@ Add these as two separate Gemini apps:
    - One permission action: `finance_write`
    - Keep Gemini confirmation enabled.
    - Omitting `confirm` always forces preview; only execute after explicit approval.
+   - Google may still require explicit per-call confirmation for destructive actions. This is platform behavior and should remain enabled.
 
 ## Gemini prompt behavior
 
