@@ -1895,7 +1895,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.6";
+const BRIDGE_VERSION = "2026.11.21.7";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -4404,6 +4404,7 @@ Quy tắc:
 const MCP_RESOURCE_URL = "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const MCP_READ_RESOURCE_URL = `${MCP_RESOURCE_URL}/read`;
 const MCP_WRITE_RESOURCE_URL = `${MCP_RESOURCE_URL}/write`;
+const MCP_SIMULATE_RESOURCE_URL = `${MCP_RESOURCE_URL}/simulate`;
 
 function base64UrlEncode(bytes) {
   const binary = typeof bytes === "string" ? bytes : String.fromCharCode(...new Uint8Array(bytes));
@@ -4499,12 +4500,15 @@ async function handleOauthRoutes(request, env, url, cors) {
     || url.pathname === "/.well-known/oauth-protected-resource/mcp"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp/read"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp/write"
+    || url.pathname === "/.well-known/oauth-protected-resource/mcp/simulate"
   )) {
     const resource = url.pathname.endsWith("/mcp/read")
       ? MCP_READ_RESOURCE_URL
       : url.pathname.endsWith("/mcp/write")
         ? MCP_WRITE_RESOURCE_URL
-        : MCP_RESOURCE_URL;
+        : url.pathname.endsWith("/mcp/simulate")
+          ? MCP_SIMULATE_RESOURCE_URL
+          : MCP_RESOURCE_URL;
     return jsonResponse({
       resource,
       authorization_servers: [origin],
@@ -4723,6 +4727,13 @@ const WRITE_FACADE_OPERATIONS = Object.freeze([
 const MCP_READ_TOOLS = [{
   name: "finance_read",
   description: "One consolidated read-only action for Finance OS. Pass operations=[{name, arguments}] to run several read tools in one Gemini permission/action. DB balance, debt and cashback values always come from Turso. This action cannot write or sync Sheet.",
+  annotations: {
+    title: "Finance read-only facade",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -4749,6 +4760,13 @@ const MCP_READ_TOOLS = [{
 const MCP_WRITE_TOOLS = [{
   name: "finance_write",
   description: "One guarded Finance OS mutation action. It runs exactly one supported operation. confirm=false is forced by default and returns a preview; confirm=true is required only after explicit user approval. Transaction writes must return Live DB UUID receipts.",
+  annotations: {
+    title: "Finance guarded mutation facade",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -4761,13 +4779,98 @@ const MCP_WRITE_TOOLS = [{
   },
 }];
 
+const MCP_SIMULATE_TOOLS = [{
+  name: "finance_simulate",
+  description: "Read-only Gemini UI/MCP simulator. Returns deterministic fake receipts and never opens Turso, D1, GAS, or any write path. Use before enabling the production Write connector.",
+  annotations: {
+    title: "Finance simulator",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["scenario"],
+    properties: {
+      scenario: {
+        type: "string",
+        enum: ["health", "read_batch", "write_preview", "account_crud", "transaction_pair", "all"],
+      },
+      delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
+    },
+  },
+}];
+
 function mcpProfileForPath(pathname) {
   if (pathname === "/mcp/read") return { kind: "read", tools: MCP_READ_TOOLS, resource: MCP_READ_RESOURCE_URL };
   if (pathname === "/mcp/write") return { kind: "write", tools: MCP_WRITE_TOOLS, resource: MCP_WRITE_RESOURCE_URL };
+  if (pathname === "/mcp/simulate") return { kind: "simulate", tools: MCP_SIMULATE_TOOLS, resource: MCP_SIMULATE_RESOURCE_URL };
   return { kind: "full", tools: BRIDGE_TOOLS, resource: MCP_RESOURCE_URL };
 }
 
 async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
+  if (profile.kind === "simulate" && toolName === "finance_simulate") {
+    const scenario = String(args.scenario || "").trim();
+    const allowedScenarios = new Set(["health", "read_batch", "write_preview", "account_crud", "transaction_pair", "all"]);
+    if (!allowedScenarios.has(scenario)) {
+      throw new BridgeError("VALIDATION_ERROR", `Unsupported simulator scenario: ${scenario || "<missing>"}`);
+    }
+    const delayMs = Math.min(1500, Math.max(0, Number.parseInt(String(args.delay_ms || 0), 10) || 0));
+    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    const scenarios = {
+      health: {
+        status: "ok",
+        simulated: true,
+        connector: "simulate",
+        bridge_version: BRIDGE_VERSION,
+        active_database: "simulated-turso",
+        tool_count: 1,
+        database_touched: false,
+      },
+      read_batch: {
+        simulated: true,
+        operation_count: 3,
+        results: [
+          { name: "get_finance_context", result: { accounts: 58, people: 16, categories: 40 } },
+          { name: "get_finance_database_status", result: { active_database: "simulated-turso", connection_status: "connected" } },
+          { name: "get_card_autopay_cycles", result: { cycle_month: "2026-11", cluster_name: "Cụm 4 thẻ VIB", due_date: "2026-11-21", status: "completed" } },
+        ],
+      },
+      write_preview: {
+        simulated: true,
+        operation: "submit_finance_transaction",
+        preview_only: true,
+        database_touched: false,
+        result: { status: "confirmation_required", fake_uuid: "simulated-no-live-id" },
+      },
+      account_crud: {
+        simulated: true,
+        database_touched: false,
+        lifecycle: [
+          { action: "create", status: "simulated_created", fake_account_id: "sim-account-001" },
+          { action: "update", status: "simulated_updated", fake_account_id: "sim-account-001" },
+          { action: "delete", status: "simulated_deleted", fake_account_id: "sim-account-001" },
+        ],
+      },
+      transaction_pair: {
+        simulated: true,
+        database_touched: false,
+        transfer: {
+          amount: 4200000,
+          source: "VPBank",
+          target: "VIB",
+          fake_source_id: "sim-txn-source",
+          fake_target_id: "sim-txn-target",
+        },
+      },
+    };
+    const selected = scenario === "all"
+      ? Object.fromEntries(Object.entries(scenarios).map(([name, value]) => [name, value]))
+      : scenarios[scenario];
+    return { simulated: true, scenario, delay_ms: delayMs, result: selected, warning: "No Live DB, Turso, D1, GAS, account or transaction was touched." };
+  }
   if (profile.kind === "read" && toolName === "finance_read") {
     const operations = Array.isArray(args.operations) ? args.operations : [];
     if (!operations.length || operations.length > 12) {
@@ -4851,7 +4954,9 @@ async function handleMcpRequest(request, env, cors) {
       protocolVersion: MCP_CONTRACT.protocolVersion,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: `finance-manage-ag-${profile.kind}`, version: BRIDGE_VERSION },
-      instructions: profile.kind === "read"
+      instructions: profile.kind === "simulate"
+        ? "Use the single finance_simulate action only. Every response is fake and no database/GAS operation occurs."
+        : profile.kind === "read"
         ? "Use the single finance_read action with operations[] for all read-only queries. Batch up to 12 reads in one permission action."
         : profile.kind === "write"
           ? "Use the single finance_write action. Omit confirm or set confirm=false for preview; execute only after explicit user approval."
@@ -5074,7 +5179,7 @@ export default {
       if (oauthResponse) return oauthResponse;
 
       // 0. Streamable HTTP MCP Endpoint (for Gemini, Claude & Mistral Custom Connectors)
-      if (url.pathname === "/mcp" || url.pathname === "/mcp/read" || url.pathname === "/mcp/write") {
+      if (url.pathname === "/mcp" || url.pathname === "/mcp/read" || url.pathname === "/mcp/write" || url.pathname === "/mcp/simulate") {
         if (request.method === "POST") {
           return await handleMcpRequest(request, env, cors);
         }

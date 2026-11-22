@@ -102,11 +102,12 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-protected-resource/mcp/read",
     "/.well-known/oauth-protected-resource/mcp/write",
+    "/.well-known/oauth-protected-resource/mcp/simulate",
   ]) {
     const response = await fetch(`http://127.0.0.1:${port}${pathname}`);
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.match(body.resource, /^https:\/\/finance-manage-ag-bridge\.namnt05\.workers\.dev\/mcp(?:\/(?:read|write))?$/);
+    assert.match(body.resource, /^https:\/\/finance-manage-ag-bridge\.namnt05\.workers\.dev\/mcp(?:\/(?:read|write|simulate))?$/);
     assert.deepEqual(body.authorization_servers, [`http://127.0.0.1:${port}`]);
   }
 
@@ -134,6 +135,7 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     for (const [suffix, connector, facade] of [
       ["/read", "read", "finance_read"],
       ["/write", "write", "finance_write"],
+      ["/simulate", "simulate", "finance_simulate"],
     ]) {
       const response = await fetch(endpoint + suffix, {
         method: "POST",
@@ -146,7 +148,25 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
       assert.equal(body.result.tools[0].name, facade);
       assert.equal(body.result._meta.connector, connector);
       assert.equal(response.headers.get("x-finance-tool-count"), "1");
+      assert.equal(body.result.tools[0].annotations.readOnlyHint, connector !== "write");
     }
+
+    const simulateResponse = await fetch(endpoint + "/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "simulate-all",
+        method: "tools/call",
+        params: { name: "finance_simulate", arguments: { scenario: "all", delay_ms: 1 } },
+      }),
+    });
+    const simulateBody = await simulateResponse.json();
+    assert.equal(simulateResponse.status, 200);
+    const simulateResult = JSON.parse(simulateBody.result.content[0].text);
+    assert.equal(simulateResult.simulated, true);
+    assert.equal(simulateResult.result.health.database_touched, false);
+    assert.match(simulateResult.warning, /No Live DB/);
 
     const readResponse = await fetch(endpoint + "/read", {
       method: "POST",
@@ -424,7 +444,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.6"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.7"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
