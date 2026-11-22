@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 import { createAutopayCycleTools } from "../src/autopay_cycle.mjs";
 import { MCP_CONTRACT, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
-import { formatTelegramBalanceCards, resolveTelegramBalanceIntent } from "../src/telegram_balance.mjs";
+import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation, isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "../src/telegram_balance.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
@@ -444,7 +444,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.7"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.8"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -1330,6 +1330,10 @@ test("Telegram balance intent resolves exact scopes without AI providers", () =>
     ["VIB Online 2in1", "VIB Super Card", "VIB Travel Elite", "Vib Max"],
   );
 
+  const genericVib = resolveTelegramBalanceIntent("Số dư thẻ VIB", accounts);
+  assert.equal(genericVib.ambiguous, false);
+  assert.ok(genericVib.matchedAccounts.every((account) => !/mom/i.test(account.name)));
+
   const twoBanks = resolveTelegramBalanceIntent("Số dư tài khoản TPBank và Sacombank", accounts);
   assert.equal(twoBanks.ambiguous, false);
   assert.deepEqual(twoBanks.matchedAccounts.map((account) => account.name), ["TPBank", "Sacombank"]);
@@ -1358,4 +1362,21 @@ test("Telegram balance intent resolves exact scopes without AI providers", () =>
   assert.match(formatted, /💳 \*Thẻ tín dụng\*/);
   assert.match(formatted, /1\.000\.000 ₫/);
   assert.match(formatted, /0 token/);
+
+  const reconciliationText = "balance real cụm thẻ Vib đang = 224,284,848 vì sao lệch DB";
+  assert.equal(isTelegramBalanceReconciliation(reconciliationText), true);
+  assert.equal(extractTelegramClaimedBalance(reconciliationText), 224284848);
+  const reconciliation = formatTelegramBalanceReconciliation({
+    claimedBalance: 224284848,
+    dbBalance: 204302278,
+    gap: 19982570,
+    recentPayments: 16454479,
+    residualGap: 3528091,
+    excludedInstallmentExpenses: 1707500,
+    latestTransactions: [],
+    elapsedMs: 25,
+  });
+  assert.match(reconciliation, /19\.982\.570 ₫/);
+  assert.match(reconciliation, /3\.528\.091 ₫/);
+  assert.match(reconciliation, /Chưa đủ evidence/);
 });
