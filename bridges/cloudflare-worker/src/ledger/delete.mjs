@@ -278,7 +278,7 @@ export function createDeletes({
 
   /** Read-only logical undo preview. Verify reverse links before offering to delete a generated leg. */
   async function previewUndo(env, row) {
-    const marker = /^(?:Từ .* chuyển sang|Rút .* -> ).*\[txn:([0-9a-f-]{36})\]$/iu.exec(row.notes || "");
+    const marker = /\[txn:([0-9a-f-]{36})\]$/iu.exec(row.notes || "");
     const key = /^(.*):(?:paired|yield-out|yield-in)$/.exec(row.idempotency_key || "");
     const keyedRoot = key && await queryPrimary(env, "SELECT id FROM public.transactions WHERE idempotency_key=$1", [key[1]]);
     const rootId = keyedRoot?.[0]?.id || marker?.[1];

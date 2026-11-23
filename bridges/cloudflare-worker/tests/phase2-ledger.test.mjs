@@ -217,7 +217,7 @@ test("account picker blocks both approvals and preserves one draft key across bu
 
 test("/undo selects the root and shows both UUIDs even when the paired row sorts last", async (t) => {
   const { db, post, network, tool } = await fixture(t, [telegramRoute()]);
-  const pair = await tool(single, { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank", confirm: true });
+  const pair = await tool(single, { ...sample, notes: "invoice 17\ninstallment 2", type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank", confirm: true });
   db.prepare("UPDATE transactions SET created_at='2099-01-01' WHERE id=?").run(pair.paired_transaction_id);
   await post("/webhook/telegram", message("/undo"));
   const preview = network.calls.map((c) => JSON.parse(c.body)).find((body) => body.text?.includes("Hoàn tác giao dịch gần nhất"));
