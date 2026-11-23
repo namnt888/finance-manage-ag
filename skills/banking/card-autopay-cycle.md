@@ -104,12 +104,26 @@ sequenceDiagram
 
 ## 4. Quy Tắc Bắt Buộc Khi Thực Thi (`Invariants`)
 
-1. **Zero Mental Arithmetic:**
+1. **Một Nguồn Dữ Liệu Cho MCP và Telegram:**
+   - `/autopay`, `/batch <tên thẻ/cụm>` và MCP `get_card_autopay_cycles` phải dùng chung `discoverUpcomingClusters`.
+   - Khi hỏi kỳ sắp tới, dùng `from_due_date` để chọn `due_date >= from_due_date`; không mặc định suy đoán `cycle_month` hiện tại nếu due date đã qua.
+   - `cycle_month` trong `card_autopay_cycles` là tháng thanh toán (`due_date.slice(0, 7)`). Ví dụ VCB Signature kỳ statement đóng 20/11 nhưng hạn 15/12 phải lưu `cycle_month=2026-12`, `due_date=2026-12-15`.
+2. **Input Thân Thiện Cho `upsert_card_autopay_batch`:**
+   - Nhận `cluster_key` hoặc `account_name`/`card_name` để resolve cụm.
+   - Nhận `due_date` hoặc `cycle_month`.
+   - Nhận `items` hoặc `entries`, mỗi item có `card_name`/`account_name`/`card_account_id` và `amount`/`statement_amount`.
+   - Hỗ trợ shorthand root `{account_name, statement_amount, due_date}` cho cụm/thẻ một.
+   - Metadata như `notes`, `source_account_name`, `source_bank_id` được phép; không dùng strict rejection cho các field mở rộng.
+   - Luôn preview khi `confirm` thiếu/false. `confirm=true` mới ghi và vẫn dùng same logical payload để retry.
+3. **Telegram Fast-Path Không Dựa AI:**
+   - `/batch <tên thẻ/cụm>` và `/autopay` phải trả từ Turso trực tiếp, không gọi 9-provider fallback.
+   - Khi AI provider lỗi ở chat tự nhiên, chỉ báo ngắn “AI đang quá tải, DB không đổi” và đề nghị slash command; tuyệt đối không paste danh sách stack/JSON provider.
+4. **Zero Mental Arithmetic:**
    - Số tiền thiếu (`exact_shortfall`) và số làm tròn (`rounded_shortfall`) luôn được tính từ `total_amount` trong DB trừ đi `own_balance` từ view `public.v_account_available_balance`.
-2. **Idempotent Repay Ledger:**
+5. **Idempotent Repay Ledger:**
    - Mỗi dòng `card_autopay_items` lưu `bank_out_txn_id` và `card_in_txn_id`. Khi chạy bước 17:00 chiều, chỉ sinh giao dịch cho các item chưa có `bank_out_txn_id` (`status = 'pending'`).
-3. **Bắt buộc Category hợp lệ:**
+6. **Bắt buộc Category hợp lệ:**
    - Mọi giao dịch Repay sinh ra ở bước 17:00 chiều phải gắn `category_id` của `Internal Transfer` (`e2443534-cf57-4e0b-a8f7-d797af865094`) hoặc `Credit Pay` (`c1000000-0000-0000-0000-000000000010`), tuyệt đối không để `NULL`.
-4. **Quy tắc Không Bỏ Sót Thẻ (`No-Silent-Card Rule`):**
+7. **Quy tắc Không Bỏ Sót Thẻ (`No-Silent-Card Rule`):**
    - Mọi thẻ tín dụng đang active thuộc cụm đến hạn (kể cả thẻ đứng một mình như `Bidv Cashback`) **BẮT BUỘC phải xuất hiện trong tin nhắn** ở cả 3 mốc (`T-10`, `08:00`, `17:00`), không bao giờ ẩn thẻ có dư nợ `0 ₫`.
    - Thẻ không có dư nợ kỳ này phải kèm nhắc nhở nhỏ: `0 ₫ — Không có dư nợ kỳ này (💡 nhớ vô app check lại)`.

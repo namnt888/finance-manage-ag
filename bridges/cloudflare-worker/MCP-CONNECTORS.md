@@ -33,10 +33,12 @@ For a balance/debt/autopay request, use the Read connector:
 {
   "operations": [
     {"name": "get_finance_context", "arguments": {}},
-    {"name": "get_card_autopay_cycles", "arguments": {"cycle_month": "2026-11", "cluster_filter": "VIB"}}
+    {"name": "get_card_autopay_cycles", "arguments": {"from_due_date": "2026-11-23", "cluster_filter": "VIB"}}
   ]
 }
 ```
+
+`/autopay` and `/batch <card>` use the same upcoming `from_due_date` resolver. For writes, `upsert_card_autopay_batch` also accepts `account_name` + `due_date` + `statement_amount` as a preview-friendly single-card shorthand.
 
 For a transaction, use the Write connector:
 

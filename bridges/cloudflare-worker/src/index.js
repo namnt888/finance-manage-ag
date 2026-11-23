@@ -3,7 +3,7 @@ import { translatePgToSqlite } from "./sql_compat.mjs";
 import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
-import { createAutopayCycleTools } from "./autopay_cycle.mjs";
+import { createAutopayCycleTools, getVnDateParts } from "./autopay_cycle.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { MCP_CONTRACT, assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
 import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation, isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "./telegram_balance.mjs";
@@ -2178,7 +2178,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.23.3";
+const BRIDGE_VERSION = "2026.11.23.4";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -6620,6 +6620,7 @@ Quy tắc chuẩn hoá:
             "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
             "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
             "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
+            "• `/batch [tên thẻ/cụm]` — Mở batch Auto-Pay gần nhất, không gọi AI",
             "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
             "• `/reset` — Xoá ngữ cảnh chat",
             "",
@@ -6631,7 +6632,7 @@ Quy tắc chuẩn hoá:
         const naturalRecent = /^(?:cho\s+(?:tui|tôi|mình)\s+)?(?:xem\s+)?(?:các\s+)?(?:txn|giao\s*d[iị]ch)\s+(?:vừa\s+(?:submit|nhập|tạo|lưu|ghi)|gần\s+(?:nhất|đây)|mới\s+nhất)\s*[?!.]*$/i.test(text);
         const slashMatch = naturalRecent
           ? ["/today", "today", ""]
-          : text.match(/^\/(balance|sodu|trace|debts|no|today|recent|undo|autopay)(?:\s+(.+))?$/i);
+          : text.match(/^\/(balance|sodu|trace|debts|no|today|recent|undo|autopay|batch)(?:\s+(.+))?$/i);
         if (slashMatch) {
           const cmd = slashMatch[1].toLowerCase();
           const arg = (slashMatch[2] || "").trim();
@@ -6642,6 +6643,21 @@ Quy tắc chuẩn hoá:
                 const cycleMonth = /^\d{4}-\d{2}$/.test(arg) ? arg : undefined;
                 const overview = await AUTOPAY_CYCLE.formatAutopayOverviewCard(env, cycleMonth);
                 await sendTgText(env, chatId, `${overview.text}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`, overview.replyMarkup);
+                return;
+              }
+              if (cmd === "batch") {
+                const cycleMonth = /^\d{4}-\d{2}$/.test(arg) ? arg : null;
+                const clusterFilter = cycleMonth ? "" : arg;
+                const overview = await AUTOPAY_CYCLE.formatAutopayOverviewCard(env, cycleMonth, {
+                  clusterFilter,
+                  fromDueDate: getVnDateParts().isoDate,
+                });
+                await sendTgText(
+                  env,
+                  chatId,
+                  `${overview.text}\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • ${Date.now() - t0}ms)_`,
+                  overview.replyMarkup,
+                );
                 return;
               }
               if (cmd === "balance" || cmd === "sodu" || cmd === "trace") {
@@ -6901,7 +6917,16 @@ Quy tắc chuẩn hoá:
                 },
               });
             } catch (agentErr) {
-              agentOut = { text: `⚠️ Lỗi AI Agent: ${agentErr.message}`, pendingAction: null, replyMarkup: null };
+              agentOut = {
+                text: [
+                  "⚠️ *AI Agent đang tạm quá tải.*",
+                  "• Dữ liệu Live DB không thay đổi.",
+                  "• Dùng lệnh 0-token: `/batch <tên thẻ>`, `/autopay`, `/balance <tên>`, `/undo`.",
+                  "• Nếu cần nhập giao dịch, gửi lại nội dung ngắn gọn sau vài giây.",
+                ].join("\n"),
+                pendingAction: null,
+                replyMarkup: null,
+              };
             } finally {
               if (ticker) clearInterval(ticker);
             }

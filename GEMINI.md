@@ -11,6 +11,7 @@
   - Không attach legacy `/mcp` 46-action vào Gemini khi đã có Read/Write.
 - Khi chỉ upload một file vào Gemini, dùng [`skills/SKILL.md`](skills/SKILL.md). Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết; chỉ re-upload master khi contract/rule đổi.
 - Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
+- Auto-Pay: `get_card_autopay_cycles` dùng `from_due_date` cho kỳ sắp tới; `upsert_card_autopay_batch` nhận `cluster_key` hoặc `account_name`, `due_date` hoặc `cycle_month`, `items`/`entries` hoặc root shorthand. Luôn preview trước `confirm=true`.
 - Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level. `submit_finance_transaction` và `submit_finance_transactions_batch` cũng mặc định dry-run khi thiếu `confirm=true`.
 - Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
 - MCP connection diagnosis:
@@ -50,7 +51,7 @@
 ## Compact examples
 
 ```json
-{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_health","arguments":{}},{"name":"get_card_autopay_cycles","arguments":{"cycle_month":"2026-11","cluster_filter":"VIB"}}]}
+{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_health","arguments":{}},{"name":"get_card_autopay_cycles","arguments":{"from_due_date":"2026-11-23","cluster_filter":"VIB"}}]}
 ```
 
 ```json
