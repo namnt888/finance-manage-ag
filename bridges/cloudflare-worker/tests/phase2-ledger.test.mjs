@@ -183,6 +183,7 @@ test("legacy unmarked yield needs explicit confirmation of the entire group", as
   stmt.run(other[0], "pot", "expense", "Rút Other pot -> TPBank (other)", "2026-06-01T10:00:00Z");
   stmt.run(other[1], otherBank, "income", "Từ Other pot chuyển sang (other)", "2026-06-01T10:00:00Z");
   stmt.run(other[2], otherBank, "expense", "other", "2026-06-01T10:00:01Z");
+  db.exec("UPDATE accounts SET name='Renamed pocket' WHERE id='pocket'; UPDATE accounts SET name='Renamed parent' WHERE name='VIB';");
   const before = stateFingerprint(db);
   for (const selector of [{ txn_id: ids[2] }, { txn_ids: ids.slice(0, 2) }]) {
     await assert.rejects(tool("delete_finance_transaction", { ...selector, confirm: true }), /legacy yield/i);
