@@ -31,3 +31,24 @@ Second review (`aba0830`): draft buttons now carry the pending ID; `/undo` verif
 Final follow-up: multiline transfer notes also resolve their root on `/undo`. The independent read-only code-review agent's verdict on the final code revision `4c7b899`: **“No significant issues found in the reviewed changes.”**
 
 **Release:** [PR #12](https://github.com/namnt888/finance-manage-ag/pull/12) remains open by owner decision. No merge commit. Production deployment not performed.
+
+## Independent review follow-up (REQUEST CHANGES)
+
+The final independent review reproduced a medium-severity approval-binding defect in `/webhook/samsung`:
+
+- Preview creates a client-visible `parsed` object and idempotency key.
+- Confirmation accepts a newly client-supplied `parsed` payload.
+- The server does not prove that confirmed data matches the previewed data.
+- A caller can preview `123 VND / "reviewed 123"` and then confirm `999999 VND / "not what was reviewed"` with the same key; the tampered amount is committed.
+
+Phase 2 therefore remains **BLOCKED / NOT MERGED** until this is fixed and retested in the Phase 2 branch.
+
+Required remediation:
+
+1. Issue a server-bound confirmation token or persist a server-side draft/fingerprint at preview.
+2. On confirmation, rebuild the transaction from the trusted draft; do not trust a second client-supplied `parsed` object.
+3. Include all economic fields in the binding: account, target, amount, final price, category, person, notes, type, subtype, occurred_at, cycle tags and idempotency key.
+4. Reject mismatch with a structured error and no DB/GAS side effect.
+5. Add tamper regression test and rerun full tests, simulator, architecture and review-agent approval.
+
+Current head remains `fc803d8`; there is no merge commit.

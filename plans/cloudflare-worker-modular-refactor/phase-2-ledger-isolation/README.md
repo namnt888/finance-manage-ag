@@ -1,7 +1,7 @@
 # Phase 2 — Ledger Write Isolation
 
 > Branch: `refactor/phase-2-ledger-isolation`
-> Status: implemented on the Phase 2 branch. See [completion report](DONE.md) for review and release status.
+> Status: `IMPLEMENTED — BLOCKED BY FINAL REVIEW (Samsung confirmation binding)`. See [completion report](DONE.md).
 > Prerequisite: Phase 1 merged in PR #10 (`59bbbb4`)
 
 ## Objective
