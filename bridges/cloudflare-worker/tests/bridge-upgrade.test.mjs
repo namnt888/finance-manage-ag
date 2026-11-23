@@ -1350,6 +1350,83 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
   const updatedCluster = after.clusters.find((c) => c.cluster_key === saved.cluster_key);
   assert.equal(updatedCluster.status, "batch_ready");
   assert.equal(updatedCluster.total_amount, 2500000);
+
+  const aliasPreview = await callTool("upsert_card_autopay_batch", {
+    account_name: firstCard.card_name,
+    due_date: firstCluster.due_date,
+    statement_amount: 2500000,
+    notes: "MCP-friendly alias contract",
+    confirm: false,
+  });
+  assert.equal(aliasPreview.status, "confirmation_required");
+  assert.equal(aliasPreview.cluster_key, firstCluster.cluster_key);
+  assert.equal(aliasPreview.total_amount, 2500000);
+
+  const upcoming = await callTool("get_card_autopay_cycles", {
+    from_due_date: `${testMonth}-01`,
+    cluster_filter: firstCard.card_name,
+  });
+  assert.ok(upcoming.clusters.some((cluster) =>
+    cluster.cluster_key === saved.cluster_key
+    && cluster.cycle_month === testMonth
+    && cluster.total_amount === 2500000));
+});
+
+test("autopay aliases share upcoming due-date semantics for MCP and Telegram", async () => {
+  const card = {
+    id: "vcb-signature",
+    name: "VCB Visa Signature",
+    parent_id: null,
+    billing_day: 20,
+    payment_due_day: 15,
+    account_number: "9389191959",
+  };
+  const bank = {
+    id: "vcb-salad",
+    name: "Vcb Salad",
+    parent_id: null,
+    account_number: "9389191959",
+  };
+  const queryPrimary = async (_env, sql) => {
+    if (/FROM public\.accounts\s+WHERE type = 'credit_card'/i.test(sql)) return [card];
+    if (/FROM public\.accounts\s+WHERE type = 'bank'/i.test(sql)) return [bank];
+    if (/v_account_available_balance/i.test(sql)) {
+      return [
+        { account_id: card.id, account_name: card.name, type: "credit_card", own_balance: 0, available_balance: 141391867, effective_credit_limit: 150000000 },
+        { account_id: bank.id, account_name: bank.name, type: "bank", own_balance: 20000000, available_balance: 20000000, effective_credit_limit: 0 },
+      ];
+    }
+    return [];
+  };
+  const cycleTools = createAutopayCycleTools({
+    queryPrimary,
+    executeSqlTransaction: async () => [],
+    assertPrimaryWritable: async () => {},
+    submitRepayLeg: async () => null,
+    sendTgText: async () => null,
+    editTgText: async () => null,
+  });
+
+  const upcoming = await cycleTools.handlers.get_card_autopay_cycles({}, {
+    from_due_date: "2026-11-23",
+    cluster_filter: "VCB Visa",
+  });
+  assert.equal(upcoming.cluster_count, 1);
+  assert.equal(upcoming.clusters[0].cycle_month, "2026-12");
+  assert.equal(upcoming.clusters[0].due_date, "2026-12-15");
+
+  const preview = await cycleTools.handlers.upsert_card_autopay_batch({}, {
+    account_name: "VCB Visa Signature",
+    due_date: "2026-12-15",
+    statement_amount: 8608133,
+    source_account_name: "Vcb Salad",
+    confirm: false,
+  });
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.cycle_month, "2026-12");
+  assert.equal(preview.due_date, "2026-12-15");
+  assert.equal(preview.total_amount, 8608133);
+  assert.equal(preview.source_bank_name, "Vcb Salad");
 });
 
 test("system settings API persists ON/OFF service toggles and recalculates active total", async () => {

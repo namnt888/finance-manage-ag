@@ -3,7 +3,7 @@ import { MCP_CONTRACT } from "../src/mcp_contract.mjs";
 const endpoint = process.env.MCP_ENDPOINT
   || "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const token = process.env.BRIDGE_API_TOKEN;
-const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.3";
+const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
 
 if (!token) throw new Error("BRIDGE_API_TOKEN is required for authenticated MCP smoke verification");

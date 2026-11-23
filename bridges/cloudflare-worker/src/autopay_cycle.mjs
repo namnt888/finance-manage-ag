@@ -89,55 +89,88 @@ function findLinkedBankForCard(card, banks) {
 
 const upsertBatchSchema = z.object({
   cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").optional(),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").optional(),
+  cluster_key: z.string().trim().min(1).optional(),
+  account_name: z.string().trim().min(1).optional(),
+  card_name: z.string().trim().min(1).optional(),
   source_bank_name: z.string().trim().min(1).optional().nullable(),
+  source_account_name: z.string().trim().min(1).optional().nullable(),
+  source_bank_id: z.string().trim().min(1).optional().nullable(),
+  statement_amount: z.number().finite().min(0).optional(),
+  amount: z.number().finite().min(0).optional(),
   items: z.array(z.object({
-    card_name: z.string().trim().min(1),
-    amount: z.number().finite().min(0),
-  })).min(1, "items must have at least 1 card"),
+    card_name: z.string().trim().min(1).optional(),
+    account_name: z.string().trim().min(1).optional(),
+    card_account_id: z.string().trim().min(1).optional(),
+    amount: z.number().finite().min(0).optional(),
+    statement_amount: z.number().finite().min(0).optional(),
+  }).passthrough()).min(1).optional(),
+  entries: z.array(z.object({
+    card_name: z.string().trim().min(1).optional(),
+    account_name: z.string().trim().min(1).optional(),
+    card_account_id: z.string().trim().min(1).optional(),
+    amount: z.number().finite().min(0).optional(),
+    statement_amount: z.number().finite().min(0).optional(),
+  }).passthrough()).min(1).optional(),
   notes: z.string().trim().optional().nullable(),
   confirm: z.boolean().optional().default(false),
-}).strict();
+}).passthrough();
 
 const getCyclesSchema = z.object({
   cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").optional(),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").optional(),
+  from_due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from_due_date must be YYYY-MM-DD").optional(),
   cluster_filter: z.string().trim().optional(),
-}).strict();
+}).passthrough();
 
 const toolDefinitions = [
   {
     name: "get_card_autopay_cycles",
-    description: "List credit card auto-pay clusters for a YYYY-MM month with batch amounts, bank own/yield balances, exact & rounded shortfall, and all cards (including 0-debt cards).",
+    description: "List credit card auto-pay clusters using the next due date. Use from_due_date for the same upcoming-cycle view as Telegram /autopay, or an explicit cycle_month/due_date.",
     inputSchema: {
       type: "object",
-      additionalProperties: false,
+      additionalProperties: true,
       properties: {
-        cycle_month: { type: "string", description: "Target YYYY-MM month (defaults to current VN month)" },
-        cluster_filter: { type: "string", description: "Optional keyword filter e.g. VIB, VPBank, Bidv" },
+        cycle_month: { type: "string", description: "Payment-due YYYY-MM. If omitted with from_due_date, resolves each cluster's nearest upcoming due date." },
+        due_date: { type: "string", description: "Explicit payment due date YYYY-MM-DD; takes precedence over cycle_month" },
+        from_due_date: { type: "string", description: "Resolve clusters whose due date is on/after this YYYY-MM-DD, matching Telegram /autopay" },
+        cluster_filter: { type: "string", description: "Keyword filter matched against cluster, source bank, and card names" },
       },
     },
   },
   {
     name: "upsert_card_autopay_batch",
-    description: "Preview/save monthly statement amounts for a credit card cluster into card_autopay_cycles for 08:00 AM funding check & 17:00 PM auto-pay repay flow. confirm=false never writes.",
+    description: "Preview/save an auto-pay batch shared by MCP and Telegram. Resolve by cluster_key or account/card name; accept items/entries with amount/statement_amount and root-level single-card shorthand. confirm=false never writes.",
     inputSchema: {
       type: "object",
-      required: ["items"],
-      additionalProperties: false,
+      additionalProperties: true,
       properties: {
-        cycle_month: { type: "string", description: "Target YYYY-MM month (defaults to current VN month)" },
-        source_bank_name: { type: ["string", "null"], description: "Optional source bank account name (auto-detected from cards if omitted)" },
+        cycle_month: { type: "string", description: "Payment-due YYYY-MM; inferred from due_date when omitted" },
+        due_date: { type: "string", description: "Exact payment due date YYYY-MM-DD; drives cycle_month" },
+        cluster_key: { type: "string", description: "Existing/discovered cluster key; alternative to account/card name" },
+        account_name: { type: "string", description: "Friendly account/card name used to resolve its cluster" },
+        card_name: { type: "string", description: "Alias of account_name" },
+        source_bank_name: { type: ["string", "null"], description: "Optional source bank; also accepts source_account_name" },
+        source_account_name: { type: ["string", "null"], description: "Alias of source_bank_name" },
+        source_bank_id: { type: ["string", "null"], description: "Optional source bank UUID" },
+        statement_amount: { type: "number", minimum: 0, description: "Single-card shorthand amount" },
+        amount: { type: "number", minimum: 0, description: "Alias of single-card statement_amount" },
         items: {
           type: "array",
           minItems: 1,
           items: {
             type: "object",
-            required: ["card_name", "amount"],
+            additionalProperties: true,
             properties: {
               card_name: { type: "string" },
+              account_name: { type: "string" },
+              card_account_id: { type: "string" },
               amount: { type: "number", minimum: 0 },
+              statement_amount: { type: "number", minimum: 0 },
             },
           },
         },
+        entries: { type: "array", description: "Alias of items with the same item shape" },
         notes: { type: ["string", "null"] },
         confirm: { type: "boolean", default: false },
       },
@@ -463,8 +496,14 @@ export function createAutopayCycleTools({
   async function handleGetCycles(env, rawArgs) {
     const parsed = getCyclesSchema.safeParse(rawArgs || {});
     if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
-    const cycleMonth = parsed.data.cycle_month || getVnDateParts().cycleMonth;
-    let clusters = await discoverCardClusters(env, cycleMonth);
+    const fromDueDate = parsed.data.from_due_date || (!parsed.data.cycle_month && !parsed.data.due_date ? getVnDateParts().isoDate : null);
+    const cycleMonth = parsed.data.due_date?.slice(0, 7) || parsed.data.cycle_month || null;
+    let clusters = cycleMonth
+      ? await discoverCardClusters(env, cycleMonth)
+      : (await discoverUpcomingClusters(env, null, new Date(), fromDueDate)).clusters;
+    if (parsed.data.due_date) {
+      clusters = clusters.filter((cluster) => cluster.due_date === parsed.data.due_date);
+    }
     if (parsed.data.cluster_filter) {
       const f = normText(parsed.data.cluster_filter);
       clusters = clusters.filter((c) =>
@@ -473,26 +512,58 @@ export function createAutopayCycleTools({
         || c.cards.some((card) => normText(card.card_name).includes(f))
       );
     }
-    return { cycle_month: cycleMonth, cluster_count: clusters.length, clusters };
+    return {
+      cycle_month: cycleMonth,
+      due_date: parsed.data.due_date || null,
+      from_due_date: fromDueDate,
+      cluster_count: clusters.length,
+      clusters,
+    };
   }
 
   async function handleUpsertBatch(env, rawArgs) {
     const parsed = upsertBatchSchema.safeParse(rawArgs || {});
     if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
     const input = parsed.data;
-    const cycleMonth = input.cycle_month || getVnDateParts().cycleMonth;
+    const cycleMonth = input.due_date?.slice(0, 7) || input.cycle_month || getVnDateParts().cycleMonth;
     const clusters = await discoverCardClusters(env, cycleMonth);
 
-    // Resolve each item to a card inside discovered clusters
+    const rootCardName = String(input.account_name || input.card_name || "").trim();
+    const rootAmount = input.statement_amount ?? input.amount;
+    const rawItems = [...(input.items || []), ...(input.entries || [])];
+    if (!rawItems.length && rootCardName && rootAmount !== undefined) {
+      rawItems.push({ card_name: rootCardName, statement_amount: rootAmount });
+    }
+    if (!rawItems.length && input.cluster_key && input.account_name) {
+      throw new Error("VALIDATION_ERROR: cluster_key/account_name requires items/entries or root statement_amount");
+    }
+    if (!rawItems.length) {
+      throw new Error("VALIDATION_ERROR: items, entries, or single-card account_name + statement_amount is required");
+    }
+
     const resolvedItems = [];
-    let matchedCluster = null;
-    for (const item of input.items) {
-      const wanted = normText(item.card_name);
+    let matchedCluster = input.cluster_key
+      ? clusters.find((cluster) => cluster.cluster_key === input.cluster_key) || null
+      : null;
+    if (input.cluster_key && !matchedCluster) {
+      throw new Error(`Cluster not found for cycle ${cycleMonth}: ${input.cluster_key}`);
+    }
+    for (const item of rawItems) {
+      const wantedName = normText(item.card_name || item.account_name);
+      const wantedId = String(item.card_account_id || "").trim();
+      const amount = item.statement_amount ?? item.amount;
+      if ((!wantedName && !wantedId) || amount === undefined) {
+        throw new Error("VALIDATION_ERROR: each item requires card_name/account_name/card_account_id and amount/statement_amount");
+      }
       let foundCard = null;
       let foundCluster = null;
-      for (const cl of clusters) {
-        const exact = cl.cards.find((c) => normText(c.card_name) === wanted);
-        const partial = exact || cl.cards.find((c) => normText(c.card_name).includes(wanted));
+      for (const cl of matchedCluster ? [matchedCluster] : clusters) {
+        const exact = cl.cards.find((c) =>
+          (wantedId && String(c.card_account_id) === wantedId)
+          || (wantedName && normText(c.card_name) === wantedName));
+        const partial = exact || (wantedName
+          ? cl.cards.find((c) => normText(c.card_name).includes(wantedName))
+          : null);
         if (partial) {
           foundCard = partial;
           foundCluster = cl;
@@ -500,24 +571,32 @@ export function createAutopayCycleTools({
         }
       }
       if (!foundCard || !foundCluster) {
-        throw new Error(`Card not found or missing payment_due_day: ${item.card_name}`);
+        throw new Error(`Card not found or missing payment_due_day: ${item.card_name || item.account_name || item.card_account_id}`);
       }
       if (!matchedCluster) matchedCluster = foundCluster;
       else if (matchedCluster.cluster_key !== foundCluster.cluster_key) {
         throw new Error(`Cards belong to different clusters (${matchedCluster.cluster_name} vs ${foundCluster.cluster_name}). Submit one cluster per batch.`);
       }
-      resolvedItems.push({ card_account_id: foundCard.card_account_id, card_name: foundCard.card_name, amount: Number(item.amount) });
+      resolvedItems.push({ card_account_id: foundCard.card_account_id, card_name: foundCard.card_name, amount: Number(amount) });
+    }
+    if (input.due_date && matchedCluster.due_date !== input.due_date) {
+      throw new Error(`DUE_DATE_MISMATCH: ${matchedCluster.cluster_name} resolves to ${matchedCluster.due_date}, not ${input.due_date}`);
     }
 
     let sourceBankId = matchedCluster.source_bank_id;
     let sourceBankName = matchedCluster.source_bank_name;
-    if (input.source_bank_name) {
+    const sourceBankRef = input.source_bank_name || input.source_account_name || null;
+    if (input.source_bank_id || sourceBankRef) {
       const bRows = await queryPrimary(
         env,
-        "SELECT id, name FROM public.accounts WHERE type = 'bank' AND is_active = 1 AND LOWER(name) = LOWER(TRIM($1)) LIMIT 1",
-        [input.source_bank_name],
+        `SELECT id, name
+         FROM public.accounts
+         WHERE type = 'bank' AND is_active = 1
+           AND (($1 <> '' AND CAST(id AS TEXT) = $1) OR ($2 <> '' AND LOWER(name) = LOWER(TRIM($2))))
+         LIMIT 1`,
+        [input.source_bank_id || "", sourceBankRef || ""],
       );
-      if (!bRows.length) throw new Error(`Source bank not found: ${input.source_bank_name}`);
+      if (!bRows.length) throw new Error(`Source bank not found: ${input.source_bank_id || sourceBankRef}`);
       sourceBankId = bRows[0].id;
       sourceBankName = bRows[0].name;
     }
@@ -564,6 +643,8 @@ export function createAutopayCycleTools({
               ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET
                 cluster_name = excluded.cluster_name,
                 source_bank_id = excluded.source_bank_id,
+                payment_due_day = excluded.payment_due_day,
+                due_date = excluded.due_date,
                 total_amount = excluded.total_amount,
                 status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
                 notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
@@ -1191,15 +1272,17 @@ export function createAutopayCycleTools({
     return true;
   }
 
-  async function discoverUpcomingClusters(env, explicitMonth = null, now = new Date()) {
-    const vn = getVnDateParts(now);
+  async function discoverUpcomingClusters(env, explicitMonth = null, now = new Date(), fromDueDate = null) {
+    const nowVn = getVnDateParts(now);
+    const anchorIsoDate = fromDueDate || nowVn.isoDate;
+    const curMonth = anchorIsoDate.slice(0, 7);
+    const vn = { ...nowVn, isoDate: anchorIsoDate, cycleMonth: curMonth };
     if (explicitMonth) {
       return {
         displayLabel: explicitMonth,
         clusters: await discoverCardClusters(env, explicitMonth),
       };
     }
-    const curMonth = vn.cycleMonth;
     const nxtMonth = nextMonthTag(curMonth);
     const [curClusters, nxtClusters] = await Promise.all([
       discoverCardClusters(env, curMonth),
@@ -1207,22 +1290,39 @@ export function createAutopayCycleTools({
     ]);
     const nxtByKey = new Map(nxtClusters.map((c) => [c.cluster_key, c]));
     const merged = curClusters.map((c) => {
-      if (c.due_date < vn.isoDate && nxtByKey.has(c.cluster_key)) {
+      if (c.due_date < anchorIsoDate && nxtByKey.has(c.cluster_key)) {
         return nxtByKey.get(c.cluster_key);
       }
       return c;
     });
     merged.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.cluster_name.localeCompare(b.cluster_name));
-    return { displayLabel: `Từ ${vn.isoDate}`, clusters: merged };
+    return { displayLabel: `Từ ${anchorIsoDate}`, clusters: merged };
   }
 
-  async function formatAutopayOverviewCard(env, cycleMonth = null) {
-    const { displayLabel, clusters } = await discoverUpcomingClusters(env, cycleMonth || null);
-    return formatAutopayHomeCard(clusters, displayLabel, cycleMonth || "UPCOMING");
+  async function formatAutopayOverviewCard(env, cycleMonth = null, options = {}) {
+    const { clusterFilter = "", fromDueDate = null } = options || {};
+    const discovered = await discoverUpcomingClusters(env, cycleMonth || null, new Date(), fromDueDate);
+    const f = normText(clusterFilter);
+    const clusters = f
+      ? discovered.clusters.filter((cluster) =>
+          normText(cluster.cluster_name).includes(f)
+          || normText(cluster.source_bank_name || "").includes(f)
+          || cluster.cards.some((card) => normText(card.card_name).includes(f)))
+      : discovered.clusters;
+    if (!clusters.length) {
+      return {
+        text: `⚠️ Không tìm thấy cụm Auto-Pay cho \`${clusterFilter || discovered.displayLabel}\`.`,
+        replyMarkup: null,
+      };
+    }
+    if (f && clusters.length === 1) {
+      return formatClusterDetailCard(clusters[0]);
+    }
+    return formatAutopayHomeCard(clusters, discovered.displayLabel, cycleMonth || "UPCOMING");
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {
-    const card = await formatAutopayOverviewCard(env, cycleMonth);
+    const card = await formatAutopayOverviewCard(env, cycleMonth, {});
     return card.text;
   }
 
