@@ -33,3 +33,18 @@ npx wrangler deploy --dry-run
 ```
 
 The production smoke must use local read-only/refreshed `MCP_ENDPOINT` first. Never print credentials.
+
+## Executed evidence
+
+| Cases | Evidence |
+|---|---|
+| PREP-1, MCP-2 | `phase2-ledger`: all five command shapes with missing/false/string/numeric confirm; identical SQLite state, zero DML/outbound; REST/Samsung ignore parser-supplied authorization. `phase1-contract` tests the facade. |
+| SUB-1/2, DEDUP-1/2 | `bridge-upgrade`: validation, UUID, replay and rejected changed payload. `phase2-ledger`: mixed duplicate + two inserts, original UUID, exact counts, one sheet request. |
+| TRANSFER-1, YIELD-1 | Linked transfer receipts, three-leg yield; failing the primary INSERT rolls back preceding legs and earlier batch items. Derived-key collision also leaves state unchanged. |
+| GAS-1 | `bridge-upgrade`: timed-out sheet after commit, primary summaries retained; disabled sync does no work. |
+| UPDATE-1/2, DELETE-1/2/3 | `bridge-upgrade`: direct/smart edits, before/after, locked-row checks/override, guarded batch deletion and cascade previews. |
+| MCP-1, SIM-1 | `phase1-contract`: unchanged schema/order/headers; all seven simulated scenarios, zero SQL/outbound. Local Wrangler additionally called `all` and `autopay_batch`. |
+| TG-1, AUTO-1 | `phase1-telegram` goldens + `phase2-ledger`: pending draft button/text, update button, undo preview/confirm, and 17:00 `autopay_exec` callback with both persisted leg IDs; second click adds no rows. |
+| IMPACT-1, CLEAN-1 | Static layer/cycle tests, Wrangler dry-run, isolated fixture disposal. Local live smoke: connected primary, no D1 fallback, only `confirm:false` for the write-shaped preview. |
+
+Baseline: 109/109. Full and focused final totals are recorded in [DONE.md](DONE.md). Focused command: `node --test --test-force-exit tests/bridge-upgrade.test.mjs tests/phase2-ledger.test.mjs tests/phase1-telegram.test.mjs`.

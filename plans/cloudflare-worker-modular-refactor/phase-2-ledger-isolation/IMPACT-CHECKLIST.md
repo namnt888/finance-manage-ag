@@ -2,45 +2,51 @@
 
 ## Ledger callers
 
-- [ ] MCP `executeBridgeTool` / `executeLedgerWrite`
-- [ ] `finance_write` facade
-- [ ] REST `/api/submit-txn`
-- [ ] Telegram submit/update/delete callbacks
-- [ ] Telegram text confirmation flow
-- [ ] Auto-Pay `submitRepayLeg`
-- [ ] System automation `submitTxn`
-- [ ] legacy tool fallback
+- [x] MCP `executeBridgeTool` / `executeLedgerWrite`
+- [x] `finance_write` facade
+- [x] REST `/api/submit-txn`
+- [x] Telegram submit/update/delete callbacks
+- [x] Telegram text confirmation flow
+- [x] Auto-Pay `submitRepayLeg`
+- [x] System automation `submitTxn`
+- [x] legacy tool fallback (unreachable duplicate ledger dispatch removed; same commands routed before fallback)
 
 ## Financial invariants
 
-- [ ] append-only ledger entry points
-- [ ] category required
-- [ ] amount/final price handling unchanged
-- [ ] transfer source/target pairing atomic
-- [ ] yield pocket routing atomic
-- [ ] fingerprint/idempotency behavior unchanged
-- [ ] reconciliation lock and `override_lock` unchanged
-- [ ] Sheet timeout remains post-commit
+- [x] append-only ledger entry points
+- [x] category required
+- [x] amount/final price handling unchanged
+- [x] transfer source/target pairing atomic
+- [x] yield pocket routing atomic
+- [x] fingerprint/idempotency behavior unchanged
+- [x] reconciliation lock and `override_lock` unchanged
+- [x] Sheet timeout remains post-commit
 
 ## Contracts
 
-- [ ] 46 MCP tool count and names
-- [ ] required schemas and aliases
-- [ ] UUID receipt shapes
-- [ ] duplicate warning/error codes
-- [ ] preview response shape
-- [ ] updated account/debt outputs
+- [x] 46 MCP tool count and names
+- [x] required schemas and aliases
+- [x] UUID receipt shapes
+- [x] duplicate warning/error codes
+- [x] preview response shape
+- [x] updated account/debt outputs
 
 ## Architecture
 
-- [ ] `ledger/*` does not import `index.js`, MCP, Telegram, OAuth or providers
-- [ ] dependencies injected from composition root
-- [ ] no import cycles
-- [ ] every public function has purpose/input/side effects/atomicity/idempotency comments
+- [x] `ledger/*` does not import `index.js`, MCP, Telegram, OAuth or providers
+- [x] dependencies injected from composition root
+- [x] no import cycles
+- [x] every public function has purpose/input/side effects/atomicity/idempotency comments
 
 ## Safety
 
-- [ ] no live Turso test rows
-- [ ] all local fixture rows cleaned
-- [ ] no secrets/snapshot in commit
-- [ ] no deploy unless separately requested
+- [x] no live Turso test rows
+- [x] all local fixture rows cleaned
+- [x] no secrets/snapshot in commit
+- [x] no deploy unless separately requested
+
+## Caller and workflow disposition
+
+`executeBridgeTool` validates and delegates to `LEDGER.executeOperation`; `finance_write` keeps the outer confirm gate. REST passes its request body; Samsung takes confirmation from the request, never the model. Telegram undo/update/draft buttons and text confirmation use the same service methods. Auto-Pay `submitRepayLeg` and System Automation `submitTxn` supply approval only on their existing authorized paths; those workflows still submit their individual expense/income legs as before. The single logical-transfer ledger command commits both legs together.
+
+The import graph check resolves the full Worker tree and rejects cycles or infrastructure/transport imports from ledger. `wrangler.toml` still points at the same composition root for fetch and scheduled events. The main-push deploy workflow runs the Worker suite, bundles and deploys; Pages also runs on main push. Monthly automation, services and Turso backup use scheduled/manual triggers and were not invoked or edited. **A normal merge is not a no-deploy operation.** Leave this PR unmerged.

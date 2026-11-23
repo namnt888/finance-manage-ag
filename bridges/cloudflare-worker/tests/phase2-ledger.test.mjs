@@ -1,0 +1,166 @@
+/** Exercise the wired Worker with real SQLite rollback and no live services. */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
+import { callTool, httpRequest, loadWorker, TEST_TOKEN } from "./helpers/worker.mjs";
+import { installFetchRecorder, telegramRoute } from "./helpers/network.mjs";
+import { createLedgerService } from "../src/ledger/service.mjs";
+
+const seed = fs.readFileSync(new URL("./fixtures/phase1-telegram-seed.sql", import.meta.url), "utf8");
+const txnId = "e1000000-0000-4000-8000-000000000001";
+const sample = { account_name: "VIB", category_name: "Uncategorized", type: "expense", amount: 123, notes: "phase2 fixture", occurred_at: "2026-06-01" };
+const single = "submit_finance_transaction";
+const batch = "submit_finance_transactions_batch";
+
+async function fixture(t, routes = []) {
+  const db = createSchemaDatabase([seed, `
+    INSERT INTO categories (id, name, code) VALUES ('int', 'Internal Transfer', 'internal_transfer');
+    INSERT INTO accounts (id, name, type, parent_id) VALUES ('pocket', 'Fixture pocket','savings','f1000000-0000-4000-8000-000000000001');
+  `]);
+  const DB = createD1Binding(db);
+  const env = { DB, DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN, TELEGRAM_BOT_TOKEN: "fixture", MISTRAL_API_KEY: "fixture" };
+  const network = installFetchRecorder(routes);
+  t.after(() => { network.restore(); db.close(); });
+  const worker = await loadWorker();
+  return {
+    db, DB, network,
+    tool: (name, args, options) => callTool(worker, env, name, args, options),
+    async post(path, body) {
+      const res = await httpRequest(worker, env, path, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN }, body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200, res.text);
+      return path === "/webhook/telegram" ? res.text : JSON.parse(res.text);
+    },
+  };
+}
+
+test("all ledger commands preview without a key claim, DML or outbound side effect", async (t) => {
+  const { db, DB, network, tool } = await fixture(t);
+  const before = stateFingerprint(db);
+  for (const [name, args] of [[single, sample], [batch, { transactions: [sample] }],
+    ["update_finance_transaction", { txn_id: txnId, changes: { amount: 200 } }],
+    ["delete_finance_transaction", { txn_id: txnId }], ["delete_finance_transaction", { txn_ids: [txnId] }]]) {
+    for (const confirm of [undefined, false, "true", 1]) {
+      const out = await tool(name, { ...args, idempotency_key: "phase2-preview", confirm });
+      assert.equal(out.status, "confirmation_required", name);
+    }
+  }
+  assert.equal(stateFingerprint(db), before);
+  assert.ok(!DB.log.some((s) => s.write));
+  assert.equal(network.calls.length, 0);
+});
+
+for (const path of ["/api/submit-txn", "/webhook/samsung"]) {
+  test(`${path}: only explicit request confirmation can produce a receipt`, async (t) => {
+    // Parsed fields, even a model-generated confirm:true, are never authorization.
+    const { db, DB, post, network } = await fixture(t, [{
+      match: ({ host }) => host === "api.mistral.ai",
+      respond: () => Response.json({ choices: [{ message: { content: JSON.stringify({ ...sample, confirm: true }) } }] }),
+    }]);
+    const before = stateFingerprint(db);
+    const body = path === "/api/submit-txn" ? sample : { text: "fixture" };
+    const receipt = (res) => res.result ?? res.inserted;
+    for (const confirm of [undefined, false, "true", 1]) {
+      const out = receipt(await post(path, { ...body, confirm }));
+      assert.equal(out.status, "confirmation_required");
+      assert.ok(!out.transaction.id);
+    }
+    assert.equal(stateFingerprint(db), before);
+    assert.ok(!DB.log.some((s) => s.write));
+    assert.ok(network.calls.every(({ host }) => host === "api.mistral.ai"));
+    const out = receipt(await post(path, { ...body, confirm: true }));
+    assert.equal(db.prepare("SELECT notes FROM transactions WHERE id=?").get(out.id).notes, sample.notes);
+  });
+}
+
+test("yield receipt has all three legs; injected late failures roll back transfer, yield and mixed batches", async (t) => {
+  const { db, tool, network } = await fixture(t);
+  const yieldItem = { ...sample, account_name: "Fixture pocket" };
+  const transfer = { ...sample, type: "transfer", target_account_name: "TPBank", category_name: "Internal Transfer" };
+  const out = await tool(single, { ...yieldItem, confirm: true });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id=? OR notes LIKE ?").get(out.id, `%[txn:${out.id}]%`).n, 3);
+  db.exec(`CREATE TRIGGER stop_last BEFORE INSERT ON transactions WHEN NEW.notes='abort primary'
+           BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
+  const before = stateFingerprint(db);
+  for (const item of [yieldItem, transfer]) {
+    const fail = { ...item, notes: "abort primary" };
+    for (const [operation, args] of [[single, fail], [batch, { transactions: [{ ...sample, notes: "batch first" }, fail] }]]) {
+      await assert.rejects(tool(operation, { ...args, confirm: true }), /fixture rollback/);
+      assert.equal(stateFingerprint(db), before);
+    }
+  }
+  assert.equal(network.calls.length, 0);
+});
+
+test("pre-existing derived key cannot silently drop a transfer or yield leg", async (t) => {
+  const { db, tool } = await fixture(t);
+  for (const [suffix, args] of [[":paired", { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank" }],
+    [":yield-in", { ...sample, account_name: "Fixture pocket" }]]) {
+    db.prepare("UPDATE transactions SET idempotency_key=? WHERE id=?").run(`fixture-key${suffix}`, txnId);
+    const before = stateFingerprint(db);
+    await assert.rejects(tool(single, { ...args, confirm: true, idempotency_key: "fixture-key" }), /UNIQUE/i);
+    assert.equal(stateFingerprint(db), before);
+  }
+});
+
+test("legacy recovery refuses non-atomic submissions before claiming a replay key or calling SQL", () => {
+  const service = createLedgerService({ getDbBackend: () => "postgres" });
+  for (const op of [single, batch]) {
+    assert.throws(() => service.executeOperation({}, op, { confirm: true, idempotency_key: "fixture-key" }), { code: "ATOMIC_WRITE_UNAVAILABLE" });
+  }
+});
+
+test("mixed batch keeps duplicate UUID, exact counts and one sync per person/cycle", async (t) => {
+  const { db, tool, network } = await fixture(t, [{
+    match: ({ host }) => host === "gas.fixture", respond: () => Response.json({ ok: true }),
+  }]);
+  db.exec(`INSERT INTO people(id,name) VALUES ('person','Fixture Person');
+    INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES ('gas','person','people_sync','https://gas.fixture/sync');`);
+  const item = { ...sample, person_name: "Fixture Person", debt_cycle_tag: "2026-06" };
+  const first = await tool(batch, { transactions: [item], confirm: true, sync_sheet: false });
+  const mixed = await tool(batch, { transactions: [item, { ...item, notes: "second" }, { ...item, notes: "third" }], confirm: true });
+  assert.equal(mixed.inserted_count, 2);
+  assert.equal(mixed.duplicate_skipped_count, 1);
+  assert.equal(mixed.results[0].transaction.id, first.results[0].transaction.id);
+  assert.equal(mixed.results[0].transaction.warning_code, "DUPLICATE_TRANSACTION_SKIPPED");
+  assert.equal(mixed.updated_debts.length, 1);
+  assert.equal(mixed.sheet_syncs.length, 1);
+  assert.equal(network.calls.length, 1);
+});
+
+const callback = (data) => ({ callback_query: { id: "cb", data, message: { message_id: 77, chat: { id: 424242 } } } });
+const message = (text) => ({ message: { message_id: 78, chat: { id: 424242 }, text } });
+
+test("Telegram confirmed draft, update, undo and text confirmation operate on the receipt UUID", async (t) => {
+  const { db, post, network } = await fixture(t, [telegramRoute()]);
+  const pending = (action) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(action));
+  const telegram = (update) => post("/webhook/telegram", update);
+  pending({ id: "fixture-one", type: "submit_draft", draft: sample });
+  await telegram(callback("draft_ok"));
+  const { id } = db.prepare("SELECT id FROM transactions WHERE notes=?").get(sample.notes);
+  pending({ type: "update_txn", args: { txn_id: id, changes: { amount: 456 } } });
+  await telegram(callback("upd_ok"));
+  assert.equal(db.prepare("SELECT amount FROM transactions WHERE id=?").get(id).amount, 456);
+  await telegram(callback(`undo_ask:${id}`));
+  assert.ok(db.prepare("SELECT id FROM transactions WHERE id=?").get(id));
+  await telegram(callback(`del_ok:${id}`));
+  assert.ok(!db.prepare("SELECT id FROM transactions WHERE id=?").get(id));
+  pending({ id: "fixture-two", type: "submit_draft", draft: sample });
+  await telegram(message("ok"));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE notes=?").get(sample.notes).n, 1);
+  assert.ok(network.calls.every(({ host }) => host === "api.telegram.org"));
+});
+
+test("17:00 Auto-Pay confirmation records both ledger receipts; replay does not create more", async (t) => {
+  const { db, post, tool } = await fixture(t, [telegramRoute()]);
+  await tool("upsert_card_autopay_batch", { confirm: true, due_date: "2026-12-15", items: [{ card_name: "VCB Visa Signature", amount: 1234 }] });
+  const { cycle_id } = db.prepare("SELECT cycle_id FROM card_autopay_items WHERE statement_amount=1234").get();
+  const rows = () => db.prepare("SELECT t.id, t.amount, t.type FROM transactions t JOIN card_autopay_items i ON t.id IN (i.bank_out_txn_id,i.card_in_txn_id)").all();
+  await post("/webhook/telegram", callback(`autopay_exec:${cycle_id}`));
+  assert.deepEqual(rows().map((r) => [r.type, r.amount]).sort(), [["expense", 1234], ["income", 1234]]);
+  const before = stateFingerprint(db);
+  await post("/webhook/telegram", callback(`autopay_exec:${cycle_id}`));
+  assert.equal(stateFingerprint(db), before);
+});

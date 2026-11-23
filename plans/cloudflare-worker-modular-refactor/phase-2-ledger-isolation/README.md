@@ -1,7 +1,7 @@
 # Phase 2 — Ledger Write Isolation
 
 > Branch: `refactor/phase-2-ledger-isolation`
-> Status: `READY FOR IMPLEMENTATION`
+> Status: implemented on the Phase 2 branch. See [completion report](DONE.md) for review and release status.
 > Prerequisite: Phase 1 merged in PR #10 (`59bbbb4`)
 
 ## Objective
@@ -157,3 +157,9 @@ Every exported write function documents:
 - Simulator/MCP/Telegram output remains contract-compatible.
 - `DONE.md` is complete.
 - Independent code-review agent reports `APPROVE` or no significant issues.
+
+## Caller migration notes
+
+- `POST /api/submit-txn` and `POST /webhook/samsung` now require **boolean** `confirm: true` in the request body to commit. Without it, read the preview under `result` (REST) or `inserted` (Samsung). The parser's output is not authorization. Update external shortcuts/connectors before deploying.
+- Postgres recovery still serves reads, but rejects single and batch ledger submissions: it cannot provide the atomic libSQL/D1 batch contract. No automatic switch to another write backend.
+- After review, leave the PR open. A push of these changes to `main` triggers the production deploy workflow.

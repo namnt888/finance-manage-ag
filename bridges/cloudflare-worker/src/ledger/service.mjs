@@ -1,0 +1,95 @@
+/**
+ * Purpose: The transaction-ledger boundary shared by interactive and automation callers.
+ * Owns: Confirmation, operation-level replay, and composition of prepare/commit/receipt steps.
+ * Dependencies: Injected database adapters, clock/UUID, normalization, idempotency, pipeline and GAS.
+ * Invariants: No transport clients. Unconfirmed commands cannot claim a key, issue DML or sync a sheet.
+ */
+import { BridgeError } from "../core/errors.mjs";
+import { createPreparation } from "./prepare.mjs";
+import { createSummaries } from "./summaries.mjs";
+import { createSubmissions } from "./submit.mjs";
+import { createMutationResolver } from "./mutation_resolver.mjs";
+import { createLockGuard } from "./reconciliation_lock.mjs";
+import { createUpdate } from "./update.mjs";
+import { createDeletes } from "./delete.mjs";
+
+const SINGLE = "submit_finance_transaction";
+const BATCH = "submit_finance_transactions_batch";
+
+/** Compose once per isolate. Construction performs no I/O and captures no request bindings. */
+export function createLedgerService(deps) {
+  const preparation = createPreparation(deps);
+  const summaries = createSummaries(deps);
+  const mutationDeps = {
+    ...deps, ...summaries,
+    resolveTransactionForMutation: createMutationResolver(deps),
+    assertTransactionsUnlocked: createLockGuard(deps),
+  };
+  const { submitParsedTxnToNeon, submitBatchTxnsToNeon } = createSubmissions({ ...deps, ...preparation, ...summaries });
+  const updateTxnInNeon = createUpdate(mutationDeps);
+  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon } = createDeletes(mutationDeps);
+
+  function assertAtomicBackend(env) {
+    if (deps.getDbBackend(env) === "postgres") {
+      throw new BridgeError("ATOMIC_WRITE_UNAVAILABLE", "Atomic ledger submissions require Turso or local D1; legacy Postgres is recovery-only.");
+    }
+  }
+
+  /** Read-only even with confirm:true; no key claim, commit, rollback or GAS. */
+  const previewSubmit = (env, args) => preparation.previewLedgerSubmit(env, SINGLE, args);
+
+  /** Only confirm:true commits all legs in one batch. Key/fingerprint guards retain the original UUID.
+   * DB failure rolls back the batch; summary reads and optional GAS happen after commit, never a commit retry. */
+  function submit(env, args, onCommitted) {
+    if (args.confirm !== true) return previewSubmit(env, args);
+    assertAtomicBackend(env);
+    return submitParsedTxnToNeon(env, args, onCommitted);
+  }
+
+  /** Only confirm:true commits one atomic batch; each item has its own duplicate guard.
+   * Any DB error rolls back all items. Primary summaries and consolidated GAS run after commit. */
+  function submitBatch(env, args, onCommitted) {
+    if (args.confirm !== true) return preparation.previewLedgerSubmit(env, BATCH, args);
+    assertAtomicBackend(env);
+    return submitBatchTxnsToNeon(env, args, onCommitted);
+  }
+
+  /** Read-only even with confirm:true; no key claim, mutation, rollback or GAS. */
+  const previewUpdate = (env, args) => updateTxnInNeon(env, { ...args, confirm: false });
+  /** Only confirm:true permits one lock-guarded UPDATE; failure does not partially update a row.
+   * Keyed commands replay through executeOperation. GAS and primary summaries follow the UPDATE. */
+  const update = (env, args) => updateTxnInNeon(env, args);
+
+  /** Only confirm:true deletes the whole guarded set or none. No insert retry/dedup; keyed commands
+   * replay through executeOperation. Summaries and any sheet refresh follow the atomic DELETE. */
+  const remove = (env, args) => deleteTxnFromNeon(env, args.txn_id, args.confirm === true, args);
+  /** Only confirm:true deletes all unique requested/cascade IDs or none. Keyed commands replay;
+   * primary reads and one GAS refresh per sheet target follow commit and cannot roll it back. */
+  const deleteBatch = (env, args, onCommitted) => deleteTxnsBatchFromNeon(env, args, onCommitted);
+  /** Single or batch backup only, regardless of confirm; no key claim, commit, rollback or GAS. */
+  const previewDelete = (env, args) => (Array.isArray(args.txn_ids) ? deleteBatch : remove)(env, { ...args, confirm: false });
+
+  const operations = new Map([
+    [SINGLE, submit], [BATCH, submitBatch], ["update_finance_transaction", update],
+    ["delete_finance_transaction", (env, args, checkpoint) =>
+      Array.isArray(args.txn_ids) ? deleteBatch(env, args, checkpoint) : remove(env, args)],
+  ]);
+
+  /** Dispatch a validated command. Only confirm:true claims a replay key. Pass the original payload
+   * to the hash; only single submit also stores the operation key on the row. The selected method
+   * owns rollback; its commit checkpoint precedes GAS, so a slow sheet cannot repeat a committed batch. */
+  function executeOperation(env, operation, args) {
+    const execute = operations.get(operation);
+    if (!execute) throw new BridgeError("UNKNOWN_TOOL", `Unknown ledger operation: ${operation}`);
+    if (args.confirm !== true || !args.idempotency_key) return execute(env, args);
+    if (operation === SINGLE || operation === BATCH) assertAtomicBackend(env);
+    const { idempotency_key, ...writeArgs } = args;
+    return deps.runIdempotent(deps.queryNeon, env, operation, args, (checkpoint) =>
+      execute(env, operation === SINGLE ? args : writeArgs, checkpoint));
+  }
+
+  return {
+    previewSubmit, submit, submitBatch, previewUpdate, update, previewDelete, delete: remove, deleteBatch,
+    getAccountCardSummary: summaries.getAccountCardSummary, executeOperation, handles: (name) => operations.has(name),
+  };
+}

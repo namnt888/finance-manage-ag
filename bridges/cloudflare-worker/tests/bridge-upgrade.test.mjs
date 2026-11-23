@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
@@ -18,9 +19,10 @@ const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
 const EXPECTED_TOOL_COUNT = 46;
 let worker;
 let fallbackWorker;
+const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "finance-ledger-d1-"));
 
 function runWrangler(args) {
-  const result = spawnSync("npx", ["wrangler", ...args], {
+  const result = spawnSync("npx", ["wrangler", ...args, "--persist-to", fixtureDir], {
     cwd: root,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -29,7 +31,7 @@ function runWrangler(args) {
 }
 
 function runWranglerAllowDuplicateColumns(args) {
-  const result = spawnSync("npx", ["wrangler", ...args], {
+  const result = spawnSync("npx", ["wrangler", ...args, "--persist-to", fixtureDir], {
     cwd: root,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -125,12 +127,12 @@ before(async () => {
     "--command", "CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard ON transactions(account_id, type, amount, occurred_at, notes, status, created_at)",
   ]);
   worker = spawn("npx", [
-    "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
+    "wrangler", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(port),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   await waitForWorker();
   fallbackWorker = spawn("npx", [
-    "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(fallbackPort),
+    "wrangler", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(fallbackPort),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:turso",
     "--var", "TURSO_DATABASE_URL:http://127.0.0.1:9", "--var", "TURSO_AUTH_TOKEN:unreachable-test-token",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
@@ -140,6 +142,7 @@ before(async () => {
 after(() => {
   worker?.kill("SIGTERM");
   fallbackWorker?.kill("SIGTERM");
+  fs.rmSync(fixtureDir, { recursive: true, force: true });
 });
 
 test("OAuth discovery and dynamic registration routes are exposed", async () => {

@@ -1,52 +1,25 @@
-# Phase 2 — Completion Report
+# Phase 2 — Ledger isolation
 
-> Fill before merge.
+Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-ledger-isolation`.
 
-## Summary
+| Former owner: Worker `src/index.js` | New owner under `bridges/cloudflare-worker/src/` |
+|---|---|
+| Category inference, single/batch lookup, sanitized previews, SQL/parameter preparation | `ledger/category.mjs`, `ledger/prepare.mjs` |
+| Guarded SQL, affected-count check, original UUID lookup/duplicate receipt | `ledger/duplicate_guard.mjs` |
+| Single/batch commit, primary reads, checkpoint, sheet target collection | `ledger/submit.mjs`, existing submission pipeline |
+| UUID/smart match, reconciliation gate, conditional update, single/cascade/batch delete | `ledger/mutation_resolver.mjs`, `ledger/reconciliation_lock.mjs`, `ledger/update.mjs`, `ledger/delete.mjs` |
+| Account/cashback and person debt receipt views | `ledger/summaries.mjs` |
+| Confirmation and operation replay dispatch | `ledger/service.mjs`, using the existing `runIdempotent` |
+| Bounded post-commit FULL_SYNC | `infrastructure/gas.mjs`, injected into the service |
 
-TODO
+**Size:** `src/index.js` 6,638 → 5,075 lines (**−1,563**, `wc -l`). No OAuth/AI routing or statement analytics moved.
 
-## Modules/symbols moved
+**Compatibility:** 46 MCP tools, full registry `fnv1a-6655eb31`; read/write/simulate `fnv1a-fb2cd30e` / `fnv1a-91b730d1` / `fnv1a-2df47c44`. Schema/order goldens unchanged. No DB migration. Same UUID receipts, calculation inputs, duplicate warning and per-item counts. GAS failure is post-commit, not a reason to retry.
 
-| Old location | New location | Symbols |
-|---|---|---|
-| TODO | TODO | TODO |
+**Intentional safety differences:** See [caller migration notes](README.md#caller-migration-notes) for strict REST/Samsung body confirmation and disabling non-atomic Postgres submissions. A derived leg-key collision now rolls back rather than accepting an incomplete transfer/yield. An UPDATE affecting no row does not report a successful edit or call GAS. Explicit Telegram text confirmation forwards approval and the draft replay key just like the button.
 
-## Compatibility
+**Verification:** [Test matrix](TEST-MATRIX.md), [caller/workflow impact](IMPACT-CHECKLIST.md). Baseline 109/109. Local Worker smoke used authenticated loopback, Turso connected with fallback disabled; only write-shaped live call was Auto-Pay `confirm:false`. Both simulator scenarios passed. `wrangler deploy --dry-run` bundled successfully.
 
-- MCP tool count/fingerprint:
-- Preview/confirm:
-- idempotency/dedup:
-- transfer/yield:
-- update/delete/reconciliation lock:
-- GAS timeout:
+**Data safety:** Live Turso writes = **0**. Confirmed writes only in ephemeral Wrangler local D1 or in-memory SQLite; fixture directories disposed and connections closed. No live GAS/Telegram notification. No credentials or dashboard snapshot staged.
 
-## Verification
-
-- Full suite:
-- Focused ledger tests:
-- Simulator:
-- MCP smoke:
-- Telegram fixtures:
-- Local Worker/read-only smoke:
-- Wrangler dry-run:
-- Independent review result:
-
-## Data safety
-
-- Local test rows:
-- Cleanup:
-- Live Turso writes: `0`
-
-## Line count
-
-- `index.js` before:
-- `index.js` after:
-- delta:
-
-## Merge
-
-- PR:
-- Review agent:
-- Merge commit:
-- Deployment: `not requested / performed separately`
+**Release:** Independent branch review pending. No merge commit; leave the PR open per owner. Production deployment not performed.
