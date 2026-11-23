@@ -1,7 +1,7 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `PROPOSED`  
-> Owner: Finance OS Bridge  
+> Status: `PROPOSED`
+> Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
 ## 1. Why this sprint exists
