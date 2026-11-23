@@ -656,6 +656,8 @@ test("Full snapshot exposes explicit payment-bank relationships for UI navigatio
   });
   assert.equal(response.status, 200);
   const snapshot = await response.json();
+  assert.ok(Array.isArray(snapshot.batches));
+  assert.ok(Array.isArray(snapshot.autopay_cycles));
   const card = snapshot.balances.find((row) => row.account_name === "QA UI Independent Card");
   const bank = snapshot.balances.find((row) => row.account_name === "QA UI Payment Bank");
 

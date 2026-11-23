@@ -329,6 +329,22 @@ def generate_vault_snapshot():
         LIMIT 150
     """).get("rows", [])
 
+    autopay_cycles = run_sql("""
+        SELECT c.id AS cycle_id, c.cycle_month, c.cluster_key, c.cluster_name,
+               c.source_bank_id, bank.name AS source_account_name,
+               c.payment_due_day, c.due_date, c.status, c.total_amount,
+               c.funded_confirmed_at, c.completed_at, c.last_notified_stage,
+               c.notes, c.created_at, c.updated_at,
+               i.id AS item_id, i.card_account_id, card.name AS card_account_name,
+               i.statement_amount, i.status AS item_status,
+               i.bank_out_txn_id, i.card_in_txn_id
+        FROM public.card_autopay_cycles c
+        LEFT JOIN public.card_autopay_items i ON i.cycle_id = c.id
+        LEFT JOIN public.accounts bank ON bank.id = c.source_bank_id
+        LEFT JOIN public.accounts card ON card.id = i.card_account_id
+        ORDER BY c.due_date ASC, c.cycle_month ASC, i.created_at ASC
+    """).get("rows", [])
+
     services = run_sql("""
         SELECT
             s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active,
@@ -398,6 +414,7 @@ def generate_vault_snapshot():
         "cashback_rules": cashback_rules,
         "debts": debts,
         "batches": batches,
+        "autopay_cycles": autopay_cycles,
         "services": services,
         "subscriptions": subscriptions,
     }

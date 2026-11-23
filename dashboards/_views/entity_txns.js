@@ -149,7 +149,7 @@ class EntityPageView {
     const parsed = new Date(value || "");
     if (Number.isNaN(parsed.getTime())) return "—";
     try {
-      return new Intl.DateTimeFormat("vi-VN", {
+      const parts = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Ho_Chi_Minh",
         day: "2-digit",
         month: "2-digit",
@@ -157,10 +157,63 @@ class EntityPageView {
         hour: "2-digit",
         minute: "2-digit",
         hourCycle: "h23",
-      }).format(parsed);
+      }).formatToParts(parsed);
+      const part = (type) => parts.find((entry) => entry.type === type)?.value || "";
+      return `${part("hour")}:${part("minute")} ${part("day")}/${part("month")}/${part("year")}`;
     } catch (e) {
       return parsed.toISOString().replace("T", " ").slice(0, 16);
     }
+  }
+
+  getNextBatchSummary() {
+    if (!this.acct) return null;
+    const accountName = String(this.acct.account_name || "").toLowerCase();
+    const activeAutopay = (this.snap?.autopay_cycles || [])
+      .filter((row) => {
+        const matches = String(row.source_account_name || "").toLowerCase() === accountName
+          || String(row.card_account_name || "").toLowerCase() === accountName;
+        return matches && !["completed", "skipped_zero"].includes(String(row.status || "").toLowerCase());
+      })
+      .sort((a, b) => String(a.due_date || a.cycle_month || "").localeCompare(String(b.due_date || b.cycle_month || "")));
+    if (activeAutopay.length) {
+      const cycle = activeAutopay[0];
+      const cycleRows = activeAutopay.filter((row) => row.cycle_id === cycle.cycle_id);
+      return {
+        month: cycle.cycle_month || String(cycle.due_date || "").slice(0, 7),
+        name: cycle.cluster_name || null,
+        status: cycle.status || cycleRows[0]?.item_status || "missing_batch",
+        count: cycleRows.filter((row) => row.item_id).length || cycleRows.length,
+        batch_count: 1,
+        amount: Number(cycle.total_amount || 0),
+      };
+    }
+    const rows = (this.snap?.batches || [])
+      .filter((batch) => {
+        const accountMatches = String(batch.source_account_name || "").toLowerCase() === accountName
+          || String(batch.target_card_name || "").toLowerCase() === accountName
+          || String(batch.cleared_linked_bank_name || "").toLowerCase() === accountName;
+        const status = String(batch.item_status || batch.status || "").toLowerCase();
+        return accountMatches && !["completed", "paid", "cancelled", "canceled", "cleared"].includes(status);
+      })
+      .sort((a, b) => String(a.month_year || "").localeCompare(String(b.month_year || ""))
+        || String(a.created_at || "").localeCompare(String(b.created_at || "")));
+    if (!rows.length) return null;
+    const batchIds = new Set(rows.map((row) => row.batch_id || row.batch_item_id));
+    const total = rows.reduce((sum, row) => sum + Math.abs(Number(row.amount || 0)), 0);
+    const statusCounts = {};
+    rows.forEach((row) => {
+      const status = String(row.item_status || row.status || "pending");
+      statusCounts[status] = (statusCounts[status] || 0) + 1;
+    });
+    const activeStatus = Object.entries(statusCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || "pending";
+    return {
+      month: rows[0].month_year || String(rows[0].created_at || "").slice(0, 7),
+      name: rows[0].batch_name || null,
+      status: activeStatus,
+      count: rows.length,
+      batch_count: batchIds.size,
+      amount: total,
+    };
   }
 
   amountCopyButton(value, label = "") {
@@ -393,8 +446,8 @@ class EntityPageView {
       .ep-table th, .ep-table td { padding: 7px 9px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; white-space: nowrap; }
       .ep-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
       .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
-      .ep-notes-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-      .ep-notes-txt { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+      .ep-notes-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
+      .ep-notes-txt { display: inline-block; flex: 1; min-width: 0; max-width: var(--ep-notes-max-width, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-acct-txt { display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
       .ep-hdr-pill { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; color: #ffffff !important; white-space: nowrap; box-sizing: border-box; }
@@ -655,19 +708,18 @@ class EntityPageView {
         } else {
           collapsedBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         }
-        const compactReconBadge = reconciliation
-          ? (() => {
-              const displayDate = this.formatCheckpointAt(reconciliation.checkpoint_at);
-              const actor = escAttr(reconciliation.reconciled_by || "manual");
-              return `<span class="ep-hdr-pill" style="background:#475569;">🔒 ${displayDate} ICT · ${actor}</span>`;
-            })()
-          : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa đối soát", "No reconciliation")}</span>`;
-        const compactBalanceBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
+        const nextBatch = this.getNextBatchSummary();
+        const batchTitle = nextBatch
+          ? `${nextBatch.month}${nextBatch.name ? ` · ${nextBatch.name}` : ""}\n${nextBatch.count} item · ${nextBatch.status} · ${fmtVND(nextBatch.amount)} ₫`
+          : this.tr("Không có batch chờ xử lý", "No pending batch");
+        const batchLabel = nextBatch
+          ? `${nextBatch.month} · ${nextBatch.count} items`
+          : this.tr("Không có batch", "No pending batch");
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div><div class="ep-account-meta">${compactBalanceBadge}${compactReconBadge}</div></div>
+          <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
           <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.own_balance)}</span>${this.amountCopyButton(this.acct.own_balance, this.tr("Số dư riêng", "Own balance"))}</div></div>
           <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.available_balance)}</span>${this.amountCopyButton(this.acct.available_balance, this.tr("Khả dụng gộp", "Available balance"))}</div></div>
-          <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
+          <div class="ep-kpi"><div class="lbl">📦 ${this.tr("Batch Sắp Tới", "Upcoming Batch")}</div><div class="val"><span class="ep-pill ep-tip" data-tip="${escAttr(batchTitle)}" style="background:${nextBatch ? "#4338ca" : "#64748b"}">${escAttr(batchLabel)}</span></div></div>
           ${yieldCardHtml}
           ${debtCardHtml}
         `;
@@ -684,9 +736,10 @@ class EntityPageView {
           const verified = Number(reconciliation.verified_available_balance);
           const verifiedText = Number.isFinite(verified) ? fmtVND(verified) : "—";
           const actor = escAttr(reconciliation.reconciled_by || "manual");
-          return `<span class="ep-hdr-pill" style="background:#7c3aed;">🔒 ${this.tr("Chốt gần nhất", "Last reconciled")}: ${displayDate} ICT — ${this.tr("Khả dụng", "Available")}: ${verifiedText} — ${actor}</span>`;
+          const label = `🔒 Last reconciled: ${displayDate} ICT · ${this.tr("Khả dụng", "Available")}: ${verifiedText} · ${actor}`;
+          return `<span class="ep-hdr-pill ep-tip" data-tip="${escAttr(label)}" title="${escAttr(label)}" style="background:#7c3aed;max-width:100%;overflow:hidden;text-overflow:ellipsis;">${label}</span>`;
         })()
-      : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa có mốc chốt sổ", "No reconciliation checkpoint")}</span>`;
+      : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa đối soát", "No reconciliation")}</span>`;
     const childAccounts = this.acct
       ? (this.snap.balances || []).filter((candidate) => String(candidate.parent_id || "") === String(this.acct.account_id || "") && candidate.type === "credit_card")
       : [];
@@ -2198,7 +2251,9 @@ class EntityPageView {
               const catImgTag = t.category_image_url ? `<img src="${t.category_image_url}" class="ep-acct-ico" alt="" />` : "";
               const catCell = t.category_name ? `<span class="ep-tip" data-tip="${escAttr(t.category_name)}" style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
               const notesTxt = t.notes || "—";
-              const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}">${notesTxt}</span>`;
+              const notesWidth = Number(this.colWidths.notes || 240);
+              const notesTextWidth = Math.max(70, notesWidth - 62);
+              const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}" style="--ep-notes-max-width:${notesTextWidth}px;">${notesTxt}</span>`;
               const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
               const profitVal = cls.isWaitingRefund ? 0 : Number(t.profit || 0);
               const rowCls = cls.isWaitingRefund ? ' class="ep-row-waiting"' : (cls.rowCls ? ` class="${cls.rowCls}"` : "");
@@ -2243,7 +2298,7 @@ class EntityPageView {
                 cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
                 type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}${reconciliationMarker}</td>`,
                 account: `<td>${acctCell}</td>`,
-                notes: `<td><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
+                notes: `<td style="${this.colWidths.notes ? `width:${this.colWidths.notes}px;min-width:${this.colWidths.notes}px;max-width:${this.colWidths.notes}px;` : ""}"><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
                 person: `<td>${personCell}</td>`,
                 shop: `<td style="text-align:center;">${shopCell}</td>`,
                 amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;${sortColBg("amount")}">${cls.sign}${fmtVND(t.amount)}</td>`,
@@ -2354,6 +2409,20 @@ class EntityPageView {
           th.style.width = `${nextW}px`;
           th.style.minWidth = `${nextW}px`;
           th.style.maxWidth = `${nextW}px`;
+          if (colKey === "notes") {
+            this.txnsBody.querySelectorAll(".ep-notes-txt").forEach((el) => {
+              el.style.setProperty("--ep-notes-max-width", `${Math.max(70, nextW - 62)}px`);
+            });
+            const index = Array.from(th.parentElement.children).indexOf(th);
+            this.txnsBody.querySelectorAll("tbody tr").forEach((row) => {
+              const cell = row.children[index];
+              if (cell) {
+                cell.style.width = `${nextW}px`;
+                cell.style.minWidth = `${nextW}px`;
+                cell.style.maxWidth = `${nextW}px`;
+              }
+            });
+          }
           this.colWidths[colKey] = nextW;
         };
         const onUp = () => {
