@@ -4,14 +4,14 @@
  * Dependencies: Injected repository, resolver, lock guard, summaries, normalization and GAS.
  * Invariants: Only literal true applies one UPDATE; no pre-commit sheet call or rollback on a post-commit timeout.
  */
-import { BridgeError } from "../core/errors.mjs";
+import { bindReview, checkReview, staleMutation } from "./mutation_guard.mjs";
 import { finishMutation } from "./mutation_receipt.mjs";
 
 export function createUpdate({
-  queryNeon, queryPrimary, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
-  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, assertLegacyYieldComplete,
+  queryPrimary, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
+  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, guard,
 }) {
-  async function updateTxnInNeon(env, args = {}, onCommitted) {
+  async function updateTxnInNeon(env, args = {}, onCommitted, reviewed) {
     const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
       ? args.changes
       : {};
@@ -36,49 +36,18 @@ export function createUpdate({
     const fieldUpdate = (field) => (
       Object.prototype.hasOwnProperty.call(args, "txn_id") || Object.prototype.hasOwnProperty.call(changes, field)
     ) ? changeValue(field) : undefined;
-    const found = await queryNeon(
-      env,
-      `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-            t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
-            fa.name AS target_account_name,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            t.debt_cycle_tag, t.persisted_cycle_tag,
-            a.name AS account_name, a.type AS account_type, a.billing_day,
-            p.name AS person_name, c.name AS category_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.categories c ON c.id = t.category_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-      [txnId]
-    );
-    if (!found.length) return { status: "not_found", txn_id: txnId };
-    const before = found[0];
+    const { rows: [before], review } = await guard.read(env, [txnId], "update");
+    if (!before) {
+      if (reviewed) throw staleMutation();
+      return { status: "not_found", txn_id: txnId };
+    }
     await assertTransactionsUnlocked(env, [txnId], args.override_lock);
-    await assertLegacyYieldComplete(env, [txnId]);
-    // Generated memo markers are group identity for older unkeyed rows, so even
-    // notes-only edits to a linked row must go through a future group operation.
-    const linked = await queryPrimary(env, `
-      SELECT root.id FROM public.transactions root WHERE root.id=$1 AND (
-        ((root.notes LIKE 'Rút % -> %' OR root.notes LIKE 'Từ % chuyển sang%') AND root.notes LIKE '%[txn:%]')
-        OR EXISTS (SELECT 1 FROM public.transactions leg WHERE leg.id<>root.id AND (
-          ((leg.notes LIKE 'Rút % -> %' OR leg.notes LIKE 'Từ % chuyển sang%') AND leg.notes LIKE '%[txn:' || root.id || ']')
-          OR leg.idempotency_key IN (root.idempotency_key || ':paired',root.idempotency_key || ':yield-out',root.idempotency_key || ':yield-in')
-          OR root.idempotency_key IN (leg.idempotency_key || ':paired',leg.idempotency_key || ':yield-out',leg.idempotency_key || ':yield-in')
-          OR (root.from_account_id=leg.account_id AND leg.from_account_id=root.account_id AND leg.amount=root.amount AND leg.occurred_at=root.occurred_at)
-        ))
-      )`, [txnId]);
-    if (linked.length) throw new BridgeError("LINKED_TRANSACTION_UPDATE_REJECTED", "Cannot edit a transfer/yield leg independently, including its notes.");
 
     let categoryId = null;
     const categoryNameUpdate = fieldUpdate("category_name");
     let categoryNameAfter = before.category_name || null;
     if (categoryNameUpdate !== undefined) {
-      const cRows = await queryNeon(
+      const cRows = await queryPrimary(
         env,
         `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code,'')) = LOWER(TRIM($1)) LIMIT 1`,
         [String(categoryNameUpdate)]
@@ -96,7 +65,7 @@ export function createUpdate({
         resolvedPersonId = null;
         resolvedPersonName = null;
       } else {
-        const people = await queryNeon(
+        const people = await queryPrimary(
           env,
           "SELECT id, name, label FROM public.people WHERE is_active = true"
         );
@@ -122,7 +91,7 @@ export function createUpdate({
         resolvedTargetId = null;
         resolvedTargetName = null;
       } else {
-        const aRows = await queryNeon(
+        const aRows = await queryPrimary(
           env,
           `SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
           [String(targetAccountNameUpdate)]
@@ -136,7 +105,7 @@ export function createUpdate({
         resolvedTargetId = null;
         resolvedTargetName = null;
       } else {
-        const aRows = await queryNeon(
+        const aRows = await queryPrimary(
           env,
           `SELECT id, name FROM public.accounts WHERE id = $1::uuid LIMIT 1`,
           [String(directTargetId).trim()]
@@ -155,7 +124,7 @@ export function createUpdate({
       if (accountIdUpdate === null || String(accountIdUpdate).trim() === "") {
         return { status: "error", message: "account_id cannot be null" };
       }
-      const aRows = await queryNeon(
+      const aRows = await queryPrimary(
         env,
         `SELECT id, name FROM public.accounts WHERE id = $1::uuid LIMIT 1`,
         [String(accountIdUpdate).trim()]
@@ -167,7 +136,7 @@ export function createUpdate({
       if (accountNameUpdate === null || String(accountNameUpdate).trim() === "") {
         return { status: "error", message: "account_name cannot be null" };
       }
-      const aRows = await queryNeon(
+      const aRows = await queryPrimary(
         env,
         `SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
         [String(accountNameUpdate)]
@@ -295,31 +264,35 @@ export function createUpdate({
       setPreviewField("recon_checkpoint_id", null);
     }
 
+    // Pin resolved IDs/values as well as the original rows, without storing executable SQL.
+    review.values = [...params];
+    checkReview(review, reviewed);
     if (args.confirm !== true) {
-      return {
+      return bindReview({
         status: "confirmation_required",
         txn_id: txnId,
         changed_fields: changedFields,
         before,
         after_preview: afterPreview,
         warning: "No data changed. Review before/after_preview, then call again with confirm=true.",
-      };
+      }, review);
     }
     const idRef = pushParam(txnId);
     const lockCondition = args.override_lock === true
       ? "1=1"
       : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-    const updated = await queryNeon(
+    const updated = await queryPrimary(
       env,
       `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
-       AND ${lockCondition}
+       AND ${lockCondition} AND ${guard.predicate(env, reviewed || review, params, args.override_lock)}
+       ${guard.outerUpdateVersion(env, reviewed || review, params)}
      RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
       params
     );
     if (!updated.length) {
       // The preflight snapshot cannot establish the lock state at commit time.
       await assertTransactionsUnlocked(env, [txnId], args.override_lock);
-      return { status: "not_found", txn_id: txnId };
+      throw staleMutation();
     }
 
     const receipt = {

@@ -6,50 +6,33 @@
  */
 import { BridgeError } from "../core/errors.mjs";
 import { finishMutation } from "./mutation_receipt.mjs";
+import { bindReview, checkReview, staleMutation } from "./mutation_guard.mjs";
 
 export function createDeletes({
-  queryNeon, queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked,
-  getAccountCardSummary, getPersonDebtSummary, runSubmissionPipeline, syncPersonSheet, gasSyncTimeoutMs, clock, getDbBackend,
+  queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked,
+  getAccountCardSummary, getPersonDebtSummary, runSubmissionPipeline, syncPersonSheet, gasSyncTimeoutMs, clock, guard,
 }) {
-  // The legacy RPC has no UUID markers: its two helper rows precede the root by
-  // one second. Never silently cascade (or partially delete) these inferred rows.
-  async function assertLegacyYieldComplete(env, ids) {
-    const refs = ids.map((_, i) => `$${i + 1}`).join(", ");
-    const secondsApart = getDbBackend(env) === "postgres" ? "EXTRACT(EPOCH FROM (r.occurred_at-i.occurred_at))"
-      : "(julianday(r.occurred_at)-julianday(i.occurred_at))*86400";
-    const candidates = await queryPrimary(env, `
-      WITH selected AS (SELECT id, amount, occurred_at FROM public.transactions WHERE id IN (${refs}))
-      SELECT r.id AS root_id, i.id AS in_id, o.id AS out_id,
-             r.notes AS root_note, i.notes AS in_note, o.notes AS out_note
-      FROM public.transactions r
-      JOIN public.transactions i ON i.account_id=r.account_id AND i.amount=r.amount
-        AND i.type='income' AND i.notes LIKE 'Từ % chuyển sang%' AND i.notes NOT LIKE '%[txn:%]'
-        AND ABS(${secondsApart} - 1) < 0.001
-      JOIN public.transactions o ON o.occurred_at=i.occurred_at AND o.amount=i.amount
-        AND o.type='expense' AND o.notes LIKE 'Rút % -> %' AND o.notes NOT LIKE '%[txn:%]'
-      JOIN public.accounts pocket ON pocket.id=o.account_id AND pocket.parent_id=r.account_id
-      WHERE r.type='expense'
-        AND r.amount IN (SELECT amount FROM selected)
-        AND EXISTS (SELECT 1 FROM selected s WHERE s.amount=r.amount AND
-              (s.occurred_at=r.occurred_at OR s.occurred_at=i.occurred_at))
-        AND EXISTS (SELECT 1 FROM selected s WHERE s.id IN (r.id,i.id,o.id))
-    `, ids);
-    const groups = candidates.filter(({ root_note, in_note, out_note }) => {
-      const memo = root_note == null ? "" : ` (${root_note})`;
-      const suffix = ` chuyển sang${memo}`;
-      if (!in_note.endsWith(suffix)) return false;
-      const historicalPocket = in_note.slice("Từ ".length, -suffix.length);
-      return out_note.startsWith(`Rút ${historicalPocket} -> `) && out_note.endsWith(memo);
-    });
-    const memberIds = (g) => [g.root_id, g.in_id, g.out_id];
-    const members = groups.flatMap(memberIds);
-    const unresolved = candidates.some((g) => memberIds(g).some((id) => ids.includes(id) && !members.includes(id)));
-    if (unresolved || new Set(members).size !== members.length || members.some((id) => !ids.includes(id))) {
-      throw new BridgeError("LEGACY_YIELD_REVIEW_REQUIRED", "Review all legacy yield legs and explicitly supply their UUIDs together in txn_ids; no deletion applied.");
+  async function checkLocks(env, rows, overrideLock) {
+    // A valid 100-ID request can expand past D1's bind limit through reviewed cascades.
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      await assertTransactionsUnlocked(env, rows.slice(offset, offset + 100).map((r) => r.id), overrideLock);
     }
   }
+  async function deleteReviewedRows(env, review, rows, overrideLock) {
+    const params = [];
+    const predicate = guard.predicate(env, review, params, overrideLock);
+    const [result] = await executeSqlTransaction(env, [{
+      sql: `DELETE FROM public.transactions WHERE ${predicate} RETURNING id`, params,
+    }]);
+    const deleted = result.rows || result.results || [];
+    if (deleted.length !== rows.length) {
+      await checkLocks(env, rows, overrideLock);
+      throw staleMutation();
+    }
+    return deleted;
+  }
 
-  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}, onCommitted) {
+  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}, onCommitted, reviewed) {
     if (!txnId) {
       const resolved = await resolveTransactionForMutation(env, args);
       if (resolved.status !== "resolved") {
@@ -64,74 +47,22 @@ export function createDeletes({
       }
       txnId = resolved.txn_id;
     }
-    const found = await queryNeon(
-      env,
-      `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.notes,
-            t.cashback_share_percent, t.cashback_share_fixed,
-            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            a.name AS account_name, p.name AS person_name, s.name AS shop_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-      [String(txnId).trim()]
-    );
-    if (!found.length) {
-      return { status: "not_found", txn_id: txnId };
-    }
-    const backup = found[0];
-    await assertLegacyYieldComplete(env, [backup.id]);
-    await assertTransactionsUnlocked(env, [backup.id], args.override_lock);
-    const cascadeCandidates = await queryNeon(
-      env,
-      `SELECT id
-     FROM public.transactions
-     WHERE id <> $1::uuid
-       AND ((substr(notes, -length($2)) = $2
-         AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%'))
-         OR idempotency_key IN (
-           SELECT root.idempotency_key || ':paired' FROM public.transactions root
-           WHERE root.id=$1 AND root.type='expense' AND root.from_account_id=transactions.account_id
-             AND transactions.type='income' AND transactions.from_account_id=root.account_id
-         ))`,
-      [backup.id, `[txn:${backup.id}]`]
-    );
-    await assertTransactionsUnlocked(env, cascadeCandidates.map((row) => row.id), args.override_lock);
+    const { rows, review } = await guard.read(env, [String(txnId).trim()]);
+    checkReview(review, reviewed);
+    const selectedId = review.facts.find(([kind]) => kind === "selected")?.[1];
+    const backup = rows.find((r) => r.id === selectedId);
+    if (!backup) return { status: "not_found", txn_id: txnId };
+    const cascadeCandidates = rows.filter((row) => row.id !== backup.id);
+    await checkLocks(env, rows, args.override_lock);
     if (confirm !== true) {
-      return {
+      return bindReview({
         status: "confirmation_required",
         message: "Chưa xoá! Hãy hiển thị bản backup này cho người dùng xác nhận trước khi gọi lại với confirm=true.",
         backup,
         ...(cascadeCandidates.length ? { cascade_deleted_ids: cascadeCandidates.map((row) => row.id) } : {}),
-      };
+      }, review);
     }
-    const candidateIds = [backup.id, ...cascadeCandidates.map((row) => String(row.id))];
-    const deleteRefs = candidateIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-    const lockPredicate = args.override_lock === true
-      ? "1=1"
-      : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-    const deleted = await executeSqlTransaction(env, [{
-      sql: `DELETE FROM public.transactions
-          WHERE id IN (${deleteRefs})
-            AND ${lockPredicate}
-            AND (
-              SELECT COUNT(*)
-              FROM public.transactions
-              WHERE id IN (${deleteRefs})
-                AND ${lockPredicate}
-            ) = ${candidateIds.length}
-          RETURNING id`,
-      params: candidateIds,
-    }]);
-    const deletedRows = deleted?.[0]?.rows || deleted?.[0]?.results || [];
-    if (deletedRows.length !== candidateIds.length) {
-      throw new BridgeError("LOCKED_RECONCILED_TXN", "A selected or cascade transaction became locked before delete; no transaction was deleted.");
-    }
+    const deletedRows = await deleteReviewedRows(env, reviewed || review, rows, args.override_lock);
     const cascadeRows = deletedRows.filter((row) => String(row.id) !== String(backup.id));
     const receipt = { status: "deleted", deleted_backup: backup, cascade_deleted_count: cascadeRows.length, sheet_sync: null, updated_account: null };
     return finishMutation(receipt, onCommitted, async () => {
@@ -168,61 +99,18 @@ export function createDeletes({
     return unique;
   }
 
-  async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
+  async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null, reviewed) {
     const started = clock.now();
     const txnIds = validateTxnIds(args.txn_ids);
-    await assertLegacyYieldComplete(env, txnIds);
-    const refs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-    const backups = await queryPrimary(
-      env,
-      `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
-            t.cashback_share_percent, t.cashback_share_fixed,
-            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            a.name AS account_name, p.name AS person_name, s.name AS shop_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.id IN (${refs})`,
-      txnIds
-    );
+    const { rows, review } = await guard.read(env, txnIds, "batch");
+    checkReview(review, reviewed);
+    const backups = rows.filter((row) => txnIds.includes(row.id));
     const foundIds = new Set(backups.map((row) => String(row.id)));
     const missingIds = txnIds.filter((id) => !foundIds.has(id));
-    const cascadeParams = [];
-    const cascadePredicates = backups.map((row) => {
-      const markerRef = `$${txnIds.length + cascadeParams.push(`%[txn:${row.id}]%`)}`;
-      return `(notes LIKE ${markerRef}
-      AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%'))`;
-    });
-    const cascadeBackups = cascadePredicates.length
-      ? await queryPrimary(
-          env,
-          `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
-                t.cashback_share_percent, t.cashback_share_fixed,
-                t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-                COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-                COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-                t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-                a.name AS account_name, p.name AS person_name, s.name AS shop_name
-         FROM public.transactions t
-         LEFT JOIN public.accounts a ON a.id = t.account_id
-         LEFT JOIN public.people p ON p.id = t.person_id
-         LEFT JOIN public.shops s ON s.id = t.shop_id
-         WHERE t.id NOT IN (${refs})
-           AND (${cascadePredicates.join(" OR ")})`,
-          [...txnIds, ...cascadeParams]
-        )
-      : [];
-    await assertTransactionsUnlocked(
-      env,
-      [...cascadeBackups, ...backups].map((row) => row.id),
-      args.override_lock
-    );
+    const cascadeBackups = rows.filter((row) => !txnIds.includes(row.id));
+    await checkLocks(env, rows, args.override_lock);
     if (args.confirm !== true) {
-      return {
+      return bindReview({
         status: "confirmation_required",
         txn_ids: txnIds,
         backup: backups,
@@ -231,7 +119,7 @@ export function createDeletes({
         missing_ids: missingIds,
         message: "Chưa xoá. Hãy xem backup/missing_ids, sau đó gọi lại cùng txn_ids với confirm=true.",
         duration_ms: Math.round(clock.now() - started),
-      };
+      }, review);
     }
     if (missingIds.length) {
       return {
@@ -256,27 +144,7 @@ export function createDeletes({
 
     return await runSubmissionPipeline({
       commit: async () => {
-        const allDeleteIds = [...cascadeBackups.map((row) => String(row.id)), ...txnIds];
-        const allRefs = allDeleteIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-        const lockPredicate = args.override_lock === true
-          ? "1=1"
-          : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-        const deleteGuard = `(SELECT COUNT(*) FROM public.transactions WHERE id IN (${allRefs}) AND ${lockPredicate}) = ${allDeleteIds.length}`;
-        const transactionResults = await executeSqlTransaction(env, [
-          {
-            sql: `DELETE FROM public.transactions
-                WHERE ${deleteGuard}
-                  AND id IN (${allRefs})
-                  AND ${lockPredicate}
-                RETURNING id`,
-            params: allDeleteIds,
-          },
-        ]);
-        const deleted = (transactionResults?.[0]?.rows || transactionResults?.[0]?.results || [])
-          .map((row) => String(row.id));
-        if (deleted.length !== allDeleteIds.length) {
-          throw new BridgeError("LOCKED_RECONCILED_TXN", "A requested or cascade transaction changed lock state before commit; no partial delete was applied.");
-        }
+        const deleted = (await deleteReviewedRows(env, reviewed || review, rows, args.override_lock)).map((r) => r.id);
         const requestedSet = new Set(txnIds.map(String));
         const exactDeleted = deleted.filter((id) => requestedSet.has(id));
         const cascadeDeleted = deleted.filter((id) => !requestedSet.has(id));
@@ -334,5 +202,5 @@ export function createDeletes({
     return preview;
   }
 
-  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo, assertLegacyYieldComplete };
+  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo };
 }

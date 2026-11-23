@@ -102,6 +102,11 @@ Nút ghi/sửa/xoá chỉ dùng một lần, trong 5 phút. Khi thay nháp hoặ
 dùng nút mới nhất. Có thể reply trực tiếp tin nhắn preview bằng `ok`; gửi `ok` riêng
 không ghi sổ. Nút cũ từ trước lần nâng cấp cần tạo preview lại.
 
+Tin nhắc lương, dịch vụ và Auto-Pay 17:00 không tự ghi giao dịch. Bấm nút nhắc
+(hoặc nhập số lương khác) để mở bản xem trước mới, rồi đối chiếu số tiền và tài
+khoản trước khi xác nhận. Nếu sao kê Auto-Pay thay đổi, mở lại bản xem trước;
+các vế ghi sổ và việc đánh dấu kỳ đã trả phải thành công cùng nhau.
+
 1. **Multi-Provider AI Fallback (18s timeout/provider):** Hỗ trợ `AI_PROVIDERS_JSON`, `GITHUB_TOKEN`, `OPENROUTER_API_KEY` (mặc định `openrouter/free` + model dự phòng), `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`.
 2. **Instant Feedback & Background Execution:** Gửi ngay `"⏳ Chờ chút nhé, đang xử lý..."` rồi chạy AI/DB qua `ctx.waitUntil(...)` và `editMessageText` kết quả vào đúng tin nhắn đó.
 3. **Session Memory & Inline Confirm Buttons:** Lưu 6–8 lượt chat gần nhất + `pending_action` vào bảng `public.telegram_sessions` trên Live DB (Turso) (gõ `/reset` hoặc `/clear` để làm mới). Khi xoá giao dịch (`xóa txn <uuid>`), bot chạy fast-path <1s trả về bản backup + nút **`✅ Xác nhận xoá`** / **`❌ Huỷ`** (hoặc xác nhận bằng text `"có"`/`"ok"`).

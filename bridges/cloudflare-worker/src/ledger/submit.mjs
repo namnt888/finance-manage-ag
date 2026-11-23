@@ -4,20 +4,16 @@
  * Dependencies: Preparation, repository, clock, GAS and submission pipeline injected by service.
  * Invariants: Called only after confirmation; all legs share one batch, rollback on DB failure, no retry after GAS.
  */
-import { guardPreparedTransaction, findDuplicateTransaction, duplicateSubmitResult, sqlStatementChangeCount } from "./duplicate_guard.mjs";
+import { guardPreparedTransaction, submittedReceipt } from "./duplicate_guard.mjs";
 
 export function createSubmissions({
-  executeSqlTransaction, queryPrimary, prepareParsedTxnToSqlite, loadBatchLookup, clock, normalizeOccurredAt,
+  executeSqlTransaction, prepareParsedTxnToSqlite, loadBatchLookup, clock, normalizeOccurredAt,
   runSubmissionPipeline, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, gasSyncTimeoutMs,
 }) {
   async function submitParsedTxnToSqlite(env, parsed, frozen) {
     const prepared = guardPreparedTransaction(frozen ?? await prepareParsedTxnToSqlite(env, parsed), parsed);
     const results = await executeSqlTransaction(env, prepared.guarded_statements);
-    const primaryResult = results[prepared.primary_statement_index];
-    if (sqlStatementChangeCount(primaryResult) === 0) {
-      return duplicateSubmitResult(prepared, await findDuplicateTransaction(queryPrimary, env, prepared));
-    }
-    return { ...prepared.result, inserted: true, duplicate_skipped: false };
+    return submittedReceipt(prepared, results);
   }
 
   async function submitParsedTxnToNeon(env, parsed, onCommitted = null, frozen = null) {
@@ -54,57 +50,39 @@ export function createSubmissions({
       sheetEnabled: Boolean(parsed.person_name && targets?.person !== null && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
       sheetTimeoutMs: gasSyncTimeoutMs(env),
       onCommitted,
+      checkpointBeforeReads: true,
     });
   }
 
-  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null) {
+  // commitFence is built by a trusted server caller. Never accept SQL from args or a signed plan.
+  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null, commitFence = null) {
     const items = Array.isArray(args.transactions) ? args.transactions : [];
     if (!items.length) throw new Error("transactions array is required and must be non-empty");
     const doSyncSheet = args.sync_sheet !== false;
-    const syncTargets = new Set();
-    const touchedAccounts = new Set();
-    const debtTargets = new Set();
+    if (commitFence && !frozen) throw new Error("A commit fence requires a frozen batch");
+    const syncTargets = new Map();
+    const debtKey = (id, cycle) => JSON.stringify([id, cycle]);
+    let prepared;
 
     return await runSubmissionPipeline({
       commit: async () => {
         const results = [];
         const lookup = frozen ? null : await loadBatchLookup(env);
-        const prepared = await Promise.all(items.map(async (item, index) =>
+        prepared = await Promise.all(items.map(async (item, index) =>
           guardPreparedTransaction(
-            frozen?.[index] ?? await prepareParsedTxnToSqlite(env, item, lookup),
+            frozen ? frozen[index] : await prepareParsedTxnToSqlite(env, item, lookup),
             item,
             args.allow_duplicate === true,
           )));
-        const execution = await executeSqlTransaction(env, prepared.flatMap((entry) => entry.guarded_statements));
-        let statementOffset = 0;
+        const before = commitFence?.before ?? [];
+        const execution = await executeSqlTransaction(env, [
+          ...before, ...prepared.flatMap((entry) => entry.guarded_statements), ...(commitFence?.after ?? []),
+        ]);
+        let statementOffset = before.length;
         for (let index = 0; index < prepared.length; index += 1) {
           const entry = prepared[index];
-          const primaryResult = execution[statementOffset + entry.primary_statement_index];
+          results.push({ index, transaction: submittedReceipt(entry, execution, statementOffset) });
           statementOffset += entry.guarded_statements.length;
-          if (sqlStatementChangeCount(primaryResult) === 0) {
-            results.push({
-              index,
-              transaction: duplicateSubmitResult(entry, await findDuplicateTransaction(queryPrimary, env, entry)),
-            });
-          } else {
-            results.push({
-              index,
-              transaction: { ...entry.result, inserted: true, duplicate_skipped: false },
-            });
-          }
-        }
-
-        for (let index = 0; index < results.length; index += 1) {
-          const item = items[index];
-          const result = results[index].transaction;
-          if (result?.inserted && result?.executed_account) touchedAccounts.add(result.executed_account);
-          if (result?.inserted && result?.target_account_name) touchedAccounts.add(result.target_account_name);
-          if (result?.inserted && item.account_name) touchedAccounts.add(item.account_name);
-          const cycle = result?.debt_cycle_tag || result?.persisted_cycle_tag;
-          if (result?.inserted && item.person_name && cycle) {
-            debtTargets.add(`${item.person_name}|||${cycle}`);
-            if (doSyncSheet && item.is_sync_sheet !== false) syncTargets.add(`${item.person_name}|||${cycle}`);
-          }
         }
         return {
           count: results.length,
@@ -114,47 +92,45 @@ export function createSubmissions({
         };
       },
       readCommitted: async (committed) => {
-        const [updatedAccounts, updatedDebts] = await Promise.all([
-          Promise.all([...touchedAccounts].map((name) => getAccountCardSummary(env, name, true))),
-          Promise.all([...debtTargets].map((key) => {
-            const [personName, cycleTag] = key.split("|||");
-            return getPersonDebtSummary(env, personName, cycleTag, true)
-              .then((debt) => ({ person_name: personName, cycle_tag: cycleTag, debt }));
-          })),
-        ]);
-        const accounts = updatedAccounts.filter(Boolean);
-        for (const item of committed.results) {
-          const accountName = String(item.transaction?.executed_account || "").toLowerCase();
-          item.transaction.updated_account = accounts.find((account) =>
-            String(account.account_name || "").toLowerCase() === accountName
-          ) || null;
-          const targetAccountName = String(item.transaction?.target_account_name || "").toLowerCase();
-          item.transaction.updated_target_account = targetAccountName
-            ? accounts.find((account) => String(account.account_name || "").toLowerCase() === targetAccountName) || null
-            : null;
-          const personName = String(item.transaction?.person_name || items[item.index]?.person_name || "").toLowerCase();
-          const cycleTag = String(item.transaction?.debt_cycle_tag || item.transaction?.persisted_cycle_tag || "");
-          item.transaction.updated_debt = updatedDebts.find((entry) =>
-            String(entry.person_name).toLowerCase() === personName && String(entry.cycle_tag) === cycleTag
-          )?.debt || null;
+        const accounts = new Map();
+        const debts = new Map();
+        for (const { index, transaction } of committed.results) {
+          if (!transaction.inserted) continue;
+          const ids = prepared[index].summary_targets;
+          accounts.set(ids.account, transaction.executed_account);
+          if (ids.target) accounts.set(ids.target, transaction.target_account_name);
+          if (ids.source) accounts.set(ids.source, items[index].account_name);
+          const cycle = transaction.debt_cycle_tag || transaction.persisted_cycle_tag;
+          if (ids.person && cycle) {
+            const key = debtKey(ids.person, cycle);
+            const target = { person: transaction.person_name, id: ids.person, cycle };
+            debts.set(key, target);
+            if (doSyncSheet && transaction.is_sync_sheet) syncTargets.set(key, target);
+          }
         }
-        return {
-          updated_accounts: accounts,
-          updated_debts: updatedDebts,
-        };
+        const [updatedAccounts, debtEntries] = await Promise.all([
+          Promise.all([...accounts].map(([id, name]) => getAccountCardSummary(env, name, true, id))),
+          Promise.all([...debts].map(async ([key, { person, id, cycle }]) =>
+            [key, { person_name: person, cycle_tag: cycle, debt: await getPersonDebtSummary(env, person, cycle, true, id) }])),
+        ]);
+        const byId = new Map(updatedAccounts.filter(Boolean).map(a => [a.account_id, a]));
+        const byDebt = new Map(debtEntries);
+        for (const { index, transaction } of committed.results) {
+          const ids = prepared[index].summary_targets;
+          transaction.updated_account = byId.get(ids.account) ?? null;
+          transaction.updated_target_account = byId.get(ids.target) ?? null;
+          transaction.updated_debt = byDebt.get(debtKey(ids.person, transaction.debt_cycle_tag || transaction.persisted_cycle_tag))?.debt ?? null;
+        }
+        return { updated_accounts: [...byId.values()], updated_debts: [...byDebt.values()] };
       },
-      syncSheet: async (_committed, signal) => await Promise.all([...syncTargets].map(async (key) => {
-        const [person, cycle] = key.split("|||");
-        return {
-          person,
-          cycle,
-          result: await syncPersonSheet(env, person, cycle, signal),
-        };
-      })),
+      syncSheet: (_committed, signal) => Promise.all([...syncTargets.values()].map(async ({ person, id, cycle }) => ({
+        person, cycle, result: await syncPersonSheet(env, person, cycle, signal, id),
+      }))),
       sheetEnabled: doSyncSheet && items.some((item) => item.person_name && item.is_sync_sheet !== false),
       sheetTimeoutMs: gasSyncTimeoutMs(env),
       sheetResponseKey: "sheet_syncs",
       onCommitted,
+      checkpointBeforeReads: true,
     });
   }
 

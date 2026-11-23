@@ -418,14 +418,76 @@ test("Telegram submit/update/delete bind the reviewed action; stale, forged, cro
 });
 
 test("17:00 Auto-Pay confirmation records both ledger receipts; replay does not create more", async (t) => {
-  const { db, post, tool } = await fixture(t, [telegramRoute()]);
+  const { db, post, tool, network } = await fixture(t, [telegramRoute()]);
   await tool("upsert_card_autopay_batch", { confirm: true, due_date: "2026-12-15", items: [{ card_name: "VCB Visa Signature", amount: 1234 }] });
   const { cycle_id } = db.prepare("SELECT cycle_id FROM card_autopay_items WHERE statement_amount=1234").get();
   const rows = () => db.prepare("SELECT t.id, t.amount, t.type FROM transactions t JOIN card_autopay_items i ON t.id IN (i.bank_out_txn_id,i.card_in_txn_id)").all();
   await post("/webhook/telegram", callback(`autopay_exec:${cycle_id}`));
-  assert.deepEqual(rows().map((r) => [r.type, r.amount]).sort(), [["expense", 1234], ["income", 1234]]);
+  assert.deepEqual(rows(), []);
+  const decision = () => lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data?.startsWith("batch_ok:")).callback_data;
+  const stale = decision();
+  db.prepare("UPDATE card_autopay_items SET statement_amount=4321 WHERE cycle_id=? AND statement_amount=1234").run(cycle_id);
+  const changed = stateFingerprint(db);
+  await post(tgPath, callback(stale));
+  assert.equal(stateFingerprint(db), changed);
+  await post(tgPath, callback(`autopay_exec:${cycle_id}`));
+  const current = decision();
+  assert.notEqual(current, stale);
+  await post(tgPath, callback(current));
+  assert.deepEqual(rows().map((r) => [r.type, r.amount]).sort(), [["expense", 4321], ["income", 4321]]);
   const before = stateFingerprint(db);
+  await post(tgPath, callback(current));
   await post("/webhook/telegram", callback(`autopay_exec:${cycle_id}`));
+  assert.equal(stateFingerprint(db), before);
+});
+
+test("salary, custom salary and service reminders show a fresh decision rather than posting immediately", async (t) => {
+  const { db, post, network } = await fixture(t, [telegramRoute()]);
+  db.exec(`INSERT INTO categories(id,name,code) VALUES ('sal','Salary','salary'), ('util','Bills & Utilities','util');
+      INSERT INTO accounts(id,name,type) VALUES ('digi','Vcb Digi','bank');`);
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  const start = count();
+  const decision = () => lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data?.startsWith("draft_ok:")).callback_data;
+  await post(tgPath, callback("sal_ok:2026-12:1000"));
+  const old = decision();
+  await post(tgPath, callback("sal_custom:2026-12"));
+  await post(tgPath, message("2000"));
+  const current = decision();
+  await post(tgPath, callback(old));
+  assert.equal(count(), start);
+  await post(tgPath, callback(current));
+  await post(tgPath, callback(current));
+  assert.equal(db.prepare("SELECT amount FROM transactions WHERE idempotency_key='salary:2026-12'").get().amount, 2000);
+  await post(tgPath, callback("svc_pay_ok:icloud:2026-12"));
+  assert.equal(count(), start + 1);
+  const service = decision();
+  await post(tgPath, callback(service));
+  await post(tgPath, callback(service));
+  assert.equal(count(), start + 2);
+});
+
+test("Auto-Pay rolls back both legs and item receipts if closing the cycle fails", async (t) => {
+  const { db, post, tool, network } = await fixture(t, [telegramRoute()]);
+  await tool("upsert_card_autopay_batch", { confirm: true, due_date: "2026-12-15", items: [{ card_name: "VCB Visa Signature", amount: 777 }] });
+  const { cycle_id } = db.prepare("SELECT cycle_id FROM card_autopay_items WHERE statement_amount=777").get();
+  await post(tgPath, callback(`autopay_exec:${cycle_id}`));
+  const confirm = lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data?.startsWith("batch_ok:")).callback_data;
+  db.exec(`CREATE TRIGGER fail_cycle_close BEFORE UPDATE OF status ON card_autopay_cycles
+    WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT, 'fixture cycle close failed'); END`);
+  const rowIds = () => db.prepare("SELECT id FROM transactions ORDER BY id").all();
+  const before = rowIds();
+  await post(tgPath, callback(confirm));
+  assert.deepEqual(rowIds(), before);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM card_autopay_items WHERE cycle_id=? AND (bank_out_txn_id IS NOT NULL OR card_in_txn_id IS NOT NULL)").get(cycle_id).n, 0);
+  assert.notEqual(db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(cycle_id).status, "completed");
+});
+
+test("direct REST ledger writes fail closed when the bridge token is unconfigured", async (t) => {
+  const { env, db, DB, post } = await fixture(t);
+  const before = stateFingerprint(db);
+  delete env.BRIDGE_API_TOKEN;
+  await post("/api/submit-txn", { ...sample, confirm: true }, 401);
+  assert.equal(DB.log.length, 0);
   assert.equal(stateFingerprint(db), before);
 });
 

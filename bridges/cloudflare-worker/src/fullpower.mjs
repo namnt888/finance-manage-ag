@@ -1247,10 +1247,13 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
     response = await execute(persistCompleted);
   } catch (error) {
     if (!committedReceipt) {
+      if (error?.writeOutcomeUnknown) {
+        throw new BridgeError("WRITE_OUTCOME_UNKNOWN", "Database acknowledgement unavailable. The idempotency claim was retained; reconcile this key before any further write.");
+      }
       await queryNeon(
-      env,
-      "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 AND state = 'processing'",
-      [operation, key]
+        env,
+        "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 AND state = 'processing'",
+        [operation, key]
       ).catch(() => {});
       throw error;
     }

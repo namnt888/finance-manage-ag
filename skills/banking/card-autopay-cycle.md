@@ -34,8 +34,9 @@ Hệ thống quản lý thanh toán dư nợ thẻ tín dụng theo **từng C�
      - **`⚪ Kỳ này không nợ (0đ)`** → chuyển `status = 'skipped_zero'`, **tắt luôn tin nhắn 17:00 chiều**.
 3. **Bước Xác Nhận Auto-Pay & Sinh Giao Dịch Repay (`T - 0` lúc `17:00 chiều`):**
    - Khi các thẻ đã được ngân hàng quét auto-debit xong, lúc `17:00 chiều` ngày đến hạn, bot gửi tin nhắn hỏi xác nhận tạo luồng giao dịch.
-   - Khi user bấm **`✅ Đã trả xong — Tạo luồng Txn Repay`**:
-     - Hệ thống tự động tạo cặp giao dịch chuẩn sổ cái cho từng thẻ có `statement_amount > 0`:
+   - Nút **`✅ Đã trả xong — Tạo luồng Txn Repay`** chỉ mở bản xem trước, không ghi sổ.
+   - Sau khi kiểm tra tài khoản nguồn, từng thẻ và số tiền, bấm **`✅ Xác nhận ghi sổ`** trong 5 phút:
+     - Hệ thống tạo các cặp giao dịch trong cùng một transaction cho các thẻ chưa thanh toán có `statement_amount > 0`:
        1. Vế **Bank nguồn**: `type = 'expense'`, `category = 'Internal Transfer'` (hoặc `'Credit Pay'`), `notes = 'Auto-pay thanh toán thẻ <Tên Thẻ> kỳ <YYYY-MM>'`.
        2. Vế **Thẻ tín dụng**: `type = 'income'`, `category = 'Internal Transfer'` (hoặc `'Credit Pay'`), `notes = 'Từ <Tên Bank> thanh toán sao kê kỳ <YYYY-MM>'`.
      - Chuyển `status = 'completed'` và trả về **`Live DB Receipt`** kèm số dư mới của Bank và hạn mức khả dụng mới của toàn bộ cụm thẻ.

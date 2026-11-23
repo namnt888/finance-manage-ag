@@ -12,6 +12,7 @@ import { createMutationResolver } from "./mutation_resolver.mjs";
 import { createLockGuard } from "./reconciliation_lock.mjs";
 import { createUpdate } from "./update.mjs";
 import { createDeletes } from "./delete.mjs";
+import { createMutationGuard, reviewOf, staleMutation } from "./mutation_guard.mjs";
 
 const SINGLE = "submit_finance_transaction";
 const BATCH = "submit_finance_transactions_batch";
@@ -22,12 +23,13 @@ export function createLedgerService(deps) {
   const summaries = createSummaries(deps);
   const mutationDeps = {
     ...deps, ...summaries,
-    resolveTransactionForMutation: createMutationResolver(deps),
-    assertTransactionsUnlocked: createLockGuard(deps),
+    guard: createMutationGuard(deps),
+    resolveTransactionForMutation: createMutationResolver({ ...deps, queryNeon: deps.queryPrimary }),
+    assertTransactionsUnlocked: createLockGuard({ queryNeon: deps.queryPrimary }),
   };
   const { submitParsedTxnToNeon, submitBatchTxnsToNeon } = createSubmissions({ ...deps, ...preparation, ...summaries });
-  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo, assertLegacyYieldComplete } = createDeletes(mutationDeps);
-  const updateTxnInNeon = createUpdate({ ...mutationDeps, assertLegacyYieldComplete });
+  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo } = createDeletes(mutationDeps);
+  const updateTxnInNeon = createUpdate(mutationDeps);
 
   function assertAtomicBackend(env) {
     if (deps.getDbBackend(env) === "postgres") {
@@ -58,13 +60,13 @@ export function createLedgerService(deps) {
   }
 
   /** Confirmed server-side plans only: one keyed atomic batch, rollback on DB failure, GAS after commit. */
-  function submitBoundBatch(env, args, plans) {
+  function submitBoundBatch(env, args, plans, commitFence = null) {
     if (args.confirm !== true || !args.idempotency_key || plans.length !== args.transactions.length) {
       throw new BridgeError("INVALID_CONFIRMATION_TOKEN", "Missing confirmed batch plan");
     }
     assertAtomicBackend(env);
     return deps.runIdempotent(deps.queryNeon, env, BATCH, args, (checkpoint) =>
-      submitBatchTxnsToNeon(env, args, checkpoint, plans.map(unpackPrepared)));
+      submitBatchTxnsToNeon(env, args, checkpoint, plans.map(unpackPrepared), commitFence));
   }
 
   /** Only confirm:true commits all legs in one batch. Key/fingerprint guards retain the original UUID.
@@ -98,6 +100,17 @@ export function createLedgerService(deps) {
   /** Single or batch backup only, regardless of confirm; no key claim, commit, rollback or GAS. */
   const previewDelete = (env, args) => (Array.isArray(args.txn_ids) ? deleteBatch : remove)(env, { ...args, confirm: false });
 
+  /** Only for authenticated server-issued previews. The public dispatcher has no review argument. */
+  function executeReviewedMutation(env, operation, args, review) {
+    if (!review?.facts?.length || args.confirm !== true || !args.idempotency_key ||
+        !["update_finance_transaction", "delete_finance_transaction"].includes(operation)) throw staleMutation();
+    return deps.runIdempotent(deps.queryPrimary, env, operation, args, (checkpoint) => {
+      if (operation === "update_finance_transaction") return updateTxnInNeon(env, args, checkpoint, review);
+      return Array.isArray(args.txn_ids) ? deleteTxnsBatchFromNeon(env, args, checkpoint, review)
+        : deleteTxnFromNeon(env, args.txn_id, true, args, checkpoint, review);
+    });
+  }
+
   const operations = new Map([
     [SINGLE, submit], [BATCH, submitBatch], ["update_finance_transaction", update],
     ["delete_finance_transaction", (env, args, checkpoint) =>
@@ -113,11 +126,13 @@ export function createLedgerService(deps) {
     if (args.confirm !== true || !args.idempotency_key) return execute(env, args);
     if (operation === SINGLE || operation === BATCH) assertAtomicBackend(env);
     const { idempotency_key, ...writeArgs } = args;
-    return deps.runIdempotent(deps.queryNeon, env, operation, args, (checkpoint) =>
+    const query = operation === SINGLE || operation === BATCH ? deps.queryNeon : deps.queryPrimary;
+    return deps.runIdempotent(query, env, operation, args, (checkpoint) =>
       execute(env, operation === SINGLE ? args : writeArgs, checkpoint));
   }
 
   return {
+    mutationReview: reviewOf, executeReviewedMutation,
     previewSubmit, prepareBoundSubmit, submitBound, submitBoundBatch, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
     getAccountCardSummary: summaries.getAccountCardSummary, executeOperation, handles: (name) => operations.has(name),
   };

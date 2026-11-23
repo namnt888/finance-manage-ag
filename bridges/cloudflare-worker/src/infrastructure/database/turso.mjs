@@ -11,6 +11,7 @@
  */
 import { createClient } from "@libsql/client/web";
 import { isTimeoutError, withTimeout } from "../../core/timeout.mjs";
+import { dispatch } from "./dispatch.mjs";
 
 let tursoClient = null;
 let tursoClientKey = null;
@@ -58,9 +59,12 @@ export function resetTursoClient() {
  * Side effects: network round trip; the statement may write if it is DML (callers decide). Timeout: rejects with
  * "Database query timed out after <ms>ms" without resetting the client (caller policy).
  */
-export async function executeTurso(env, { sql, args }, timeoutMs = 10000) {
-  const result = await withTimeout(getTursoClient(env).execute({ sql, args }), timeoutMs);
-  return result.rows.map((row) => ({ ...row }));
+export async function executeTurso(env, { sql, args }, timeoutMs = 10000, write = false) {
+  const client = getTursoClient(env);
+  return dispatch(write, async () => {
+    const result = await withTimeout(client.execute({ sql, args }), timeoutMs);
+    return result.rows.map((row) => ({ ...row }));
+  });
 }
 
 /**
@@ -75,7 +79,13 @@ export async function executeTurso(env, { sql, args }, timeoutMs = 10000) {
 export async function batchTurso(env, statements, timeoutMs = 10000) {
   const client = getTursoClient(env);
   try {
-    return await withTimeout(client.batch(statements, "write"), timeoutMs);
+    return await dispatch(true, async () => {
+      const results = await withTimeout(client.batch(statements, "write"), timeoutMs);
+      if (results?.length !== statements.length || results.some((r) => !Array.isArray(r?.rows))) {
+        throw new Error("Incomplete Turso batch acknowledgement");
+      }
+      return results;
+    });
   } catch (error) {
     if (isTimeoutError(error)) resetTursoClient();
     throw error;

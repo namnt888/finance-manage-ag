@@ -2,6 +2,7 @@ import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
 import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "./samsung/draft.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { approvalTools, createTelegramApprovals, telegramChatAllowed } from "./telegram/approvals.mjs";
+import { autopayTransactions, readAutopayPayment } from "./autopay_payment.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 import { BridgeError, sanitizeDatabaseError } from "./core/errors.mjs";
 import {
@@ -2067,7 +2068,14 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
   assertPrimaryWritable: async (env) => {
     await queryPrimary(env, "SELECT 1 AS ok");
   },
-  submitRepayLeg: (env, payload) => LEDGER.submit(env, { ...payload, confirm: true }),
+  previewPayment: async (env, chatId, msgId, cycleId) => {
+    const payment = await readAutopayPayment(queryPrimary, env, cycleId);
+    const transactions = autopayTransactions(payment);
+    if (!transactions.length) return editTgText(env, chatId, msgId, "✅ Không còn khoản Auto-Pay cần ghi.");
+    const lines = transactions.map((txn) => `• ${txn.account_name}: ${txn.type === "expense" ? "−" : "+"}${fmtVnd(txn.amount)}`);
+    return showPaymentDecision(env, chatId, msgId, `Auto-Pay ${payment.cycle.cycle_month}\n${lines.join("\n")}`,
+      { type: "submit_batch", args: { transactions, sync_sheet: false }, payment });
+  },
   sendTgText,
   editTgText,
 });
@@ -2077,6 +2085,9 @@ const SYSTEM_AUTO = createSystemAutomation({
   queryPrimary,
   executeSqlTransaction,
   submitTxn: (env, payload) => LEDGER.submit(env, { ...payload, confirm: true }),
+  previewPayment: (env, chatId, msgId, draft, reminderKey) => showPaymentDecision(env, chatId, msgId,
+    `${draft.notes} • ${draft.account_name} • ${fmtVnd(draft.amount)} (${draft.type})`,
+    { type: "submit_draft", draft, reminderKey }),
   sendTgText,
   editTgText,
 });
@@ -2961,6 +2972,14 @@ function approvalButtons(prefix, id, label) {
   return { inline_keyboard: [[{ text: label, callback_data: `${prefix}_ok:${id}` }, { text: "❌ Huỷ", callback_data: `${prefix}_cancel:${id}` }]] };
 }
 
+async function showPaymentDecision(env, chatId, msgId, summary, action) {
+  const text = `🧾 Xem trước (chưa ghi sổ):\n${summary}\nXác nhận trong 5 phút.`;
+  if (text.length > 3800) throw new Error("Bản xem trước vượt giới hạn Telegram.");
+  const pending = await TG_APPROVAL.issue(env, chatId, action);
+  await saveTgSession(env, chatId, (await loadTgSession(env, chatId)).history, pending);
+  return editTgText(env, chatId, msgId, text, approvalButtons(action.payment ? "batch" : "draft", pending.id, "✅ Xác nhận ghi sổ"));
+}
+
 async function deleteButtons(env, chatId, reviewed, history) {
   const pending = await TG_APPROVAL.issue(env, chatId, { type: "delete_txn", args: { txn_id: reviewed.backup.id }, reviewed });
   await saveTgSession(env, chatId, history ?? (await loadTgSession(env, chatId)).history, pending);
@@ -2977,6 +2996,7 @@ async function applyTelegramDecision(env, chatId, msgId, data) {
       return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
     }
     if (action === "draft_pick_acc" || action === "draft_acc") {
+      if (pending.reminderKey) throw new Error("Không thể đổi tài khoản trên thông báo thanh toán.");
       const choosing = action === "draft_pick_acc";
       const selected = pending.candidates?.[choice];
       if (!choosing && (!pending.awaitingAccountChoice || !/^\d+$/.test(choice) || !selected?.name)) throw new Error("Lựa chọn tài khoản không hợp lệ.");
@@ -4402,7 +4422,7 @@ export default {
       // 4. Direct JSON Transaction Submit Endpoint (for Mistral Agent Function Calling)
       if (url.pathname === "/api/submit-txn" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+        if (!env.BRIDGE_API_TOKEN?.trim() || token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const body = await request.json();

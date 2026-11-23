@@ -7,6 +7,7 @@
  */
 import { stableStringify } from "../core/canonical_json.mjs";
 import { base64UrlEncode } from "../core/base64url.mjs";
+import { autopayCommitFence, readAutopayPayment } from "../autopay_payment.mjs";
 
 export function telegramChatAllowed(env, chatId) {
   return Number.isSafeInteger(chatId) && [env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS]
@@ -29,13 +30,17 @@ async function fingerprint(env, record) {
   return base64UrlEncode(await crypto.subtle.sign("HMAC", key, encode(`telegram-approval-v1:${stableStringify(record)}`)));
 }
 
-export function createTelegramApprovals({ queryPrimary, ledger, execute, normalizeOccurredAt, validate }) {
+export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate }) {
   /** Construct only from a server preview. No DML or GAS; fresh ID for every revised picker/decision. */
   async function issue(env, chatId, action) {
     const id = action.id || crypto.randomUUID(); // draft renderer already generates a fresh UUID
     const record = { ...action, id, chat: String(chatId), expires: Date.now() + 5 * 60_000 };
+    if (record.type === "update_txn" || record.type === "delete_txn") {
+      record.mutationReview = ledger.mutationReview(record.reviewed);
+      if (!record.mutationReview || record.reviewed.missing_ids?.length) throw stale();
+    }
     if (record.type === "submit_draft" && !record.awaitingAccountChoice) {
-      record.draft = { ...record.draft, occurred_at: normalizeOccurredAt(record.draft.occurred_at), idempotency_key: `telegram-draft:${id}` };
+      record.draft = { ...record.draft, occurred_at: normalizeOccurredAt(record.draft.occurred_at), idempotency_key: record.reminderKey || `telegram-draft:${id}` };
       await validate(env, approvalTools.submit_draft, record.draft);
       const { plan, preview } = await ledger.prepareBoundSubmit(env, record.draft);
       record.plan = plan;
@@ -45,7 +50,8 @@ export function createTelegramApprovals({ queryPrimary, ledger, execute, normali
       record.args.transactions = record.args.transactions.map((txn) => ({ ...txn, occurred_at: normalizeOccurredAt(txn.occurred_at) }));
       const frozen = await Promise.all(record.args.transactions.map((txn) => ledger.prepareBoundSubmit(env, txn)));
       record.plans = frozen.map((item) => item.plan);
-      if (stableStringify(frozen.map((item) => item.preview.transaction)) !==
+      if (record.payment) autopayCommitFence(record.payment, record.plans);
+      else if (stableStringify(frozen.map((item) => item.preview.transaction)) !==
           stableStringify(record.reviewed.transactions.map((item) => item.transaction))) throw stale();
     }
     const stored = JSON.parse(JSON.stringify(record));
@@ -81,15 +87,24 @@ export function createTelegramApprovals({ queryPrimary, ledger, execute, normali
       return ledger.submitBound(env, { ...pending.draft, confirm: true }, pending.plan);
     }
     if (pending.type === "submit_batch") {
+      let fence;
+      if (pending.payment) {
+        const current = await readAutopayPayment(queryPrimary, env, pending.payment.cycle.id);
+        if (stableStringify(current) !== stableStringify(pending.payment)) throw stale();
+        fence = autopayCommitFence(pending.payment, pending.plans);
+      }
       await replace(env, chatId, pending);
-      return ledger.submitBoundBatch(env, { ...pending.args, confirm: true, idempotency_key: key }, pending.plans);
+      return ledger.submitBoundBatch(env, { ...pending.args, confirm: true, idempotency_key: key }, pending.plans, fence);
     }
     const op = approvalTools[pending.type];
-    if (!op || !pending.reviewed) throw stale();
-    const preview = await execute(env, op, { ...pending.args, confirm: false });
-    if (stableStringify(comparable(preview)) !== stableStringify(comparable(pending.reviewed))) throw stale();
+    if (!op || !pending.mutationReview || !pending.reviewed) throw stale();
+    const args = { ...pending.args, confirm: true, idempotency_key: key };
+    await validate(env, op, args);
+    const preview = await (pending.type === "update_txn" ? ledger.previewUpdate : ledger.previewDelete)(env, args);
+    if (stableStringify(comparable(preview)) !== stableStringify(comparable(pending.reviewed)) ||
+        stableStringify(ledger.mutationReview(preview)) !== stableStringify(pending.mutationReview)) throw stale();
     await replace(env, chatId, pending);
-    return execute(env, op, { ...pending.args, confirm: true, idempotency_key: key });
+    return ledger.executeReviewedMutation(env, op, args, pending.mutationReview);
   }
   return { issue, inspect, replace, confirm };
 }

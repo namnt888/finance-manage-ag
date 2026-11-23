@@ -39,11 +39,39 @@ export function packPrepared({ statements, ...receipt }) {
   }) };
 }
 
+// One-based bind positions in the server's INSERT templates above. Recover these from
+// *every* signed leg, including the pocket, parent and Internal Transfer category.
+const yieldRefs = { accounts: [3], categories: [4] };
+const transferRefs = { accounts: [4, 5], people: [6], shops: [7], categories: [16] };
+const legRefs = {
+  ordinary: { accounts: [6], people: [7], shops: [8], categories: [17] },
+  transfer_in: transferRefs, transfer_out: transferRefs, yield_out: yieldRefs, yield_in: yieldRefs,
+};
+
 export function unpackPrepared({ legs, ...receipt }) {
-  return { ...receipt, statements: legs.map(({ kind, params }) => {
+  const refs = new Map();
+  const statements = legs.map(({ kind, params }) => {
     if (!Object.hasOwn(INSERTS, kind)) throw new Error("Unknown signed ledger leg");
+    for (const [table, positions] of Object.entries(legRefs[kind])) {
+      if (!refs.has(table)) refs.set(table, new Set());
+      for (const pos of positions) {
+        if (params[pos - 1] != null) refs.get(table).add(params[pos - 1]);
+      }
+    }
     return { sql: INSERTS[kind], params };
-  }) };
+  });
+  const params = [];
+  const checks = Array.from(refs).flatMap(([table, ids]) => Array.from(ids, id =>
+    `EXISTS (SELECT 1 FROM public.${table} WHERE id=$${params.push(id)})`));
+  // SQLite's CASE is lazy. An invalid JSON path raises a statement error, rolling back
+  // the entire batch on both D1 and libSQL, including earlier items and any fence.
+  const reference_check = {
+    sql: `SELECT CASE WHEN ${checks.join(" AND ")} THEN 1 ELSE json_extract('{}', 'FROZEN_REFERENCE_MISSING') END`,
+    params,
+  };
+  const pocket = legs.find(leg => leg.kind === "yield_out");
+  return { ...receipt, statements, reference_check,
+    summary_targets: { ...receipt.summary_targets, source: pocket?.params[2] ?? receipt.summary_targets.account } };
 }
 
 export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietnameseText, uuid }) {
@@ -230,7 +258,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
       statements,
       primary_statement_index: statements.length - 1,
       primary_fingerprint: primaryFingerprint,
-      summary_targets: { account: execAcct.id, target: targetAccount?.id ?? null, person: personId },
+      summary_targets: { account: execAcct.id, source: acctRows[0].id, target: targetAccount?.id ?? null, person: personId },
       result: {
         id: txnId,
         paired_transaction_id: pairedTxnId,
