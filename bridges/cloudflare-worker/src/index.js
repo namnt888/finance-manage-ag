@@ -1067,6 +1067,8 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
             t.cashback_share_percent, t.cashback_share_fixed,
             t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
             COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
             a.name AS account_name, p.name AS person_name, s.name AS shop_name
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -1080,6 +1082,18 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
     return { status: "not_found", txn_id: txnId };
   }
   const backup = found[0];
+  await assertTransactionsUnlocked(env, [backup.id], args.override_lock);
+  const cascadeCandidates = await queryNeon(
+    env,
+    `SELECT id
+     FROM public.transactions
+     WHERE id <> $1::uuid
+       AND amount = $2::numeric
+       AND ABS(EXTRACT(EPOCH FROM (occurred_at - $3::timestamptz))) <= 2
+       AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')`,
+    [backup.id, backup.amount, backup.occurred_at]
+  );
+  await assertTransactionsUnlocked(env, cascadeCandidates.map((row) => row.id), args.override_lock);
   if (!confirm) {
     return {
       status: "confirmation_required",
@@ -1087,16 +1101,29 @@ async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
       backup,
     };
   }
-  await queryNeon(env, `DELETE FROM public.transactions WHERE id = $1::uuid RETURNING id`, [backup.id]);
-  const cascadeRows = await queryNeon(
-    env,
-    `DELETE FROM public.transactions
-     WHERE amount = $1::numeric
-       AND ABS(EXTRACT(EPOCH FROM (occurred_at - $2::timestamptz))) <= 2
-       AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')
-     RETURNING id`,
-    [backup.amount, backup.occurred_at]
-  ).catch(() => []);
+  const candidateIds = [backup.id, ...cascadeCandidates.map((row) => String(row.id))];
+  const deleteRefs = candidateIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
+  const lockPredicate = args.override_lock === true
+    ? "1=1"
+    : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
+  const deleted = await executeSqlTransaction(env, [{
+    sql: `DELETE FROM public.transactions
+          WHERE id IN (${deleteRefs})
+            AND ${lockPredicate}
+            AND (
+              SELECT COUNT(*)
+              FROM public.transactions
+              WHERE id IN (${deleteRefs})
+                AND ${lockPredicate}
+            ) = ${candidateIds.length}
+          RETURNING id`,
+    params: candidateIds,
+  }]);
+  const deletedRows = deleted?.[0]?.rows || deleted?.[0]?.results || [];
+  if (deletedRows.length !== candidateIds.length) {
+    throw new BridgeError("LOCKED_RECONCILED_TXN", "A selected or cascade transaction became locked before delete; no transaction was deleted.");
+  }
+  const cascadeRows = deletedRows.filter((row) => String(row.id) !== String(backup.id));
   let sheetSync = null;
   if (backup.person_name && Boolean(backup.is_sync_sheet)) {
     const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
@@ -1139,6 +1166,8 @@ async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
             t.cashback_share_percent, t.cashback_share_fixed,
             t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
             COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
             a.name AS account_name, p.name AS person_name, s.name AS shop_name
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -1162,6 +1191,8 @@ async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
                 t.cashback_share_percent, t.cashback_share_fixed,
                 t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
                 COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+                COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+                t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
                 a.name AS account_name, p.name AS person_name, s.name AS shop_name
          FROM public.transactions t
          LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -1172,6 +1203,11 @@ async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
         [...txnIds, ...cascadeParams]
       )
     : [];
+  await assertTransactionsUnlocked(
+    env,
+    [...cascadeBackups, ...backups].map((row) => row.id),
+    args.override_lock
+  );
   if (args.confirm !== true) {
     return {
       status: "confirmation_required",
@@ -1207,32 +1243,30 @@ async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
 
   return await runSubmissionPipeline({
     commit: async () => {
-      const exactRefs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-      const exactGuard = `(SELECT COUNT(*) FROM public.transactions WHERE id IN (${exactRefs})) = ${txnIds.length}`;
+      const allDeleteIds = [...cascadeBackups.map((row) => String(row.id)), ...txnIds];
+      const allRefs = allDeleteIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
+      const lockPredicate = args.override_lock === true
+        ? "1=1"
+        : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
+      const deleteGuard = `(SELECT COUNT(*) FROM public.transactions WHERE id IN (${allRefs}) AND ${lockPredicate}) = ${allDeleteIds.length}`;
       const transactionResults = await executeSqlTransaction(env, [
         {
           sql: `DELETE FROM public.transactions
-                WHERE ${exactGuard}
-                  AND id NOT IN (${exactRefs})
-                  AND (${cascadePredicates.join(" OR ")})
+                WHERE ${deleteGuard}
+                  AND id IN (${allRefs})
+                  AND ${lockPredicate}
                 RETURNING id`,
-          params: [...txnIds, ...cascadeParams],
-        },
-        {
-          sql: `DELETE FROM public.transactions
-                WHERE ${exactGuard}
-                  AND id IN (${exactRefs})
-                RETURNING id`,
-          params: txnIds,
+          params: allDeleteIds,
         },
       ]);
-      const exactResult = transactionResults?.[1];
-      const exactDeleted = (exactResult?.rows || exactResult?.results || []).map((row) => String(row.id));
-      if (exactDeleted.length !== txnIds.length) {
-        throw new BridgeError("ATOMIC_DELETE_CONFLICT", "Not every requested transaction was present at commit time; no transaction was deleted");
+      const deleted = (transactionResults?.[0]?.rows || transactionResults?.[0]?.results || [])
+        .map((row) => String(row.id));
+      if (deleted.length !== allDeleteIds.length) {
+        throw new BridgeError("LOCKED_RECONCILED_TXN", "A requested or cascade transaction changed lock state before commit; no partial delete was applied.");
       }
-      const cascadeResult = transactionResults?.[0];
-      const cascadeDeleted = (cascadeResult?.rows || cascadeResult?.results || []).map((row) => String(row.id));
+      const requestedSet = new Set(txnIds.map(String));
+      const exactDeleted = deleted.filter((id) => requestedSet.has(id));
+      const cascadeDeleted = deleted.filter((id) => !requestedSet.has(id));
       return {
         status: "deleted",
         requested_ids: txnIds,
@@ -1304,6 +1338,8 @@ async function updateTxnInNeon(env, args = {}) {
             t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
             fa.name AS target_account_name,
             COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
             t.debt_cycle_tag, t.persisted_cycle_tag,
             a.name AS account_name, a.type AS account_type, a.billing_day,
             p.name AS person_name, c.name AS category_name
@@ -1318,6 +1354,7 @@ async function updateTxnInNeon(env, args = {}) {
   );
   if (!found.length) return { status: "not_found", txn_id: txnId };
   const before = found[0];
+  await assertTransactionsUnlocked(env, [txnId], args.override_lock);
 
   let categoryId = null;
   const categoryNameUpdate = fieldUpdate("category_name");
@@ -1498,6 +1535,12 @@ async function updateTxnInNeon(env, args = {}) {
     sets.push(`is_sync_sheet = ${pushParam(Boolean(isSyncSheetUpdate))}`);
   }
   if (categoryId) sets.push(`category_id = ${pushParam(categoryId)}::uuid`);
+  if (args.override_lock === true && before.recon_status === "locked") {
+    sets.push("recon_status = 'unreconciled'");
+    sets.push("reconciled_at = NULL");
+    sets.push("reconciled_by = NULL");
+    sets.push("recon_checkpoint_id = NULL");
+  }
 
   if (!sets.length) {
     return { status: "no_changes", before };
@@ -1527,6 +1570,12 @@ async function updateTxnInNeon(env, args = {}) {
   if (finalPriceUpdate !== undefined) setPreviewField("final_price", finalPriceUpdate === null ? null : Number(finalPriceUpdate));
   if (isSyncSheetUpdate !== undefined) setPreviewField("is_sync_sheet", Boolean(isSyncSheetUpdate));
   if (categoryId) setPreviewField("category_name", categoryNameAfter);
+  if (args.override_lock === true && before.recon_status === "locked") {
+    setPreviewField("recon_status", "unreconciled");
+    setPreviewField("reconciled_at", null);
+    setPreviewField("reconciled_by", null);
+    setPreviewField("recon_checkpoint_id", null);
+  }
 
   if (args.confirm !== true) {
     return {
@@ -1539,12 +1588,19 @@ async function updateTxnInNeon(env, args = {}) {
     };
   }
   const idRef = pushParam(txnId);
+  const lockCondition = args.override_lock === true
+    ? "1=1"
+    : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
   const updated = await queryNeon(
     env,
     `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
-     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag`,
+       AND ${lockCondition}
+     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
     params
   );
+  if (!updated.length && before.recon_status === "locked" && args.override_lock !== true) {
+    throw new BridgeError("LOCKED_RECONCILED_TXN", `Transaction ${txnId} was locked after preview; update was not applied.`);
+  }
 
   let sheetSync = null;
   const sheetTargets = new Map();
@@ -1581,6 +1637,8 @@ async function updateTxnInNeon(env, args = {}) {
     `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
             t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
             COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
             t.debt_cycle_tag, t.persisted_cycle_tag,
             a.name AS account_name, fa.name AS target_account_name,
             p.name AS person_name, c.name AS category_name
@@ -1676,17 +1734,22 @@ async function getFinanceTransactions(env, args = {}) {
   const predicates = ["1=1"];
   const add = (value) => { params.push(value); return "$" + params.length; };
 
-  if (args.account_id) {
-    const ref = add(String(args.account_id).trim());
-    predicates.push(`t.account_id = ${ref}`);
-    appliedFilters.account_id = String(args.account_id).trim();
-  } else if (args.account_name) {
-    appliedFilters.account_name = String(args.account_name).trim();
-    const accountName = String(args.account_name).trim();
-    const ref = exactMatch ? add(accountName) : add(`%${accountName}%`);
-    predicates.push(exactMatch
-      ? `LOWER(t.account_name) = LOWER(${ref})`
-      : `LOWER(t.account_name) LIKE LOWER(${ref})`);
+  if ((args.account_id || args.account_name) && args.after_checkpoint !== true) {
+    if (args.account_id) {
+      const ref = add(String(args.account_id).trim());
+      predicates.push(`t.account_id = ${ref}`);
+      appliedFilters.account_id = String(args.account_id).trim();
+    } else if (args.account_name) {
+      appliedFilters.account_name = String(args.account_name).trim();
+      const accountName = String(args.account_name).trim();
+      const ref = exactMatch ? add(accountName) : add(`%${accountName}%`);
+      predicates.push(exactMatch
+        ? `LOWER(t.account_name) = LOWER(${ref})`
+        : `LOWER(t.account_name) LIKE LOWER(${ref})`);
+    }
+  } else if (args.after_checkpoint === true) {
+    if (args.account_id) appliedFilters.account_id = String(args.account_id).trim();
+    if (args.account_name) appliedFilters.account_name = String(args.account_name).trim();
   }
   if (args.person_name) {
     const wanted = foldVietnameseText(args.person_name);
@@ -1741,6 +1804,44 @@ async function getFinanceTransactions(env, args = {}) {
     predicates.push(`t.type = ${add(type)}`);
     appliedFilters.type = type;
   }
+  if (args.recon_status) {
+    const reconStatus = String(args.recon_status).trim().toLowerCase();
+    if (!["unreconciled", "reconciled", "locked"].includes(reconStatus)) {
+      throw new BridgeError("VALIDATION_ERROR", "recon_status must be unreconciled, reconciled or locked");
+    }
+    predicates.push(`COALESCE(tx.recon_status, 'unreconciled') = ${add(reconStatus)}`);
+    appliedFilters.recon_status = reconStatus;
+  }
+  if (args.after_checkpoint === true) {
+    if (!args.account_id && !args.account_name) {
+      throw new BridgeError("VALIDATION_ERROR", "account_id or account_name is required when after_checkpoint=true");
+    }
+    const account = await resolveFinanceAccount(env, args);
+    const scope = await resolveReconciliationScope(env, account);
+    const checkpointRows = await queryNeon(
+      env,
+      `SELECT id, checkpoint_at
+       FROM public.reconciliation_checkpoints
+       WHERE cluster_key = $1
+       ORDER BY checkpoint_at DESC
+       LIMIT 1`,
+      [scope.cluster_key]
+    );
+    const checkpoint = checkpointRows[0] || null;
+    const scopeRefs = scope.account_ids.map((id) => add(id)).join(", ");
+    predicates.push(`t.account_id IN (${scopeRefs})`);
+    if (checkpoint) {
+      predicates.push(`(julianday(t.occurred_at) > julianday(${add(checkpoint.checkpoint_at)})
+        OR COALESCE(tx.recon_status, 'unreconciled') = 'unreconciled')`);
+      appliedFilters.after_checkpoint = true;
+      appliedFilters.checkpoint_id = checkpoint.id;
+      appliedFilters.checkpoint_at = checkpoint.checkpoint_at;
+    } else {
+      appliedFilters.after_checkpoint = true;
+      appliedFilters.checkpoint_id = null;
+      appliedFilters.checkpoint_at = null;
+    }
+  }
   if (args.category_name) {
     const category = String(args.category_name).trim();
     const ref = exactMatch ? add(category) : add(`%${category}%`);
@@ -1764,6 +1865,7 @@ async function getFinanceTransactions(env, args = {}) {
     env,
     `SELECT COUNT(*) AS total_count
      FROM public.v_transactions_enriched t
+     JOIN public.transactions tx ON tx.id = t.id
      WHERE ${predicates.join(" AND ")}`,
     [...params]
   );
@@ -1777,6 +1879,8 @@ async function getFinanceTransactions(env, args = {}) {
             t.amount, t.final_price, t.computed_sum_back,
             t.cashback_share_percent, t.cashback_share_fixed,
             t.notes, t.status, t.recon,
+            COALESCE(tx.recon_status, 'unreconciled') AS recon_status,
+            tx.reconciled_at, tx.reconciled_by, tx.recon_checkpoint_id,
             t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
             t.from_account_id, fa.name AS target_account_name,
             t.is_sync_sheet
@@ -1821,11 +1925,11 @@ async function getFinanceSnapshot(env, args = {}) {
 
   const balanceQuery = acctFilter
     ? [
-        "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day, (LOWER(account_name) = LOWER($2)) AS is_exact_match FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY is_exact_match DESC, available_balance DESC",
+        "SELECT account_id, parent_id, account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day, (LOWER(account_name) = LOWER($2)) AS is_exact_match FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY is_exact_match DESC, available_balance DESC",
         [`%${acctFilter}%`, acctFilter],
       ]
     : [
-        "SELECT account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC",
+        "SELECT account_id, parent_id, account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC",
         [],
       ];
 
@@ -1892,10 +1996,55 @@ async function getFinanceSnapshot(env, args = {}) {
   const result = { balances, cashback };
   if (debts) result.debts = debts;
   result.cashback_status = await getCashbackStatus(env, acctFilter);
+  const clusterRows = balances.map((row) => ({
+    row,
+    cluster_key: row.type === "credit_card"
+      ? `credit-card:${row.parent_id || row.account_id}`
+      : `account:${row.parent_id || row.account_id}`,
+  }));
+  const clusterKeys = [...new Set(clusterRows.map((entry) => entry.cluster_key).filter(Boolean))];
+  if (clusterKeys.length) {
+    const refs = clusterKeys.map((_, index) => `$${index + 1}`).join(", ");
+    const checkpoints = await queryNeon(
+      env,
+      `SELECT id, account_id, cluster_key, checkpoint_at, anchor_txn_id,
+              verified_available_balance, verified_utilized_debt, verified_own_balance,
+              reconciled_by, is_locked, notes,
+              (SELECT COUNT(*)
+               FROM public.transactions t
+               JOIN public.accounts a ON a.id = t.account_id
+               WHERE t.status = 'posted'
+                 AND COALESCE(t.recon_status, 'unreconciled') = 'unreconciled'
+                 AND (julianday(t.occurred_at) > julianday(reconciliation_checkpoints.checkpoint_at)
+                   OR t.recon_checkpoint_id IS NULL)
+                 AND (
+                   COALESCE(a.parent_id, a.id) = CASE
+                     WHEN substr(reconciliation_checkpoints.cluster_key, 1, 12) = 'credit-card:'
+                       THEN substr(reconciliation_checkpoints.cluster_key, 13)
+                     ELSE substr(reconciliation_checkpoints.cluster_key, 9)
+                   END
+                 )) AS unreconciled_txn_count_since
+       FROM public.reconciliation_checkpoints
+       WHERE cluster_key IN (${refs})
+       ORDER BY checkpoint_at DESC`,
+      clusterKeys
+    );
+    const latestByCluster = new Map();
+    for (const checkpoint of checkpoints) {
+      if (!latestByCluster.has(checkpoint.cluster_key)) latestByCluster.set(checkpoint.cluster_key, checkpoint);
+    }
+    for (const entry of clusterRows) {
+      entry.row.last_reconciliation = latestByCluster.get(entry.cluster_key) || null;
+    }
+  } else {
+    for (const balance of balances) balance.last_reconciliation = null;
+  }
+  const exactBalance = balances.find((row) => row.is_exact_match === 1 || row.is_exact_match === true);
+  result.last_reconciliation = (exactBalance || (balances.length === 1 ? balances[0] : null))?.last_reconciliation || null;
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.21.9";
+const BRIDGE_VERSION = "2026.11.23.1";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -1903,7 +2052,7 @@ async function resolveFinanceAccount(env, args = {}) {
   if (!id && !name) throw new Error("account_id or account_name is required");
   const rows = await queryNeon(
     env,
-    `SELECT id, name, type, initial_balance, credit_limit, billing_day,
+    `SELECT id, name, type, parent_id, initial_balance, credit_limit, billing_day,
             payment_due_day, is_active, account_number
      FROM public.accounts
      WHERE ${id ? "id = $1" : "LOWER(name) = LOWER(TRIM($1))"}
@@ -1913,6 +2062,90 @@ async function resolveFinanceAccount(env, args = {}) {
   if (!rows.length) throw new Error(`Account not found: ${id || name}`);
   if (rows.length > 1) throw new Error(`Account lookup is ambiguous: ${id || name}`);
   return rows[0];
+}
+
+async function resolveReconciliationScope(env, account) {
+  const rootId = String(account.parent_id || account.id);
+  const clusterKey = account.type === "credit_card" ? `credit-card:${rootId}` : `account:${rootId}`;
+  const accountIds = await queryNeon(
+    env,
+    `SELECT id, name, type, parent_id
+     FROM public.accounts
+     WHERE id = $1 OR parent_id = $1`,
+    [rootId]
+  );
+  return { root_id: rootId, cluster_key: clusterKey, accounts: accountIds, account_ids: accountIds.map((row) => row.id) };
+}
+
+async function getReconciliationBalanceAt(env, account, scope, checkpointAt) {
+  const rows = await queryNeon(
+    env,
+    `SELECT a.id, a.name, a.type, a.parent_id, a.initial_balance, a.credit_limit,
+            COALESCE(SUM(CASE WHEN t.status='posted'
+              AND COALESCE(t.not_calculate_balance, false) = false
+              AND t.type='income'
+              AND julianday(t.occurred_at) <= julianday($${scope.account_ids.length + 1})
+              THEN t.amount ELSE 0 END),0) AS income_at,
+            COALESCE(SUM(CASE WHEN t.status='posted'
+              AND COALESCE(t.not_calculate_balance, false) = false
+              AND t.type='expense'
+              AND julianday(t.occurred_at) <= julianday($${scope.account_ids.length + 1})
+              THEN t.amount ELSE 0 END),0) AS expense_at
+     FROM public.accounts a
+     LEFT JOIN public.transactions t ON t.account_id = a.id
+     WHERE a.id IN (${scope.account_ids.map((_, index) => `$${index + 1}`).join(", ")})
+     GROUP BY a.id, a.name, a.type, a.parent_id, a.initial_balance, a.credit_limit`,
+    [...scope.account_ids, checkpointAt]
+  );
+  const selected = rows.find((row) => String(row.id) === String(account.id)) || null;
+  if (!selected) throw new BridgeError("ACCOUNT_NOT_FOUND", `Account missing from reconciliation scope: ${account.name}`);
+  const root = rows.find((row) => String(row.id) === String(scope.root_id)) || selected;
+  const familyIncome = rows.reduce((sum, row) => sum + Number(row.income_at || 0), 0);
+  const familyExpense = rows.reduce((sum, row) => sum + Number(row.expense_at || 0), 0);
+  const familyInitial = rows.reduce((sum, row) => sum + Number(row.initial_balance || 0), 0);
+  const ownBase = Number(selected.initial_balance || 0);
+  const ownBalance = selected.type === "credit_card" && Number(selected.credit_limit || 0) > 0
+    ? Number(selected.credit_limit || 0) + Number(selected.income_at || 0) - Number(selected.expense_at || 0)
+    : ownBase + Number(selected.income_at || 0) - Number(selected.expense_at || 0);
+  if (account.type === "credit_card") {
+    const creditLimit = Number(root.credit_limit || 0);
+    const available = creditLimit + familyIncome - familyExpense;
+    return {
+      available_balance: available,
+      utilized_debt: Math.max(0, creditLimit - available),
+      own_balance: ownBalance,
+    };
+  }
+  const available = familyInitial + familyIncome - familyExpense;
+  return {
+    available_balance: available,
+    utilized_debt: null,
+    own_balance: ownBalance,
+  };
+}
+
+async function assertTransactionsUnlocked(env, txnIds, overrideLock = false) {
+  const ids = [...new Set((txnIds || []).filter(Boolean).map(String))];
+  if (!ids.length || overrideLock === true) return;
+  const refs = ids.map((_, index) => `$${index + 1}::uuid`).join(", ");
+  const locked = await queryNeon(
+    env,
+    `SELECT t.id, t.recon_status, t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
+            a.name AS account_name
+     FROM public.transactions t
+     LEFT JOIN public.accounts a ON a.id = t.account_id
+     WHERE t.id IN (${refs})
+       AND COALESCE(t.recon_status, 'unreconciled') = 'locked'`,
+    ids
+  );
+  if (locked.length) {
+    const error = new BridgeError(
+      "LOCKED_RECONCILED_TXN",
+      `Cannot mutate locked reconciliation transaction(s): ${locked.map((row) => row.id).join(", ")}. Repeat with override_lock=true only after explicit review.`
+    );
+    error.data = { locked_transactions: locked };
+    throw error;
+  }
 }
 
 function monthDistance(fromMonth, toMonth) {
@@ -1950,11 +2183,11 @@ async function probeFinanceDatabase(env, { includeCounts = false } = {}) {
          (SELECT COUNT(*) FROM public.people) AS people_count,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
-            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log')) AS migration_tables`
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints')) AS migration_tables`
     : `SELECT
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
-            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log')) AS migration_tables`;
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints')) AS migration_tables`;
   let activeDatabase = null;
   let rows = [];
   let primaryError = null;
@@ -2405,6 +2638,200 @@ async function setAccountOpeningBalance(env, args = {}) {
   };
 }
 
+async function sealAccountReconciliation(env, args = {}) {
+  const account = await resolveFinanceAccount(env, args);
+  const scope = await resolveReconciliationScope(env, account);
+  const checkpointAt = normalizeOccurredAt(args.as_of_at);
+  if (Number.isNaN(new Date(checkpointAt).getTime())) {
+    throw new BridgeError("VALIDATION_ERROR", "as_of_at must be a valid ISO timestamp");
+  }
+  if (new Date(checkpointAt).getTime() > Date.now() + 60_000) {
+    throw new BridgeError("VALIDATION_ERROR", "as_of_at cannot be in the future");
+  }
+  const verifiedAvailable = Number(args.verified_available_balance);
+  if (!Number.isFinite(verifiedAvailable)) {
+    throw new BridgeError("VALIDATION_ERROR", "verified_available_balance is required and must be finite");
+  }
+  const requestedSummary = await getReconciliationBalanceAt(env, account, scope, checkpointAt);
+  const liveSummary = await getAccountCardSummary(env, account.name, true);
+  const currentAvailable = Number(requestedSummary.available_balance || 0);
+  const currentDebt = requestedSummary.utilized_debt == null ? null : Number(requestedSummary.utilized_debt);
+  const currentOwn = Number(requestedSummary.own_balance || 0);
+  const availableMismatch = Math.round((currentAvailable - verifiedAvailable) * 100) / 100;
+  const verifiedDebt = args.verified_utilized_debt === undefined || args.verified_utilized_debt === null
+    ? null
+    : Number(args.verified_utilized_debt);
+  const verifiedOwn = args.verified_own_balance === undefined || args.verified_own_balance === null
+    ? null
+    : Number(args.verified_own_balance);
+  if (verifiedDebt !== null && !Number.isFinite(verifiedDebt)) {
+    throw new BridgeError("VALIDATION_ERROR", "verified_utilized_debt must be finite when supplied");
+  }
+  if (verifiedOwn !== null && !Number.isFinite(verifiedOwn)) {
+    throw new BridgeError("VALIDATION_ERROR", "verified_own_balance must be finite when supplied");
+  }
+  const debtMismatch = verifiedDebt === null || currentDebt === null
+    ? 0
+    : Math.round((currentDebt - verifiedDebt) * 100) / 100;
+  const ownMismatch = verifiedOwn === null
+    ? 0
+    : Math.round((currentOwn - verifiedOwn) * 100) / 100;
+  const balanceMatches = Math.abs(availableMismatch) < 0.01
+    && Math.abs(debtMismatch) < 0.01
+    && Math.abs(ownMismatch) < 0.01;
+
+  const refs = scope.account_ids.map((_, index) => `$${index + 1}`).join(", ");
+  const [anchorRows, pendingRows] = await Promise.all([
+    queryNeon(
+      env,
+      `SELECT t.id, t.occurred_at, t.amount, t.type, a.name AS account_name
+       FROM public.transactions t
+       JOIN public.accounts a ON a.id = t.account_id
+       WHERE t.account_id IN (${refs})
+         AND t.status = 'posted'
+         AND julianday(t.occurred_at) <= julianday($${scope.account_ids.length + 1})
+       ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC
+       LIMIT 1`,
+      [...scope.account_ids, checkpointAt]
+    ),
+    queryNeon(
+      env,
+      `SELECT COUNT(*) AS count
+       FROM public.transactions t
+       WHERE t.account_id IN (${refs})
+         AND t.status = 'posted'
+           AND julianday(t.occurred_at) <= julianday($${scope.account_ids.length + 1})
+         AND COALESCE(t.recon_status, 'unreconciled') = 'unreconciled'`,
+      [...scope.account_ids, checkpointAt]
+    ),
+  ]);
+  const checkpointId = crypto.randomUUID();
+  const lockExisting = args.lock_existing_txns !== false;
+  const reconciledBy = String(args.reconciled_by || "").trim();
+  if (!reconciledBy) throw new BridgeError("VALIDATION_ERROR", "reconciled_by is required");
+  const checkpoint = {
+    id: checkpointId,
+    account_id: account.id,
+    cluster_key: scope.cluster_key,
+    checkpoint_at: checkpointAt,
+    anchor_txn_id: anchorRows[0]?.id || null,
+    verified_available_balance: verifiedAvailable,
+    verified_utilized_debt: verifiedDebt ?? currentDebt,
+    verified_own_balance: verifiedOwn ?? currentOwn,
+    reconciled_by: reconciledBy,
+    is_locked: lockExisting,
+    notes: String(args.notes || "").trim() || null,
+  };
+  const preview = {
+    status: balanceMatches ? "confirmation_required" : "balance_mismatch",
+    account: {
+      id: account.id,
+      name: account.name,
+      type: account.type,
+      parent_id: account.parent_id || null,
+    },
+    scope: {
+      cluster_key: scope.cluster_key,
+      root_id: scope.root_id,
+      account_ids: scope.account_ids,
+      accounts: scope.accounts.map((row) => row.name),
+    },
+    current: {
+      live_now: {
+        available_balance: Number(liveSummary?.available_balance || 0),
+        utilized_debt: liveSummary?.utilized_debt == null ? null : Number(liveSummary.utilized_debt),
+        own_balance: Number(liveSummary?.own_balance || 0),
+      },
+      available_balance: currentAvailable,
+      utilized_debt: currentDebt,
+      own_balance: currentOwn,
+    },
+    verified: {
+      available_balance: verifiedAvailable,
+      utilized_debt: verifiedDebt ?? currentDebt,
+      own_balance: verifiedOwn ?? currentOwn,
+    },
+    difference: {
+      available_balance: availableMismatch,
+      utilized_debt: debtMismatch,
+      own_balance: ownMismatch,
+    },
+    anchor_transaction: anchorRows[0] || null,
+    transaction_count_to_lock: Number(pendingRows[0]?.count || 0),
+    lock_existing_txns: lockExisting,
+    checkpoint,
+    warning: balanceMatches
+      ? "No data changed. Review the live balance and transaction count, then repeat with confirm=true."
+      : "Live DB balance does not match the verified values. Correct the ledger or verified values before sealing.",
+  };
+  if (args.confirm !== true) return preview;
+  if (!balanceMatches) {
+    throw new BridgeError(
+      "RECONCILIATION_BALANCE_MISMATCH",
+      `Live available balance ${currentAvailable} does not match verified balance ${verifiedAvailable}; no checkpoint was written.`
+    );
+  }
+
+  const lockStatus = lockExisting ? "locked" : "reconciled";
+  const checkpointInsertParams = [
+    checkpoint.id,
+    checkpoint.account_id,
+    checkpoint.cluster_key,
+    checkpoint.checkpoint_at,
+    checkpoint.anchor_txn_id,
+    checkpoint.verified_available_balance,
+    checkpoint.verified_utilized_debt,
+    checkpoint.verified_own_balance,
+    checkpoint.reconciled_by,
+    checkpoint.is_locked ? 1 : 0,
+    checkpoint.notes,
+  ];
+  const updateParams = [
+    lockStatus,
+    checkpointAt,
+    reconciledBy,
+    checkpointId,
+    ...scope.account_ids,
+    checkpointAt,
+  ];
+  const transactionParamsAfterStatus = scope.account_ids.map((_, index) => `$${index + 5}`).join(", ");
+  const asOfRef = `$${scope.account_ids.length + 5}`;
+  const results = await executeSqlTransaction(env, [
+    {
+      sql: `INSERT INTO public.reconciliation_checkpoints
+              (id, account_id, cluster_key, checkpoint_at, anchor_txn_id,
+               verified_available_balance, verified_utilized_debt, verified_own_balance,
+               reconciled_by, is_locked, notes)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      params: checkpointInsertParams,
+    },
+    {
+      sql: `UPDATE public.transactions
+            SET recon_status = $1,
+                reconciled_at = $2,
+                reconciled_by = $3,
+                recon_checkpoint_id = $4
+            WHERE account_id IN (${transactionParamsAfterStatus})
+              AND status = 'posted'
+              AND julianday(occurred_at) <= julianday(${asOfRef})
+              AND COALESCE(recon_status, 'unreconciled') = 'unreconciled'
+            RETURNING id`,
+      params: updateParams,
+    },
+  ]);
+  const lockRows = results?.[1]?.rows || results?.[1]?.results || [];
+  const updatedAccount = await getAccountCardSummary(env, account.name, true);
+  return {
+    status: "sealed",
+    id: checkpointId,
+    checkpoint,
+    anchored_transaction: anchorRows[0] || null,
+    locked_transaction_count: lockRows.length,
+    locked_transaction_ids: lockRows.map((row) => row.id),
+    updated_account: updatedAccount,
+  };
+}
+
 
 const ADMIN_RESOURCE_CONFIG = {
   account: {
@@ -2808,6 +3235,8 @@ const BRIDGE_TOOLS = [
         keyword: { type: "string", description: "Search notes, shop, category and person" },
         sort_by: { type: "string", enum: ["occurred_at", "amount", "created_at"], default: "occurred_at" },
         sort_order: { type: "string", enum: ["asc", "desc"], description: "Alias of order" },
+        recon_status: { type: "string", enum: ["unreconciled", "reconciled", "locked"] },
+        after_checkpoint: { type: "boolean", default: false, description: "Only transactions after the latest reconciliation checkpoint for the selected account/family" },
       },
     },
   },
@@ -2849,6 +3278,28 @@ const BRIDGE_TOOLS = [
       type: "object",
       properties: {
         limit: { type: "integer", default: 50, minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: "seal_account_reconciliation",
+    description: "Preview/seal an account or shared credit-card family reconciliation checkpoint. Verifies the Live DB available/debt/own balance, anchors the latest posted transaction at as_of_at, and optionally locks all prior unreconciled transactions. confirm=false never writes.",
+    inputSchema: {
+      type: "object",
+      required: ["verified_available_balance", "reconciled_by"],
+      additionalProperties: false,
+      properties: {
+        account_id: { type: "string" },
+        account_name: { type: "string" },
+        verified_available_balance: { type: "number" },
+        verified_utilized_debt: { type: "number" },
+        verified_own_balance: { type: "number" },
+        as_of_at: { type: "string", description: "ISO timestamp; defaults to now" },
+        reconciled_by: { type: "string", description: "gemini-mcp, claude-code, manual, or another audit actor" },
+        lock_existing_txns: { type: "boolean", default: true },
+        notes: { type: "string" },
+        confirm: { type: "boolean", default: false },
+        idempotency_key: { type: "string", description: "Optional 8-128 char client key for confirm=true" },
       },
     },
   },
@@ -3134,6 +3585,7 @@ const BRIDGE_TOOLS = [
         },
         confirm: { type: "boolean", default: false, description: "false = preview only; true = apply after explicit user approval" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
+        override_lock: { type: "boolean", default: false, description: "Allow one reviewed mutation of a locked reconciled transaction; mutation clears its reconciliation lock metadata" },
       },
     },
   },
@@ -3154,6 +3606,7 @@ const BRIDGE_TOOLS = [
         occurred_at: { type: "string", description: "Resolver date/timestamp" },
         cycle_tag: { type: "string", description: "Resolver YYYY-MM cycle" },
         confirm: { type: "boolean", default: false, description: "false = dry-run returning backup for user confirmation; true = actually delete and return backup + updated balance" },
+        override_lock: { type: "boolean", default: false, description: "Allow deletion of a locked reconciled transaction after explicit review" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
@@ -3231,6 +3684,7 @@ const IDEMPOTENT_WRITE_TOOLS = new Set([
   "submit_finance_transactions_batch",
   "update_finance_transaction",
   "delete_finance_transaction",
+  "seal_account_reconciliation",
 ]);
 
 async function executeBridgeTool(env, toolName, args = {}) {
@@ -3239,7 +3693,11 @@ async function executeBridgeTool(env, toolName, args = {}) {
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
-    const isDryRunWrite = (toolName === "delete_finance_transaction" || toolName === "update_finance_transaction") && args.confirm !== true;
+    const isDryRunWrite = args.confirm !== true && [
+      "delete_finance_transaction",
+      "update_finance_transaction",
+      "seal_account_reconciliation",
+    ].includes(toolName);
     if (!isDryRunWrite && args.idempotency_key) {
       const { idempotency_key: _key, ...writeArgs } = args;
       return await runIdempotent(
@@ -3259,6 +3717,7 @@ async function executeLedgerWrite(env, toolName, args, onCommitted = null) {
   if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args, onCommitted);
   if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args, onCommitted);
   if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
+  if (toolName === "seal_account_reconciliation") return await sealAccountReconciliation(env, args);
   if (toolName === "delete_finance_transaction" && Array.isArray(args.txn_ids)) {
     return await deleteTxnsBatchFromNeon(env, args, onCommitted);
   }
@@ -4760,6 +5219,7 @@ const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.nam
 )));
 
 const WRITE_FACADE_OPERATIONS = Object.freeze([
+  "seal_account_reconciliation",
   "set_account_opening_balance",
   "update_finance_account",
   "update_finance_cashback_rule",
@@ -5366,6 +5826,8 @@ export default {
                      t.type, t.subtype, t.account_id, t.account_name, t.person_id, t.person_name,
                      t.category_name, t.shop_name, t.amount, t.final_price, t.computed_sum_back, t.notes,
                      tx.cashback_share_percent, tx.cashback_share_fixed, tx.status, tx.recon, tx.from_account_id,
+                     COALESCE(tx.recon_status, 'unreconciled') AS recon_status,
+                     tx.reconciled_at, tx.reconciled_by, tx.recon_checkpoint_id,
                      fa.name AS target_account_name, COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
                      COALESCE(tx.is_sync_sheet, true) AS is_sync_sheet, s.image_url AS shop_image_url, c.image_url AS category_image_url,
                      CASE WHEN COALESCE(ce.total_back, 0) > 0 THEN ce.total_back
@@ -5403,6 +5865,29 @@ export default {
         }
         for (const p of people) {
           p.wiki_path = `people/${slugify(p.person_name)}`;
+        }
+        const reconciliationRows = await queryNeon(
+          env,
+          `SELECT id, account_id, cluster_key, checkpoint_at, anchor_txn_id,
+                  verified_available_balance, verified_utilized_debt, verified_own_balance,
+                  reconciled_by, is_locked, notes
+           FROM public.reconciliation_checkpoints
+           ORDER BY checkpoint_at DESC`
+        ).catch(() => []);
+        const latestReconciliationByAccount = new Map();
+        const accountRootById = new Map(balances.map((balance) => [
+          String(balance.account_id),
+          balance.type === "credit_card"
+            ? `credit-card:${balance.parent_id || balance.account_id}`
+            : `account:${balance.account_id}`,
+        ]));
+        for (const checkpoint of reconciliationRows) {
+          if (!latestReconciliationByAccount.has(checkpoint.cluster_key)) {
+            latestReconciliationByAccount.set(checkpoint.cluster_key, checkpoint);
+          }
+        }
+        for (const balance of balances) {
+          balance.last_reconciliation = latestReconciliationByAccount.get(accountRootById.get(String(balance.account_id))) || null;
         }
         for (const s of services) {
           s.is_active = Boolean(s.is_active);

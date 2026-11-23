@@ -5,6 +5,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
+> **Gemini one-file upload:** Đây là master file nên upload vào Saved Info/Instructions. Chi tiết domain vẫn ở `skills/<domain>/<skill-name>.md`; không tạo lại một `SKILL.md` cho từng domain.
+
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
    - **NEVER** calculate `available_balance`, `own_balance`, `net_debt`, or `remaining_cb_cap` mentally. Always read exact numbers from `get_finance_snapshot` / `get_finance_context` / tool output.
@@ -29,10 +31,21 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 5. **Strict Scope & Clean Output:**
    - Only display the exact account/person requested (if `is_exact_match = true`, do NOT list sibling cards/accounts unless asked `"tất cả"`).
    - Separate **Bank/Yield** (`Số dư riêng | Hũ | Tổng khả dụng` — never print Dư nợ/HM) from **Credit Cards** (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
+6. **Compact Gemini Output:**
+   - Normal chat: result-first, tối đa 2–5 dòng; audit phức tạp mới dùng TL;DR.
+   - Khi liệt kê số liệu, ưu tiên compact Markdown table và số tiền `1.234.567 ₫`.
+   - Telegram/UI hẹp: tối đa 3–6 dòng/card; không paste bảng markdown dài hoặc tool JSON.
+7. **Gemini MCP Facade:**
+   - Batch read operations through one `finance_read` at `/mcp/read`.
+   - One mutation through `finance_write` at `/mcp/write`.
+   - `/mcp/simulate` is QA only; simulated output is never Live DB evidence.
+   - Preview write first; top-level `confirm=true` only after explicit approval.
 
 ---
 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
+
+The operation names below are payload names inside `finance_read.operations[].name` or `finance_write.operation`; they are not separate Gemini permission actions.
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
 - `get_finance_transactions(account_name?, account_id?, exact_match=false, type?, category_name?, person_name?, shop_source?, keyword?, start_date|from_date?, end_date|to_date?, cycle_tag?, sort_by=occurred_at, sort_order|order=desc, limit=20 (max 100), offset=0)`: Paginated transaction research. Returns `total_count`, `has_more`, `next_offset`, `applied_filters`, `served_by`, amount/final-price difference explanation and future-date warnings.
@@ -41,6 +54,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
+- `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
 - `get_finance_health()`: Backend/auth diagnostics, record counts, schema/bridge version, latency and live tool list. Use it as the MCP ping/refresh check.
 - `get_finance_statement(account_name|account_id, from_date, to_date, group_by=month, order=desc)`: Opening balance, monthly totals, chronological `seq`, and running balance.
 - `get_finance_credit_pay_coverage(months=4)`: Card/payment-period coverage, ending debt, and category-mismatch warnings.
@@ -64,9 +78,11 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 ### Token-Safe Reconciliation
 - Use one chat per bank/card group and attach only the statements for that group.
+- Filter transactions with `recon_status` and `after_checkpoint=true` to inspect only new activity after a sealed balance.
 - Prefer `get_finance_transactions` for ledger evidence and `get_finance_snapshot` only for live balances/cashback/debts.
 - After a write, use the returned UUID and `updated_account`/`updated_accounts`; do not call the snapshot again unless checking another entity.
 - Keep Turso as primary and D1 as temporary fallback. Legacy Postgres remains fallback only for recovery. Direct SQL MCP is for controlled read-only debugging, not normal Gemini workflows.
+- Google Sheets is a projection. Never write cells directly; submit to Turso first and then call `sync_person_sheet` once for the person/cycle.
 
 ---
 

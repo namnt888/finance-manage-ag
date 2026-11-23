@@ -128,10 +128,34 @@ CREATE TABLE IF NOT EXISTS transactions (
   from_account_id TEXT,
   final_price REAL,
   recon TEXT,
+  recon_status TEXT DEFAULT 'unreconciled',
+  reconciled_at TEXT,
+  reconciled_by TEXT,
+  recon_checkpoint_id TEXT,
   not_calculate_balance INTEGER DEFAULT 0,
   is_sync_sheet INTEGER DEFAULT 1,
   cancelled_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS reconciliation_checkpoints (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  cluster_key TEXT,
+  checkpoint_at TEXT NOT NULL,
+  anchor_txn_id TEXT,
+  verified_available_balance REAL,
+  verified_utilized_debt REAL,
+  verified_own_balance REAL,
+  reconciled_by TEXT NOT NULL,
+  is_locked INTEGER DEFAULT 1,
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_reconciliation_checkpoints_account_at
+  ON reconciliation_checkpoints(account_id, checkpoint_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reconciliation_checkpoints_cluster_at
+  ON reconciliation_checkpoints(cluster_key, checkpoint_at DESC);
 
 CREATE TABLE IF NOT EXISTS cashback_entries (
   id TEXT PRIMARY KEY,

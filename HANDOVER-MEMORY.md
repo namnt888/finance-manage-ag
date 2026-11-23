@@ -108,8 +108,9 @@ Các tool diagnostics/admin bổ sung:
 ## 9. Nâng cấp 2026-11-20 → 2026-11-21 (Auto-Pay Cycle, System Settings, Telegram & Obsidian UI)
 
 - **Git Branching Rule (Mới — Bắt buộc từ 2026-11-21):** Mọi agent khi code Obsidian UI (`dashboards/**`), Worker Bridge, scripts hoặc docs **BẮT BUỘC** tạo nhánh riêng (`ui/...`, `feat/...`, `fix/...`, `docs/...`) từ `main`, push lên nhánh đó để review — **KHÔNG** push trực tiếp đè lên `main` nữa.
-- **MCP Bridge (45 tools):**
+- **MCP Bridge (legacy 46 tools; Gemini Read/Write facades each expose 1 action):**
   - Bổ sung `delete_finance_account` (xoá cứng account chưa có giao dịch + xoá file Obsidian trên GitHub qua `bridges/cloudflare-worker/src/obsidian_sync.mjs`), `get_card_autopay_cycles`, `upsert_card_autopay_batch`.
+  - Bổ sung `seal_account_reconciliation` để chốt số dư/cụm thẻ, lưu `reconciliation_checkpoints`, khóa transaction đã đối soát và bảo vệ update/delete bằng `LOCKED_RECONCILED_TXN`.
   - Auto-sync Obsidian notes lên GitHub khi tạo/xoá account/person (`FINANCE_GITHUB_TOKEN`).
 - **Card Auto-Pay 3-Stage Cycle & Telegram Bot (`bridges/cloudflare-worker/src/autopay_cycle.mjs`, `system_automation.mjs`):**
   - Bảng mới trong `database/d1/01_schema.sql`: `card_autopay_cycles`, `card_autopay_items`.

@@ -1,5 +1,5 @@
 export const MCP_CONTRACT = Object.freeze({
-  toolCount: 45,
+  toolCount: 46,
   protocolVersion: "2024-11-05",
   requiredToolNames: Object.freeze([
     "ping",
@@ -8,6 +8,7 @@ export const MCP_CONTRACT = Object.freeze({
     "get_finance_health",
     "get_finance_database_status",
     "get_card_autopay_cycles",
+    "seal_account_reconciliation",
     "upsert_card_autopay_batch",
     "submit_finance_transaction",
     "submit_finance_transactions_batch",

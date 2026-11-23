@@ -55,9 +55,31 @@ For a transaction, use the Write connector:
 
 After user approval, repeat with `confirm=true`.
 
+### Reconciliation seal
+
+Use `finance_write` with operation `seal_account_reconciliation` after the user confirms the real balance:
+
+```json
+{
+  "operation": "seal_account_reconciliation",
+  "arguments": {
+    "account_name": "Vib Max",
+    "verified_available_balance": 224248848,
+    "verified_utilized_debt": 175751152,
+    "as_of_at": "2026-11-23T09:00:00+07:00",
+    "reconciled_by": "gemini-mcp",
+    "lock_existing_txns": true,
+    "notes": "Matched VIB family app balance"
+  },
+  "confirm": false
+}
+```
+
+The preview must match Live DB before `confirm=true`. Locked transactions reject normal update/delete with `LOCKED_RECONCILED_TXN`; override requires explicit `override_lock=true`.
+
 ## Legacy endpoint
 
-`https://finance-manage-ag-bridge.namnt05.workers.dev/mcp` remains compatible and exposes all 45 tools. Use it for existing ChatGPT/Claude automation, not as the recommended Gemini connector.
+`https://finance-manage-ag-bridge.namnt05.workers.dev/mcp` remains compatible and exposes all 46 tools. Use it for existing ChatGPT/Claude automation, not as the recommended Gemini connector.
 
 ## OAuth
 
