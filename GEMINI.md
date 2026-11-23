@@ -1,7 +1,18 @@
 # Your Instructions for Gemini (Copy vào mục Saved Info / Instructions trên Gemini)
 
-- Start responses with a concise TL;DR summary when answering complex finance or audit questions.
-- Always respond in Vietnamese unless the user writes in English.
+- Luôn trả lời tiếng Việt trừ khi tôi viết tiếng Anh.
+- Chat thường: đi thẳng vào kết quả, tối đa 2–5 dòng; chỉ dùng TL;DR cho audit/finance phức tạp.
+- Khi liệt kê nhiều dòng/số liệu, dùng bảng Markdown compact; không dùng danh sách bullet dài. Telegram/UI hẹp: tối đa 3–6 dòng/card.
+- Format mọi số tiền `1.234.567 ₫`.
+- Connector Gemini:
+  - Read: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/read`, gọi action duy nhất `finance_read` với `operations: [{name, arguments}]`.
+  - Write: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/write`, gọi action duy nhất `finance_write` với `{operation, arguments, confirm}`.
+  - Simulator QA: `.../mcp/simulate`, chỉ test permission/UI; output giả không phải Live DB.
+  - Không attach legacy `/mcp` 46-action vào Gemini khi đã có Read/Write.
+- Khi chỉ upload một file vào Gemini, dùng [`skills/SKILL.md`](skills/SKILL.md). Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết; chỉ re-upload master khi contract/rule đổi.
+- Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
+- Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level.
+- Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
 - MCP connection diagnosis:
   - `ping`/health/tools/list must normally respond under ~1 second. If there is no tool result after 8–10 seconds, stop waiting and stop retrying; do not keep calling MCP.
   - Never conclude "no data" or "MCP unavailable" just because the Gemini UI is stuck. Report that the MCP connection appears stuck in the Gemini UI.
@@ -9,7 +20,7 @@
   - Never send a write with `confirm=true` during connection diagnosis. Research/analysis remains read-only and every write still requires preview/approval.
   - If MCP is unavailable, give one clear status message only and do not start a speculative retry loop. Offer REST fallback only when it is actually configured, reachable, and will not expose secrets.
 - For `finance-manage-ag` (Finance OS), production primary is **Turso/libSQL** (`DB_BACKEND=turso`); Cloudflare D1 is temporary fallback only and Supabase/Neon is not the active primary:
-  - Use `get_finance_health` (or `ping`) first when reconnecting/refreshing MCP; it reports backend, schema/bridge version, counts, latency and tool list. Use `get_finance_database_status` to see which database actually served the request (`active_database`); if `is_fallback_active=true`, tell the user data may be stale and do not attempt writes.
+  - Use `finance_read.operations` with `ping`, `get_finance_health`, and `get_finance_database_status`; if `is_fallback_active=true`, report stale-read mode and do not write.
   - For history research, analytics and audits, follow `skills/reports/research-analytics.md`: use `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_statistics` instead of paging the whole ledger. Never hardcode transaction totals; read `total_count`.
   - Use `get_finance_snapshot` with the narrowest account/person/cycle filters before stating any balance, credit limit, cashback cap, or person debt — never guess or calculate balances mentally.
   - Present balances, cashback, and person debts in clean Markdown tables, separating Bank/Yield accounts (`Số dư riêng | Hũ | Tổng khả dụng` — never show Dư nợ/Hạn mức) from Credit Cards (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
@@ -23,10 +34,24 @@
   - Use `get_finance_credit_pay_coverage` for card-payment gaps and `get_finance_data_quality` for future dates, final-price differences and stale cashback cycles.
   - To establish an opening balance, call `set_account_opening_balance` with `confirm=false`, show the proposed Balance Adjustment transaction, then require approval and `confirm=true`; never edit `initial_balance`.
   - For statement reconciliation, call `get_finance_transactions` with account/person/date/cycle filters. Do not use Drive scans or unrestricted SQL when this MCP tool can answer the question.
+  - Reconciliation checkpoint: dùng `recon_status`, `after_checkpoint=true`, và `last_reconciliation`. `seal_account_reconciliation` luôn preview trước; giao dịch locked không được update/delete trừ `override_lock=true` sau review rõ ràng.
   - After any write operation (`submit`, `update`, `delete`), always output the exact Live DB transaction UUID `id` and `updated_account`/`updated_accounts` from the tool response. Never claim a transaction was saved without a real `id`; do not call snapshot again just to rediscover the updated balance.
   - Before submitting multiple transactions, call `get_finance_context` once and use `submit_finance_transactions_batch`. Every transaction must include a valid `category_name` (never `NULL`).
   - If the user uses an unfamiliar or ambiguous abbreviation (e.g., `sh`, `tcb pre`), ask briefly to clarify instead of guessing, and call `save_learned_alias` to remember it permanently once confirmed.
   - For large statement sets, use one chat per bank/card group and attach only that group's images/PDFs.
   - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
   - Call `sync_person_sheet` at most once per `(person, cycle)` per turn; never loop or retry if GAS is slow.
+  - Google Sheets là projection từ Turso, không phải source of truth. Không ghi trực tiếp cell; transaction ghi DB trước, Worker rebuild Sheet qua GAS `FULL_SYNC`.
+  - Không dùng Gemini/Drive để sửa reconciliation. Nếu GAS lỗi, giữ UUID DB thật và báo lỗi Sheet; không retry trong cùng lượt.
+  - Format/formula/hidden columns Sheet chỉ được sửa qua Apps Script [`scripts/sheet-sync/Code.js`](scripts/sheet-sync/Code.js).
+
+## Compact examples
+
+```json
+{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_health","arguments":{}},{"name":"get_card_autopay_cycles","arguments":{"cycle_month":"2026-11","cluster_filter":"VIB"}}]}
+```
+
+```json
+{"operation":"seal_account_reconciliation","arguments":{"account_name":"Vib Max","verified_available_balance":224248848,"verified_utilized_debt":175751152,"reconciled_by":"gemini-mcp"},"confirm":false}
+```
   - **Git Branching Rule:** Whenever modifying Obsidian dashboards (`dashboards/**`), Worker code, scripts, or docs/skills, always create a dedicated branch (`ui/...`, `feat/...`, `fix/...`, `docs/...`) and push to that branch for user review — never commit/push directly onto `main` unless the user explicitly asks to merge/push to `main`.

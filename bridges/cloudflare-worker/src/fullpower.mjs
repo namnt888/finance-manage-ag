@@ -1,8 +1,8 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.21.9";
-export const MIGRATION_VERSION = "05_add_write_reliability";
+export const SCHEMA_VERSION = "2026.11.23.1";
+export const MIGRATION_VERSION = "06_add_reconciliation_checkpoints";
 export const CURRENCY = "VND";
 
 // Non-economic ledger flows excluded from analytics by default; callers may override.
@@ -19,6 +19,7 @@ const EXPECTED_MIGRATION_TABLES = [
   ["03_add_admin_audit_log", "admin_audit_log"],
   ["05_add_write_reliability", "finance_idempotency"],
   ["05_add_write_reliability", "transaction_audit_log"],
+  ["06_add_reconciliation_checkpoints", "reconciliation_checkpoints"],
 ];
 
 export class BridgeError extends Error {
@@ -1066,6 +1067,22 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
         throw new BridgeError("VALIDATION_ERROR", "transfer category_name must be Internal Transfer");
       }
     }
+    return;
+  }
+  if (toolName === "seal_account_reconciliation") {
+    if (args.account_id) {
+      const rows = await queryNeon(env, "SELECT id FROM public.accounts WHERE id = $1 LIMIT 1", [String(args.account_id).trim()]);
+      if (!rows.length) throw new BridgeError("ACCOUNT_NOT_FOUND", `Account UUID not found: ${args.account_id}`);
+    } else {
+      await assertAccount(args.account_name, "account_name");
+    }
+    if (!Number.isFinite(Number(args.verified_available_balance))) {
+      throw new BridgeError("VALIDATION_ERROR", "verified_available_balance must be finite");
+    }
+    if (!String(args.reconciled_by || "").trim()) {
+      throw new BridgeError("VALIDATION_ERROR", "reconciled_by is required");
+    }
+    if (args.confirm === true && args.idempotency_key) return;
     return;
   }
   if (toolName === "submit_finance_transactions_batch") {

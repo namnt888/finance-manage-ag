@@ -15,7 +15,7 @@ const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
-const EXPECTED_TOOL_COUNT = 45;
+const EXPECTED_TOOL_COUNT = 46;
 let worker;
 let fallbackWorker;
 
@@ -26,6 +26,18 @@ function runWrangler(args) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || `wrangler exited ${result.status}`);
+}
+
+function runWranglerAllowDuplicateColumns(args) {
+  const result = spawnSync("npx", ["wrangler", ...args], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const output = `${result.stderr || ""}\n${result.stdout || ""}`;
+  if (result.status !== 0 && !/duplicate column name|already exists/i.test(output)) {
+    throw new Error(result.stderr || result.stdout || `wrangler exited ${result.status}`);
+  }
 }
 
 async function waitForWorker(url = endpoint) {
@@ -78,6 +90,20 @@ async function callTool(name, args = {}, url = endpoint) {
 before(async () => {
   runWrangler(["d1", "execute", "finance-manage-ag-db", "--local", "--file", "../../database/d1/01_schema.sql"]);
   runWrangler(["d1", "execute", "finance-manage-ag-db", "--local", "--file", "tests/fixtures/upgrade-schema.sql"]);
+  for (const statement of [
+    "ALTER TABLE transactions ADD COLUMN recon_status TEXT DEFAULT 'unreconciled'",
+    "ALTER TABLE transactions ADD COLUMN reconciled_at TEXT",
+    "ALTER TABLE transactions ADD COLUMN reconciled_by TEXT",
+    "ALTER TABLE transactions ADD COLUMN recon_checkpoint_id TEXT",
+  ]) {
+    runWranglerAllowDuplicateColumns([
+      "d1", "execute", "finance-manage-ag-db", "--local", "--command", statement,
+    ]);
+  }
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--file", "tests/fixtures/reconciliation-tables.sql",
+  ]);
   worker = spawn("npx", [
     "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
@@ -444,7 +470,7 @@ test("consecutive health, context and transaction calls remain isolated", async 
   const parallel = await Promise.all(Array.from({ length: 8 }, (_, index) =>
     callTool(index % 2 ? "ping" : "get_finance_database_status")));
   assert.equal(parallel.length, 8);
-  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.21.9"));
+  assert.ok(parallel.filter((entry) => entry.bridge_version).every((entry) => entry.bridge_version >= "2026.11.23.1"));
   assert.ok(parallel.filter((entry) => entry.duration_ms !== undefined).every((entry) => Number.isFinite(entry.duration_ms)));
 
   const skippedSheet = await callTool("sync_person_sheet", { person_name: "Lam", cycle_tag: "2026-01" });
@@ -527,7 +553,7 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   const status = await callTool("get_finance_database_status");
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
-  assert.equal(status.migration_version, "05_add_write_reliability");
+  assert.equal(status.migration_version, "06_add_reconciliation_checkpoints");
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
@@ -1379,6 +1405,117 @@ test("Telegram balance intent resolves exact scopes without AI providers", () =>
   assert.match(reconciliation, /19\.982\.570 ₫/);
   assert.match(reconciliation, /3\.528\.091 ₫/);
   assert.match(reconciliation, /Chưa đủ evidence/);
+});
+
+test("reconciliation seal locks historical transactions and supports explicit override", async () => {
+  const accountName = "QA Reconciliation Lock";
+  const created = await callTool("create_finance_account", {
+    name: accountName,
+    type: "bank",
+    initial_balance: 1000000,
+    confirm: true,
+  });
+  const submitted = await callTool("submit_finance_transaction", {
+    amount: 100000,
+    type: "expense",
+    account_name: accountName,
+    category_name: "Uncategorized",
+    notes: "QA reconciliation transaction",
+    occurred_at: "2026-11-22T10:00:00+07:00",
+    is_sync_sheet: false,
+  });
+
+  try {
+    const preview = await callTool("seal_account_reconciliation", {
+      account_name: accountName,
+      verified_available_balance: 900000,
+      verified_own_balance: 900000,
+      as_of_at: "2026-11-23T09:00:00+07:00",
+      reconciled_by: "bridge-test",
+      lock_existing_txns: true,
+      notes: "QA checkpoint",
+      confirm: false,
+    });
+    assert.equal(preview.status, "confirmation_required");
+    assert.equal(preview.transaction_count_to_lock, 1);
+    assert.equal(preview.anchor_transaction.id, submitted.id);
+
+    const sealed = await callTool("seal_account_reconciliation", {
+      account_name: accountName,
+      verified_available_balance: 900000,
+      verified_own_balance: 900000,
+      as_of_at: "2026-11-23T09:00:00+07:00",
+      reconciled_by: "bridge-test",
+      lock_existing_txns: true,
+      notes: "QA checkpoint",
+      confirm: true,
+      idempotency_key: "qa-reconciliation-checkpoint-20261123",
+    });
+    assert.equal(sealed.status, "sealed");
+    assert.equal(sealed.locked_transaction_count, 1);
+    assert.ok(sealed.id);
+
+    const blocked = await rpcTool("update_finance_transaction", {
+      txn_id: submitted.id,
+      changes: { notes: "blocked QA update" },
+      confirm: true,
+    });
+    assert.equal(blocked.error.data.error_code, "LOCKED_RECONCILED_TXN");
+    const blockedDelete = await rpcTool("delete_finance_transaction", {
+      txn_id: submitted.id,
+      confirm: true,
+    });
+    assert.equal(blockedDelete.error.data.error_code, "LOCKED_RECONCILED_TXN");
+
+    const lockedRows = await callTool("get_finance_transactions", {
+      account_name: accountName,
+      exact_match: true,
+      recon_status: "locked",
+      limit: 20,
+    });
+    assert.equal(lockedRows.total_count, 1);
+    assert.equal(lockedRows.transactions[0].id, submitted.id);
+    assert.equal(lockedRows.transactions[0].recon_status, "locked");
+
+    const afterCheckpoint = await callTool("get_finance_transactions", {
+      account_name: accountName,
+      exact_match: true,
+      after_checkpoint: true,
+      limit: 20,
+    });
+    assert.equal(afterCheckpoint.total_count, 0);
+    assert.ok(afterCheckpoint.applied_filters.checkpoint_id);
+
+    const snapshot = await callTool("get_finance_snapshot", { account_name: accountName });
+    assert.equal(snapshot.last_reconciliation.id, sealed.id);
+    assert.equal(snapshot.last_reconciliation.unreconciled_txn_count_since, 0);
+
+    const overridden = await callTool("update_finance_transaction", {
+      txn_id: submitted.id,
+      changes: { notes: "reviewed locked QA update" },
+      override_lock: true,
+      confirm: true,
+    });
+    assert.equal(overridden.status, "updated");
+    assert.equal(overridden.after.recon_status, "unreconciled");
+    assert.equal(overridden.after.recon_checkpoint_id, null);
+  } finally {
+    await callTool("delete_finance_transaction", {
+      txn_id: submitted.id,
+      override_lock: true,
+      confirm: true,
+    });
+    await rawSql("DELETE FROM public.reconciliation_checkpoints WHERE account_id = $1", [created.id]);
+    await callTool("delete_finance_account", {
+      account_id: created.id,
+      reason: "cleanup reconciliation QA account",
+      confirm: true,
+    });
+    await rawSql(
+      "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2",
+      ["seal_account_reconciliation", "qa-reconciliation-checkpoint-20261123"],
+    );
+  }
 
   assert.equal(isTelegramBalanceReconciliation("Trace đối soát VIB 224284848, loại Mom"), true);
   assert.equal(extractTelegramClaimedBalance("Trace đối soát VIB 224284848, loại Mom"), 224284848);

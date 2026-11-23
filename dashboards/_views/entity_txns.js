@@ -471,6 +471,18 @@ class EntityPageView {
     const scopeLabel = this.state.periodScope === "ALL"
       ? this.tr("Toàn bộ", "All Time")
       : (this.state.periodScope.startsWith("YEAR_") ? `${this.tr("Năm", "Year")} ${this.state.periodScope.slice(5)}` : `${this.tr("Kỳ", "Cycle")} ${activeCycle}`);
+    const reconciliation = this.acct?.last_reconciliation || null;
+    const reconciliationInline = reconciliation
+      ? (() => {
+          const parsed = new Date(reconciliation.checkpoint_at || "");
+          const vn = Number.isNaN(parsed.getTime()) ? null : new Date(parsed.getTime() + 7 * 3600 * 1000);
+          const display = vn
+            ? `${String(vn.getUTCDate()).padStart(2, "0")}/${String(vn.getUTCMonth() + 1).padStart(2, "0")}`
+            : "—";
+          const actor = escAttr(reconciliation.reconciled_by || "manual");
+          return `<span style="display:block;margin-top:3px;font-size:10.5px;color:#7c3aed;font-weight:600;">🔒 ${this.tr("Chốt", "Reconciled")} ${display} • ${actor}</span>`;
+        })()
+      : `<span style="display:block;margin-top:3px;font-size:10.5px;color:var(--text-muted);">🆕 ${this.tr("Chưa có mốc chốt", "No checkpoint")}</span>`;
 
     let collapsedBadge = `<span class="ep-pill" style="background:#334155;">${scopeLabel}: ${cycleDisplay}</span>`;
 
@@ -523,7 +535,7 @@ class EntityPageView {
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">💳 ${this.tr("Hạn Mức & Chu Kỳ", "Limit & Cycle")}</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(${this.tr("SK", "Stmt")} ${billingDay || "—"} • ${this.tr("Hạn", "Due")} ${this.acct.payment_due_day || "—"})</span></div></div>
           <div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Dư Nợ Hiện Tại", "Current Debt")}</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
-          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Còn Lại", "Available Credit")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Còn Lại", "Available Credit")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}${reconciliationInline}</div></div>
           <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
           ${debtCardHtml}
         `;
@@ -574,7 +586,7 @@ class EntityPageView {
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
           <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
-          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}</div></div>
+          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}${reconciliationInline}</div></div>
           <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
           ${yieldCardHtml}
           ${debtCardHtml}
@@ -586,6 +598,21 @@ class EntityPageView {
     const prevYrStats = this.computeYearSummary(this.lastYear);
     const imgUrl = this.mode === "person" ? (this.person && this.person.image_url) : (this.acct && this.acct.image_url);
     const imgHtml = imgUrl ? `<img src="${imgUrl}" class="${this.acct && this.acct.type === "credit_card" ? "ep-thumb-card" : "ep-thumb-icon"}" alt="" />` : "";
+    const reconciliationBadge = reconciliation
+      ? (() => {
+          const checkpointParsed = new Date(reconciliation.checkpoint_at || "");
+          const vnCheckpoint = Number.isNaN(checkpointParsed.getTime())
+            ? null
+            : new Date(checkpointParsed.getTime() + 7 * 3600 * 1000);
+          const displayDate = vnCheckpoint
+            ? `${String(vnCheckpoint.getUTCDate()).padStart(2, "0")}/${String(vnCheckpoint.getUTCMonth() + 1).padStart(2, "0")}/${vnCheckpoint.getUTCFullYear()}`
+            : "—";
+          const verified = Number(reconciliation.verified_available_balance);
+          const verifiedText = Number.isFinite(verified) ? fmtVND(verified) : "—";
+          const actor = escAttr(reconciliation.reconciled_by || "manual");
+          return `<span class="ep-hdr-pill" style="background:#7c3aed;">🔒 ${this.tr("Chốt sổ", "Reconciled")}: ${displayDate} — ${this.tr("Khả dụng", "Available")}: ${verifiedText} — ${actor}</span>`;
+        })()
+      : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa có mốc chốt sổ", "No reconciliation checkpoint")}</span>`;
 
     const cycleOptsHtml = `
       <option value="CURRENT_CYCLE">📅 ${this.tr("Kỳ mới nhất", "Latest Cycle")} (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
@@ -603,7 +630,7 @@ class EntityPageView {
           <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;height:26px;padding:0 8px;font-size:11.5px;box-sizing:border-box;">${cycleOptsHtml}</select>
           <button type="button" id="ep-summary-entire" class="ep-quick-btn ${this.state.periodScope === "ALL" ? "active" : ""}" style="height:26px;padding:0 9px;font-size:11px;" title="${this.tr("Xem toàn bộ các kỳ", "Toggle Entire cycle")}">♾️ Entire cycle</button>
         </span>
-        ${collapsedBadge}
+        ${collapsedBadge}${this.mode === "person" ? "" : reconciliationBadge}
         <a class="internal-link" data-href="dashboards/00-Command-Center" href="dashboards/00-Command-Center" style="font-size:11px;">🏠 Command Center</a>
       </summary>
       <div class="ep-summary-row">${imgHtml}<div class="ep-kpis">${row1Kpis}</div></div>
@@ -1957,12 +1984,25 @@ class EntityPageView {
               const syncToggleBtn = (t.id && isHiddenSheet)
                 ? `<button type="button" class="ep-sync-btn hidden-sheet ep-tip" data-id="${t.id}" data-tip="${escAttr(this.tr("Not Sync Sheet — Giao dịch đang ẨN khỏi Sheet (Click để bật lại)", "Not Sync Sheet — Hidden from Sheet (Click to re-enable)"))}">🚫</button>`
                 : "";
+              const checkpointAt = this.acct?.last_reconciliation?.checkpoint_at || null;
+              const rawTxnAt = String(t.ngay || t.occurred_at || "");
+              const normalizedTxnAt = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(rawTxnAt)
+                ? `${rawTxnAt.replace(" ", "T")}:00+07:00`
+                : rawTxnAt;
+              const txnAfterCheckpoint = checkpointAt
+                && !Number.isNaN(Date.parse(normalizedTxnAt))
+                && Date.parse(normalizedTxnAt) > Date.parse(checkpointAt);
+              const reconciliationMarker = t.recon_status === "locked"
+                ? `<span class="ep-tip" data-tip="${escAttr(this.tr("Giao dịch đã khóa trong mốc đối soát", "Locked by reconciliation checkpoint"))}" style="margin-left:4px;">🔒</span>`
+                : (txnAfterCheckpoint
+                  ? `<span class="ep-tip" data-tip="${escAttr(this.tr("Giao dịch mới phát sinh sau mốc chốt", "New transaction after checkpoint"))}" style="margin-left:4px;">🆕</span>`
+                  : (t.recon_status === "reconciled" ? `<span style="margin-left:4px;">✓</span>` : ""));
 
               const cellByCol = {
                 id: `<td style="white-space:nowrap;">${t.id ? `<button type="button" class="ep-id-btn ep-tip" data-copy="${t.id}" data-tip="Copy: ${t.id}"><span>${shortId}</span></button>` : "—"}</td>`,
                 time: `<td style="white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--text-normal);font-variant-numeric:tabular-nums;${sortColBg("time")}">${ddmm}${dateInfo}</td>`,
                 cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
-                type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}</td>`,
+                type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}${reconciliationMarker}</td>`,
                 account: `<td>${acctCell}</td>`,
                 notes: `<td><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
                 person: `<td>${personCell}</td>`,

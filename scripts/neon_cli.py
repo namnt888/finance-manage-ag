@@ -220,6 +220,7 @@ def generate_vault_snapshot():
                 t.amount, t.final_price, t.computed_sum_back, t.notes,
                 tx.cashback_share_percent, tx.cashback_share_fixed, tx.status,
                 tx.recon, tx.from_account_id, fa.name AS target_account_name,
+                tx.recon_status, tx.reconciled_at, tx.reconciled_by, tx.recon_checkpoint_id,
                 COALESCE(tx.not_calculate_balance, false) AS not_calculate_balance,
                 COALESCE(tx.is_sync_sheet, true) AS is_sync_sheet,
                 s.image_url AS shop_image_url,
@@ -342,6 +343,27 @@ def generate_vault_snapshot():
         WHERE COALESCE(cr.is_excluded, false) = false
         ORDER BY a.name ASC, cr.rate DESC
     """).get("rows", [])
+
+    reconciliation_rows = run_sql("""
+        SELECT id, account_id, cluster_key, checkpoint_at, anchor_txn_id,
+               verified_available_balance, verified_utilized_debt, verified_own_balance,
+               reconciled_by, is_locked, notes
+        FROM public.reconciliation_checkpoints
+        ORDER BY checkpoint_at DESC
+    """).get("rows", [])
+    latest_reconciliation = {}
+    for checkpoint in reconciliation_rows:
+        cluster_key = checkpoint.get("cluster_key") or checkpoint.get("account_id")
+        if cluster_key and cluster_key not in latest_reconciliation:
+            latest_reconciliation[cluster_key] = checkpoint
+    for balance in balances:
+        root_id = balance.get("parent_id") or balance.get("account_id")
+        cluster_key = (
+            f"credit-card:{root_id}"
+            if balance.get("type") == "credit_card"
+            else f"account:{balance.get('account_id')}"
+        )
+        balance["last_reconciliation"] = latest_reconciliation.get(cluster_key)
 
     snapshot = {
         "updated_at": datetime.now(timezone.utc).isoformat(),

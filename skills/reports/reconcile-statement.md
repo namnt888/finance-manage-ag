@@ -24,3 +24,11 @@ triggers:
    - Flag **Amount Drift** (FX fee difference or tip).
    - Flag **Duplicate in DB**.
 3. **Propose Fixes:** Present a clean markdown diff table and ask for user confirmation before inserting missing rows via `scripts/neon_cli.py submit-txn`.
+
+## 4. Reconciliation Checkpoint & Lock
+
+1. After statement and Live DB are fully matched, call `seal_account_reconciliation` with `confirm=false`.
+2. The verified available/debt values must exactly match `get_finance_snapshot`; do not seal a mismatched balance.
+3. On approval, call again with `confirm=true` and the same account/scope. The tool creates a checkpoint and marks posted transactions through `as_of_at` as `locked` (or `reconciled` when `lock_existing_txns=false`).
+4. Future-period research uses `get_finance_transactions(after_checkpoint=true)` so old locked history is not reread.
+5. Update/delete of a locked transaction returns `LOCKED_RECONCILED_TXN`; use `override_lock=true` only with explicit user review. Override clears that transaction's lock metadata.
