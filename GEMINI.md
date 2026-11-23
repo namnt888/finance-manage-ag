@@ -2,6 +2,16 @@
 
 - Start responses with a concise TL;DR summary when answering complex finance or audit questions.
 - Always respond in Vietnamese unless the user writes in English.
+- Use the split MCP connectors:
+  - Read: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/read`; call one action named `finance_read` with `operations: [{name, arguments}]`, up to 12 operations per call.
+  - Write: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/write`; call one action named `finance_write` with `{operation, arguments, confirm}`.
+  - Simulator, QA only: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/simulate`; never use it as evidence for Live DB.
+  - Do not attach the legacy `/mcp` connector to Gemini; it exposes 45 individual permission actions and duplicates the Read/Write connectors.
+- For a one-file upload to Gemini, use [`skills/SKILL.md`](skills/SKILL.md) as the compact master domain/operation guide. Do not recreate or re-upload one file per slash command.
+- Repository skill files remain the detailed source under `skills/<domain>/<skill-name>.md`; re-upload only when their rules/connector contract materially change.
+- For a Read connector reconnect/refresh, call `finance_read` with `ping`, `get_finance_health`, and `get_finance_database_status` in one `operations` call.
+- For every Write connector call, set top-level `confirm=false` by default. Show the exact preview to the user, then call again with top-level `confirm=true` only after explicit approval. Nested `arguments.confirm=true` must never override the top-level preview guard.
+- The operation names used inside `finance_read` and `finance_write` are the same logical tool names documented by the repository; do not invent top-level `get_*` actions that Gemini no longer exposes on these connector URLs.
 - MCP connection diagnosis:
   - `ping`/health/tools/list must normally respond under ~1 second. If there is no tool result after 8–10 seconds, stop waiting and stop retrying; do not keep calling MCP.
   - Never conclude "no data" or "MCP unavailable" just because the Gemini UI is stuck. Report that the MCP connection appears stuck in the Gemini UI.
@@ -29,4 +39,40 @@
   - For large statement sets, use one chat per bank/card group and attach only that group's images/PDFs.
   - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
   - Call `sync_person_sheet` at most once per `(person, cycle)` per turn; never loop or retry if GAS is slow.
+  - Google Sheets is a projection/output of the Live Turso ledger, not a second source of truth. Never write rows directly through Gemini/Sheets APIs. A person transaction write goes to Turso first; the Worker then calls the guarded GAS `FULL_SYNC` endpoint to rebuild the cycle from DB.
+  - Do not have Gemini read/edit Google Sheets manually for statement reconciliation. Use Finance Read operations for ledger evidence and `sync_person_sheet` only after a successful DB mutation.
+  - If Sheet sync times out/fails, the DB transaction remains valid only when a real transaction UUID was returned. Report the Sheet sync failure and never retry it in the same turn.
+  - Google Sheet formatting, formula, receipt, and hidden-column changes belong to Apps Script [`scripts/sheet-sync/Code.js`](scripts/sheet-sync/Code.js); Gemini must not overwrite that structure.
   - **Git Branching Rule:** Whenever modifying Obsidian dashboards (`dashboards/**`), Worker code, scripts, or docs/skills, always create a dedicated branch (`ui/...`, `feat/...`, `fix/...`, `docs/...`) and push to that branch for user review — never commit/push directly onto `main` unless the user explicitly asks to merge/push to `main`.
+
+## Compact examples
+
+Read:
+
+```json
+{
+  "operations": [
+    {"name": "get_finance_context", "arguments": {}},
+    {"name": "get_finance_health", "arguments": {}},
+    {"name": "get_card_autopay_cycles", "arguments": {"cycle_month": "2026-11", "cluster_filter": "VIB"}}
+  ]
+}
+```
+
+Write preview:
+
+```json
+{
+  "operation": "submit_finance_transaction",
+  "arguments": {
+    "amount": 100000,
+    "type": "expense",
+    "account_name": "VIB",
+    "category_name": "Uncategorized",
+    "notes": "QA"
+  },
+  "confirm": false
+}
+```
+
+After user approval, repeat the same operation with only top-level `confirm=true` and an unchanged idempotency key where applicable.

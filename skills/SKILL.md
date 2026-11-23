@@ -5,6 +5,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
+> **Gemini upload adapter:** Đây là file master duy nhất nên upload khi Gemini chỉ nhận một file skill. Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết trong repo; không tạo lại `skills/<tên>/SKILL.md`.
+
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
    - **NEVER** calculate `available_balance`, `own_balance`, `net_debt`, or `remaining_cb_cap` mentally. Always read exact numbers from `get_finance_snapshot` / `get_finance_context` / tool output.
@@ -29,10 +31,28 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 5. **Strict Scope & Clean Output:**
    - Only display the exact account/person requested (if `is_exact_match = true`, do NOT list sibling cards/accounts unless asked `"tất cả"`).
    - Separate **Bank/Yield** (`Số dư riêng | Hũ | Tổng khả dụng` — never print Dư nợ/HM) from **Credit Cards** (`Khả dụng | Dư nợ | Hạn mức | CB Còn`).
+6. **Gemini MCP Facade:**
+   - Batch read operations through one `finance_read` call; one write operation through `finance_write`.
+   - `finance_write.confirm` is controlled at the top level. Preview first, then approval, then execute.
+   - Use `/mcp/simulate` only to test Gemini UI/permission flow; fake output is never Live DB evidence.
 
 ---
 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
+
+### Gemini connector mapping
+
+Gemini should use the split facades:
+
+- `finance_read` at `/mcp/read` for 1–12 read operations in one action:
+  `{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_snapshot","arguments":{"account_name":"VIB"}}]}`
+- `finance_write` at `/mcp/write` for one mutation:
+  `{"operation":"submit_finance_transaction","arguments":{...},"confirm":false}`
+- `/mcp/simulate` only for permission/UI QA; its output is fake and never proves Live DB state.
+- Do not attach the legacy `/mcp` endpoint to Gemini when the split connectors are available.
+
+The operations below are names inside `finance_read.operations[].name` or `finance_write.operation`. They are not separate Gemini actions on the split connectors.
+
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
 - `get_finance_transactions(account_name?, account_id?, exact_match=false, type?, category_name?, person_name?, shop_source?, keyword?, start_date|from_date?, end_date|to_date?, cycle_tag?, sort_by=occurred_at, sort_order|order=desc, limit=20 (max 100), offset=0)`: Paginated transaction research. Returns `total_count`, `has_more`, `next_offset`, `applied_filters`, `served_by`, amount/final-price difference explanation and future-date warnings.
@@ -61,6 +81,15 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 - `set_account_opening_balance` is the only approved way to establish an opening balance after migration; it creates a ledger transaction, never edits `initial_balance`.
 - Admin tools cannot modify `transactions`, `initial_balance`, IDs, database secrets, or arbitrary SQL. Ledger changes still use the dedicated transaction tools.
 - Use UUID lookups from the corresponding read tool when names could be ambiguous. Verify later with `get_finance_admin_audit`.
+
+### Google Sheets projection rule
+
+- Turso is the source of truth; Google Sheets is a projection for person-cycle review.
+- Never let Gemini write cells directly or use a raw Sheets connector for normal transactions.
+- Submit/update/delete in Turso first through `finance_write`; then the Worker may call `sync_person_sheet`.
+- `sync_person_sheet` performs a guarded `FULL_SYNC` rebuild from posted DB rows and preserves Apps Script formatting/formulas.
+- Call Sheet sync at most once per `(person, cycle)` per turn. If it fails, retain the real DB UUID and report the Sheet failure; never retry in the same turn.
+- Direct Sheet/code changes belong in [`scripts/sheet-sync/Code.js`](../scripts/sheet-sync/Code.js), through a docs/code branch and manual review.
 
 ### Token-Safe Reconciliation
 - Use one chat per bank/card group and attach only the statements for that group.
