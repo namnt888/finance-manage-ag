@@ -52,8 +52,13 @@ export function createDeletes({
       `SELECT id
      FROM public.transactions
      WHERE id <> $1::uuid
-       AND substr(notes, -length($2)) = $2
-       AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')`,
+       AND ((substr(notes, -length($2)) = $2
+         AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%'))
+         OR idempotency_key IN (
+           SELECT root.idempotency_key || ':paired' FROM public.transactions root
+           WHERE root.id=$1 AND root.type='expense' AND root.from_account_id=transactions.account_id
+             AND transactions.type='income' AND transactions.from_account_id=root.account_id
+         ))`,
       [backup.id, `[txn:${backup.id}]`]
     );
     await assertTransactionsUnlocked(env, cascadeCandidates.map((row) => row.id), args.override_lock);
@@ -271,5 +276,18 @@ export function createDeletes({
     });
   }
 
-  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon };
+  /** Read-only logical undo preview. Verify reverse links before offering to delete a generated leg. */
+  async function previewUndo(env, row) {
+    const marker = /^(?:Từ .* chuyển sang|Rút .* -> ).*\[txn:([0-9a-f-]{36})\]$/iu.exec(row.notes || "");
+    const key = /^(.*):(?:paired|yield-out|yield-in)$/.exec(row.idempotency_key || "");
+    const keyedRoot = key && await queryPrimary(env, "SELECT id FROM public.transactions WHERE idempotency_key=$1", [key[1]]);
+    const rootId = keyedRoot?.[0]?.id || marker?.[1];
+    const preview = await deleteTxnFromNeon(env, rootId || row.id);
+    if (rootId && !preview.cascade_deleted_ids?.includes(row.id)) {
+      throw new BridgeError("VALIDATION_ERROR", "Cannot verify the linked transaction for undo; review the ledger IDs.");
+    }
+    return preview;
+  }
+
+  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo };
 }

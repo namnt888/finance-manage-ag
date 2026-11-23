@@ -27,7 +27,7 @@ export function createLedgerService(deps) {
   };
   const { submitParsedTxnToNeon, submitBatchTxnsToNeon } = createSubmissions({ ...deps, ...preparation, ...summaries });
   const updateTxnInNeon = createUpdate(mutationDeps);
-  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon } = createDeletes(mutationDeps);
+  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo } = createDeletes(mutationDeps);
 
   function assertAtomicBackend(env) {
     if (deps.getDbBackend(env) === "postgres") {
@@ -89,7 +89,7 @@ export function createLedgerService(deps) {
   }
 
   return {
-    previewSubmit, submit, submitBatch, previewUpdate, update, previewDelete, delete: remove, deleteBatch,
+    previewSubmit, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
     getAccountCardSummary: summaries.getAccountCardSummary, executeOperation, handles: (name) => operations.has(name),
   };
 }

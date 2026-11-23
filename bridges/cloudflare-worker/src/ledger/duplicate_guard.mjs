@@ -87,8 +87,10 @@ export async function findDuplicateTransaction(queryPrimary, env, prepared) {
   const original = rows[0];
   if (!original?.id) throw new BridgeError("DUPLICATE_GUARD_ERROR", "Skipped insert but original transaction is unavailable.");
   const paired = prepared.result.type === "transfer" ? await queryPrimary(env,
-    `SELECT id FROM public.transactions WHERE type = 'income' AND notes LIKE 'Từ % chuyển sang%'
-       AND substr(notes, -length($1)) = $1 LIMIT 1`, [`[txn:${original.id}]`]) : [];
+    `SELECT id FROM public.transactions WHERE type = 'income' AND
+       (idempotency_key = $2 OR (notes LIKE 'Từ % chuyển sang%' AND substr(notes, -length($1)) = $1))
+       ORDER BY CASE WHEN idempotency_key = $2 THEN 0 ELSE 1 END LIMIT 1`,
+    [`[txn:${original.id}]`, original.idempotency_key ? `${original.idempotency_key}:paired` : null]) : [];
   return { original, pairedId: paired[0]?.id || null };
 }
 

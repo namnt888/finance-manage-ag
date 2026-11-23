@@ -142,6 +142,7 @@ test("key replay chooses persisted primary/paired UUIDs even after a newer inten
   const insert = async (item) => (await tool(batch, { transactions: [item], confirm: true })).results[0].transaction;
   const original = await insert(transfer);
   const later = await insert({ ...transfer, allow_duplicate: true, idempotency_key: "later-root" });
+  db.prepare("UPDATE transactions SET notes='edited memo' WHERE id=?").run(original.paired_transaction_id);
   db.prepare("UPDATE transactions SET created_at=datetime('now','+1 second') WHERE id=?").run(later.id);
   const replay = await insert(transfer);
   assert.deepEqual([replay.id, replay.paired_transaction_id], [original.id, original.paired_transaction_id]);
@@ -161,7 +162,7 @@ test("Telegram confirmed draft, update, undo and text confirmation operate on th
   const pending = (action) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(action));
   const telegram = (update) => post("/webhook/telegram", update);
   pending({ id: "fixture-one", type: "submit_draft", draft: sample });
-  await telegram(callback("draft_ok"));
+  await telegram(callback("draft_ok:fixture-one"));
   const { id } = db.prepare("SELECT id FROM transactions WHERE notes=?").get(sample.notes);
   pending({ type: "update_txn", args: { txn_id: id, changes: { amount: 456 } } });
   await telegram(callback("upd_ok"));
@@ -193,19 +194,35 @@ test("account picker blocks both approvals and preserves one draft key across bu
   const save = (pending) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(pending));
   const load = () => JSON.parse(db.prepare("SELECT pending_action FROM telegram_sessions WHERE chat_id='424242'").get().pending_action);
   const { occurred_at, ...undated } = sample;
-  save({ type: "submit_draft", draft: undated });
+  save({ type: "submit_draft", id: "current-draft", draft: undated });
   const telegram = (update) => post("/webhook/telegram", update);
-  await telegram(callback("draft_pick_acc"));
+  for (const stale of ["draft_ok", "draft_ok:previous", "draft_pick_acc:previous", "draft_cancel:previous", "draft_acc:previous:0"]) {
+    await telegram(callback(stale));
+    assert.equal(load().id, "current-draft");
+  }
+  await telegram(callback("draft_pick_acc:current-draft"));
   const picker = load();
   assert.ok(picker.id && picker.awaitingAccountChoice);
   await telegram(message("ok"));
-  await telegram(callback("draft_ok"));
+  await telegram(callback(`draft_ok:${picker.id}`));
   assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
-  await telegram(callback("draft_acc:0"));
+  await telegram(callback(`draft_acc:${picker.id}:0`));
   const selected = load();
   assert.equal(selected.id, picker.id);
   await telegram(message("ok"));
   save(selected); // redelivery against the same persisted draft snapshot
-  await telegram(callback("draft_ok"));
+  await telegram(callback(`draft_ok:${picker.id}`));
   assert.deepEqual(db.prepare("SELECT idempotency_key FROM transactions WHERE notes=?").all(sample.notes).map((r) => r.idempotency_key), [`telegram-draft:${picker.id}`]);
+});
+
+test("/undo selects the root and shows both UUIDs even when the paired row sorts last", async (t) => {
+  const { db, post, network, tool } = await fixture(t, [telegramRoute()]);
+  const pair = await tool(single, { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank", confirm: true });
+  db.prepare("UPDATE transactions SET created_at='2099-01-01' WHERE id=?").run(pair.paired_transaction_id);
+  await post("/webhook/telegram", message("/undo"));
+  const preview = network.calls.map((c) => JSON.parse(c.body)).find((body) => body.text?.includes("Hoàn tác giao dịch gần nhất"));
+  assert.ok(preview.text.includes(pair.id) && preview.text.includes(pair.paired_transaction_id));
+  assert.equal(preview.reply_markup.inline_keyboard[0][0].callback_data, `del_ok:${pair.id}`);
+  await post("/webhook/telegram", callback(`del_ok:${pair.id}`));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE id IN (?,?)").get(pair.id, pair.paired_transaction_id).n, 0);
 });

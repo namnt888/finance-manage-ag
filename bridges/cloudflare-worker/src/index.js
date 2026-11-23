@@ -2830,7 +2830,7 @@ function userTextMentionsDate(text = "") {
   return /\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b|\b20\d{2}-\d{1,2}-\d{1,2}\b|hôm\s*qua|hôm\s*kia|yesterday|ngày\s+\d{1,2}/i.test(s);
 }
 
-function buildAccountPickerKeyboard(candidates = [], prefix = "draft_acc:") {
+function buildAccountPickerKeyboard(candidates, id) {
   const rows = [];
   for (let i = 0; i < candidates.length; i += 2) {
     const row = [];
@@ -2838,11 +2838,11 @@ function buildAccountPickerKeyboard(candidates = [], prefix = "draft_acc:") {
       const c = candidates[i + offset];
       if (!c) break;
       const icon = c.type === "credit_card" ? "💳" : "🏦";
-      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `${prefix}${i + offset}` });
+      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `draft_acc:${id}:${i + offset}` });
     }
     if (row.length) rows.push(row);
   }
-  rows.push([{ text: "❌ Huỷ", callback_data: "draft_cancel" }]);
+  rows.push([{ text: "❌ Huỷ", callback_data: `draft_cancel:${id}` }]);
   return { inline_keyboard: rows };
 }
 
@@ -2920,7 +2920,7 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
     return {
       text,
       pendingAction: { type: "submit_draft", id, awaitingAccountChoice: true, draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
-      replyMarkup: buildAccountPickerKeyboard(candidates, "draft_acc:"),
+      replyMarkup: buildAccountPickerKeyboard(candidates, id),
     };
   }
 
@@ -2937,11 +2937,11 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
     replyMarkup: {
       inline_keyboard: [
         [
-          { text: "✅ Ghi DB", callback_data: "draft_ok" },
-          { text: "🔄 Chọn TK khác", callback_data: "draft_pick_acc" },
+          { text: "✅ Ghi DB", callback_data: `draft_ok:${id}` },
+          { text: "🔄 Chọn TK khác", callback_data: `draft_pick_acc:${id}` },
         ],
         [
-          { text: "❌ Huỷ", callback_data: "draft_cancel" },
+          { text: "❌ Huỷ", callback_data: `draft_cancel:${id}` },
         ],
       ],
     },
@@ -4553,20 +4553,23 @@ Quy tắc chuẩn hoá:
             const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
-          } else if (chatId && msgId && (data === "draft_ok" || data === "draft_cancel" || data === "draft_pick_acc" || data.startsWith("draft_acc:"))) {
+          } else if (chatId && msgId && data.startsWith("draft_")) {
             const work = (async () => {
               const session = await loadTgSession(env, chatId);
               const pending = session.pending_action;
-              if (!pending || pending.type !== "submit_draft" || !pending.draft) {
+              const [action, draftId, choice] = data.split(":");
+              const legacyCancel = data === "draft_cancel" && !pending?.id;
+              if (!pending || pending.type !== "submit_draft" || !pending.draft ||
+                  (!legacyCancel && (!draftId || draftId !== pending.id))) {
                 await editTgText(env, chatId, msgId, "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý.");
                 return;
               }
-              if (data === "draft_cancel") {
+              if (action === "draft_cancel") {
                 await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ giao dịch nháp." }], null);
                 await editTgText(env, chatId, msgId, "❎ Đã huỷ giao dịch nháp. DB không thay đổi.");
                 return;
               }
-              if (data === "draft_pick_acc") {
+              if (action === "draft_pick_acc") {
                 const accts = await queryNeon(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16").catch(() => []);
                 if (!accts.length) {
                   await editTgText(env, chatId, msgId, "⚠️ Không tải được danh sách tài khoản.");
@@ -4583,8 +4586,8 @@ Quy tắc chuẩn hoá:
                 await editTgText(env, chatId, msgId, pickPreview.text, pickPreview.replyMarkup);
                 return;
               }
-              if (data.startsWith("draft_acc:")) {
-                const idx = Number(data.slice("draft_acc:".length));
+              if (action === "draft_acc") {
+                const idx = Number(choice);
                 const chosen = Array.isArray(pending.candidates) ? pending.candidates[idx] : null;
                 if (!chosen) {
                   await editTgText(env, chatId, msgId, "⚠️ Lựa chọn tài khoản không hợp lệ.");
@@ -4602,7 +4605,7 @@ Quy tắc chuẩn hoá:
                 await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
                 return;
               }
-              if (data === "draft_ok") {
+              if (action === "draft_ok") {
                 await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
                 try {
                   const out = await executeBridgeTool(env, "submit_finance_transaction", confirmedDraftArgs(pending));
@@ -4816,9 +4819,7 @@ Quy tắc chuẩn hoá:
               if (cmd === "undo") {
                 const rows = await queryNeon(
                   env,
-                  `SELECT t.id, t.type, t.amount, t.notes, a.name AS account_name
-                   FROM public.transactions t
-                   LEFT JOIN public.accounts a ON a.id = t.account_id
+                  `SELECT t.id, t.notes, t.idempotency_key FROM public.transactions t
                    WHERE t.status = 'posted'
                    ORDER BY t.created_at DESC LIMIT 1`,
                 );
@@ -4826,9 +4827,9 @@ Quy tắc chuẩn hoá:
                   await sendTgText(env, chatId, "⚠️ Không có giao dịch nào để hoàn tác.");
                   return;
                 }
-                const r = rows[0];
-                const preview = await LEDGER.previewDelete(env, { txn_id: r.id });
-                if (!preview.backup) throw new Error("Giao dịch không còn tồn tại.");
+                const preview = await LEDGER.previewUndo(env, rows[0]);
+                const r = preview.backup;
+                if (!r) throw new Error("Giao dịch không còn tồn tại.");
                 await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`${cascadePreviewText(preview)}\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
                   inline_keyboard: [[
                     { text: "✅ Xác nhận xoá", callback_data: `del_ok:${r.id}` },
