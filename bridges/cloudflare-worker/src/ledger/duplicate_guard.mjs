@@ -78,19 +78,25 @@ export async function findDuplicateTransaction(queryPrimary, env, prepared) {
               AND COALESCE(notes, '') = ${idempotencyKey ? "$6" : "$5"}
             ${idempotencyKey ? ")" : ""}
        )
-     ORDER BY created_at DESC
+     ORDER BY ${idempotencyKey ? "CASE WHEN idempotency_key = $1 THEN 0 ELSE 1 END, " : ""}created_at DESC
      LIMIT 1`,
     idempotencyKey
       ? [idempotencyKey, fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""]
       : [fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""],
   );
-  return rows[0] || null;
+  const original = rows[0];
+  if (!original?.id) throw new BridgeError("DUPLICATE_GUARD_ERROR", "Skipped insert but original transaction is unavailable.");
+  const paired = prepared.result.type === "transfer" ? await queryPrimary(env,
+    `SELECT id FROM public.transactions WHERE type = 'income' AND notes LIKE 'Từ % chuyển sang%'
+       AND substr(notes, -length($1)) = $1 LIMIT 1`, [`[txn:${original.id}]`]) : [];
+  return { original, pairedId: paired[0]?.id || null };
 }
 
-export function duplicateSubmitResult(prepared, original) {
+export function duplicateSubmitResult(prepared, { original, pairedId }) {
   return {
     ...prepared.result,
-    id: original?.id || prepared.result.id,
+    id: original.id,
+    paired_transaction_id: pairedId,
     duplicate_skipped: true,
     inserted: false,
     warning_code: "DUPLICATE_TRANSACTION_SKIPPED",

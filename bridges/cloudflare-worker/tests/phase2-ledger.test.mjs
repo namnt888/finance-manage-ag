@@ -26,11 +26,11 @@ async function fixture(t, routes = []) {
   return {
     db, DB, network,
     tool: (name, args, options) => callTool(worker, env, name, args, options),
-    async post(path, body) {
+    async post(path, body, status = 200) {
       const res = await httpRequest(worker, env, path, {
         method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN }, body: JSON.stringify(body),
       });
-      assert.equal(res.status, 200, res.text);
+      assert.equal(res.status, status, res.text);
       return path === "/webhook/telegram" ? res.text : JSON.parse(res.text);
     },
   };
@@ -62,15 +62,21 @@ for (const path of ["/api/submit-txn", "/webhook/samsung"]) {
     const before = stateFingerprint(db);
     const body = path === "/api/submit-txn" ? sample : { text: "fixture" };
     const receipt = (res) => res.result ?? res.inserted;
+    let reviewed;
     for (const confirm of [undefined, false, "true", 1]) {
-      const out = receipt(await post(path, { ...body, confirm }));
+      const response = await post(path, { ...body, confirm });
+      reviewed = response.parsed;
+      const out = receipt(response);
       assert.equal(out.status, "confirmation_required");
       assert.ok(!out.transaction.id);
     }
     assert.equal(stateFingerprint(db), before);
     assert.ok(!DB.log.some((s) => s.write));
     assert.ok(network.calls.every(({ host }) => host === "api.mistral.ai"));
-    const out = receipt(await post(path, { ...body, confirm: true }));
+    if (reviewed) await post(path, { ...body, confirm: true }, 400);
+    const callsBeforeConfirm = network.calls.length;
+    const out = receipt(await post(path, { ...body, parsed: reviewed, confirm: true }));
+    assert.equal(network.calls.length, callsBeforeConfirm, "confirm must not parse again");
     assert.equal(db.prepare("SELECT notes FROM transactions WHERE id=?").get(out.id).notes, sample.notes);
   });
 }
@@ -130,6 +136,23 @@ test("mixed batch keeps duplicate UUID, exact counts and one sync per person/cyc
   assert.equal(network.calls.length, 1);
 });
 
+test("key replay chooses persisted primary/paired UUIDs even after a newer intentional duplicate", async (t) => {
+  const { db, tool } = await fixture(t);
+  const transfer = { ...sample, type: "transfer", target_account_name: "TPBank", category_name: "Internal Transfer", idempotency_key: "first-root" };
+  const insert = async (item) => (await tool(batch, { transactions: [item], confirm: true })).results[0].transaction;
+  const original = await insert(transfer);
+  const later = await insert({ ...transfer, allow_duplicate: true, idempotency_key: "later-root" });
+  db.prepare("UPDATE transactions SET created_at=datetime('now','+1 second') WHERE id=?").run(later.id);
+  const replay = await insert(transfer);
+  assert.deepEqual([replay.id, replay.paired_transaction_id], [original.id, original.paired_transaction_id]);
+
+  const preview = await tool("delete_finance_transaction", { txn_id: original.id });
+  assert.deepEqual(preview.cascade_deleted_ids, [original.paired_transaction_id]);
+  await tool("delete_finance_transaction", { txn_id: original.id, confirm: true });
+  const exists = (id) => Boolean(db.prepare("SELECT id FROM transactions WHERE id=?").get(id));
+  assert.deepEqual([original.id, original.paired_transaction_id, later.id, later.paired_transaction_id].map(exists), [false, false, true, true]);
+});
+
 const callback = (data) => ({ callback_query: { id: "cb", data, message: { message_id: 77, chat: { id: 424242 } } } });
 const message = (text) => ({ message: { message_id: 78, chat: { id: 424242 }, text } });
 
@@ -163,4 +186,26 @@ test("17:00 Auto-Pay confirmation records both ledger receipts; replay does not 
   const before = stateFingerprint(db);
   await post("/webhook/telegram", callback(`autopay_exec:${cycle_id}`));
   assert.equal(stateFingerprint(db), before);
+});
+
+test("account picker blocks both approvals and preserves one draft key across button and text retries", async (t) => {
+  const { db, post } = await fixture(t, [telegramRoute()]);
+  const save = (pending) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(pending));
+  const load = () => JSON.parse(db.prepare("SELECT pending_action FROM telegram_sessions WHERE chat_id='424242'").get().pending_action);
+  const { occurred_at, ...undated } = sample;
+  save({ type: "submit_draft", draft: undated });
+  const telegram = (update) => post("/webhook/telegram", update);
+  await telegram(callback("draft_pick_acc"));
+  const picker = load();
+  assert.ok(picker.id && picker.awaitingAccountChoice);
+  await telegram(message("ok"));
+  await telegram(callback("draft_ok"));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
+  await telegram(callback("draft_acc:0"));
+  const selected = load();
+  assert.equal(selected.id, picker.id);
+  await telegram(message("ok"));
+  save(selected); // redelivery against the same persisted draft snapshot
+  await telegram(callback("draft_ok"));
+  assert.deepEqual(db.prepare("SELECT idempotency_key FROM transactions WHERE notes=?").all(sample.notes).map((r) => r.idempotency_key), [`telegram-draft:${picker.id}`]);
 });

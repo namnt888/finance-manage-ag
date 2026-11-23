@@ -161,5 +161,7 @@ Every exported write function documents:
 ## Caller migration notes
 
 - `POST /api/submit-txn` and `POST /webhook/samsung` now require **boolean** `confirm: true` in the request body to commit. Without it, read the preview under `result` (REST) or `inserted` (Samsung). The parser's output is not authorization. Update external shortcuts/connectors before deploying.
+- Samsung: preview the notification once, review the transaction, then send `{"confirm": true, "parsed": <the returned parsed object>}`. The confirm call uses this authorized input, not a second AI interpretation. Retain the same object (including its timestamp and key) when retrying.
+- Telegram: select the account before approving an ambiguous draft. Drafts created before this change without a persistent ID must be recreated. Single-delete preview lists linked cascade UUIDs when present; unlinked notes alone are not authorization to delete a row.
 - Postgres recovery still serves reads, but rejects single and batch ledger submissions: it cannot provide the atomic libSQL/D1 batch contract. No automatic switch to another write backend.
 - After review, leave the PR open. A push of these changes to `main` triggers the production deploy workflow.

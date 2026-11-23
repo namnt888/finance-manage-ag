@@ -2900,7 +2900,7 @@ function sanitizeTelegramTxnDraft(rawArgs = {}, { userText = "", hasImage = fals
   return { draft, chosenAcc, needsAccountChoice, suspiciousCash, candidates };
 }
 
-function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer }) {
+function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer, id = crypto.randomUUID() }) {
   const amt = fmtVnd(draft.amount || 0);
   const typeLabel = draft.type || "expense";
   const catLabel = draft.category_name || "Uncategorized";
@@ -2908,7 +2908,7 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
   const personLine = draft.person_name ? `\n• Người: *${draft.person_name}*` : "";
   const noteLine = draft.notes ? `\n• Ghi chú: ${draft.notes}` : "";
 
-  if (needsAccountChoice && candidates.length > 0) {
+  if (needsAccountChoice) {
     const text = [
       `❓ *Xác nhận tài khoản/thẻ cho giao dịch:*`,
       `• Số tiền: *${amt}* (${typeLabel})`,
@@ -2919,7 +2919,7 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
     ].filter(Boolean).join("\n");
     return {
       text,
-      pendingAction: { type: "submit_draft", draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
+      pendingAction: { type: "submit_draft", id, awaitingAccountChoice: true, draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
       replyMarkup: buildAccountPickerKeyboard(candidates, "draft_acc:"),
     };
   }
@@ -2933,7 +2933,7 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
   ].filter(Boolean).join("\n");
   return {
     text,
-    pendingAction: { type: "submit_draft", draft, candidates: [] },
+    pendingAction: { type: "submit_draft", id, awaitingAccountChoice: false, draft, candidates: [] },
     replyMarkup: {
       inline_keyboard: [
         [
@@ -2946,6 +2946,18 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
       ],
     },
   };
+}
+
+function confirmedDraftArgs(pending) {
+  if (pending.awaitingAccountChoice || pending.candidates?.length || !pending.draft?.account_name) {
+    throw new Error("Hãy chọn tài khoản trước khi xác nhận.");
+  }
+  if (!pending.id) throw new Error("Nháp đã hết hạn; vui lòng tạo lại để xác nhận.");
+  return { ...pending.draft, confirm: true, idempotency_key: `telegram-draft:${pending.id}` };
+}
+
+function cascadePreviewText(preview) {
+  return preview.cascade_deleted_ids?.length ? `\n• ID xoá kèm: ${preview.cascade_deleted_ids.map((id) => `\`${id}\``).join(", ")}` : "";
 }
 
 async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
@@ -4473,11 +4485,19 @@ Quy tắc chuẩn hoá:
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const body = await request.json();
-        const parsed = await parseWithMistral(env, {
+        if (body.confirm === true && (!body.parsed || typeof body.parsed !== "object" || Array.isArray(body.parsed)
+            || !body.parsed.account_name || !(Number(body.parsed.amount) > 0))) {
+          return jsonResponse({ error: "Confirmation requires the parsed draft returned by preview." }, 400, cors);
+        }
+        const parsed = body.confirm === true ? body.parsed : await parseWithMistral(env, {
           text: body.text || body.notification_text,
           imageBase64: body.image_base64,
           imageUrl: body.image_url,
         });
+        if (body.confirm !== true) {
+          parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
+          parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
+        }
         const inserted = await LEDGER.submit(env, { ...parsed, confirm: body.confirm === true });
         return new Response(JSON.stringify({ status: "ok", parsed, inserted }), {
           headers: { ...cors, "Content-Type": "application/json" },
@@ -4552,14 +4572,14 @@ Quy tắc chuẩn hoá:
                   await editTgText(env, chatId, msgId, "⚠️ Không tải được danh sách tài khoản.");
                   return;
                 }
-                const nextPending = { ...pending, candidates: accts.map((a) => ({ name: a.name, type: a.type })) };
-                await saveTgSession(env, chatId, session.history, nextPending);
                 const pickPreview = buildDraftPreviewResult({
+                  id: pending.id,
                   draft: pending.draft,
                   needsAccountChoice: true,
-                  candidates: nextPending.candidates,
+                  candidates: accts,
                   footer: "_⚡ Fast-Path (0 token)_",
                 });
+                await saveTgSession(env, chatId, session.history, pickPreview.pendingAction);
                 await editTgText(env, chatId, msgId, pickPreview.text, pickPreview.replyMarkup);
                 return;
               }
@@ -4572,6 +4592,7 @@ Quy tắc chuẩn hoá:
                 }
                 const updatedDraft = { ...pending.draft, account_name: chosen.name };
                 const preview = buildDraftPreviewResult({
+                  id: pending.id,
                   draft: updatedDraft,
                   needsAccountChoice: false,
                   candidates: [],
@@ -4584,11 +4605,7 @@ Quy tắc chuẩn hoá:
               if (data === "draft_ok") {
                 await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
                 try {
-                  const out = await executeBridgeTool(env, "submit_finance_transaction", {
-                    ...pending.draft,
-                    confirm: true,
-                    idempotency_key: pending.draft.idempotency_key || `telegram-draft:${pending.id || crypto.randomUUID()}`,
-                  });
+                  const out = await executeBridgeTool(env, "submit_finance_transaction", confirmedDraftArgs(pending));
                   const receipts = extractWriteReceipts("submit_finance_transaction", pending.draft, out);
                   const replyText = receipts.length
                     ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
@@ -4653,7 +4670,7 @@ Quy tắc chuẩn hoá:
               const b = res.backup || {};
               const confirmText = [
                 `↩️ *Xác nhận hoàn tác (xoá) giao dịch vừa nhập?*`,
-                `• ID: \`${b.id}\``,
+                `• ID: \`${b.id}\`${cascadePreviewText(res)}`,
                 `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""})`,
                 `• Thẻ/TK: *${b.account_name || "-"}* • Ghi chú: ${b.notes || "-"}`,
               ].join("\n");
@@ -4810,7 +4827,9 @@ Quy tắc chuẩn hoá:
                   return;
                 }
                 const r = rows[0];
-                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
+                const preview = await LEDGER.previewDelete(env, { txn_id: r.id });
+                if (!preview.backup) throw new Error("Giao dịch không còn tồn tại.");
+                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`${cascadePreviewText(preview)}\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
                   inline_keyboard: [[
                     { text: "✅ Xác nhận xoá", callback_data: `del_ok:${r.id}` },
                     { text: "❌ Huỷ", callback_data: `del_cancel:${r.id}` },
@@ -4909,7 +4928,7 @@ Quy tắc chuẩn hoá:
               const b = res.backup || {};
               const replyText = [
                 `🧾 *Xác nhận xoá giao dịch*`,
-                `• ID: \`${b.id}\``,
+                `• ID: \`${b.id}\`${cascadePreviewText(res)}`,
                 `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""}${b.subtype ? " / " + b.subtype : ""})`,
                 `• Thẻ/TK: *${b.account_name || "-"}*${b.person_name ? " • Người: *" + b.person_name + "*" : ""}${b.debt_cycle_tag ? " • Kỳ: `" + b.debt_cycle_tag + "`" : ""}`,
                 `• Nguồn: ${b.shop_name || b.shop_source || "-"} • Ghi chú: ${b.notes || "-"}`,
@@ -4937,13 +4956,10 @@ Quy tắc chuẩn hoá:
                 await editTgText(env, chatId, placeholderMsgId, replyText);
                 return;
               }
-              if (isConfirmText && (pending.type === "update_txn" || (pending.type === "submit_draft" && pending.draft?.account_name))) {
+              if (isConfirmText) {
                 const toolName = pending.type === "update_txn" ? "update_finance_transaction" : "submit_finance_transaction";
-                const toolArgs = pending.type === "update_txn" ? { ...pending.args, confirm: true } : {
-                  ...pending.draft, confirm: true,
-                  idempotency_key: pending.draft.idempotency_key || `telegram-draft:${pending.id || crypto.randomUUID()}`,
-                };
                 try {
+                  const toolArgs = pending.type === "update_txn" ? { ...pending.args, confirm: true } : confirmedDraftArgs(pending);
                   const out = await executeBridgeTool(env, toolName, toolArgs);
                   const receipts = extractWriteReceipts(toolName, toolArgs, out);
                   const replyText = receipts.length

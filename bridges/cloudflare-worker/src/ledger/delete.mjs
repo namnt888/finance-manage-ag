@@ -52,10 +52,9 @@ export function createDeletes({
       `SELECT id
      FROM public.transactions
      WHERE id <> $1::uuid
-       AND amount = $2::numeric
-       AND ABS(EXTRACT(EPOCH FROM (occurred_at - $3::timestamptz))) <= 2
+       AND substr(notes, -length($2)) = $2
        AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')`,
-      [backup.id, backup.amount, backup.occurred_at]
+      [backup.id, `[txn:${backup.id}]`]
     );
     await assertTransactionsUnlocked(env, cascadeCandidates.map((row) => row.id), args.override_lock);
     if (confirm !== true) {
@@ -63,6 +62,7 @@ export function createDeletes({
         status: "confirmation_required",
         message: "Chưa xoá! Hãy hiển thị bản backup này cho người dùng xác nhận trước khi gọi lại với confirm=true.",
         backup,
+        ...(cascadeCandidates.length ? { cascade_deleted_ids: cascadeCandidates.map((row) => row.id) } : {}),
       };
     }
     const candidateIds = [backup.id, ...cascadeCandidates.map((row) => String(row.id))];
