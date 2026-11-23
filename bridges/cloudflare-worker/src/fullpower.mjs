@@ -1,8 +1,8 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.23.1";
-export const MIGRATION_VERSION = "06_add_reconciliation_checkpoints";
+export const SCHEMA_VERSION = "2026.11.23.2";
+export const MIGRATION_VERSION = "07_add_account_relationships";
 export const CURRENCY = "VND";
 
 // Non-economic ledger flows excluded from analytics by default; callers may override.
@@ -20,6 +20,7 @@ const EXPECTED_MIGRATION_TABLES = [
   ["05_add_write_reliability", "finance_idempotency"],
   ["05_add_write_reliability", "transaction_audit_log"],
   ["06_add_reconciliation_checkpoints", "reconciliation_checkpoints"],
+  ["07_add_account_relationships", "account_relationships"],
 ];
 
 export class BridgeError extends Error {

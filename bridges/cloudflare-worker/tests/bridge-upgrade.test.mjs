@@ -104,6 +104,10 @@ before(async () => {
     "d1", "execute", "finance-manage-ag-db", "--local",
     "--file", "tests/fixtures/reconciliation-tables.sql",
   ]);
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--file", "../../database/d1/07_add_account_relationships.sql",
+  ]);
   worker = spawn("npx", [
     "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
@@ -553,7 +557,8 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   const status = await callTool("get_finance_database_status");
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
-  assert.equal(status.migration_version, "06_add_reconciliation_checkpoints");
+  assert.equal(status.migration_version, "07_add_account_relationships");
+  assert.equal(status.migration_target, "07_add_account_relationships");
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
@@ -608,6 +613,40 @@ test("full-power read-only tools aggregate in DB and never change data", async (
 
   const after = await callTool("get_finance_statistics");
   assert.deepEqual(after.table_counts, before.table_counts);
+});
+
+test("Full snapshot exposes explicit payment-bank relationships for UI navigation", async () => {
+  await rawSql(`
+    INSERT OR IGNORE INTO accounts (
+      id, name, type, is_active, account_number, credit_limit, receiver_name, image_url
+    ) VALUES
+      ('qa-ui-payment-bank', 'QA UI Payment Bank', 'bank', 1, '90009991', 0, 'QA OWNER', 'https://example.com/bank.png'),
+      ('qa-ui-card', 'QA UI Independent Card', 'credit_card', 1, '90009991', 25000000, 'QA OWNER', 'https://example.com/card.png')
+  `);
+  await rawSql(`
+    INSERT OR IGNORE INTO account_relationships (
+      id, account_id, related_account_id, relation_type, label
+    ) VALUES (
+      'payment-bank:qa-ui-card:qa-ui-payment-bank',
+      'qa-ui-card',
+      'qa-ui-payment-bank',
+      'payment_bank',
+      'Payment bank'
+    )
+  `);
+
+  const response = await fetch("http://127.0.0.1:8791/api/full-snapshot", {
+    headers: { "X-Bridge-Token": token },
+  });
+  assert.equal(response.status, 200);
+  const snapshot = await response.json();
+  const card = snapshot.balances.find((row) => row.account_name === "QA UI Independent Card");
+  const bank = snapshot.balances.find((row) => row.account_name === "QA UI Payment Bank");
+
+  assert.equal(card.payment_bank_id, "qa-ui-payment-bank");
+  assert.equal(card.payment_bank_name, "QA UI Payment Bank");
+  assert.equal(card.is_family, false);
+  assert.deepEqual(bank.linked_cards, ["QA UI Independent Card"]);
 });
 
 test("Turso outage: reads fall back to D1, writes fail closed", async () => {

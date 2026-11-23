@@ -34,6 +34,21 @@ CREATE TABLE IF NOT EXISTS accounts (
   fx_fee_on_refund INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS account_relationships (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  related_account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  relation_type TEXT NOT NULL,
+  label TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(account_id, related_account_id, relation_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_relationships_account
+  ON account_relationships(account_id, relation_type);
+CREATE INDEX IF NOT EXISTS idx_account_relationships_related
+  ON account_relationships(related_account_id, relation_type);
+
 CREATE TABLE IF NOT EXISTS categories (
   id TEXT PRIMARY KEY,
   code TEXT,
