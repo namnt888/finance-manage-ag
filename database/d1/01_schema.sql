@@ -149,8 +149,12 @@ CREATE TABLE IF NOT EXISTS transactions (
   recon_checkpoint_id TEXT,
   not_calculate_balance INTEGER DEFAULT 0,
   is_sync_sheet INTEGER DEFAULT 1,
-  cancelled_at TEXT
+  cancelled_at TEXT,
+  idempotency_key TEXT UNIQUE
 );
+
+CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard
+  ON transactions(account_id, type, amount, occurred_at, notes, status, created_at);
 
 CREATE TABLE IF NOT EXISTS reconciliation_checkpoints (
   id TEXT PRIMARY KEY,

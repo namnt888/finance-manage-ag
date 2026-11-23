@@ -31,6 +31,8 @@ triggers:
    - Match `account_name`, `person_name`, and `category` directly from the `context` output.
    - Check `accounts/cards/<slug>.md` only if cashback share % is ambiguous.
 3. **Execute Deterministic Write (`batch` for 2+ txns, `single` for 1 txn):**
+   - **Preview/Approval:** cả `submit_finance_transaction` và `submit_finance_transactions_batch` chỉ preview khi `confirm` bị bỏ trống hoặc `false`. Sau khi user duyệt mới gọi lại cùng payload với `confirm=true`.
+   - **Strict Idempotency:** request retry dùng lại đúng `idempotency_key`. Bridge tự khóa fingerprint `(account_id, type, amount, occurred_at, notes)`; nếu nhận `DUPLICATE_TRANSACTION_SKIPPED`, trả UUID gốc và không báo đã ghi mới. Không dùng `allow_duplicate=true` trừ khi user xác nhận rõ.
    - **MCP Batch (2+ txns, no Python CLI needed):** Call `submit_finance_transactions_batch` with `{ "transactions": [...] }` (supports `occurred_at`, `category_name`, `is_sync_sheet`, auto yield-pocket routing & consolidated Google Sheet sync).
    - **CLI Batch (2+ txns in 1 call):**
      ```bash

@@ -53,7 +53,9 @@ For a transaction, use the Write connector:
 }
 ```
 
-After user approval, repeat with `confirm=true`.
+After user approval, repeat with `confirm=true`. A missing/false confirm always remains a side-effect-free preview for submit and batch writes.
+
+On retries, reuse the same `idempotency_key`. A fingerprint match returns the original transaction UUID with `warning_code: DUPLICATE_TRANSACTION_SKIPPED` and does not insert another row. `allow_duplicate=true` is an explicit exception and must not be used without approval.
 
 ### Reconciliation seal
 

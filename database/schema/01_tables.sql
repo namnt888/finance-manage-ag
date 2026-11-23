@@ -190,8 +190,12 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   recon_status TEXT DEFAULT 'unreconciled',
   reconciled_at TIMESTAMPTZ,
   reconciled_by TEXT,
-  recon_checkpoint_id UUID
+  recon_checkpoint_id UUID,
+  idempotency_key TEXT UNIQUE
 );
+
+CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard
+  ON public.transactions(account_id, type, amount, occurred_at, notes, status, created_at);
 
 CREATE TABLE IF NOT EXISTS public.reconciliation_checkpoints (
   id UUID PRIMARY KEY,

@@ -11,7 +11,7 @@
   - Không attach legacy `/mcp` 46-action vào Gemini khi đã có Read/Write.
 - Khi chỉ upload một file vào Gemini, dùng [`skills/SKILL.md`](skills/SKILL.md). Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết; chỉ re-upload master khi contract/rule đổi.
 - Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
-- Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level.
+- Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level. `submit_finance_transaction` và `submit_finance_transactions_batch` cũng mặc định dry-run khi thiếu `confirm=true`.
 - Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
 - MCP connection diagnosis:
   - `ping`/health/tools/list must normally respond under ~1 second. If there is no tool result after 8–10 seconds, stop waiting and stop retrying; do not keep calling MCP.
@@ -31,12 +31,14 @@
   - These admin tools can update allowlisted configuration only. They cannot write arbitrary SQL, `transactions`, `initial_balance`, IDs, or secrets. Verify approved updates with `get_finance_admin_audit`.
   - `get_finance_transactions` supports `account_id`, `exact_match`, `type`, `category_name`, `shop_source`, `keyword`, `start_date`/`end_date`, `sort_by`/`sort_order`, `offset`, `limit` ≤ 100; paginate with `next_offset` until `has_more=false`.
   - Write tools accept optional `idempotency_key`; when retrying a write after a timeout, reuse the SAME key so the Bridge returns the stored result instead of duplicating. Use `get_finance_statement` when opening/running balances are required.
+  - Submit writes reject the same normalized `(account_id, type, amount, occurred_at, notes)` inside the recent 10-minute window or the same exact timestamp on the current day. Read `warning_code=DUPLICATE_TRANSACTION_SKIPPED` and original UUID; only use `allow_duplicate=true` after explicit user confirmation.
   - Use `get_finance_credit_pay_coverage` for card-payment gaps and `get_finance_data_quality` for future dates, final-price differences and stale cashback cycles.
   - To establish an opening balance, call `set_account_opening_balance` with `confirm=false`, show the proposed Balance Adjustment transaction, then require approval and `confirm=true`; never edit `initial_balance`.
   - For statement reconciliation, call `get_finance_transactions` with account/person/date/cycle filters. Do not use Drive scans or unrestricted SQL when this MCP tool can answer the question.
   - Reconciliation checkpoint: dùng `recon_status`, `after_checkpoint=true`, và `last_reconciliation`. `seal_account_reconciliation` luôn preview trước; giao dịch locked không được update/delete trừ `override_lock=true` sau review rõ ràng.
   - After any write operation (`submit`, `update`, `delete`), always output the exact Live DB transaction UUID `id` and `updated_account`/`updated_accounts` from the tool response. Never claim a transaction was saved without a real `id`; do not call snapshot again just to rediscover the updated balance.
   - Before submitting multiple transactions, call `get_finance_context` once and use `submit_finance_transactions_batch`. Every transaction must include a valid `category_name` (never `NULL`).
+  - For new submit calls, use one stable request-level `idempotency_key`; batch items may also carry transaction-level keys. Preview and confirmed retry must use the same payload/key.
   - If the user uses an unfamiliar or ambiguous abbreviation (e.g., `sh`, `tcb pre`), ask briefly to clarify instead of guessing, and call `save_learned_alias` to remember it permanently once confirmed.
   - For large statement sets, use one chat per bank/card group and attach only that group's images/PDFs.
   - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
