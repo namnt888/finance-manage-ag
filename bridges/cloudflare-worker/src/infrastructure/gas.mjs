@@ -46,8 +46,8 @@ async function readBoundedJson(response, maxBytes = 65536) {
 }
 
 /** A post-commit (or explicitly requested) refresh, not a ledger command. No DML, replay or rollback; one GAS POST. */
-export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, personName, cycleTag, externalSignal = null) {
-  if (!personName) return null;
+export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, personName, cycleTag, externalSignal = null, personId) {
+  if (!personName || personId === null) return null;
   const querySheet = (sql, params = []) => queryPrimary(env, sql, params);
   const pRows = await querySheet(
     `SELECT
@@ -59,9 +59,9 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
        COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
      FROM public.people p
      LEFT JOIN public.deploy_configs dc ON dc.person_id = p.id AND dc.type = 'people_sync'
-     WHERE LOWER(p.name) = LOWER(TRIM($1)) OR LOWER(COALESCE(p.label, '')) = LOWER(TRIM($1))
+     WHERE ${personId !== undefined ? "p.id = $1" : "LOWER(p.name) = LOWER(TRIM($1)) OR LOWER(COALESCE(p.label, '')) = LOWER(TRIM($1))"}
      LIMIT 1`,
-    [personName]
+    [personId ?? personName]
   );
   if (!pRows.length) {
     return {

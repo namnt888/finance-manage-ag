@@ -134,21 +134,28 @@ test("Samsung confirms only the signed preview and replays its stored receipt", 
   assert.equal(network.calls.length, calls);
 });
 
-test("Samsung stores reviewed IDs and cycle even after account lookup changes", async (t) => {
+test("Samsung pins row, receipt and sheet identities after account/person names change", async (t) => {
   const path = "/webhook/samsung";
-  const draft = { ...sample, account_name: "VIB Online 2in1", occurred_at: "2026-06-19" };
-  const { db, post } = await fixture(t, [{
+  const draft = { ...sample, account_name: "VIB Online 2in1", person_name: "Test One", subtype: "lent", occurred_at: "2026-06-19" };
+  const { db, post, network } = await fixture(t, [{
     match: ({ host }) => host === "api.mistral.ai",
     respond: () => Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] }),
-  }]);
+  }, { match: ({ host }) => host.endsWith(".fixture"), respond: () => Response.json({ ok: true }) }]);
+  db.exec(`INSERT INTO people(id,name) VALUES ('p1','Test One'),('p2','Test Two');
+    INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES
+      ('gas1','p1','people_sync','https://first.fixture/sync'),('gas2','p2','people_sync','https://second.fixture/sync');`);
   const account = db.prepare("SELECT id FROM accounts WHERE name=?").get(draft.account_name);
   const approved = await post(path, { text: "fixture" });
   const cycle = approved.inserted.transaction.persisted_cycle_tag;
   db.prepare("UPDATE accounts SET billing_day=1, name='renamed card' WHERE id=?").run(account.id);
   db.prepare("UPDATE accounts SET name=? WHERE name='TPBank'").run(draft.account_name);
+  db.exec("UPDATE people SET name='Renamed One' WHERE id='p1'; UPDATE people SET name='Test One' WHERE id='p2';");
   const { inserted } = await post(path, { confirm: true, confirmation_token: approved.confirmation_token });
   const stored = db.prepare("SELECT account_id,persisted_cycle_tag FROM transactions WHERE id=?").get(inserted.id);
   assert.deepEqual({ ...stored }, { account_id: account.id, persisted_cycle_tag: cycle });
+  assert.equal(inserted.updated_account.account_id, account.id);
+  assert.equal(inserted.updated_debt.person_id, "p1");
+  assert.deepEqual(network.calls.filter((c) => c.host.endsWith(".fixture")).map((c) => c.host), ["first.fixture"]);
 });
 
 test("Samsung never issues approval for a transfer with a price its legs cannot store", async (t) => {
@@ -163,19 +170,29 @@ test("Samsung never issues approval for a transfer with a price its legs cannot 
 });
 
 test("legacy unmarked yield needs explicit confirmation of the entire group", async (t) => {
-  const { db, tool } = await fixture(t);
+  const { db, DB, tool } = await fixture(t);
   const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
   const bank = db.prepare("SELECT id FROM accounts WHERE name='VIB'").get().id;
   const stmt = db.prepare("INSERT INTO transactions(id,account_id,type,amount,notes,occurred_at) VALUES (?,?,?,100,?,?)");
   stmt.run(ids[0], "pocket", "expense", "Rút Fixture pocket -> VIB (legacy)", "2026-06-01T10:00:00Z");
   stmt.run(ids[1], bank, "income", "Từ Fixture pocket chuyển sang (legacy)", "2026-06-01T10:00:00Z");
   stmt.run(ids[2], bank, "expense", "legacy", "2026-06-01T10:00:01Z");
+  const other = Array.from({ length: 3 }, () => crypto.randomUUID());
+  const otherBank = db.prepare("SELECT id FROM accounts WHERE name='TPBank'").get().id;
+  db.prepare("INSERT INTO accounts(id,name,type,parent_id) VALUES ('pot','Other pot','savings',?)").run(otherBank);
+  stmt.run(other[0], "pot", "expense", "Rút Other pot -> TPBank (other)", "2026-06-01T10:00:00Z");
+  stmt.run(other[1], otherBank, "income", "Từ Other pot chuyển sang (other)", "2026-06-01T10:00:00Z");
+  stmt.run(other[2], otherBank, "expense", "other", "2026-06-01T10:00:01Z");
   const before = stateFingerprint(db);
   for (const selector of [{ txn_id: ids[2] }, { txn_ids: ids.slice(0, 2) }]) {
     await assert.rejects(tool("delete_finance_transaction", { ...selector, confirm: true }), /legacy yield/i);
   }
   assert.equal(stateFingerprint(db), before);
   assert.equal((await tool("delete_finance_transaction", { txn_ids: ids, confirm: true })).deleted_ids.length, 3);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE id IN (?,?,?)").get(...other).n, 3);
+  const many = Array.from({ length: 100 }, () => crypto.randomUUID());
+  await tool("delete_finance_transaction", { txn_ids: many, confirm: false });
+  assert.equal(DB.log.findLast((s) => /WITH selected AS/.test(s.sql)).params.length, 100);
 });
 
 test("yield receipt has all three legs; injected late failures roll back transfer, yield and mixed batches", async (t) => {

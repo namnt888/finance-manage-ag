@@ -17,7 +17,7 @@ export function createDeletes({
     const secondsApart = getDbBackend(env) === "postgres" ? "EXTRACT(EPOCH FROM (r.occurred_at-i.occurred_at))"
       : "(julianday(r.occurred_at)-julianday(i.occurred_at))*86400";
     const groups = await queryPrimary(env, `
-      WITH selected AS (SELECT amount, occurred_at FROM public.transactions WHERE id IN (${refs}))
+      WITH selected AS (SELECT id, amount, occurred_at FROM public.transactions WHERE id IN (${refs}))
       SELECT r.id AS root_id, i.id AS in_id, o.id AS out_id
       FROM public.transactions r
       JOIN public.transactions i ON i.account_id=r.account_id AND i.amount=r.amount
@@ -25,13 +25,18 @@ export function createDeletes({
         AND ABS(${secondsApart} - 1) < 0.001
       JOIN public.transactions o ON o.occurred_at=i.occurred_at AND o.amount=i.amount
         AND o.type='expense' AND o.notes LIKE 'Rút % -> %' AND o.notes NOT LIKE '%[txn:%]'
+      JOIN public.accounts pocket ON pocket.id=o.account_id AND pocket.parent_id=r.account_id
+      JOIN public.accounts parent ON parent.id=r.account_id
       WHERE r.type='expense'
+        AND i.notes='Từ ' || pocket.name || ' chuyển sang' || COALESCE(' (' || r.notes || ')', '')
+        AND o.notes='Rút ' || pocket.name || ' -> ' || parent.name || COALESCE(' (' || r.notes || ')', '')
         AND r.amount IN (SELECT amount FROM selected)
         AND EXISTS (SELECT 1 FROM selected s WHERE s.amount=r.amount AND
               (s.occurred_at=r.occurred_at OR s.occurred_at=i.occurred_at))
-        AND (r.id IN (${refs}) OR i.id IN (${refs}) OR o.id IN (${refs}))
+        AND EXISTS (SELECT 1 FROM selected s WHERE s.id IN (r.id,i.id,o.id))
     `, ids);
-    if (groups.some((g) => ![g.root_id, g.in_id, g.out_id].every((id) => ids.includes(id)))) {
+    const members = groups.flatMap((g) => [g.root_id, g.in_id, g.out_id]);
+    if (new Set(members).size !== members.length || members.some((id) => !ids.includes(id))) {
       throw new BridgeError("LEGACY_YIELD_REVIEW_REQUIRED", "Review all legacy yield legs and explicitly supply their UUIDs together in txn_ids; no deletion applied.");
     }
   }

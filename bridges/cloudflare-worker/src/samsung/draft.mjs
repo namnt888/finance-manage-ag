@@ -8,7 +8,7 @@ import { base64UrlDecode, base64UrlEncode } from "../core/base64url.mjs";
 import { stableStringify } from "../core/canonical_json.mjs";
 
 const encoder = new TextEncoder();
-const prefix = "samsung-draft-v2.";
+const prefix = "samsung-draft-v3.";
 const ttl = 5 * 60_000;
 const maxBytes = 16_384;
 const invalid = { error_code: "INVALID_CONFIRMATION_TOKEN" };
@@ -37,7 +37,8 @@ export async function signSamsungDraft(parsed, plan, secret) {
 
 export async function verifySamsungDraft(token, echoed, secret) {
   if (typeof token !== "string" || token.length > Math.ceil(maxBytes * 4 / 3) + prefix.length + 44) return invalid;
-  const parts = /^samsung-draft-v2\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!token.startsWith(prefix)) return invalid;
+  const parts = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token.slice(prefix.length));
   if (!parts) return invalid;
   const [, payload, mac] = parts;
   const signature = base64UrlDecode(mac);

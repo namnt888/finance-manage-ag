@@ -230,6 +230,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
       statements,
       primary_statement_index: statements.length - 1,
       primary_fingerprint: primaryFingerprint,
+      summary_targets: { account: execAcct.id, target: targetAccount?.id ?? null, person: personId },
       result: {
         id: txnId,
         paired_transaction_id: pairedTxnId,

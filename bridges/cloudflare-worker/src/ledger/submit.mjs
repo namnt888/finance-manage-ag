@@ -21,6 +21,7 @@ export function createSubmissions({
   }
 
   async function submitParsedTxnToNeon(env, parsed, onCommitted = null, frozen = null) {
+    const targets = frozen?.summary_targets;
     const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
     const warnings = String(occurredAt || "").slice(0, 10) > clock.todayVietnam()
       ? ["future_occurred_at"]
@@ -34,11 +35,11 @@ export function createSubmissions({
         const targetAcct = txnResult?.executed_account || parsed.account_name;
         const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
         const [updatedAccount, updatedTargetAccount, updatedDebt] = await Promise.all([
-            parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct, true),
+            parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct, true, targets?.account),
             parsed.skip_account_summary || !txnResult?.target_account_name
               ? Promise.resolve(null)
-              : getAccountCardSummary(env, txnResult.target_account_name, true),
-            parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true) : Promise.resolve(null),
+              : getAccountCardSummary(env, txnResult.target_account_name, true, targets?.target),
+            parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true, targets?.person) : Promise.resolve(null),
         ]);
         return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt };
       },
@@ -48,9 +49,9 @@ export function createSubmissions({
             env,
             parsed.person_name,
             txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag,
-            signal
+            signal, targets?.person
           ),
-      sheetEnabled: Boolean(parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
+      sheetEnabled: Boolean(parsed.person_name && targets?.person !== null && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
       sheetTimeoutMs: gasSyncTimeoutMs(env),
       onCommitted,
     });

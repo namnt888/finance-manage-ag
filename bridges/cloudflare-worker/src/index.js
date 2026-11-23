@@ -2038,8 +2038,8 @@ const BRIDGE_TOOLS = [
   },
 ];
 
-const syncPersonSheetFromWorker = (env, person, cycle, signal) =>
-  syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal);
+const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
+  syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal, personId);
 
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,

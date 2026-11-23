@@ -5,8 +5,8 @@
  * Invariants: Read-only; post-commit callers request primary-only data.
  */
 export function createSummaries({ queryNeon, queryPrimary, foldVietnameseText }) {
-  async function getAccountCardSummary(env, accountName, primaryOnly = false) {
-    if (!accountName) return null;
+  async function getAccountCardSummary(env, accountName, primaryOnly = false, accountId) {
+    if (!accountName || accountId === null) return null;
     const read = primaryOnly ? queryPrimary : queryNeon;
     const balances = await read(
       env,
@@ -21,9 +21,9 @@ export function createSummaries({ queryNeon, queryPrimary, foldVietnameseText })
             END AS utilized_debt,
             b.effective_credit_limit, b.billing_day, b.payment_due_day
      FROM public.v_account_available_balance b
-     WHERE LOWER(b.account_name) = LOWER($1)
+     WHERE ${accountId !== undefined ? "b.account_id = $1" : "LOWER(b.account_name) = LOWER($1)"}
      LIMIT 1`,
-      [accountName]
+      [accountId ?? accountName]
     );
     if (!balances.length) return null;
     const balance = balances[0];
@@ -41,20 +41,20 @@ export function createSummaries({ queryNeon, queryPrimary, foldVietnameseText })
     return { ...balance, ...(cashback[0] || {}) };
   }
 
-  async function getPersonDebtSummary(env, personName, cycleTag, primaryOnly = false) {
-    if (!personName) return null;
+  async function getPersonDebtSummary(env, personName, cycleTag, primaryOnly = false, personId) {
+    if (!personName || personId === null) return null;
     const read = primaryOnly ? queryPrimary : queryNeon;
     const rows = await read(
       env,
       `SELECT person_id, person_name, person_label, debt_cycle_tag,
             total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count
      FROM public.v_person_cycle_debt
-     WHERE LOWER(person_name) = LOWER(TRIM($1))
-       OR LOWER(COALESCE(person_label, '')) = LOWER(TRIM($1))`,
-      [personName]
+     WHERE ${personId !== undefined ? "person_id = $1"
+       : "LOWER(person_name) = LOWER(TRIM($1)) OR LOWER(COALESCE(person_label, '')) = LOWER(TRIM($1))"}`,
+      [personId ?? personName]
     );
     const wantedFold = foldVietnameseText(personName);
-    const matches = rows.filter((row) =>
+    const matches = personId !== undefined ? rows : rows.filter((row) =>
       foldVietnameseText(row.person_name).includes(wantedFold)
       || foldVietnameseText(row.person_label || "").includes(wantedFold)
     );
