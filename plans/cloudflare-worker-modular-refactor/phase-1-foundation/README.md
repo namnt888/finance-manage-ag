@@ -1,7 +1,7 @@
 # Phase 1 — Foundation Extraction
 
 > Branch: `refactor/phase-1-foundation`  
-> Status: `READY FOR IMPLEMENTATION`  
+> Status: `IMPLEMENTED — PENDING REVIEW` (see [DONE.md](./DONE.md), [TEST-MATRIX.md](./TEST-MATRIX.md), [IMPACT-CHECKLIST.md](./IMPACT-CHECKLIST.md))  
 > Depends on: `main` after the autopay validation fixes
 
 ## Objective
@@ -24,7 +24,7 @@ Target reduction: approximately `500–700` lines from `index.js`.
 
 - `version.mjs`
   - `BRIDGE_VERSION`
-  - schema/migration constants imported from the existing shared source
+  - schema/migration constants (single source of truth; `fullpower.mjs` re-exports them so `core/*` never imports an application module)
   - diagnostic version object
 - `errors.mjs`
   - `BridgeError`

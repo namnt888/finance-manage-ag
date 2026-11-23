@@ -1,0 +1,127 @@
+/**
+ * Architecture guard for the Worker's module layout (PLAN §3 dependency direction, Phase 1 README dependency rules).
+ * Static analysis of `import`/`export ... from` statements under src/: no cycles, layer allow-lists, nothing imports the
+ * composition root, injected-dependency modules do not reach into infrastructure, and every extracted module carries the
+ * Purpose/Owns/Dependencies/Invariants header.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+
+function listSources(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return listSources(full);
+    return /\.(?:mjs|js)$/.test(entry.name) ? [full] : [];
+  });
+}
+
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
+
+function specifiersOf(source) {
+  const text = stripComments(source);
+  const found = new Set();
+  for (const pattern of [
+    /\b(?:import|export)\b[^;'"`]*?\bfrom\s*["']([^"']+)["']/g,
+    /\bimport\s*["']([^"']+)["']/g,
+    /\bimport\(\s*["']([^"']+)["']\s*\)/g,
+  ]) {
+    for (const match of text.matchAll(pattern)) found.add(match[1]);
+  }
+  return [...found];
+}
+
+const files = listSources(srcDir);
+const rel = (file) => path.relative(srcDir, file).split(path.sep).join("/");
+const graph = new Map();
+const external = new Map();
+for (const file of files) {
+  const edges = [];
+  const packages = [];
+  for (const specifier of specifiersOf(fs.readFileSync(file, "utf8"))) {
+    if (specifier.startsWith(".")) edges.push(rel(path.resolve(path.dirname(file), specifier)));
+    else packages.push(specifier);
+  }
+  graph.set(rel(file), edges);
+  external.set(rel(file), packages);
+}
+
+const inDir = (file, dir) => file.startsWith(`${dir}/`);
+
+test("every relative import resolves to a source file", () => {
+  const known = new Set(graph.keys());
+  for (const [file, edges] of graph) {
+    for (const edge of edges) assert.ok(known.has(edge), `${file} imports missing module ${edge}`);
+  }
+});
+
+test("the import graph has no cycles", () => {
+  const state = new Map();
+  const stack = [];
+  const visit = (node) => {
+    if (state.get(node) === "done") return;
+    if (state.get(node) === "visiting") assert.fail(`import cycle: ${[...stack.slice(stack.indexOf(node)), node].join(" -> ")}`);
+    state.set(node, "visiting");
+    stack.push(node);
+    for (const next of graph.get(node) ?? []) visit(next);
+    stack.pop();
+    state.set(node, "done");
+  };
+  for (const node of graph.keys()) visit(node);
+});
+
+test("nothing imports the composition root", () => {
+  for (const [file, edges] of graph) assert.ok(!edges.includes("index.js"), `${file} must not import index.js`);
+});
+
+test("core/* depends on nothing outside core/* and on no packages", () => {
+  for (const [file, edges] of graph) {
+    if (!inDir(file, "core")) continue;
+    for (const edge of edges) assert.ok(inDir(edge, "core"), `${file} -> ${edge} violates the core dependency rule`);
+    assert.deepEqual(external.get(file), [], `${file} must not import packages`);
+  }
+});
+
+test("infrastructure/database/* may use core/*, sql_compat and sibling adapters only", () => {
+  const allowedShared = new Set(["sql_compat.mjs"]);
+  for (const [file, edges] of graph) {
+    if (!inDir(file, "infrastructure/database")) continue;
+    for (const edge of edges) {
+      const ok = inDir(edge, "core") || inDir(edge, "infrastructure/database") || allowedShared.has(edge);
+      assert.ok(ok, `${file} -> ${edge} violates the infrastructure dependency rule`);
+    }
+    const packages = external.get(file);
+    if (file === "infrastructure/database/turso.mjs") assert.deepEqual(packages, ["@libsql/client/web"]);
+    else assert.deepEqual(packages, [], `${file} must not import packages`);
+  }
+});
+
+test("mcp/protocol.mjs depends only on core/* and the pure registry contract", () => {
+  const edges = graph.get("mcp/protocol.mjs");
+  assert.ok(edges, "mcp/protocol.mjs must exist");
+  for (const edge of edges) assert.ok(inDir(edge, "core") || edge === "mcp_contract.mjs", `mcp/protocol.mjs -> ${edge}`);
+  assert.deepEqual(external.get("mcp/protocol.mjs"), []);
+  assert.deepEqual(graph.get("mcp_contract.mjs"), [], "mcp_contract.mjs must stay dependency-free");
+});
+
+test("dependency-injected feature modules never import infrastructure directly", () => {
+  const injected = ["fullpower.mjs", "autopay_cycle.mjs", "finance_create.mjs", "system_automation.mjs", "submission_pipeline.mjs", "telegram_balance.mjs"];
+  for (const file of injected) {
+    for (const edge of graph.get(file) ?? []) assert.ok(!inDir(edge, "infrastructure"), `${file} must receive database access by injection, not import ${edge}`);
+  }
+});
+
+test("extracted modules carry the Purpose/Owns/Dependencies/Invariants header", () => {
+  const extracted = files.map(rel).filter((file) => inDir(file, "core") || inDir(file, "infrastructure/database") || file === "mcp/protocol.mjs");
+  assert.ok(extracted.length >= 10, `expected the Phase 1 modules, found ${extracted.length}`);
+  for (const file of extracted) {
+    const header = fs.readFileSync(path.join(srcDir, file), "utf8").slice(0, 2500);
+    for (const label of ["Purpose:", "Owns:", "Dependencies:", "Invariants:"]) assert.ok(header.includes(label), `${file} header is missing "${label}"`);
+  }
+});
