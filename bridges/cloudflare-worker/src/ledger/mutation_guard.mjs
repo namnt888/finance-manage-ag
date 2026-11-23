@@ -109,7 +109,8 @@ function assertComplete(facts, update) {
     if (kind === "legacy") continue;
     if (kind === "helper" && strong.filter(([, root, helper]) => helper === a && selected.has(root)).length === 1) continue;
     if (kind === "strong" && selected.has(a) && (policy === "cascade" ? targets.includes(b) : selected.has(b))) continue;
-    if (["autopay", "reciprocal"].includes(kind) && selected.has(a) && selected.has(b)) continue;
+    if (kind === "autopay") throw new BridgeError("LINKED_TRANSACTION_DELETE_REJECTED", "Cannot delete a recorded Auto-Pay receipt without reversing its paid statement.");
+    if (kind === "reciprocal" && selected.has(a) && selected.has(b)) continue;
     throw new BridgeError("LINKED_TRANSACTION_DELETE_REJECTED", "Review the linked group and include its root; no partial delete is allowed.");
   }
 }

@@ -7,8 +7,14 @@
  */
 const cycleSelect = `SELECT c.id,c.cycle_month,c.cluster_name,c.source_bank_id,c.status,c.due_date,a.name AS bank_name
   FROM public.card_autopay_cycles c JOIN public.accounts a ON a.id=c.source_bank_id WHERE c.id=$1`;
-const itemSelect = `SELECT i.id,i.card_account_id,i.statement_amount,i.status,i.bank_out_txn_id,i.card_in_txn_id,a.name AS card_name
-  FROM public.card_autopay_items i JOIN public.accounts a ON a.id=i.card_account_id WHERE i.cycle_id=$1 ORDER BY i.id`;
+// Match discoverCardClusters' posted card-income coverage, including manually recorded repayments.
+const paidInMonth = (card, month) => `(SELECT COALESCE(SUM(amount),0) FROM public.transactions
+  WHERE status='posted' AND type='income' AND account_id=${card} AND substr(occurred_at,1,7)=${month})`;
+const itemSelect = `SELECT i.id,i.card_account_id,i.statement_amount,i.status,i.bank_out_txn_id,i.card_in_txn_id,a.name AS card_name,
+  ${paidInMonth("i.card_account_id", "c.cycle_month")} AS paid_in_month
+  FROM public.card_autopay_items i JOIN public.card_autopay_cycles c ON c.id=i.cycle_id
+  JOIN public.accounts a ON a.id=i.card_account_id WHERE i.cycle_id=$1 ORDER BY i.id`;
+const alreadyCovered = i => i.statement_amount <= 0 || i.bank_out_txn_id || i.status === "paid" || i.paid_in_month >= i.statement_amount;
 
 export async function readAutopayPayment(queryPrimary, env, cycleId) {
   const [cycles, items] = await Promise.all([queryPrimary(env, cycleSelect, [cycleId]), queryPrimary(env, itemSelect, [cycleId])]);
@@ -20,7 +26,8 @@ export function autopayTransactions({ cycle, items }) {
   if (["completed", "skipped_zero"].includes(cycle.status)) return [];
   return items.flatMap((i) => {
     if (Boolean(i.bank_out_txn_id) !== Boolean(i.card_in_txn_id)) throw new Error("Auto-Pay thiếu một vế. Hãy đối soát trước khi tiếp tục.");
-    if (i.statement_amount <= 0 || i.bank_out_txn_id || i.status === "paid") return [];
+    if (alreadyCovered(i)) return [];
+    if (i.paid_in_month > 0) throw new Error("Thẻ đã được thanh toán một phần. Hãy đối soát sao kê trước khi ghi Auto-Pay.");
     const common = { amount: i.statement_amount, category_name: "Internal Transfer" };
     return [
       { ...common, type: "expense", account_name: cycle.bank_name, notes: `Auto-pay thanh toán thẻ ${i.card_name} kỳ ${cycle.cycle_month}`, idempotency_key: `autopay:${i.id}:out` },
@@ -44,9 +51,10 @@ export function autopayCommitFence({ cycle, items }, plans) {
   let offset = 0;
   for (const item of items) {
     before.push(requireRow(`EXISTS (SELECT 1 FROM public.card_autopay_items WHERE id=$1 AND cycle_id=$2 AND card_account_id=$3
-      AND statement_amount=$4 AND status=$5 AND bank_out_txn_id IS $6 AND card_in_txn_id IS $7)`,
-    [item.id, cycle.id, item.card_account_id, item.statement_amount, item.status, item.bank_out_txn_id, item.card_in_txn_id]));
-    if (item.statement_amount <= 0 || item.bank_out_txn_id || item.status === "paid") continue;
+      AND statement_amount=$4 AND status=$5 AND bank_out_txn_id IS $6 AND card_in_txn_id IS $7)
+      AND ${paidInMonth("$3", "$8")}=$9`,
+    [item.id, cycle.id, item.card_account_id, item.statement_amount, item.status, item.bank_out_txn_id, item.card_in_txn_id, cycle.cycle_month, item.paid_in_month]));
+    if (alreadyCovered(item)) continue;
     const [debit, credit] = plans.slice(offset, offset + 2);
     offset += 2;
     if (debit?.summary_targets.account !== cycle.source_bank_id || credit?.summary_targets.account !== item.card_account_id

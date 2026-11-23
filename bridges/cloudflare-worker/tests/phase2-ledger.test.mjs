@@ -482,6 +482,38 @@ test("Auto-Pay rolls back both legs and item receipts if closing the cycle fails
   assert.notEqual(db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(cycle_id).status, "completed");
 });
 
+test("Auto-Pay skips a fully covered card and rechecks manual payments inside the final batch", async (t) => {
+  const { db, DB, post, tool, network } = await fixture(t, [telegramRoute()]);
+  await tool("upsert_card_autopay_batch", { confirm: true, due_date: "2026-12-05",
+    items: [{ card_name: "VIB Super Card", amount: 111 }, { card_name: "VIB Travel Elite", amount: 222 }] });
+  const items = db.prepare("SELECT cycle_id, card_account_id FROM card_autopay_items WHERE statement_amount IN (111,222) ORDER BY statement_amount").all();
+  const pay = (id, amount) => db.prepare("INSERT INTO transactions(id,amount,type,account_id,occurred_at,status) VALUES (?,?,'income',?,'2026-12-02','posted')").run(crypto.randomUUID(), amount, id);
+  pay(items[0].card_account_id, 111);
+  const preview = () => post(tgPath, callback(`autopay_exec:${items[0].cycle_id}`));
+  await preview();
+  const text = JSON.parse(network.calls.at(-1).body).text;
+  assert.match(text, /VIB Travel Elite/);
+  assert.doesNotMatch(text, /VIB Super Card/);
+  const button = lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data?.startsWith("batch_ok:")).callback_data;
+  const batch = DB.batch.bind(DB);
+  DB.batch = async statements => { pay(items[1].card_account_id, 20); return batch(statements); };
+  await post(tgPath, callback(button));
+  assert.equal(db.prepare("SELECT count(*) n FROM transactions WHERE idempotency_key LIKE 'autopay:%'").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM card_autopay_items WHERE bank_out_txn_id IS NOT NULL").get().n, 0);
+});
+
+test("Telegram transfer preview displays the actual frozen destination when the supplied name and ID differ", async (t) => {
+  const args = { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "Vcb Salad",
+    to_account_id: "f1000000-0000-4000-8000-000000000008" };
+  const { db, post, network } = await fixture(t, [telegramRoute(), providerTool(() => [single, args])]);
+  await post(tgPath, message("chuyển 123 từ VIB"));
+  const preview = JSON.parse(network.calls.at(-1).body);
+  assert.match(preview.text, /VIB → TPBank/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
+  await post(tgPath, callback(preview.reply_markup.inline_keyboard.flat().find((b) => b.callback_data?.startsWith("draft_ok:")).callback_data));
+  assert.equal(db.prepare("SELECT from_account_id FROM transactions WHERE notes=?").get(sample.notes).from_account_id, args.to_account_id);
+});
+
 test("direct REST ledger writes fail closed when the bridge token is unconfigured", async (t) => {
   const { env, db, DB, post } = await fixture(t);
   const before = stateFingerprint(db);

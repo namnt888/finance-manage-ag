@@ -111,7 +111,7 @@ test("stale hidden fields reject before consuming the approval; unchanged resolv
 });
 
 for (const kind of ["marker", "derived yield key", "reciprocal", "recorded AutoPay", "reparented legacy yield"]) {
-  test(`${kind}: reject member-only writes; allow reviewed full delete`, async (t) => {
+  test(`${kind}: reject member-only writes; preserve statement receipts on full delete`, async (t) => {
     const { db, env, ledger, insert, state, issue, confirm } = fixture(t);
     const reciprocal = kind === "reciprocal";
     const legacy = kind === "reparented legacy yield";
@@ -139,6 +139,11 @@ for (const kind of ["marker", "derived yield key", "reciprocal", "recorded AutoP
       }
     }
     assert.deepEqual(state(), before);
+    if (kind === "recorded AutoPay") {
+      await assert.rejects(ledger.deleteBatch(env, { txn_ids: ids, confirm: true }), /without reversing its paid statement/);
+      assert.deepEqual(state(), before);
+      return;
+    }
     const out = await confirm(await issue("delete_txn", { txn_ids: automatic ? [root] : ids }));
     assert.equal(out.status, "deleted");
     assert.deepEqual([...out.deleted_ids].sort(), [...ids].sort());

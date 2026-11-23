@@ -2968,6 +2968,13 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
 }
 
 const approvalPrefixes = { draft: "submit_draft", upd: "update_txn", del: "delete_txn", batch: "submit_batch" };
+function reviewedTransferText(text, approval) {
+  const routes = (approval.plans ?? [approval.plan]).flatMap((plan) => plan?.result.type === "transfer"
+    ? [`${fmtVnd(plan.result.amount)}: ${plan.result.executed_account} → ${plan.result.target_account_name}`] : []);
+  const result = routes.length ? `${text}\n\nChuyển khoản sẽ ghi:\n${routes.join("\n")}` : text;
+  if (result.length > 3800) throw new Error("Bản xem trước quá dài. Hãy chia nhỏ yêu cầu.");
+  return result;
+}
 function approvalButtons(prefix, id, label) {
   return { inline_keyboard: [[{ text: label, callback_data: `${prefix}_ok:${id}` }, { text: "❌ Huỷ", callback_data: `${prefix}_cancel:${id}` }]] };
 }
@@ -3006,8 +3013,10 @@ async function applyTelegramDecision(env, chatId, msgId, data) {
         draft: choosing ? pending.draft : { ...pending.draft, account_name: selected.name },
         needsAccountChoice: choosing, candidates, footer: "_⚡ Fast-Path (0 token)_",
       });
-      await TG_APPROVAL.replace(env, chatId, pending, await TG_APPROVAL.issue(env, chatId, preview.pendingAction));
-      return await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
+      const next = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
+      const text = reviewedTransferText(preview.text, next);
+      await TG_APPROVAL.replace(env, chatId, pending, next);
+      return await editTgText(env, chatId, msgId, text, preview.replyMarkup);
     }
     if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");
     const out = await TG_APPROVAL.confirm(env, chatId, pending);
@@ -4936,8 +4945,8 @@ Quy tắc chuẩn hoá:
             ];
             let approval;
             if (agentOut.pendingAction) {
-              if (agentOut.text.length > 3800) throw new Error("Bản xem trước quá dài. Hãy chia nhỏ yêu cầu.");
               approval = await TG_APPROVAL.issue(env, chatId, agentOut.pendingAction);
+              agentOut.text = reviewedTransferText(agentOut.text, approval);
               if (approval.type !== "submit_draft") {
                 const prefix = Object.keys(approvalPrefixes).find((k) => approvalPrefixes[k] === approval.type);
                 agentOut.replyMarkup = approvalButtons(prefix, approval.id, "✅ Xác nhận");
