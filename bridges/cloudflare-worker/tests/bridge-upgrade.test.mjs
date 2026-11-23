@@ -104,6 +104,26 @@ before(async () => {
     "d1", "execute", "finance-manage-ag-db", "--local",
     "--file", "tests/fixtures/reconciliation-tables.sql",
   ]);
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--file", "../../database/d1/07_add_account_relationships.sql",
+  ]);
+  runWranglerAllowDuplicateColumns([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--command", "ALTER TABLE transactions ADD COLUMN idempotency_key TEXT",
+  ]);
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--command", "DROP INDEX IF EXISTS idx_transactions_idempotency_key",
+  ]);
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--command", "CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency_key ON transactions(idempotency_key)",
+  ]);
+  runWrangler([
+    "d1", "execute", "finance-manage-ag-db", "--local",
+    "--command", "CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard ON transactions(account_id, type, amount, occurred_at, notes, status, created_at)",
+  ]);
   worker = spawn("npx", [
     "wrangler", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
@@ -553,7 +573,8 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   const status = await callTool("get_finance_database_status");
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
-  assert.equal(status.migration_version, "06_add_reconciliation_checkpoints");
+  assert.equal(status.migration_version, "08_add_transaction_idempotency");
+  assert.equal(status.migration_target, "08_add_transaction_idempotency");
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
@@ -610,6 +631,42 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   assert.deepEqual(after.table_counts, before.table_counts);
 });
 
+test("Full snapshot exposes explicit payment-bank relationships for UI navigation", async () => {
+  await rawSql(`
+    INSERT OR IGNORE INTO accounts (
+      id, name, type, is_active, account_number, credit_limit, receiver_name, image_url
+    ) VALUES
+      ('qa-ui-payment-bank', 'QA UI Payment Bank', 'bank', 1, '90009991', 0, 'QA OWNER', 'https://example.com/bank.png'),
+      ('qa-ui-card', 'QA UI Independent Card', 'credit_card', 1, '90009991', 25000000, 'QA OWNER', 'https://example.com/card.png')
+  `);
+  await rawSql(`
+    INSERT OR IGNORE INTO account_relationships (
+      id, account_id, related_account_id, relation_type, label
+    ) VALUES (
+      'payment-bank:qa-ui-card:qa-ui-payment-bank',
+      'qa-ui-card',
+      'qa-ui-payment-bank',
+      'payment_bank',
+      'Payment bank'
+    )
+  `);
+
+  const response = await fetch("http://127.0.0.1:8791/api/full-snapshot", {
+    headers: { "X-Bridge-Token": token },
+  });
+  assert.equal(response.status, 200);
+  const snapshot = await response.json();
+  assert.ok(Array.isArray(snapshot.batches));
+  assert.ok(Array.isArray(snapshot.autopay_cycles));
+  const card = snapshot.balances.find((row) => row.account_name === "QA UI Independent Card");
+  const bank = snapshot.balances.find((row) => row.account_name === "QA UI Payment Bank");
+
+  assert.equal(card.payment_bank_id, "qa-ui-payment-bank");
+  assert.equal(card.payment_bank_name, "QA UI Payment Bank");
+  assert.equal(card.is_family, false);
+  assert.deepEqual(bank.linked_cards, ["QA UI Independent Card"]);
+});
+
 test("Turso outage: reads fall back to D1, writes fail closed", async () => {
   const status = await callTool("get_finance_database_status", {}, fallbackEndpoint);
   assert.equal(status.active_database, "d1");
@@ -622,7 +679,7 @@ test("Turso outage: reads fall back to D1, writes fail closed", async () => {
   assert.equal(page.total_count, 6);
 
   const write = await rpcTool("submit_finance_transaction", {
-    amount: 1000, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "must not reach D1",
+    amount: 1000, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "must not reach D1", confirm: true,
   }, fallbackEndpoint);
   assert.ok(write.error, "write must fail while Turso is down");
   const stats = await callTool("get_finance_statistics");
@@ -642,6 +699,7 @@ test("GAS timeout preserves committed transaction and post-commit summaries", as
       notes: marker,
       occurred_at: "2026-11-20T09:00:00+07:00",
       is_sync_sheet: false,
+      confirm: true,
     }),
     readCommitted: async (committed) => ({
       updated_account: committed.updated_account,
@@ -776,12 +834,18 @@ test("write validation and idempotency keys prevent duplicates", async () => {
   });
   assert.equal(smartDeletePreview.status, "confirmation_required");
 
-  const payload = { amount: 1234, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "idempotency fixture", occurred_at: "2026-02-01T10:00:00+07:00", is_sync_sheet: false, idempotency_key: "test-key-0001" };
+  const payload = { amount: 1234, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "idempotency fixture", occurred_at: "2026-02-01T10:00:00+07:00", is_sync_sheet: false, idempotency_key: "test-key-0001", confirm: true };
+  const submitPreview = await callTool("submit_finance_transaction", { ...payload, confirm: false });
+  assert.equal(submitPreview.status, "confirmation_required");
+  assert.equal(submitPreview.preview_only, true);
+  assert.equal((await rawSql("SELECT COUNT(*) AS count FROM transactions WHERE idempotency_key = $1", ["test-key-0001"]))[0].count, 0);
   const first = await callTool("submit_finance_transaction", payload);
   const second = await callTool("submit_finance_transaction", payload);
   assert.equal(first.idempotent_replay, false);
   assert.equal(second.idempotent_replay, true);
   assert.equal(second.id, first.id);
+  const keyedRow = await rawSql("SELECT idempotency_key FROM transactions WHERE id = $1", [first.id]);
+  assert.equal(keyedRow[0].idempotency_key, "test-key-0001");
   const reused = await rpcTool("submit_finance_transaction", { ...payload, amount: 999 });
   assert.equal(reused.error.data.error_code, "IDEMPOTENCY_KEY_REUSED");
   assert.ok(Number.isFinite(first.db_ms));
@@ -811,6 +875,7 @@ test("batch submit is atomic and idempotent", async () => {
     ],
     sync_sheet: false,
     idempotency_key: "batch-atomic-0001",
+    confirm: true,
   };
   const first = await callTool("submit_finance_transactions_batch", payload);
   const replay = await callTool("submit_finance_transactions_batch", payload);
@@ -837,6 +902,54 @@ test("batch submit is atomic and idempotent", async () => {
   }
 });
 
+test("submit preview is side-effect free and batch retries are fingerprint-deduplicated", async () => {
+  const marker = `dedupe-batch-${Date.now()}`;
+  const payload = {
+    transactions: [{
+      amount: 7654,
+      type: "expense",
+      account_name: "VIB mom",
+      category_name: "Uncategorized",
+      notes: marker,
+      occurred_at: "2026-05-05T10:00:00+07:00",
+      is_sync_sheet: false,
+    }],
+    sync_sheet: false,
+  };
+
+  const preview = await callTool("submit_finance_transactions_batch", payload);
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.preview_only, true);
+  const afterPreview = await rawSql("SELECT COUNT(*) AS count FROM transactions WHERE notes = $1", [marker]);
+  assert.equal(Number(afterPreview[0].count), 0);
+
+  const before = await rawSql("SELECT COUNT(*) AS count FROM transactions");
+  const first = await callTool("submit_finance_transactions_batch", { ...payload, confirm: true });
+  assert.equal(first.inserted_count, 1);
+  assert.equal(first.duplicate_skipped_count, 0);
+  const firstId = first.results[0].transaction.id;
+
+  const retry = await callTool("submit_finance_transactions_batch", { ...payload, confirm: true });
+  assert.equal(retry.inserted_count, 0);
+  assert.equal(retry.duplicate_skipped_count, 1);
+  assert.equal(retry.results[0].transaction.warning_code, "DUPLICATE_TRANSACTION_SKIPPED");
+  assert.equal(retry.results[0].transaction.id, firstId);
+
+  const afterRetry = await rawSql("SELECT COUNT(*) AS count FROM transactions");
+  assert.equal(Number(afterRetry[0].count), Number(before[0].count) + 1);
+
+  const allowed = await callTool("submit_finance_transactions_batch", {
+    ...payload,
+    allow_duplicate: true,
+    confirm: true,
+  });
+  assert.equal(allowed.inserted_count, 1);
+  const allowedId = allowed.results[0].transaction.id;
+
+  await callTool("delete_finance_transaction", { txn_id: firstId, confirm: true });
+  await callTool("delete_finance_transaction", { txn_id: allowedId, confirm: true });
+});
+
 test("batch delete previews and removes UUIDs in one atomic transaction", async () => {
   const created = await callTool("submit_finance_transactions_batch", {
     transactions: [
@@ -844,6 +957,7 @@ test("batch delete previews and removes UUIDs in one atomic transaction", async 
       { amount: 4444, type: "expense", account_name: "VIB mom", category_name: "Uncategorized", notes: "batch delete 2", occurred_at: "2026-04-02T10:00:00+07:00", is_sync_sheet: false },
     ],
     sync_sheet: false,
+    confirm: true,
   });
   const ids = created.results.map((entry) => entry.transaction.id);
   const routingRows = [
@@ -1299,6 +1413,7 @@ test("logical transfer writes linked expense and income legs atomically", async 
     notes: "QA linked transfer",
     is_sync_sheet: false,
     idempotency_key: "linked-transfer-test-20261121",
+    confirm: true,
   });
   assert.ok(result.id);
   assert.ok(result.paired_transaction_id);
@@ -1335,6 +1450,31 @@ test("logical transfer writes linked expense and income legs atomically", async 
       ["submit_finance_transaction", "linked-transfer-test-20261121"],
     );
   }
+});
+
+test("logical transfer retry skips both linked legs as one duplicate operation", async () => {
+  const payload = {
+    amount: 54321,
+    type: "transfer",
+    account_name: "ACB Platinum",
+    target_account_name: "VIB mom",
+    category_name: "Internal Transfer",
+    notes: `QA transfer duplicate guard ${Date.now()}`,
+    occurred_at: "2026-11-21T11:30:00+07:00",
+    is_sync_sheet: false,
+    confirm: true,
+  };
+  const first = await callTool("submit_finance_transaction", payload);
+  const retry = await callTool("submit_finance_transaction", payload);
+  assert.equal(first.duplicate_skipped, false);
+  assert.equal(retry.warning_code, "DUPLICATE_TRANSACTION_SKIPPED");
+  assert.equal(retry.id, first.id);
+  const rows = await rawSql(
+    "SELECT id FROM transactions WHERE id IN ($1, $2) OR notes LIKE $3",
+    [first.id, first.paired_transaction_id, `%${payload.notes}%`],
+  );
+  assert.equal(rows.length, 2);
+  await rawSql("DELETE FROM transactions WHERE id = $1 OR id = $2", [first.id, first.paired_transaction_id]);
 });
 
 test("Telegram balance intent resolves exact scopes without AI providers", () => {
@@ -1423,6 +1563,7 @@ test("reconciliation seal locks historical transactions and supports explicit ov
     notes: "QA reconciliation transaction",
     occurred_at: "2026-11-22T10:00:00+07:00",
     is_sync_sheet: false,
+    confirm: true,
   });
 
   try {

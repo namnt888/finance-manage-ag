@@ -145,6 +145,105 @@ class EntityPageView {
     } catch (e) {}
   }
 
+  formatCheckpointAt(value) {
+    const parsed = new Date(value || "");
+    if (Number.isNaN(parsed.getTime())) return "—";
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(parsed);
+      const part = (type) => parts.find((entry) => entry.type === type)?.value || "";
+      return `${part("hour")}:${part("minute")} ${part("day")}/${part("month")}/${part("year")}`;
+    } catch (e) {
+      return parsed.toISOString().replace("T", " ").slice(0, 16);
+    }
+  }
+
+  getNextBatchSummary() {
+    if (!this.acct) return null;
+    const accountName = String(this.acct.account_name || "").toLowerCase();
+    const activeAutopay = (this.snap?.autopay_cycles || [])
+      .filter((row) => {
+        const matches = String(row.source_account_name || "").toLowerCase() === accountName
+          || String(row.card_account_name || "").toLowerCase() === accountName;
+        return matches && !["completed", "skipped_zero"].includes(String(row.status || "").toLowerCase());
+      })
+      .sort((a, b) => String(a.due_date || a.cycle_month || "").localeCompare(String(b.due_date || b.cycle_month || "")));
+    if (activeAutopay.length) {
+      const cycle = activeAutopay[0];
+      const cycleRows = activeAutopay.filter((row) => row.cycle_id === cycle.cycle_id);
+      return {
+        month: cycle.cycle_month || String(cycle.due_date || "").slice(0, 7),
+        name: cycle.cluster_name || null,
+        status: cycle.status || cycleRows[0]?.item_status || "missing_batch",
+        count: cycleRows.filter((row) => row.item_id).length || cycleRows.length,
+        batch_count: 1,
+        amount: Number(cycle.total_amount || 0),
+      };
+    }
+    const rows = (this.snap?.batches || [])
+      .filter((batch) => {
+        const accountMatches = String(batch.source_account_name || "").toLowerCase() === accountName
+          || String(batch.target_card_name || "").toLowerCase() === accountName
+          || String(batch.cleared_linked_bank_name || "").toLowerCase() === accountName;
+        const status = String(batch.item_status || batch.status || "").toLowerCase();
+        return accountMatches && !["completed", "paid", "cancelled", "canceled", "cleared"].includes(status);
+      })
+      .sort((a, b) => String(a.month_year || "").localeCompare(String(b.month_year || ""))
+        || String(a.created_at || "").localeCompare(String(b.created_at || "")));
+    if (!rows.length) return null;
+    const batchIds = new Set(rows.map((row) => row.batch_id || row.batch_item_id));
+    const total = rows.reduce((sum, row) => sum + Math.abs(Number(row.amount || 0)), 0);
+    const statusCounts = {};
+    rows.forEach((row) => {
+      const status = String(row.item_status || row.status || "pending");
+      statusCounts[status] = (statusCounts[status] || 0) + 1;
+    });
+    const activeStatus = Object.entries(statusCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || "pending";
+    return {
+      month: rows[0].month_year || String(rows[0].created_at || "").slice(0, 7),
+      name: rows[0].batch_name || null,
+      status: activeStatus,
+      count: rows.length,
+      batch_count: batchIds.size,
+      amount: total,
+    };
+  }
+
+  amountCopyButton(value, label = "") {
+    const raw = String(Math.round(Number(value || 0)));
+    return `<button type="button" class="ep-copy-amount" data-copy-amount="${raw}" data-copy-label="${escAttr(label)}" title="${escAttr(this.tr("Sao chép số tiền", "Copy amount"))}">⧉</button>`;
+  }
+
+  async copyValue(value, label = "") {
+    const text = String(value ?? "");
+    let copied = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (e) {}
+    if (!copied) {
+      const input = document.createElement("textarea");
+      input.value = text;
+      input.style.cssText = "position:fixed;opacity:0;pointer-events:none;";
+      document.body.appendChild(input);
+      input.select();
+      try { copied = document.execCommand("copy"); } catch (e) {}
+      input.remove();
+    }
+    this.toast(copied
+      ? `${label || this.tr("Đã sao chép", "Copied")}: ${text}`
+      : this.tr("Không thể sao chép", "Unable to copy"));
+  }
+
   loadColumnPrefs() {
     const vis = {};
     ALL_COLS.forEach((c) => { vis[c.key] = this.getColDefaultForMode(c); });
@@ -274,12 +373,19 @@ class EntityPageView {
       .ep-summary-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
       .ep-thumb-card { height: 56px; width: auto; object-fit: contain; display: block; }
       .ep-thumb-icon { height: 46px; width: 46px; object-fit: contain; display: block; }
-      .ep-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; flex: 1; min-width: 240px; }
+      .ep-summary-row { padding: 2px 0; }
+      .ep-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 8px; flex: 1; min-width: 240px; }
       .ep-kpi { padding: 8px 10px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; }
       .ep-kpi-avail { background: rgba(22,163,74,0.10); border: 1.5px solid rgba(22,163,74,0.45); }
       .ep-kpi-avail.neg { background: rgba(225,29,72,0.10); border: 1.5px solid rgba(225,29,72,0.45); }
       .ep-kpi .lbl { font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; }
-      .ep-kpi .val { font-size: 15px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .ep-kpi .val { display: flex; align-items: center; gap: 5px; font-size: 15px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .ep-copy-amount { width: 22px; height: 20px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 12px; line-height: 1; opacity: 0.66; flex-shrink: 0; }
+      .ep-copy-amount:hover { opacity: 1; color: var(--interactive-accent); border-color: var(--background-modifier-border); background: var(--background-secondary); }
+      .ep-summary-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 2px; }
+      .ep-summary-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; }
+      .ep-account-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; align-items: center; }
+      .ep-account-meta .ep-hdr-pill { height: 22px; padding: 0 7px; font-size: 10.5px; }
       .ep-year-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); }
       .ep-year-box { padding: 7px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
       .ep-links-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); font-size: 12px; align-items: center; }
@@ -340,8 +446,8 @@ class EntityPageView {
       .ep-table th, .ep-table td { padding: 7px 9px; border-bottom: 1px solid var(--background-modifier-border); text-align: left; vertical-align: middle; white-space: nowrap; }
       .ep-table th { color: var(--text-muted); font-weight: 600; background: var(--background-primary-alt); }
       .ep-table td.num, .ep-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
-      .ep-notes-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-      .ep-notes-txt { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+      .ep-notes-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
+      .ep-notes-txt { display: inline-block; flex: 1; min-width: 0; max-width: var(--ep-notes-max-width, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-acct-txt { display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
       .ep-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #ffffff !important; text-decoration: none !important; white-space: nowrap; }
       .ep-hdr-pill { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; color: #ffffff !important; white-space: nowrap; box-sizing: border-box; }
@@ -361,9 +467,39 @@ class EntityPageView {
       .ep-toast { position: fixed; right: 18px; bottom: 18px; z-index: 10000; background: #0f172a; color: #f8fafc; border: 1.5px solid #38bdf8; border-radius: 9px; padding: 8px 14px; font-size: 12.5px; font-weight: 700; box-shadow: 0 10px 28px rgba(0,0,0,0.4); pointer-events: none; }
       .ep-kpi-green { border: 1.5px solid #16a34a !important; background: rgba(22,163,74,0.13) !important; }
       .ep-kpi-alert { border: 1.5px solid #e11d48 !important; background: rgba(225,29,72,0.08) !important; }
-      .ep-linked-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin-top: 8px; }
-      .ep-linked-card { padding: 7px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; text-decoration: none !important; }
+      .ep-relationships { container-type: inline-size; margin-top: 10px; }
+      .ep-relationships > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; font-size: 11px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; letter-spacing: .4px; }
+      .ep-relationships > summary::after { content: "⊕"; font-size: 13px; }
+      .ep-relationships[open] > summary::after { content: "⊖"; }
+      .ep-relationships-count { font-size: 10.5px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text-muted); }
+      .ep-linked-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 7px; }
+      .ep-linked-card { min-width: 0; min-height: 70px; padding: 8px 10px; border-radius: 9px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 9px; font-size: 11.5px; text-decoration: none !important; overflow: hidden; }
       .ep-linked-card:hover { border-color: var(--interactive-accent); }
+      .ep-linked-thumb { width: 34px; height: 34px; border-radius: 7px; object-fit: contain; background: var(--background-secondary); }
+      .ep-linked-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .ep-linked-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ep-rel-badge { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; padding: 1px 6px; border-radius: 999px; background: rgba(37,99,235,0.12); color: #2563eb; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.25px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ep-rel-badge.parent { background: rgba(124,58,237,0.13); color: #7c3aed; }
+      .ep-rel-badge.child { background: rgba(2,132,199,0.13); color: #0284c7; }
+      .ep-rel-badge.independent { background: rgba(100,116,139,0.14); color: var(--text-muted); }
+      .ep-linked-amt { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .ep-linked-amt .ep-copy-amount { margin-left: 2px; vertical-align: middle; }
+      @container (max-width: 560px) {
+        .ep-linked-cards { grid-template-columns: minmax(0, 1fr); }
+        .ep-linked-card { grid-template-columns: 34px minmax(0, 1fr) auto; min-height: 64px; }
+      }
+      @media (max-width: 560px) {
+        .ep-linked-cards { grid-template-columns: minmax(0, 1fr); }
+        .ep-relationships > summary { min-height: 34px; }
+        .ep-kpis { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+      }
+      .ep-global-results { display: grid; gap: 7px; margin-top: 7px; }
+      .ep-global-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); }
+      .ep-global-entity { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .ep-global-thumb { width: 32px; height: 32px; border-radius: 7px; object-fit: contain; background: var(--background-secondary); flex-shrink: 0; }
+      .ep-global-copy { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+      .ep-global-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+      .ep-global-meta { color: var(--text-muted); font-size: 11.5px; }
       .ep-pager { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); font-size: 12px; }
       .ep-pager-btns { display: flex; align-items: center; gap: 6px; }
       .ep-pager-btn { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -472,17 +608,6 @@ class EntityPageView {
       ? this.tr("Toàn bộ", "All Time")
       : (this.state.periodScope.startsWith("YEAR_") ? `${this.tr("Năm", "Year")} ${this.state.periodScope.slice(5)}` : `${this.tr("Kỳ", "Cycle")} ${activeCycle}`);
     const reconciliation = this.acct?.last_reconciliation || null;
-    const reconciliationInline = reconciliation
-      ? (() => {
-          const parsed = new Date(reconciliation.checkpoint_at || "");
-          const vn = Number.isNaN(parsed.getTime()) ? null : new Date(parsed.getTime() + 7 * 3600 * 1000);
-          const display = vn
-            ? `${String(vn.getUTCDate()).padStart(2, "0")}/${String(vn.getUTCMonth() + 1).padStart(2, "0")}`
-            : "—";
-          const actor = escAttr(reconciliation.reconciled_by || "manual");
-          return `<span style="display:block;margin-top:3px;font-size:10.5px;color:#7c3aed;font-weight:600;">🔒 ${this.tr("Chốt", "Reconciled")} ${display} • ${actor}</span>`;
-        })()
-      : `<span style="display:block;margin-top:3px;font-size:10.5px;color:var(--text-muted);">🆕 ${this.tr("Chưa có mốc chốt", "No checkpoint")}</span>`;
 
     let collapsedBadge = `<span class="ep-pill" style="background:#334155;">${scopeLabel}: ${cycleDisplay}</span>`;
 
@@ -510,9 +635,9 @@ class EntityPageView {
       const totCardCls = totNet <= 0 ? "ep-kpi ep-kpi-green" : "ep-kpi ep-kpi-alert";
       row1Kpis = `
         <div class="ep-kpi"><div class="lbl">👤 ${this.tr("Người Nợ", "Person")}</div><div class="val">${displayPerson}</div></div>
-        <div class="${curCardCls}"><div class="lbl">📅 ${this.tr("Nợ", "Debt")} ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}">${curDebtHtml}</div></div>
-        <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Đã Trả", "Repaid")} ${scopeLabel}</div><div class="val" style="color:#16a34a">${fmtVND(curRepaid)}</div></div>
-        <div class="${totCardCls}"><div class="lbl">🟠 ${this.tr("Tổng Còn Nợ (All kỳ)", "Total Net Debt (All)")}</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}">${totNet <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(totNet)}</div></div>
+        <div class="${curCardCls}"><div class="lbl">📅 ${this.tr("Nợ", "Debt")} ${scopeLabel}</div><div class="val" style="color:${curDebt > 0 ? "#e11d48" : "#16a34a"}"><span>${curDebtHtml}</span>${curDebt > 0 ? this.amountCopyButton(curDebt, this.tr("Nợ kỳ", "Cycle debt")) : ""}</div></div>
+        <div class="ep-kpi"><div class="lbl">🟢 ${this.tr("Đã Trả", "Repaid")} ${scopeLabel}</div><div class="val" style="color:#16a34a"><span>${fmtVND(curRepaid)}</span>${this.amountCopyButton(curRepaid, this.tr("Đã trả", "Repaid"))}</div></div>
+        <div class="${totCardCls}"><div class="lbl">🟠 ${this.tr("Tổng Còn Nợ (All kỳ)", "Total Net Debt (All)")}</div><div class="val" style="color:${totNet > 0 ? "#d97706" : "#16a34a"}"><span>${totNet <= 0 ? this.tr("✅ Đã trả", "✅ Paid") : fmtVND(totNet)}</span>${totNet > 0 ? this.amountCopyButton(totNet, this.tr("Tổng còn nợ", "Total debt")) : ""}</div></div>
       `;
     } else if (this.acct) {
       let acctDebtOut = 0, acctDebtIn = 0;
@@ -533,10 +658,10 @@ class EntityPageView {
         const cbVal = matchedCb ? matchedCb.est_cashback : 0;
         collapsedBadge = `<span class="ep-hdr-pill" style="background:#be123c;">${this.tr("Kỳ", "Cycle")} ${this.formatCycleRange(cTag, billingDay)} • ${this.tr("Dư nợ", "Debt")}: ${fmtVND(this.acct.utilized_debt)}</span><span class="ep-hdr-pill" style="background:#0284c7;">✨ CB ${cTag}: ${fmtVND(cbVal)}</span>`;
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">💳 ${this.tr("Hạn Mức & Chu Kỳ", "Limit & Cycle")}</div><div class="val">${fmtVND(this.acct.effective_credit_limit)} <span style="font-size:11px;color:var(--text-muted)">(${this.tr("SK", "Stmt")} ${billingDay || "—"} • ${this.tr("Hạn", "Due")} ${this.acct.payment_due_day || "—"})</span></div></div>
-          <div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Dư Nợ Hiện Tại", "Current Debt")}</div><div class="val" style="color:#e11d48">${fmtVND(this.acct.utilized_debt)}</div></div>
-          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Còn Lại", "Available Credit")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}${reconciliationInline}</div></div>
-          <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7">${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</div></div>
+          <div class="ep-kpi"><div class="lbl">💳 ${this.tr("Hạn Mức & Chu Kỳ", "Limit & Cycle")}</div><div class="val"><span>${fmtVND(this.acct.effective_credit_limit)}</span>${this.amountCopyButton(this.acct.effective_credit_limit, this.tr("Hạn mức", "Credit limit"))} <span style="font-size:11px;color:var(--text-muted)">(${this.tr("SK", "Stmt")} ${billingDay || "—"} • ${this.tr("Hạn", "Due")} ${this.acct.payment_due_day || "—"})</span></div></div>
+          <div class="ep-kpi"><div class="lbl">🔴 ${this.tr("Dư Nợ Hiện Tại", "Current Debt")}</div><div class="val" style="color:#e11d48"><span>${fmtVND(this.acct.utilized_debt)}</span>${this.amountCopyButton(this.acct.utilized_debt, this.tr("Dư nợ", "Current debt"))}</div></div>
+          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Còn Lại", "Available Credit")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.available_balance)}</span>${this.amountCopyButton(this.acct.available_balance, this.tr("Khả dụng", "Available credit"))}</div></div>
+          <div class="ep-kpi"><div class="lbl">✨ CB ${this.formatCycleRange(cTag, billingDay)}</div><div class="val" style="color:#0284c7"><span>${fmtVND(matchedCb ? matchedCb.est_cashback : 0)}</span>${this.amountCopyButton(matchedCb ? matchedCb.est_cashback : 0, "Cashback")}</div></div>
           ${debtCardHtml}
         `;
       } else {
@@ -583,11 +708,18 @@ class EntityPageView {
         } else {
           collapsedBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         }
+        const nextBatch = this.getNextBatchSummary();
+        const batchTitle = nextBatch
+          ? `${nextBatch.month}${nextBatch.name ? ` · ${nextBatch.name}` : ""}\n${nextBatch.count} item · ${nextBatch.status} · ${fmtVND(nextBatch.amount)} ₫`
+          : this.tr("Không có batch chờ xử lý", "No pending batch");
+        const batchLabel = nextBatch
+          ? `${nextBatch.month} · ${nextBatch.count} items`
+          : this.tr("Không có batch", "No pending batch");
         row1Kpis = `
           <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
-          <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.own_balance)}</div></div>
-          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}">${fmtVND(this.acct.available_balance)}${reconciliationInline}</div></div>
-          <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
+          <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.own_balance)}</span>${this.amountCopyButton(this.acct.own_balance, this.tr("Số dư riêng", "Own balance"))}</div></div>
+          <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.available_balance)}</span>${this.amountCopyButton(this.acct.available_balance, this.tr("Khả dụng gộp", "Available balance"))}</div></div>
+          <div class="ep-kpi"><div class="lbl">📦 ${this.tr("Batch Sắp Tới", "Upcoming Batch")}</div><div class="val"><span class="ep-pill ep-tip" data-tip="${escAttr(batchTitle)}" style="background:${nextBatch ? "#4338ca" : "#64748b"}">${escAttr(batchLabel)}</span></div></div>
           ${yieldCardHtml}
           ${debtCardHtml}
         `;
@@ -600,19 +732,26 @@ class EntityPageView {
     const imgHtml = imgUrl ? `<img src="${imgUrl}" class="${this.acct && this.acct.type === "credit_card" ? "ep-thumb-card" : "ep-thumb-icon"}" alt="" />` : "";
     const reconciliationBadge = reconciliation
       ? (() => {
-          const checkpointParsed = new Date(reconciliation.checkpoint_at || "");
-          const vnCheckpoint = Number.isNaN(checkpointParsed.getTime())
-            ? null
-            : new Date(checkpointParsed.getTime() + 7 * 3600 * 1000);
-          const displayDate = vnCheckpoint
-            ? `${String(vnCheckpoint.getUTCDate()).padStart(2, "0")}/${String(vnCheckpoint.getUTCMonth() + 1).padStart(2, "0")}/${vnCheckpoint.getUTCFullYear()}`
-            : "—";
+          const displayDate = this.formatCheckpointAt(reconciliation.checkpoint_at);
           const verified = Number(reconciliation.verified_available_balance);
           const verifiedText = Number.isFinite(verified) ? fmtVND(verified) : "—";
           const actor = escAttr(reconciliation.reconciled_by || "manual");
-          return `<span class="ep-hdr-pill" style="background:#7c3aed;">🔒 ${this.tr("Chốt sổ", "Reconciled")}: ${displayDate} — ${this.tr("Khả dụng", "Available")}: ${verifiedText} — ${actor}</span>`;
+          const label = `🔒 Last reconciled: ${displayDate} ICT · ${this.tr("Khả dụng", "Available")}: ${verifiedText} · ${actor}`;
+          return `<span class="ep-hdr-pill ep-tip" data-tip="${escAttr(label)}" title="${escAttr(label)}" style="background:#7c3aed;max-width:100%;overflow:hidden;text-overflow:ellipsis;">${label}</span>`;
         })()
-      : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa có mốc chốt sổ", "No reconciliation checkpoint")}</span>`;
+      : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa đối soát", "No reconciliation")}</span>`;
+    const childAccounts = this.acct
+      ? (this.snap.balances || []).filter((candidate) => String(candidate.parent_id || "") === String(this.acct.account_id || "") && candidate.type === "credit_card")
+      : [];
+    const relationshipBadge = this.acct
+      ? (() => {
+          if (this.acct.is_yield_pocket) return `<span class="ep-rel-badge child">🌱 ${this.tr("Hũ con", "Yield child")}</span>`;
+          if (this.acct.type !== "credit_card") return "";
+          if (this.acct.parent_id) return `<span class="ep-rel-badge child">🔗 ${this.tr("Child • Hạn mức gộp", "Child • Shared limit")}</span>`;
+          if (childAccounts.length) return `<span class="ep-rel-badge parent">🔗 ${this.tr("Parent • Hạn mức gộp", "Parent • Shared limit")}</span>`;
+          return `<span class="ep-rel-badge independent">${this.tr("Thẻ độc lập", "Independent card")}</span>`;
+        })()
+      : "";
 
     const cycleOptsHtml = `
       <option value="CURRENT_CYCLE">📅 ${this.tr("Kỳ mới nhất", "Latest Cycle")} (${this.formatCycleRange(this.currentCycle, billingDay)})</option>
@@ -625,15 +764,19 @@ class EntityPageView {
 
     let html = `
       <summary class="ep-sec-title">
-        <span>📌 1. ${this.tr("Tóm Tắt Thực Thể", "Entity Summary")}</span>
+        <span>📌 1. ${this.tr("Tóm Tắt", "Summary")} • ${escAttr(this.acct?.account_name || this.person?.person_name || this.targetName)}</span>
         <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="ep-summary-cycle" class="ep-select" style="width:auto;min-width:170px;max-width:240px;height:26px;padding:0 8px;font-size:11.5px;box-sizing:border-box;">${cycleOptsHtml}</select>
           <button type="button" id="ep-summary-entire" class="ep-quick-btn ${this.state.periodScope === "ALL" ? "active" : ""}" style="height:26px;padding:0 9px;font-size:11px;" title="${this.tr("Xem toàn bộ các kỳ", "Toggle Entire cycle")}">♾️ Entire cycle</button>
         </span>
-        ${collapsedBadge}${this.mode === "person" ? "" : reconciliationBadge}
         <a class="internal-link" data-href="dashboards/00-Command-Center" href="dashboards/00-Command-Center" style="font-size:11px;">🏠 Command Center</a>
       </summary>
       <div class="ep-summary-row">${imgHtml}<div class="ep-kpis">${row1Kpis}</div></div>
+      <div class="ep-summary-status">
+        ${relationshipBadge}
+        ${this.acct && this.acct.type !== "credit_card" && this.mode !== "person" ? "" : collapsedBadge}
+        <span class="ep-summary-meta">${this.mode === "person" || (this.acct && this.acct.type !== "credit_card") ? "" : reconciliationBadge}</span>
+      </div>
       <div class="ep-year-strip">
         <div class="ep-year-box">
           <span><b>🗓️ ${this.tr("Năm", "Year")} ${this.currentYear}</b> <span style="color:var(--text-muted)">(${curYrStats.count} ${this.tr("GD", "txns")})</span></span>
@@ -647,26 +790,138 @@ class EntityPageView {
     `;
 
     const linkedCards = [];
-    const pushLinkedCard = (roleLabel, icon, name, fallbackWiki) => {
-      const obj = this.acctByName[String(name).toLowerCase()];
-      const wiki = obj ? obj.wiki_path : fallbackWiki;
+    const linkedKeys = new Set();
+    const pushLinkedCard = (roleLabel, icon, objOrName, fallbackWiki, tone = "", tooltipLabel = roleLabel) => {
+      const obj = typeof objOrName === "object"
+        ? objOrName
+        : this.acctByName[String(objOrName).toLowerCase()];
+      const name = obj?.account_name || String(objOrName || "");
+      const key = String(obj?.account_id || name).toLowerCase();
+      if (!name || linkedKeys.has(key)) return;
+      linkedKeys.add(key);
+      const wiki = obj?.wiki_path || fallbackWiki;
       const bal = obj ? Number(obj.available_balance ?? obj.own_balance ?? 0) : null;
       const balColor = bal === null ? "var(--text-muted)" : (bal >= 0 ? "#16a34a" : "#e11d48");
       const balText = bal === null ? "—" : fmtVND(bal);
-      linkedCards.push(`<a class="internal-link ep-linked-card" data-href="${wiki}" href="${wiki}"><span style="color:var(--text-muted);font-size:10.5px;text-transform:uppercase;">${icon} ${roleLabel}</span><b>${name}</b><span style="color:${balColor};font-weight:700;font-variant-numeric:tabular-nums;">${this.tr("Số dư", "Balance")}: ${balText}</span></a>`);
+      const image = obj?.image_url
+        ? `<img src="${escAttr(obj.image_url)}" class="ep-linked-thumb" alt="" />`
+        : `<span class="ep-linked-thumb" style="display:grid;place-items:center;font-size:18px;">${icon}</span>`;
+      linkedCards.push(`
+        <div class="ep-linked-card">
+          <a class="internal-link" data-href="${escAttr(wiki)}" href="${escAttr(wiki)}">${image}</a>
+          <a class="internal-link ep-linked-main ep-tip" data-tip="${escAttr(`${tooltipLabel} — ${name}`)}" data-href="${escAttr(wiki)}" href="${escAttr(wiki)}" style="color:var(--text-normal);text-decoration:none;">
+            <span class="ep-rel-badge ${tone}" title="${escAttr(tooltipLabel)}">${icon} ${escAttr(roleLabel)}</span>
+            <b class="ep-linked-name" title="${escAttr(name)}">${escAttr(name)}</b>
+          </a>
+          <span class="ep-linked-amt" style="color:${balColor};">${balText}${bal === null ? "" : this.amountCopyButton(bal, name)}</span>
+        </div>
+      `);
     };
     if (this.acct) {
+      const normalizedAccountNo = String(this.acct.account_number || "").trim();
+      const uniquePaymentBanks = this.acct.type === "credit_card" && normalizedAccountNo
+        ? (this.snap.balances || []).filter((candidate) =>
+            candidate.type !== "credit_card"
+              && String(candidate.account_number || "").trim() === normalizedAccountNo
+              && candidate.is_active !== false)
+        : [];
+      const inferredPaymentBank = !this.acct.payment_bank_name && uniquePaymentBanks.length === 1
+        ? uniquePaymentBanks[0]
+        : null;
+      const paymentBankName = this.acct.payment_bank_name || inferredPaymentBank?.account_name || "";
       if (this.acct.parent_account_name) {
-        pushLinkedCard(this.tr("TK Gốc", "Parent Account"), "🏦", this.acct.parent_account_name, "accounts/banks/_INDEX");
+        const parent = this.acctByName[String(this.acct.parent_account_name).toLowerCase()];
+        pushLinkedCard(
+          this.acct.type === "credit_card" ? this.tr("Parent", "Parent") : this.tr("Tài khoản gốc", "Parent account"),
+          this.acct.type === "credit_card" ? "🔗" : "🏦",
+          parent || this.acct.parent_account_name,
+          parent?.wiki_path || "accounts/banks/_INDEX",
+          "parent",
+          this.acct.type === "credit_card" ? this.tr("Parent • Shared limit", "Parent • Shared limit") : this.tr("Parent account", "Parent account"),
+        );
+      }
+      const relatedFamily = (this.snap.balances || []).filter((candidate) => {
+        if (candidate.type !== "credit_card" || candidate.account_id === this.acct.account_id) return false;
+        if (this.acct.parent_id) return String(candidate.parent_id || "") === String(this.acct.parent_id);
+        return String(candidate.parent_id || "") === String(this.acct.account_id);
+      });
+      relatedFamily.forEach((candidate) => {
+        const currentIsParent = !this.acct.parent_id;
+        pushLinkedCard(
+          currentIsParent ? this.tr("Child", "Child") : this.tr("Sibling", "Sibling"),
+          "🔗",
+          candidate,
+          candidate.wiki_path,
+          "child",
+          currentIsParent ? this.tr("Child • Shared limit", "Child • Shared limit") : this.tr("Sibling • Shared limit", "Sibling • Shared limit"),
+        );
+      });
+      if (paymentBankName) {
+        const bank = this.acctByName[String(paymentBankName).toLowerCase()];
+        pushLinkedCard(this.tr("Payment bank", "Payment bank"), "🏦", bank || paymentBankName, bank?.wiki_path || "accounts/banks/_INDEX", "", this.tr("Ngân hàng thanh toán", "Payment bank"));
+        (this.snap.balances || [])
+          .filter((candidate) => {
+            if (candidate.type !== "credit_card" || candidate.account_id === this.acct.account_id) return false;
+            const currentFamilyRoot = String(this.acct.parent_id || this.acct.account_id || "");
+            const candidateFamilyRoot = String(candidate.parent_id || candidate.account_id || "");
+            if (currentFamilyRoot === candidateFamilyRoot) return false;
+            const candidateBanks = normalizedAccountNo
+              ? (this.snap.balances || []).filter((b) =>
+                  b.type !== "credit_card"
+                    && String(b.account_number || "").trim() === String(candidate.account_number || "").trim()
+                    && b.is_active !== false)
+              : [];
+            const candidateBankName = candidate.payment_bank_name || (candidateBanks.length === 1 ? candidateBanks[0].account_name : "");
+            return candidateBankName && String(candidateBankName).toLowerCase() === String(paymentBankName).toLowerCase();
+          })
+          .forEach((candidate) => pushLinkedCard(
+            this.tr("Cùng bank", "Same bank"),
+            "💳",
+            candidate,
+            candidate.wiki_path,
+            candidate.parent_id ? "child" : "independent",
+            this.tr("Thẻ cùng bank thanh toán, hạn mức độc lập", "Same payment bank, independent limits"),
+          ));
       }
       if (Array.isArray(this.acct.child_yield_pockets)) {
         this.acct.child_yield_pockets.forEach((yp) => pushLinkedCard(this.tr("Hũ Sinh Lời", "Yield Pocket"), "🌱", yp, "accounts/yield-pockets/" + yp));
       }
-      if (Array.isArray(this.acct.linked_cards)) {
-        this.acct.linked_cards.forEach((cn) => pushLinkedCard(this.tr("Thẻ Liên Kết", "Linked Card"), "💳", cn, "accounts/cards/_INDEX"));
+      const linkedCardsByName = Array.isArray(this.acct.linked_cards)
+        ? this.acct.linked_cards.slice()
+        : [];
+      if (this.acct.type !== "credit_card" && normalizedAccountNo && linkedCardsByName.length === 0) {
+        (this.snap.balances || []).forEach((candidate) => {
+          if (candidate.type === "credit_card"
+              && String(candidate.account_number || "").trim() === normalizedAccountNo
+              && candidate.is_active !== false) {
+            linkedCardsByName.push(candidate.account_name);
+          }
+        });
+      }
+      if (linkedCardsByName.length > 0) {
+        linkedCardsByName.forEach((cn) => {
+          const card = this.acctByName[String(cn).toLowerCase()];
+          const independent = !card?.parent_id;
+          pushLinkedCard(
+            independent ? this.tr("Độc lập", "Independent") : this.tr("Child", "Child"),
+            "💳",
+            card || cn,
+            "accounts/cards/_INDEX",
+            independent ? "independent" : "child",
+            independent ? this.tr("Thẻ độc lập", "Independent card") : this.tr("Thẻ dùng chung hạn mức", "Shared-limit card"),
+          );
+        });
       }
     }
-    if (linkedCards.length > 0) html += `<div class="ep-linked-cards">${linkedCards.join("")}</div>`;
+    if (linkedCards.length > 0) {
+      html += `<details class="ep-relationships" open>
+        <summary>
+          <span>🔗 ${this.tr("Liên kết tài khoản", "Account relationships")}</span>
+          <span class="ep-relationships-count">${linkedCards.length} ${this.tr("liên kết", "links")}</span>
+        </summary>
+        <div class="ep-linked-cards">${linkedCards.join("")}</div>
+      </details>`;
+    }
     const linksParts = [];
     if (this.person) {
       if (this.person.repay_account_name) {
@@ -712,6 +967,19 @@ class EntityPageView {
     }
 
     sec.innerHTML = html;
+    const relationshipDetails = sec.querySelector(".ep-relationships");
+    if (relationshipDetails && window.innerWidth <= 640) {
+      relationshipDetails.open = false;
+    }
+    sec.querySelectorAll(".ep-copy-amount").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.copyValue(btn.getAttribute("data-copy-amount"), btn.getAttribute("data-copy-label") || this.tr("Số tiền", "Amount"));
+      };
+      btn.onmousedown = (e) => e.stopPropagation();
+    });
+    this.bindFloatingTooltips(sec);
     const sumCycle = sec.querySelector("#ep-summary-cycle");
     if (sumCycle) {
       sumCycle.value = this.state.periodScope;
@@ -1632,11 +1900,15 @@ class EntityPageView {
         icon: b.type === "credit_card" ? "💳" : "🏦",
         name: b.account_name,
         wiki: b.wiki_path,
+        image: b.image_url,
+        type: b.type === "credit_card" ? this.tr("Thẻ tín dụng", "Credit card") : (b.is_yield_pocket ? this.tr("Hũ sinh lời", "Yield pocket") : this.tr("Tài khoản ngân hàng", "Bank account")),
       })),
       ...(this.snap.people || []).filter((p) => String(p.person_name || "").toLowerCase().includes(qLower) || String(p.person_label || "").toLowerCase().includes(qLower)).slice(0, 2).map((p) => ({
         icon: "👤",
         name: p.person_name,
         wiki: p.wiki_path,
+        image: p.image_url,
+        type: this.tr("Người đối soát", "Person"),
       })),
     ];
 
@@ -1656,10 +1928,17 @@ class EntityPageView {
       const pObj = t.person_name ? this.personByName[String(t.person_name || "").toLowerCase()] : null;
       const pWiki = pObj?.wiki_path || "";
       const dt = String(t.ngay || t.occurred_at || "").slice(0, 10);
-      return `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;margin-top:6px;border-radius:6px;background:var(--background-primary);border:1px solid var(--background-modifier-border);">
-        <div>
-          <code>${escAttr(String(t.id || "").slice(0, 8))}</code> · <b>${escAttr(t.account_name || "-")}</b> · <span>${dt}</span> · <b>${fmtVND(t.amount)} ₫</b>
-          <span style="color:var(--text-muted);"> — ${escAttr(t.notes || t.shop_name || "-")}</span>
+      const txnImage = accObj?.image_url || pObj?.image_url || "";
+      const txnThumb = txnImage
+        ? `<img src="${escAttr(txnImage)}" class="ep-global-thumb" alt="" />`
+        : `<span class="ep-global-thumb" style="display:grid;place-items:center;font-size:18px;">${accObj?.type === "credit_card" ? "💳" : "🧾"}</span>`;
+      return `<div class="ep-global-result">
+        <div class="ep-global-entity">
+          ${txnThumb}
+          <div class="ep-global-copy">
+            <span class="ep-global-title"><code>${escAttr(String(t.id || "").slice(0, 8))}</code> · ${escAttr(t.account_name || "-")} · ${fmtVND(t.amount)} ₫</span>
+            <span class="ep-global-meta">${escAttr(dt)} · ${escAttr(t.notes || t.shop_name || "-")}</span>
+          </div>
         </div>
         <div style="display:flex;gap:6px;">
           ${accWiki ? `<button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(accWiki)}" data-name="${escAttr(t.account_name)}" data-q="${escAttr(t.id)}">↗ ${this.tr("Mở", "Open")} ${escAttr(t.account_name)}</button>` : ""}
@@ -1669,13 +1948,26 @@ class EntityPageView {
     }).join("");
 
     const entHtml = matchedEntities.length
-      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${matchedEntities.map((e) =>
-          e.wiki ? `<button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(e.wiki)}" data-name="${escAttr(e.name)}" data-q="">${e.icon} ${escAttr(e.name)} ↗</button>` : ""
-        ).join("")}</div>`
+      ? `<div class="ep-global-results">${matchedEntities.map((e) => {
+          if (!e.wiki) return "";
+          const thumb = e.image
+            ? `<img src="${escAttr(e.image)}" class="ep-global-thumb" alt="" />`
+            : `<span class="ep-global-thumb" style="display:grid;place-items:center;font-size:18px;">${e.icon}</span>`;
+          return `<div class="ep-global-result">
+            <div class="ep-global-entity">
+              ${thumb}
+              <div class="ep-global-copy">
+                <span class="ep-global-title">${escAttr(e.name)}</span>
+                <span class="ep-global-meta">${escAttr(e.type)}</span>
+              </div>
+            </div>
+            <button type="button" class="ep-quick-btn ep-gnav-btn" data-wiki="${escAttr(e.wiki)}" data-name="${escAttr(e.name)}" data-q="">↗ ${this.tr("Mở trang", "Open page")}</button>
+          </div>`;
+        }).join("")}</div>`
       : "";
 
     this.globalSuggestBox.style.display = "block";
-    this.globalSuggestBox.innerHTML = `${header}${txnHtml}${entHtml}`;
+    this.globalSuggestBox.innerHTML = `${header}${txnHtml ? `<div class="ep-global-results">${txnHtml}</div>` : ""}${entHtml}`;
     this.globalSuggestBox.querySelectorAll(".ep-gnav-btn").forEach((btn) => {
       btn.onclick = () => {
         this.navigateWithGlobalPrefill(
@@ -1959,7 +2251,9 @@ class EntityPageView {
               const catImgTag = t.category_image_url ? `<img src="${t.category_image_url}" class="ep-acct-ico" alt="" />` : "";
               const catCell = t.category_name ? `<span class="ep-tip" data-tip="${escAttr(t.category_name)}" style="white-space:nowrap;">${catImgTag}${t.category_name}</span>` : "—";
               const notesTxt = t.notes || "—";
-              const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}">${notesTxt}</span>`;
+              const notesWidth = Number(this.colWidths.notes || 240);
+              const notesTextWidth = Math.max(70, notesWidth - 62);
+              const notesCell = `<span class="ep-notes-txt ep-tip" data-tip="${escAttr(notesTxt)}" style="--ep-notes-max-width:${notesTextWidth}px;">${notesTxt}</span>`;
               const totalBack = cls.isWaitingRefund ? 0 : Number(t.total_back || 0);
               const profitVal = cls.isWaitingRefund ? 0 : Number(t.profit || 0);
               const rowCls = cls.isWaitingRefund ? ' class="ep-row-waiting"' : (cls.rowCls ? ` class="${cls.rowCls}"` : "");
@@ -2004,7 +2298,7 @@ class EntityPageView {
                 cycle: `<td><span style="font-family:var(--font-interface);font-weight:600;font-variant-numeric:tabular-nums;">${t.debt_cycle_tag || t.persisted_cycle_tag || "—"}</span></td>`,
                 type: `<td style="white-space:nowrap;"><span class="ep-pill ep-type-pill" style="background:${cls.bg};">${cls.badge}</span>${confirmBtn}${reconciliationMarker}</td>`,
                 account: `<td>${acctCell}</td>`,
-                notes: `<td><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
+                notes: `<td style="${this.colWidths.notes ? `width:${this.colWidths.notes}px;min-width:${this.colWidths.notes}px;max-width:${this.colWidths.notes}px;` : ""}"><div class="ep-notes-wrap">${notesCell}<span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0;">${xferBadge}${syncToggleBtn}</span></div></td>`,
                 person: `<td>${personCell}</td>`,
                 shop: `<td style="text-align:center;">${shopCell}</td>`,
                 amount: `<td class="num" style="color:${cls.amtColor};font-weight:700;${sortColBg("amount")}">${cls.sign}${fmtVND(t.amount)}</td>`,
@@ -2115,6 +2409,20 @@ class EntityPageView {
           th.style.width = `${nextW}px`;
           th.style.minWidth = `${nextW}px`;
           th.style.maxWidth = `${nextW}px`;
+          if (colKey === "notes") {
+            this.txnsBody.querySelectorAll(".ep-notes-txt").forEach((el) => {
+              el.style.setProperty("--ep-notes-max-width", `${Math.max(70, nextW - 62)}px`);
+            });
+            const index = Array.from(th.parentElement.children).indexOf(th);
+            this.txnsBody.querySelectorAll("tbody tr").forEach((row) => {
+              const cell = row.children[index];
+              if (cell) {
+                cell.style.width = `${nextW}px`;
+                cell.style.minWidth = `${nextW}px`;
+                cell.style.maxWidth = `${nextW}px`;
+              }
+            });
+          }
           this.colWidths[colKey] = nextW;
         };
         const onUp = () => {

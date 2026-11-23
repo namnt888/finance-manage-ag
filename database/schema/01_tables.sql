@@ -37,6 +37,21 @@ CREATE TABLE IF NOT EXISTS public.accounts (
   fx_fee_on_refund BOOLEAN DEFAULT false
 );
 
+CREATE TABLE IF NOT EXISTS public.account_relationships (
+  id TEXT PRIMARY KEY,
+  account_id UUID NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
+  related_account_id UUID NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
+  relation_type TEXT NOT NULL,
+  label TEXT,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(account_id, related_account_id, relation_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_relationships_account
+  ON public.account_relationships(account_id, relation_type);
+CREATE INDEX IF NOT EXISTS idx_account_relationships_related
+  ON public.account_relationships(related_account_id, relation_type);
+
 -- 2. categories
 CREATE TABLE IF NOT EXISTS public.categories (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -175,8 +190,12 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   recon_status TEXT DEFAULT 'unreconciled',
   reconciled_at TIMESTAMPTZ,
   reconciled_by TEXT,
-  recon_checkpoint_id UUID
+  recon_checkpoint_id UUID,
+  idempotency_key TEXT UNIQUE
 );
+
+CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard
+  ON public.transactions(account_id, type, amount, occurred_at, notes, status, created_at);
 
 CREATE TABLE IF NOT EXISTS public.reconciliation_checkpoints (
   id UUID PRIMARY KEY,

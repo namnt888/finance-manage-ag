@@ -24,6 +24,7 @@ class AccountsCardGridView {
     this.Notice = Notice;
     this.snap = null;
     this.cbByAcct = {};
+    this.acctByName = {};
     this.state = {
       search: "",
       typeFilter: "ALL",
@@ -44,6 +45,47 @@ class AccountsCardGridView {
       target = new Date(now.getFullYear(), nextMo, Math.min(d, maxD));
     }
     return Math.round((target - today) / 86400000);
+  }
+
+  formatCheckpointAt(value) {
+    const parsed = new Date(value || "");
+    if (Number.isNaN(parsed.getTime())) return "—";
+    try {
+      return new Intl.DateTimeFormat("vi-VN", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(parsed);
+    } catch (e) {
+      return parsed.toISOString().replace("T", " ").slice(0, 16);
+    }
+  }
+
+  amountCopyButton(value, label = "Số tiền") {
+    return `<button type="button" class="acg-copy-amount" data-copy-amount="${Math.round(Number(value || 0))}" data-copy-label="${label}" title="Sao chép số tiền">⧉</button>`;
+  }
+
+  async copyValue(value, label) {
+    const text = String(value ?? "");
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (e) {}
+    if (!copied) {
+      const el = document.createElement("textarea");
+      el.value = text;
+      el.style.cssText = "position:fixed;opacity:0;";
+      document.body.appendChild(el);
+      el.select();
+      try { copied = document.execCommand("copy"); } catch (e) {}
+      el.remove();
+    }
+    if (typeof this.Notice === "function") new this.Notice(copied ? `📋 ${label}: ${text}` : "Không thể sao chép");
   }
 
   formatCycleRange(cycleTag, billingDay) {
@@ -90,20 +132,36 @@ class AccountsCardGridView {
       .acg-card-name { font-size: 13.5px; font-weight: 800; text-decoration: none !important; color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .acg-card-name:hover { color: var(--interactive-accent); }
       .acg-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+      .acg-card-badges { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
+      .acg-role { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; background: rgba(100,116,139,0.14); color: var(--text-muted); font-size: 9.5px; font-weight: 800; text-transform: uppercase; }
+      .acg-role.parent { background: rgba(124,58,237,0.14); color: #7c3aed; }
+      .acg-role.child { background: rgba(2,132,199,0.14); color: #0284c7; }
+      .acg-role.bank { background: rgba(3,105,161,0.14); color: #0369a1; }
       .acg-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
       .acg-m-box { background: var(--background-secondary); border-radius: 7px; padding: 6px 8px; }
       .acg-m-lbl { font-size: 10px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; }
-      .acg-m-val { font-size: 13.5px; font-weight: 800; margin-top: 1px; }
+      .acg-m-val { display: flex; align-items: center; gap: 4px; font-size: 13.5px; font-weight: 800; margin-top: 1px; }
+      .acg-copy-amount { width: 21px; height: 19px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: pointer; line-height: 1; opacity: 0.65; }
+      .acg-copy-amount:hover { opacity: 1; border-color: var(--background-modifier-border); color: var(--interactive-accent); background: var(--background-primary); }
       .acg-bar-bg { width: 100%; height: 6px; background: rgba(148,163,184,0.22); border-radius: 999px; overflow: hidden; }
       .acg-bar-fg { height: 100%; border-radius: 999px; }
       .acg-row-info { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
       .acg-cb-box { border-top: 1px dashed var(--background-modifier-border); padding-top: 7px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+      .acg-payment-link { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--background-modifier-border); background: var(--background-secondary); text-decoration: none !important; color: var(--text-normal); }
+      .acg-payment-link:hover { border-color: var(--interactive-accent); }
+      .acg-payment-thumb { width: 24px; height: 24px; object-fit: contain; border-radius: 5px; flex-shrink: 0; }
+      .acg-recon { display: flex; align-items: center; gap: 5px; padding-top: 7px; border-top: 1px dashed var(--background-modifier-border); color: #7c3aed; font-size: 10.5px; font-weight: 700; }
     `;
     root.appendChild(style);
   }
 
   buildLatestCashbackIndex() {
     this.cbByAcct = {};
+    this.acctByName = {};
+    for (const account of (this.snap.balances || [])) {
+      if (account.account_name) this.acctByName[String(account.account_name).toLowerCase()] = account;
+      if (account.account_id) this.acctByName[String(account.account_id).toLowerCase()] = account;
+    }
     for (const c of (this.snap.cashback || [])) {
       const k = String(c.account_name || "").toLowerCase();
       if (!k) continue;
@@ -117,6 +175,38 @@ class AccountsCardGridView {
     const isCC = a.type === "credit_card";
     const cb = this.cbByAcct[String(a.account_name || "").toLowerCase()] || null;
     const dueDays = isCC ? this.daysUntilDue(a.payment_due_day) : null;
+    const hasChildren = isCC && (this.snap.balances || []).some((candidate) =>
+      candidate.type === "credit_card" && String(candidate.parent_id || "") === String(a.account_id || ""));
+    const roleBadge = isCC
+      ? (a.parent_id
+        ? `<span class="acg-role child">🔗 Child • Hạn mức gộp</span>`
+        : (hasChildren
+          ? `<span class="acg-role parent">🔗 Parent • Hạn mức gộp</span>`
+          : `<span class="acg-role">Thẻ độc lập</span>`))
+      : (a.is_yield_pocket ? `<span class="acg-role child">🌱 Hũ con</span>` : "");
+    const reconHtml = a.last_reconciliation
+      ? `<div class="acg-recon">🔒 Chốt ${this.formatCheckpointAt(a.last_reconciliation.checkpoint_at)} ICT • ${a.last_reconciliation.reconciled_by || "manual"}</div>`
+      : "";
+    const accountNo = String(a.account_number || "").trim();
+    const inferredBanks = isCC && accountNo
+      ? (this.snap.balances || []).filter((candidate) =>
+          candidate.type !== "credit_card"
+            && String(candidate.account_number || "").trim() === accountNo
+            && candidate.is_active !== false)
+      : [];
+    const paymentBankName = a.payment_bank_name || (inferredBanks.length === 1 ? inferredBanks[0].account_name : "");
+    const paymentBank = paymentBankName
+      ? (this.acctByName[String(paymentBankName).toLowerCase()] || null)
+      : null;
+    const paymentLinkHtml = paymentBankName
+      ? (() => {
+          const wiki = paymentBank?.wiki_path || "accounts/banks/_INDEX";
+          const thumb = paymentBank?.image_url
+            ? `<img src="${paymentBank.image_url}" class="acg-payment-thumb" alt="" />`
+            : `<span class="acg-payment-thumb" style="display:grid;place-items:center;">🏦</span>`;
+          return `<a class="internal-link acg-payment-link" data-href="${wiki}" href="${wiki}">${thumb}<span style="min-width:0;"><span class="acg-role bank">Payment bank</span> <b>${paymentBankName}</b></span><span style="margin-left:auto;">↗</span></a>`;
+        })()
+      : "";
 
     const logoHtml = a.image_url
       ? `<img src="${a.image_url}" class="acg-card-logo" alt="" />`
@@ -147,15 +237,16 @@ class AccountsCardGridView {
         <div class="acg-card">
           <div class="acg-card-hdr">
             <div class="acg-card-title">${logoHtml}${nameHtml}</div>
-            ${acctNoBadge || pocketTag}
+            <div class="acg-card-badges">${roleBadge}${acctNoBadge || pocketTag}</div>
           </div>
           <div class="acg-metrics" style="grid-template-columns:1fr;">
             <div class="acg-m-box" style="background:${avail >= 0 ? "rgba(22,163,74,0.09)" : "rgba(225,29,72,0.09)"};border-color:${avail >= 0 ? "rgba(22,163,74,0.38)" : "rgba(225,29,72,0.38)"};">
               <div class="acg-m-lbl">Số dư khả dụng</div>
-              <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};font-size:15px;">${fmtVND(avail)}</div>
+              <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};font-size:15px;"><span>${fmtVND(avail)}</span>${this.amountCopyButton(avail, "Số dư khả dụng")}</div>
             </div>
           </div>
           ${a.is_yield_pocket || (a.child_yield_pockets && a.child_yield_pockets.length) ? `<div class="acg-row-info"><span>${pocketTag}</span><span>${a.child_yield_pockets && a.child_yield_pockets.length ? `${a.child_yield_pockets.length} hũ con` : ""}</span></div>` : ""}
+          ${reconHtml}
         </div>
       `;
     }
@@ -204,16 +295,16 @@ class AccountsCardGridView {
       <div class="acg-card">
         <div class="acg-card-hdr">
           <div class="acg-card-title">${logoHtml}${nameHtml}</div>
-          ${acctNoBadge}
+          <div class="acg-card-badges">${roleBadge}${acctNoBadge}</div>
         </div>
         <div class="acg-metrics">
           <div class="acg-m-box" style="background:${avail >= 0 ? "rgba(22,163,74,0.09)" : "rgba(225,29,72,0.09)"};border-color:${avail >= 0 ? "rgba(22,163,74,0.38)" : "rgba(225,29,72,0.38)"};">
             <div class="acg-m-lbl">Khả dụng</div>
-            <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};">${fmtVND(avail)}</div>
+            <div class="acg-m-val" style="color:${avail >= 0 ? "#16a34a" : "#e11d48"};"><span>${fmtVND(avail)}</span>${this.amountCopyButton(avail, "Khả dụng")}</div>
           </div>
           <div class="acg-m-box">
             <div class="acg-m-lbl">Dư nợ (${utilPct}%)</div>
-            <div class="acg-m-val" style="color:${debt > 0 ? "#e11d48" : "var(--text-muted)"};">${fmtVND(debt)}</div>
+            <div class="acg-m-val" style="color:${debt > 0 ? "#e11d48" : "var(--text-muted)"};"><span>${fmtVND(debt)}</span>${this.amountCopyButton(debt, "Dư nợ")}</div>
           </div>
         </div>
         <div class="acg-bar-bg" title="Sử dụng ${fmtVND(debt)} / ${fmtVND(limit)}"><div class="acg-bar-fg" style="width:${utilPct}%;background:${utilColor};"></div></div>
@@ -221,7 +312,9 @@ class AccountsCardGridView {
           <span>Hạn mức: <b style="color:var(--text-normal);">${fmtShort(limit)}</b></span>
           <span>SK ${a.billing_day || "—"} • TT ${a.payment_due_day || "—"} ${dueBadge}</span>
         </div>
+        ${paymentLinkHtml}
         ${cbHtml}
+        ${reconHtml}
       </div>
     `;
   }
@@ -357,6 +450,14 @@ class AccountsCardGridView {
         </div>
       </details>
     `).join("");
+
+    this.groupsEl.querySelectorAll(".acg-copy-amount").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.copyValue(btn.getAttribute("data-copy-amount"), btn.getAttribute("data-copy-label") || "Số tiền");
+      };
+    });
 
     if (this.clearBtn) this.clearBtn.classList.toggle("visible", this.state.search.trim() !== "");
   }

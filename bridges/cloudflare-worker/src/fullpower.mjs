@@ -1,8 +1,8 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 
-export const SCHEMA_VERSION = "2026.11.23.1";
-export const MIGRATION_VERSION = "06_add_reconciliation_checkpoints";
+export const SCHEMA_VERSION = "2026.11.23.3";
+export const MIGRATION_VERSION = "08_add_transaction_idempotency";
 export const CURRENCY = "VND";
 
 // Non-economic ledger flows excluded from analytics by default; callers may override.
@@ -20,6 +20,8 @@ const EXPECTED_MIGRATION_TABLES = [
   ["05_add_write_reliability", "finance_idempotency"],
   ["05_add_write_reliability", "transaction_audit_log"],
   ["06_add_reconciliation_checkpoints", "reconciliation_checkpoints"],
+  ["07_add_account_relationships", "account_relationships"],
+  ["08_add_transaction_idempotency", "transactions:idempotency_key"],
 ];
 
 export class BridgeError extends Error {
@@ -177,6 +179,9 @@ export function createFullPowerTools(deps) {
   async function databaseStatus(env) {
     const probe = await probeDatabase(env);
     const present = new Set(probe.migration_tables);
+    if (Array.isArray(probe.transaction_columns) && probe.transaction_columns.includes("idempotency_key")) {
+      present.add("transactions:idempotency_key");
+    }
     let migration = null;
     for (const [version, table] of EXPECTED_MIGRATION_TABLES) {
       if (present.has(table)) migration = version;
@@ -1049,10 +1054,17 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     }
     if (!categoryCache.get(key.toLowerCase())) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${key}`);
   };
+  const assertIdempotencyKey = (value, field) => {
+    if (value === undefined || value === null || value === "") return;
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(String(value).trim())) {
+      throw new BridgeError("VALIDATION_ERROR", `${field} must be 8-128 chars of letters, digits, '.', '_', ':' or '-'`);
+    }
+  };
 
   if (toolName === "submit_finance_transaction") {
     validateAmount(args.amount, "amount");
     validateType(args.type, "type");
+    assertIdempotencyKey(args.idempotency_key, "idempotency_key");
     await assertAccount(args.account_name, "account_name");
     await assertCategory(args.category_name, "category_name");
     if (String(args.type).trim().toLowerCase() === "transfer") {
@@ -1089,8 +1101,10 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     const items = Array.isArray(args.transactions) ? args.transactions : [];
     if (!items.length) throw new BridgeError("VALIDATION_ERROR", "transactions array is required and must be non-empty");
     if (items.length > 100) throw new BridgeError("VALIDATION_ERROR", "a batch accepts at most 100 transactions");
+    assertIdempotencyKey(args.idempotency_key, "idempotency_key");
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index] || {};
+      assertIdempotencyKey(item.idempotency_key, `transactions[${index}].idempotency_key`);
       validateAmount(item.amount, `transactions[${index}].amount`);
       validateType(item.type, `transactions[${index}].type`);
       await assertAccount(item.account_name, `transactions[${index}].account_name`);

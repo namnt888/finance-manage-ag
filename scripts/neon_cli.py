@@ -136,12 +136,34 @@ def generate_vault_snapshot():
             WHERE is_active = true AND parent_id IS NOT NULL AND type IN ('bank', 'savings')
             GROUP BY parent_id
         ),
-        cleared_cards AS (
-            SELECT bi.cleared_account_id AS bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
+        payment_links AS (
+            SELECT DISTINCT r.account_id AS card_id, r.related_account_id AS bank_id
+            FROM public.account_relationships r
+            WHERE r.relation_type = 'payment_bank'
+            UNION
+            SELECT DISTINCT bi.target_account_id AS card_id, bi.cleared_account_id AS bank_id
             FROM public.batch_items bi
-            JOIN public.accounts a ON a.id = bi.target_account_id
             WHERE bi.cleared_account_id IS NOT NULL
-            GROUP BY bi.cleared_account_id
+        ),
+        payment_bank_by_card AS (
+            SELECT card_id, bank_id AS payment_bank_id
+            FROM (
+                SELECT card_id, bank_id,
+                       ROW_NUMBER() OVER (PARTITION BY card_id ORDER BY CAST(bank_id AS TEXT)) AS rn
+                FROM payment_links
+            ) ranked
+            WHERE rn = 1
+        ),
+        payment_banks AS (
+            SELECT pb.card_id, b.id AS payment_bank_id, b.name AS payment_bank_name, b.image_url AS payment_bank_image_url
+            FROM payment_bank_by_card pb
+            JOIN public.accounts b ON b.id = pb.payment_bank_id
+        ),
+        cleared_cards AS (
+            SELECT pl.bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
+            FROM payment_links pl
+            JOIN public.accounts a ON a.id = pl.card_id
+            GROUP BY pl.bank_id
         ),
         batch_sources AS (
             SELECT DISTINCT source_account_id FROM public.batches WHERE source_account_id IS NOT NULL
@@ -152,6 +174,7 @@ def generate_vault_snapshot():
             v.own_credit_limit, v.effective_credit_limit, v.own_balance, v.available_balance,
             (v.effective_credit_limit - v.available_balance) AS utilized_debt,
             a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name,
+            pb.payment_bank_id, pb.payment_bank_name, pb.payment_bank_image_url,
             (a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings')) AS is_yield_pocket,
             COALESCE(cp.pocket_names, ARRAY[]::text[]) AS child_yield_pockets,
             COALESCE(cc.card_names, ARRAY[]::text[]) AS linked_cards,
@@ -165,6 +188,7 @@ def generate_vault_snapshot():
         FROM public.v_account_available_balance v
         JOIN public.accounts a ON a.id = v.account_id
         LEFT JOIN public.accounts p ON p.id = a.parent_id
+        LEFT JOIN payment_banks pb ON pb.card_id = v.account_id
         LEFT JOIN child_pockets cp ON cp.parent_id = v.account_id
         LEFT JOIN cleared_cards cc ON cc.bank_id = v.account_id
         LEFT JOIN batch_sources bs ON bs.source_account_id = v.account_id
@@ -305,6 +329,22 @@ def generate_vault_snapshot():
         LIMIT 150
     """).get("rows", [])
 
+    autopay_cycles = run_sql("""
+        SELECT c.id AS cycle_id, c.cycle_month, c.cluster_key, c.cluster_name,
+               c.source_bank_id, bank.name AS source_account_name,
+               c.payment_due_day, c.due_date, c.status, c.total_amount,
+               c.funded_confirmed_at, c.completed_at, c.last_notified_stage,
+               c.notes, c.created_at, c.updated_at,
+               i.id AS item_id, i.card_account_id, card.name AS card_account_name,
+               i.statement_amount, i.status AS item_status,
+               i.bank_out_txn_id, i.card_in_txn_id
+        FROM public.card_autopay_cycles c
+        LEFT JOIN public.card_autopay_items i ON i.cycle_id = c.id
+        LEFT JOIN public.accounts bank ON bank.id = c.source_bank_id
+        LEFT JOIN public.accounts card ON card.id = i.card_account_id
+        ORDER BY c.due_date ASC, c.cycle_month ASC, i.created_at ASC
+    """).get("rows", [])
+
     services = run_sql("""
         SELECT
             s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active,
@@ -374,6 +414,7 @@ def generate_vault_snapshot():
         "cashback_rules": cashback_rules,
         "debts": debts,
         "batches": batches,
+        "autopay_cycles": autopay_cycles,
         "services": services,
         "subscriptions": subscriptions,
     }

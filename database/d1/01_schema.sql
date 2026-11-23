@@ -34,6 +34,21 @@ CREATE TABLE IF NOT EXISTS accounts (
   fx_fee_on_refund INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS account_relationships (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  related_account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  relation_type TEXT NOT NULL,
+  label TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(account_id, related_account_id, relation_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_relationships_account
+  ON account_relationships(account_id, relation_type);
+CREATE INDEX IF NOT EXISTS idx_account_relationships_related
+  ON account_relationships(related_account_id, relation_type);
+
 CREATE TABLE IF NOT EXISTS categories (
   id TEXT PRIMARY KEY,
   code TEXT,
@@ -134,8 +149,12 @@ CREATE TABLE IF NOT EXISTS transactions (
   recon_checkpoint_id TEXT,
   not_calculate_balance INTEGER DEFAULT 0,
   is_sync_sheet INTEGER DEFAULT 1,
-  cancelled_at TEXT
+  cancelled_at TEXT,
+  idempotency_key TEXT UNIQUE
 );
+
+CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard
+  ON transactions(account_id, type, amount, occurred_at, notes, status, created_at);
 
 CREATE TABLE IF NOT EXISTS reconciliation_checkpoints (
   id TEXT PRIMARY KEY,

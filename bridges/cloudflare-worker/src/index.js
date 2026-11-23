@@ -531,6 +531,7 @@ function computeCycleTagJs(isoStr, billingDay) {
 
 async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
   const txnId = crypto.randomUUID();
+  const idempotencyKey = String(parsed.idempotency_key || "").trim() || null;
   const accountName = String(parsed.account_name || "").trim().toLowerCase();
   const acctRows = lookup
     ? [lookup.accountsByName.get(accountName)].filter(Boolean)
@@ -540,7 +541,7 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
   const amount = Math.abs(Number(parsed.amount || 0));
   const txnType = String(parsed.type || "expense").toLowerCase();
   const occurredAt = normalizeOccurredAt(parsed.occurred_at);
-  const notes = parsed.notes || "Auto-submitted via Online Bridge";
+  const notes = String(parsed.notes || "Auto-submitted via Online Bridge").trim();
   const statements = [];
 
   if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
@@ -557,14 +558,14 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
       const cycNow = computeCycleTagJs(occurredAt, null);
       statements.push(
         {
-          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
-                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7)`,
-          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes}) [txn:${txnId}]`, cycNow],
+          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
+                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7, $8)`,
+          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-out` : null],
         },
         {
-          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag)
-                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7)`,
-          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`, cycNow],
+          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
+                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7, $8)`,
+          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-in` : null],
         },
       );
       execAcct = parentAcct;
@@ -657,27 +658,27 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
         sql: `INSERT INTO public.transactions (
                 id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
                 occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
-              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16)`,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
         params: [
-          txnId, amount, parsed.subtype || null, execAcct.id, targetAccount.id,
-          personId, shopId, parsed.shop_source || null, occurredAt, notes,
+          pairedTxnId, amount, parsed.subtype || null, targetAccount.id, execAcct.id,
+          personId, shopId, parsed.shop_source || null, occurredAt,
+          `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`,
           persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-          categoryRows[0].id,
+          categoryRows[0].id, idempotencyKey ? `${idempotencyKey}:paired` : null,
         ],
       },
       {
         sql: `INSERT INTO public.transactions (
                 id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
                 occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
-              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16)`,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
         params: [
-          pairedTxnId, amount, parsed.subtype || null, targetAccount.id, execAcct.id,
-          personId, shopId, parsed.shop_source || null, occurredAt,
-          `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`,
+          txnId, amount, parsed.subtype || null, execAcct.id, targetAccount.id,
+          personId, shopId, parsed.shop_source || null, occurredAt, notes,
           persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-          categoryRows[0].id,
+          categoryRows[0].id, idempotencyKey,
         ],
       },
     );
@@ -686,19 +687,28 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
       sql: `INSERT INTO public.transactions (
               id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
               occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17)`,
+              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18)`,
       params: [
         txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
         personId, shopId, parsed.shop_source || null, occurredAt, notes,
         persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-        categoryRows[0].id,
+        categoryRows[0].id, idempotencyKey,
       ],
     });
   }
 
+  const primaryFingerprint = {
+    account_id: execAcct.id,
+    type: txnType === "transfer" ? "expense" : txnType,
+    amount,
+    occurred_at: occurredAt,
+    notes,
+  };
   return {
     statements,
+    primary_statement_index: statements.length - 1,
+    primary_fingerprint: primaryFingerprint,
     result: {
       id: txnId,
       paired_transaction_id: pairedTxnId,
@@ -715,14 +725,109 @@ async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
       debt_cycle_tag: debtCycle,
       person_name: parsed.person_name || null,
       is_sync_sheet: parsed.is_sync_sheet !== false,
+      idempotency_key: idempotencyKey,
     },
   };
 }
 
+function sqlStatementChangeCount(result) {
+  return Number(result?.rowsAffected ?? result?.changes ?? result?.meta?.changes ?? 0);
+}
+
+function guardPreparedTransaction(prepared, parsed, batchAllowDuplicate = false) {
+  const fingerprint = prepared.primary_fingerprint;
+  const idempotencyKey = String(prepared.result?.idempotency_key || parsed.idempotency_key || "").trim() || null;
+  const allowDuplicate = parsed.allow_duplicate === true || batchAllowDuplicate === true;
+  if (!idempotencyKey && allowDuplicate) return { ...prepared, guarded_statements: prepared.statements };
+
+  const guardedStatements = prepared.statements.map((statement) => {
+    const values = statement.sql.match(/\bVALUES\s*\(([\s\S]*)\)\s*$/i);
+    if (!values) throw new BridgeError("DUPLICATE_GUARD_ERROR", "transaction INSERT could not be guarded");
+    const params = [...statement.params];
+    const add = (value) => { params.push(value); return `$${params.length}`; };
+    const keyRef = idempotencyKey ? add(idempotencyKey) : null;
+    const accountRef = add(fingerprint.account_id);
+    const typeRef = add(fingerprint.type);
+    const amountRef = add(fingerprint.amount);
+    const occurredRef = add(fingerprint.occurred_at);
+    const notesRef = add(fingerprint.notes || "");
+    const conditions = [];
+    if (keyRef) conditions.push(`idempotency_key = ${keyRef}`);
+    if (!allowDuplicate) {
+      conditions.push(`(
+        status = 'posted'
+        AND account_id = ${accountRef}
+        AND type = ${typeRef}
+        AND amount = ${amountRef}
+        AND occurred_at = ${occurredRef}
+        AND COALESCE(notes, '') = ${notesRef}
+        AND (
+          julianday(created_at) >= julianday('now', '-10 minutes')
+          OR (
+            date(created_at) = date('now')
+            AND julianday(occurred_at) = julianday(${occurredRef})
+          )
+        )
+      )`);
+    }
+    const predicate = conditions.length ? conditions.join(" OR ") : "0";
+    const prefix = statement.sql.slice(0, values.index).trimEnd();
+    return {
+      sql: `${prefix} SELECT ${values[1]} WHERE NOT EXISTS (
+        SELECT 1 FROM public.transactions WHERE ${predicate}
+      ) ON CONFLICT(idempotency_key) DO NOTHING`,
+      params,
+    };
+  });
+  return { ...prepared, guarded_statements: guardedStatements };
+}
+
+async function findDuplicateTransaction(env, prepared) {
+  const fingerprint = prepared.primary_fingerprint;
+  const idempotencyKey = String(prepared.result?.idempotency_key || "").trim() || null;
+  const rows = await queryPrimary(
+    env,
+    `SELECT id, amount, type, account_id, occurred_at, notes, created_at, status,
+            idempotency_key, persisted_cycle_tag, debt_cycle_tag
+     FROM public.transactions
+     WHERE (${idempotencyKey ? "idempotency_key = $1 OR (" : ""}
+              status = 'posted'
+              AND account_id = ${idempotencyKey ? "$2" : "$1"}
+              AND type = ${idempotencyKey ? "$3" : "$2"}
+              AND amount = ${idempotencyKey ? "$4" : "$3"}
+              AND occurred_at = ${idempotencyKey ? "$5" : "$4"}
+              AND COALESCE(notes, '') = ${idempotencyKey ? "$6" : "$5"}
+            ${idempotencyKey ? ")" : ""}
+       )
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    idempotencyKey
+      ? [idempotencyKey, fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""]
+      : [fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""],
+  );
+  return rows[0] || null;
+}
+
+function duplicateSubmitResult(prepared, original) {
+  return {
+    ...prepared.result,
+    id: original?.id || prepared.result.id,
+    duplicate_skipped: true,
+    inserted: false,
+    warning_code: "DUPLICATE_TRANSACTION_SKIPPED",
+    warning: "A matching posted transaction already exists; no ledger row was inserted.",
+    original_transaction: original,
+  };
+}
+
 async function submitParsedTxnToSqlite(env, parsed) {
-  const prepared = await prepareParsedTxnToSqlite(env, parsed);
-  await executeSqlTransaction(env, prepared.statements);
-  return prepared.result;
+  const prepared = guardPreparedTransaction(await prepareParsedTxnToSqlite(env, parsed), parsed);
+  const results = await executeSqlTransaction(env, prepared.guarded_statements);
+  const primaryResult = results[prepared.primary_statement_index];
+  if (sqlStatementChangeCount(primaryResult) === 0) {
+    return duplicateSubmitResult(prepared, await findDuplicateTransaction(env, prepared));
+  }
+  return { ...prepared.result, inserted: true, duplicate_skipped: false };
 }
 
 async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
@@ -795,12 +900,14 @@ async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
       ]);
       return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt };
     },
-    syncSheet: (txnResult, signal) => syncPersonSheetFromWorker(
-      env,
-      parsed.person_name,
-      txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag,
-      signal
-    ),
+    syncSheet: (txnResult, signal) => txnResult?.duplicate_skipped
+      ? Promise.resolve({ status: "skipped_duplicate" })
+      : syncPersonSheetFromWorker(
+          env,
+          parsed.person_name,
+          txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag,
+          signal
+        ),
     sheetEnabled: Boolean(parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
     sheetTimeoutMs: gasSyncTimeoutMs(env),
     onCommitted,
@@ -833,10 +940,29 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
           categoriesByCode: new Map(categories.filter((row) => row.code).map((row) => [String(row.code).trim().toLowerCase(), row])),
           shopsByName: new Map(shops.map((row) => [String(row.name).trim().toLowerCase(), row])),
         };
-        const prepared = await Promise.all(items.map((item) => prepareParsedTxnToSqlite(env, item, lookup)));
-        await executeSqlTransaction(env, prepared.flatMap((entry) => entry.statements));
+        const prepared = await Promise.all(items.map(async (item) =>
+          guardPreparedTransaction(
+            await prepareParsedTxnToSqlite(env, item, lookup),
+            item,
+            args.allow_duplicate === true,
+          )));
+        const execution = await executeSqlTransaction(env, prepared.flatMap((entry) => entry.guarded_statements));
+        let statementOffset = 0;
         for (let index = 0; index < prepared.length; index += 1) {
-          results.push({ index, transaction: { ...prepared[index].result } });
+          const entry = prepared[index];
+          const primaryResult = execution[statementOffset + entry.primary_statement_index];
+          statementOffset += entry.guarded_statements.length;
+          if (sqlStatementChangeCount(primaryResult) === 0) {
+            results.push({
+              index,
+              transaction: duplicateSubmitResult(entry, await findDuplicateTransaction(env, entry)),
+            });
+          } else {
+            results.push({
+              index,
+              transaction: { ...entry.result, inserted: true, duplicate_skipped: false },
+            });
+          }
         }
       } else {
         for (let index = 0; index < items.length; index += 1) {
@@ -845,23 +971,31 @@ async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
             skip_sheet_sync: true,
             skip_account_summary: true,
           });
-          results.push({ index, transaction });
+          results.push({
+            index,
+            transaction: { ...transaction, inserted: transaction?.duplicate_skipped !== true, duplicate_skipped: false },
+          });
         }
       }
 
       for (let index = 0; index < results.length; index += 1) {
         const item = items[index];
         const result = results[index].transaction;
-        if (result?.executed_account) touchedAccounts.add(result.executed_account);
-        if (result?.target_account_name) touchedAccounts.add(result.target_account_name);
-        if (item.account_name) touchedAccounts.add(item.account_name);
+        if (result?.inserted && result?.executed_account) touchedAccounts.add(result.executed_account);
+        if (result?.inserted && result?.target_account_name) touchedAccounts.add(result.target_account_name);
+        if (result?.inserted && item.account_name) touchedAccounts.add(item.account_name);
         const cycle = result?.debt_cycle_tag || result?.persisted_cycle_tag;
-        if (item.person_name && cycle) {
+        if (result?.inserted && item.person_name && cycle) {
           debtTargets.add(`${item.person_name}|||${cycle}`);
           if (doSyncSheet && item.is_sync_sheet !== false) syncTargets.add(`${item.person_name}|||${cycle}`);
         }
       }
-      return { count: results.length, results };
+      return {
+        count: results.length,
+        inserted_count: results.filter((entry) => entry.transaction?.inserted).length,
+        duplicate_skipped_count: results.filter((entry) => entry.transaction?.duplicate_skipped).length,
+        results,
+      };
     },
     readCommitted: async (committed) => {
       const [updatedAccounts, updatedDebts] = await Promise.all([
@@ -2044,7 +2178,7 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.23.1";
+const BRIDGE_VERSION = "2026.11.23.3";
 
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
@@ -2181,13 +2315,15 @@ async function probeFinanceDatabase(env, { includeCounts = false } = {}) {
          (SELECT COUNT(*) FROM public.accounts) AS accounts_count,
          (SELECT COUNT(*) FROM public.transactions) AS transactions_count,
          (SELECT COUNT(*) FROM public.people) AS people_count,
+         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
-            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints')) AS migration_tables`
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints', 'account_relationships')) AS migration_tables`
     : `SELECT
+         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
-            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints')) AS migration_tables`;
+            AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints', 'account_relationships')) AS migration_tables`;
   let activeDatabase = null;
   let rows = [];
   let primaryError = null;
@@ -2239,6 +2375,7 @@ async function probeFinanceDatabase(env, { includeCounts = false } = {}) {
       people: { count: Number(row.people_count || 0) },
     } : null,
     migration_tables: migrationTables,
+    transaction_columns: String(row.transaction_columns || "").split(",").filter(Boolean),
     latency_ms: duration,
     db_ms: duration,
     duration_ms: duration,
@@ -3468,7 +3605,7 @@ const BRIDGE_TOOLS = [
   },
     {
     name: "submit_finance_transaction",
-    description: "Atomically submit one transaction to Turso/libSQL (never the D1 fallback). type=transfer requires target_account_name/to_account_id and creates linked expense+income legs in one batch, returning both UUIDs.",
+      description: "Preview or atomically submit one transaction to Turso/libSQL. confirm defaults false and never writes. type=transfer requires target_account_name/to_account_id and creates linked expense+income legs in one confirmed batch. Duplicate fingerprints are rejected unless allow_duplicate=true.",
     inputSchema: {
       type: "object",
       required: ["amount", "type", "account_name", "category_name"],
@@ -3490,6 +3627,8 @@ const BRIDGE_TOOLS = [
         persisted_cycle_tag: { type: "string", description: "Optional YYYY-MM card cycle; defaults from occurred_at and account billing day" },
         debt_cycle_tag: { type: "string", description: "Optional YYYY-MM person-debt cycle; defaults to persisted cycle for person transactions" },
         is_sync_sheet: { type: "boolean", default: true },
+        allow_duplicate: { type: "boolean", default: false, description: "Explicit override for the 10-minute/exact-timestamp duplicate guard" },
+        confirm: { type: "boolean", default: false, description: "Preview only unless true" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
@@ -3521,10 +3660,14 @@ const BRIDGE_TOOLS = [
               cashback_share_percent: { type: "number", default: 0 },
               cashback_share_fixed: { type: "number", default: 0 },
               is_sync_sheet: { type: "boolean", default: true },
+              allow_duplicate: { type: "boolean", default: false, description: "Override duplicate guard for this transaction only" },
+              idempotency_key: { type: "string", description: "Optional unique key stored on this transaction" },
             },
           },
         },
         sync_sheet: { type: "boolean", default: true },
+        allow_duplicate: { type: "boolean", default: false, description: "Override duplicate guard for the full batch" },
+        confirm: { type: "boolean", default: false, description: "Preview only unless true" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
       },
     },
@@ -3687,12 +3830,62 @@ const IDEMPOTENT_WRITE_TOOLS = new Set([
   "seal_account_reconciliation",
 ]);
 
+function sanitizeLedgerPreview(result) {
+  const { id: _id, paired_transaction_id: _pairedId, ...preview } = result || {};
+  return preview;
+}
+
+async function previewLedgerSubmit(env, toolName, args) {
+  if (toolName === "submit_finance_transaction") {
+    const prepared = await prepareParsedTxnToSqlite(env, args);
+    return {
+      status: "confirmation_required",
+      preview_only: true,
+      operation: toolName,
+      transaction: sanitizeLedgerPreview(prepared.result),
+      ledger_insert_count: prepared.statements.length,
+      duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
+      confirmation_hint: "Call again with confirm=true to write; use the same idempotency_key for retries.",
+    };
+  }
+  const items = Array.isArray(args.transactions) ? args.transactions : [];
+  const [accounts, people, categories, shops] = await Promise.all([
+    queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts"),
+    queryNeon(env, "SELECT id, name, label FROM public.people"),
+    queryNeon(env, "SELECT id, name, code FROM public.categories"),
+    queryNeon(env, "SELECT id, name FROM public.shops"),
+  ]);
+  const lookup = {
+    accountsByName: new Map(accounts.map((row) => [String(row.name).trim().toLowerCase(), row])),
+    accountsById: new Map(accounts.map((row) => [String(row.id), row])),
+    people,
+    categoriesByName: new Map(categories.map((row) => [String(row.name).trim().toLowerCase(), row])),
+    categoriesByCode: new Map(categories.filter((row) => row.code).map((row) => [String(row.code).trim().toLowerCase(), row])),
+    shopsByName: new Map(shops.map((row) => [String(row.name).trim().toLowerCase(), row])),
+  };
+  const prepared = await Promise.all(items.map((item) => prepareParsedTxnToSqlite(env, item, lookup)));
+  return {
+    status: "confirmation_required",
+    preview_only: true,
+    operation: toolName,
+    count: prepared.length,
+    ledger_insert_count: prepared.reduce((sum, entry) => sum + entry.statements.length, 0),
+    transactions: prepared.map((entry, index) => ({ index, transaction: sanitizeLedgerPreview(entry.result) })),
+    duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
+    sync_sheet: args.sync_sheet !== false,
+    confirmation_hint: "Call again with confirm=true to write the whole batch atomically.",
+  };
+}
+
 async function executeBridgeTool(env, toolName, args = {}) {
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
   if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
+    if (["submit_finance_transaction", "submit_finance_transactions_batch"].includes(toolName) && args.confirm !== true) {
+      return await previewLedgerSubmit(env, toolName, args);
+    }
     const isDryRunWrite = args.confirm !== true && [
       "delete_finance_transaction",
       "update_finance_transaction",
@@ -3700,12 +3893,15 @@ async function executeBridgeTool(env, toolName, args = {}) {
     ].includes(toolName);
     if (!isDryRunWrite && args.idempotency_key) {
       const { idempotency_key: _key, ...writeArgs } = args;
+      const ledgerArgs = toolName === "submit_finance_transaction"
+        ? { ...writeArgs, idempotency_key: args.idempotency_key }
+        : writeArgs;
       return await runIdempotent(
         queryNeon,
         env,
         toolName,
         args,
-        (onCommitted) => executeLedgerWrite(env, toolName, writeArgs, onCommitted)
+        (onCommitted) => executeLedgerWrite(env, toolName, ledgerArgs, onCommitted)
       );
     }
     return await executeLedgerWrite(env, toolName, args);
@@ -5777,15 +5973,38 @@ export default {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const slugify = (s) => String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        const [balances, people, recent_txns, cashback, debts, services, subscriptions] = await Promise.all([
+        const [balances, people, recent_txns, cashback, debts, batches, autopay_cycles, services, subscriptions] = await Promise.all([
           queryNeon(env, `
             WITH child_pockets AS (
               SELECT parent_id, array_agg(name ORDER BY name) AS pocket_names
               FROM public.accounts WHERE is_active = true AND parent_id IS NOT NULL AND type IN ('bank', 'savings') GROUP BY parent_id
             ),
+            payment_links AS (
+              SELECT DISTINCT r.account_id AS card_id, r.related_account_id AS bank_id
+              FROM public.account_relationships r
+              WHERE r.relation_type = 'payment_bank'
+              UNION
+              SELECT DISTINCT bi.target_account_id AS card_id, bi.cleared_account_id AS bank_id
+              FROM public.batch_items bi
+              WHERE bi.cleared_account_id IS NOT NULL
+            ),
+            payment_bank_by_card AS (
+              SELECT card_id, bank_id AS payment_bank_id
+              FROM (
+                SELECT card_id, bank_id,
+                       ROW_NUMBER() OVER (PARTITION BY card_id ORDER BY CAST(bank_id AS TEXT)) AS rn
+                FROM payment_links
+              ) ranked
+              WHERE rn = 1
+            ),
+            payment_banks AS (
+              SELECT pb.card_id, b.id AS payment_bank_id, b.name AS payment_bank_name, b.image_url AS payment_bank_image_url
+              FROM payment_bank_by_card pb
+              JOIN public.accounts b ON b.id = pb.payment_bank_id
+            ),
             cleared_cards AS (
-              SELECT bi.cleared_account_id AS bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
-              FROM public.batch_items bi JOIN public.accounts a ON a.id = bi.target_account_id WHERE bi.cleared_account_id IS NOT NULL GROUP BY bi.cleared_account_id
+              SELECT pl.bank_id, array_agg(DISTINCT a.name ORDER BY a.name) AS card_names
+              FROM payment_links pl JOIN public.accounts a ON a.id = pl.card_id GROUP BY pl.bank_id
             ),
             batch_sources AS (
               SELECT DISTINCT source_account_id FROM public.batches WHERE source_account_id IS NOT NULL
@@ -5795,6 +6014,7 @@ export default {
                    v.own_credit_limit, v.effective_credit_limit, v.own_balance, v.available_balance,
                    (v.effective_credit_limit - v.available_balance) AS utilized_debt,
                    a.image_url, a.receiver_name, a.parent_id, p.name AS parent_account_name,
+                   pb.payment_bank_id, pb.payment_bank_name, pb.payment_bank_image_url,
                    (a.parent_id IS NOT NULL AND v.type IN ('bank', 'savings')) AS is_yield_pocket,
                    COALESCE(cp.pocket_names, ARRAY[]::text[]) AS child_yield_pockets,
                    COALESCE(cc.card_names, ARRAY[]::text[]) AS linked_cards,
@@ -5808,6 +6028,7 @@ export default {
             FROM public.v_account_available_balance v
             JOIN public.accounts a ON a.id = v.account_id
             LEFT JOIN public.accounts p ON p.id = a.parent_id
+            LEFT JOIN payment_banks pb ON pb.card_id = v.account_id
             LEFT JOIN child_pockets cp ON cp.parent_id = v.account_id
             LEFT JOIN cleared_cards cc ON cc.bank_id = v.account_id
             LEFT JOIN batch_sources bs ON bs.source_account_id = v.account_id
@@ -5847,6 +6068,34 @@ export default {
             SELECT *, (total_back - COALESCE(computed_sum_back, 0)) AS profit FROM enriched_cb`),
           queryNeon(env, `SELECT c.account_id, c.account_name, c.billing_day, c.cashback_type, c.cycle_tag, c.spent_amount, c.min_spend_required, c.is_min_spend_met, c.min_spend_needed, c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap, c.shared_cashback, c.net_vol_profit, c.real_awarded, a.image_url FROM public.v_card_cycle_cashback c LEFT JOIN public.accounts a ON a.id = c.account_id WHERE c.cycle_tag IS NOT NULL ORDER BY c.cycle_tag DESC, c.spent_amount DESC LIMIT 200`),
           queryNeon(env, `SELECT d.person_id, d.person_name, d.person_label, d.debt_cycle_tag, d.total_original, d.total_cashback, d.total_final_price, d.total_repaid, d.net_debt, d.txn_count, d.sheet_url, p.image_url FROM public.v_person_cycle_debt d LEFT JOIN public.people p ON p.id = d.person_id ORDER BY d.debt_cycle_tag DESC, d.net_debt DESC`),
+          queryNeon(env, `
+            SELECT bi.id AS batch_item_id, b.id AS batch_id, b.name AS batch_name, b.month_year,
+                   bi.phase_name, src.name AS source_account_name, bi.amount,
+                   bi.status AS item_status, tgt.name AS target_card_name,
+                   clr.name AS cleared_linked_bank_name, bi.note, bi.created_at
+            FROM public.batch_items bi
+            JOIN public.batches b ON b.id = bi.batch_id
+            LEFT JOIN public.accounts src ON src.id = b.source_account_id
+            LEFT JOIN public.accounts tgt ON tgt.id = bi.target_account_id
+            LEFT JOIN public.accounts clr ON clr.id = bi.cleared_account_id
+            ORDER BY bi.created_at DESC
+            LIMIT 150
+          `).catch(() => []),
+          queryNeon(env, `
+            SELECT c.id AS cycle_id, c.cycle_month, c.cluster_key, c.cluster_name,
+                   c.source_bank_id, bank.name AS source_account_name,
+                   c.payment_due_day, c.due_date, c.status, c.total_amount,
+                   c.funded_confirmed_at, c.completed_at, c.last_notified_stage,
+                   c.notes, c.created_at, c.updated_at,
+                   i.id AS item_id, i.card_account_id, card.name AS card_account_name,
+                   i.statement_amount, i.status AS item_status,
+                   i.bank_out_txn_id, i.card_in_txn_id
+            FROM public.card_autopay_cycles c
+            LEFT JOIN public.card_autopay_items i ON i.cycle_id = c.id
+            LEFT JOIN public.accounts bank ON bank.id = c.source_bank_id
+            LEFT JOIN public.accounts card ON card.id = i.card_account_id
+            ORDER BY c.due_date ASC, c.cycle_month ASC, i.created_at ASC
+          `).catch(() => []),
           queryNeon(env, `SELECT s.id, s.name, s.code, s.price_per_cycle, s.total_slots, s.is_active, s.account_id, a.name AS account_name FROM public.services s LEFT JOIN public.accounts a ON a.id = s.account_id ORDER BY s.is_active DESC, s.name ASC`).catch(() => []),
           queryNeon(env, `SELECT sub.id, sub.service_id, srv.name AS service_name, srv.code AS service_code, srv.price_per_cycle AS service_price, srv.total_slots, sub.slot_number, sub.person_id, p.name AS person_name, p.label AS person_label, sub.account_id, a.name AS account_name, sub.is_active, sub.is_synced, substr(sub.next_due, 1, 10) AS next_due, substr(sub.prepaid_until, 1, 10) AS prepaid_until, sub.last_synced_at FROM public.subscriptions sub LEFT JOIN public.services srv ON srv.id = sub.service_id LEFT JOIN public.people p ON p.id = sub.person_id LEFT JOIN public.accounts a ON a.id = sub.account_id ORDER BY srv.name ASC, sub.slot_number ASC`).catch(() => []),
         ]);
@@ -5896,7 +6145,7 @@ export default {
           sub.is_active = Boolean(sub.is_active);
           sub.is_synced = Boolean(sub.is_synced);
         }
-        return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts, services, subscriptions }), {
+        return new Response(JSON.stringify({ generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts, batches, autopay_cycles, services, subscriptions }), {
           headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store, no-cache, must-revalidate" },
         });
       }
@@ -6244,7 +6493,11 @@ Quy tắc chuẩn hoá:
               if (data === "draft_ok") {
                 await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
                 try {
-                  const out = await executeBridgeTool(env, "submit_finance_transaction", pending.draft);
+                  const out = await executeBridgeTool(env, "submit_finance_transaction", {
+                    ...pending.draft,
+                    confirm: true,
+                    idempotency_key: pending.draft.idempotency_key || `telegram-draft:${pending.id || crypto.randomUUID()}`,
+                  });
                   const receipts = extractWriteReceipts("submit_finance_transaction", pending.draft, out);
                   const replyText = receipts.length
                     ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
