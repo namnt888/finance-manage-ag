@@ -12,7 +12,7 @@ Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-le
 | Confirmation and operation replay dispatch | `ledger/service.mjs`, using the existing `runIdempotent` |
 | Bounded post-commit FULL_SYNC | `infrastructure/gas.mjs`, injected into the service |
 
-**Size:** `src/index.js` 6,638 → 5,092 lines (**−1,546**, `wc -l`). No OAuth/AI routing or statement analytics moved.
+**Size:** `src/index.js` 6,638 → 5,103 lines (**−1,535**, `wc -l`). No OAuth/AI routing or statement analytics moved.
 
 **Compatibility:** 46 MCP tools, full registry `fnv1a-6655eb31`; read/write/simulate `fnv1a-fb2cd30e` / `fnv1a-91b730d1` / `fnv1a-2df47c44`. Schema/order goldens unchanged. No DB migration. Same UUID receipts, calculation inputs, duplicate warning and per-item counts. GAS failure is post-commit, not a reason to retry.
 
@@ -22,7 +22,7 @@ Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-le
 
 **Data safety:** Live Turso writes = **0**. Confirmed writes only in ephemeral Wrangler local D1 or in-memory SQLite; fixture directories disposed and connections closed. No live GAS/Telegram notification. No credentials or dashboard snapshot staged.
 
-**Final test runs (`4c7b899`):** Full suite **122/122**; focused integrations **51/51** (subset). Wrangler dry-run **815.52 KiB**, gzip **171.55 KiB**. Simulator, MCP chain and read-only local/live smoke rerun after the review fixes.
+**Before Samsung signing (`4c7b899`):** Full suite **122/122**; focused integrations **51/51** (subset). Simulator, MCP chain and read-only local/live smoke passed.
 
 **Review:** Initial read-only code review of `261af36` requested changes. All five findings addressed: Telegram picker gates both approvals and retains one draft key; Samsung confirms the reviewed payload without parsing again; undo uses a linked UUID and lists cascade IDs; key-based duplicate receipts prefer the key and resolve the stored paired leg. Regression cases in `phase2-ledger.test.mjs` use only fixtures.
 
@@ -32,23 +32,10 @@ Final follow-up: multiline transfer notes also resolve their root on `/undo`. Th
 
 **Release:** [PR #12](https://github.com/namnt888/finance-manage-ag/pull/12) remains open by owner decision. No merge commit. Production deployment not performed.
 
-## Independent review follow-up (REQUEST CHANGES)
+## Samsung approval-binding fix
 
-The final independent review reproduced a medium-severity approval-binding defect in `/webhook/samsung`:
+The later independent review rejected `fc803d8`: Samsung repeated the client-supplied `parsed` object at confirmation. The route now signs the entire canonical draft with a server-only HMAC key and a five-minute expiry. It submits only the verified draft, through the existing keyed replay handler. No schema change. See the [caller migration notes](README.md#caller-migration-notes).
 
-- Preview creates a client-visible `parsed` object and idempotency key.
-- Confirmation accepts a newly client-supplied `parsed` payload.
-- The server does not prove that confirmed data matches the previewed data.
-- A caller can preview `123 VND / "reviewed 123"` and then confirm `999999 VND / "not what was reviewed"` with the same key; the tampered amount is committed.
+**Evidence:** the `123 VND / reviewed 123` regression rejects a modified echo with `400 PREVIEW_MISMATCH`, no SQL or outbound calls, and identical SQLite state. Valid confirmation stores the original amount and note; replay returns the same UUID with no state change. Missing/invalid/expired tokens and missing server configuration fail closed. REST's strict boolean gate is unchanged.
 
-Phase 2 therefore remains **BLOCKED / NOT MERGED** until this is fixed and retested in the Phase 2 branch.
-
-Required remediation:
-
-1. Issue a server-bound confirmation token or persist a server-side draft/fingerprint at preview.
-2. On confirmation, rebuild the transaction from the trusted draft; do not trust a second client-supplied `parsed` object.
-3. Include all economic fields in the binding: account, target, amount, final price, category, person, notes, type, subtype, occurred_at, cycle tags and idempotency key.
-4. Reject mismatch with a structured error and no DB/GAS side effect.
-5. Add tamper regression test and rerun full tests, simulator, architecture and review-agent approval.
-
-Current head remains `fc803d8`; there is no merge commit.
+**Fix verification:** **123/123** full; **32/32** Samsung/ledger/MCP/architecture focused (subset); simulator `all` and `autopay_batch` with zero SQL/outbound; Wrangler dry-run **818.61 KiB**, gzip **172.58 KiB**. Live Turso writes = **0**; tests used only local fixtures. No production keys were set, no deploy or merge performed. Independent re-review pending.

@@ -1,4 +1,5 @@
 import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
+import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "./samsung/draft.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 import { BridgeError, sanitizeDatabaseError } from "./core/errors.mjs";
@@ -4481,27 +4482,37 @@ Quy tắc chuẩn hoá:
       // 5. Samsung Modes & Routines / Mobile Shortcut Webhook
       if (url.pathname === "/webhook/samsung" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
-        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+        if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
-        const body = await request.json();
-        if (body.confirm === true && (!body.parsed || typeof body.parsed !== "object" || Array.isArray(body.parsed)
-            || !body.parsed.account_name || !(Number(body.parsed.amount) > 0))) {
-          return jsonResponse({ error: "Confirmation requires the parsed draft returned by preview." }, 400, cors);
+        const secret = env.SAMSUNG_DRAFT_SIGNING_KEY;
+        if (typeof secret !== "string" || secret.trim().length < 32 || secret === env.BRIDGE_API_TOKEN) {
+          return jsonResponse({ error_code: "DRAFT_SIGNING_UNAVAILABLE" }, 503, cors);
         }
-        const parsed = body.confirm === true ? body.parsed : await parseWithMistral(env, {
+        const body = await request.json();
+        if (body.confirm === true) {
+          const verified = await verifySamsungDraft(body.confirmation_token, body.parsed, secret);
+          if (verified.error_code) return jsonResponse(verified, 400, cors);
+          if (Object.keys(body).some((k) => !["confirm", "confirmation_token", "parsed"].includes(k))) {
+            return jsonResponse({ error_code: "PREVIEW_MISMATCH" }, 400, cors);
+          }
+          const parsed = verified.parsed;
+          const inserted = await LEDGER.executeOperation(env, "submit_finance_transaction", { ...parsed, confirm: true });
+          return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
+        }
+        const parsed = await parseWithMistral(env, {
           text: body.text || body.notification_text,
           imageBase64: body.image_base64,
           imageUrl: body.image_url,
         });
-        if (body.confirm !== true) {
-          parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
-          parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
-        }
-        const inserted = await LEDGER.submit(env, { ...parsed, confirm: body.confirm === true });
-        return new Response(JSON.stringify({ status: "ok", parsed, inserted }), {
-          headers: { ...cors, "Content-Type": "application/json" },
-        });
+        if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
+        delete parsed.confirm;
+        parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
+        parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
+        const inserted = await LEDGER.previewSubmit(env, parsed);
+        const signed = await signSamsungDraft(parsed, secret);
+        if (signed.error_code) return jsonResponse(signed, 400, cors);
+        return jsonResponse({ status: "ok", parsed, inserted, ...signed }, 200, cors);
       }
 
       // 6. Telegram Bot Webhook

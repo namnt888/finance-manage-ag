@@ -1,6 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 import { BridgeError } from "./core/errors.mjs";
+import { stableStringify } from "./core/canonical_json.mjs";
 import { MIGRATION_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 
 // Single definitions live in core/; re-exported so existing `./fullpower.mjs` imports keep working.
@@ -1174,14 +1175,6 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
 async function sha256Hex(text) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function stableStringify(value) {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
 }
 
 export async function runIdempotent(queryNeon, env, operation, args, execute) {

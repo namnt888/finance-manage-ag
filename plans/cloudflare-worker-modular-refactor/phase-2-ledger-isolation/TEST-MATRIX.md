@@ -22,6 +22,7 @@
 | P2-SIM-1 | Simulator | `all` and `autopay_batch` issue zero SQL/outbound calls |
 | P2-IMPACT-1 | Workflows | tests/deploy/cron/backup paths resolve extracted imports |
 | P2-CLEAN-1 | Data cleanup | all local D1 rows removed; live Turso writes = 0 |
+| P2-SAMSUNG-1 | Signed preview | Changed economic fields, bad/missing/expired token or key rotation: HTTP 400, no SQL/outbound/state change. Same signed draft confirms and replays exactly once. |
 
 ## Mandatory commands
 
@@ -46,5 +47,6 @@ The production smoke must use local read-only/refreshed `MCP_ENDPOINT` first. Ne
 | MCP-1, SIM-1 | `phase1-contract`: unchanged schema/order/headers; all seven simulated scenarios, zero SQL/outbound. Local Wrangler additionally called `all` and `autopay_batch`. |
 | TG-1, AUTO-1 | `phase1-telegram` goldens + `phase2-ledger`: pending draft button/text, update button, undo preview/confirm, and 17:00 `autopay_exec` callback with both persisted leg IDs; second click adds no rows. |
 | IMPACT-1, CLEAN-1 | Static layer/cycle tests, Wrangler dry-run, isolated fixture disposal. Local live smoke: connected primary, no D1 fallback, only `confirm:false` for the write-shaped preview. |
+| SAMSUNG-1 | `phase2-ledger`: mismatch across economic fields; unchanged DB fingerprint, statement and network counters; positive commit `123 / reviewed 123`, then token-only replay returns its UUID. Missing signing config returns 503 before parsing. |
 
-Baseline: 109/109; final suite: 122/122. Additional review fixtures cover replay against a newer duplicate, paired UUID after memo edits, unrelated leg survival, `/undo` on a generated leg, Samsung parser call count, pending account choice, stale buttons and duplicate approvals. Focused command: `node --test --test-force-exit tests/bridge-upgrade.test.mjs tests/phase2-ledger.test.mjs tests/phase1-telegram.test.mjs`.
+Baseline: 109/109; Samsung fix suite: 123/123. Additional review fixtures cover replay against a newer duplicate, paired UUID after memo edits, unrelated leg survival, `/undo` on a generated leg, Samsung parser call count, pending account choice, stale buttons and duplicate approvals. Focused command: `node --test --test-force-exit tests/bridge-upgrade.test.mjs tests/phase2-ledger.test.mjs tests/phase1-telegram.test.mjs`.

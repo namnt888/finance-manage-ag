@@ -5,6 +5,7 @@
 - [x] MCP `executeBridgeTool` / `executeLedgerWrite`
 - [x] `finance_write` facade
 - [x] REST `/api/submit-txn`
+- [x] Samsung `/webhook/samsung`: authenticated signed preview; caller echoes are checked, not used as commit input. Configure the server-only signing secret and update shortcuts **before** any future deployment. No changes to REST/MCP/Telegram write contracts for this fix.
 - [x] Telegram submit/update/delete callbacks
 - [x] Telegram text confirmation flow
 - [x] Auto-Pay `submitRepayLeg`

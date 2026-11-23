@@ -19,12 +19,13 @@ async function fixture(t, routes = []) {
     INSERT INTO accounts (id, name, type, parent_id) VALUES ('pocket', 'Fixture pocket','savings','f1000000-0000-4000-8000-000000000001');
   `]);
   const DB = createD1Binding(db);
-  const env = { DB, DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN, TELEGRAM_BOT_TOKEN: "fixture", MISTRAL_API_KEY: "fixture" };
+  const env = { DB, DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN, TELEGRAM_BOT_TOKEN: "fixture", MISTRAL_API_KEY: "fixture",
+    SAMSUNG_DRAFT_SIGNING_KEY: crypto.randomUUID() };
   const network = installFetchRecorder(routes);
   t.after(() => { network.restore(); db.close(); });
   const worker = await loadWorker();
   return {
-    db, DB, network,
+    db, DB, network, env,
     tool: (name, args, options) => callTool(worker, env, name, args, options),
     async post(path, body, status = 200) {
       const res = await httpRequest(worker, env, path, {
@@ -62,10 +63,10 @@ for (const path of ["/api/submit-txn", "/webhook/samsung"]) {
     const before = stateFingerprint(db);
     const body = path === "/api/submit-txn" ? sample : { text: "fixture" };
     const receipt = (res) => res.result ?? res.inserted;
-    let reviewed;
+    let confirmation_token;
     for (const confirm of [undefined, false, "true", 1]) {
       const response = await post(path, { ...body, confirm });
-      reviewed = response.parsed;
+      confirmation_token = response.confirmation_token;
       const out = receipt(response);
       assert.equal(out.status, "confirmation_required");
       assert.ok(!out.transaction.id);
@@ -73,13 +74,65 @@ for (const path of ["/api/submit-txn", "/webhook/samsung"]) {
     assert.equal(stateFingerprint(db), before);
     assert.ok(!DB.log.some((s) => s.write));
     assert.ok(network.calls.every(({ host }) => host === "api.mistral.ai"));
-    if (reviewed) await post(path, { ...body, confirm: true }, 400);
+    if (confirmation_token) await post(path, { ...body, confirm: true }, 400);
     const callsBeforeConfirm = network.calls.length;
-    const out = receipt(await post(path, { ...body, parsed: reviewed, confirm: true }));
+    const out = receipt(await post(path, confirmation_token ? { confirmation_token, confirm: true } : { ...body, confirm: true }));
     assert.equal(network.calls.length, callsBeforeConfirm, "confirm must not parse again");
     assert.equal(db.prepare("SELECT notes FROM transactions WHERE id=?").get(out.id).notes, sample.notes);
   });
 }
+
+test("Samsung confirms only the signed preview and replays its stored receipt", async (t) => {
+  const path = "/webhook/samsung";
+  const reviewed = { ...sample, notes: "reviewed 123", shop_source: "Cà phê" };
+  const { env, db, DB, network, post } = await fixture(t, [{
+    match: ({ host }) => host === "api.mistral.ai",
+    respond: () => Response.json({ choices: [{ message: { content: JSON.stringify(reviewed) } }] }),
+  }]);
+  const { parsed, confirmation_token } = await post(path, { text: "fixture" });
+  assert.ok(confirmation_token);
+  const before = stateFingerprint(db);
+  const calls = network.calls.length;
+  const sql = DB.log.length;
+  const confirm = { confirm: true, confirmation_token };
+  const reject = async (body, code) => assert.equal((await post(path, body, 400)).error_code, code);
+  await reject({ confirm: true, parsed }, "INVALID_CONFIRMATION_TOKEN");
+  await reject({ ...confirm, confirmation_token: "not-a-token" }, "INVALID_CONFIRMATION_TOKEN");
+  await reject({ ...confirm, amount: 999999 }, "PREVIEW_MISMATCH");
+  for (const change of [
+    { amount: 999999, notes: "not what was reviewed" }, { notes: "different" }, { final_price: 1 },
+    { account_id: "other" }, { account_name: "other" }, { target_account_name: "other" }, { to_account_id: "other" },
+    { category: "other" }, { category_name: "other" }, { person_name: "other" }, { type: "income" }, { subtype: "lent" },
+    { occurred_at: "2026-07-01" }, { persisted_cycle_tag: "2026-07" }, { debt_cycle_tag: "2026-07" },
+    { shop_source: null }, { is_sync_sheet: false }, { cashback_share_percent: 5 }, { cashback_share_fixed: 20 },
+    { idempotency_key: "different-key" },
+  ]) {
+    await reject({ ...confirm, parsed: { ...parsed, ...change } }, "PREVIEW_MISMATCH");
+  }
+  const secret = env.SAMSUNG_DRAFT_SIGNING_KEY;
+  env.SAMSUNG_DRAFT_SIGNING_KEY = crypto.randomUUID();
+  await reject(confirm, "INVALID_CONFIRMATION_TOKEN");
+  delete env.SAMSUNG_DRAFT_SIGNING_KEY;
+  assert.equal((await post(path, { text: "fixture" }, 503)).error_code, "DRAFT_SIGNING_UNAVAILABLE");
+  env.SAMSUNG_DRAFT_SIGNING_KEY = secret;
+  const clock = t.mock.method(Date, "now", () => new Date().getTime() + 300_001);
+  await reject(confirm, "EXPIRED_CONFIRMATION_TOKEN");
+  clock.mock.restore();
+  assert.equal(DB.log.length, sql, "no SQL including no key claim");
+  assert.equal(network.calls.length, calls, "no provider/GAS/Telegram traffic");
+  assert.equal(stateFingerprint(db), before);
+
+  const echo = Object.fromEntries(Object.entries(parsed).reverse());
+  const first = (await post(path, { ...confirm, parsed: echo })).inserted;
+  const row = db.prepare("SELECT amount,notes,idempotency_key FROM transactions WHERE id=?").get(first.id);
+  assert.deepEqual({ ...row }, { amount: 123, notes: "reviewed 123", idempotency_key: parsed.idempotency_key });
+  const after = stateFingerprint(db);
+  const replay = (await post(path, confirm)).inserted;
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.idempotent_replay, true);
+  assert.equal(stateFingerprint(db), after);
+  assert.equal(network.calls.length, calls);
+});
 
 test("yield receipt has all three legs; injected late failures roll back transfer, yield and mixed batches", async (t) => {
   const { db, tool, network } = await fixture(t);

@@ -13,6 +13,8 @@ Cloudflare Worker đóng vai trò **Zero-VPS Online Bridge** miễn phí (100,00
 4. **`GET /openapi.json`**: OpenAPI 3.1 Schema để import trực tiếp vào Mistral Agent / Custom GPT.
 5. **`POST /webhook/telegram`** & **`POST /webhook/samsung`**: Nhận tin nhắn / ảnh chụp màn hình ngân hàng tự động.
 
+**Samsung:** Worker cần secret riêng `SAMSUNG_DRAFT_SIGNING_KEY` (ngẫu nhiên, ít nhất 32 ký tự); không dùng `BRIDGE_API_TOKEN` để ký và không đưa khóa ký vào shortcut. Gửi thông báo để nhận preview. Sau khi người dùng duyệt, gửi `{"confirm":true,"confirmation_token":"<token từ preview>"}` trong 5 phút. Không ghi log token vì token có chứa dữ liệu giao dịch.
+
 ### Bước 1: Đăng nhập & Deploy lên Cloudflare (Chỉ 2 phút trên Mac)
 Mở Terminal tại thư mục dự án và chạy:
 ```bash
