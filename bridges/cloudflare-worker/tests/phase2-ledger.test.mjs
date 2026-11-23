@@ -514,6 +514,28 @@ test("Telegram transfer preview displays the actual frozen destination when the 
   assert.equal(db.prepare("SELECT from_account_id FROM transactions WHERE notes=?").get(sample.notes).from_account_id, args.to_account_id);
 });
 
+test("a mixed cycle reopens only the manually paid card after its repayment is reversed", async (t) => {
+  const { db, post, tool, network } = await fixture(t, [telegramRoute()]);
+  await tool("upsert_card_autopay_batch", { confirm: true, due_date: "2026-12-05",
+    items: [{ card_name: "VIB Super Card", amount: 111 }, { card_name: "VIB Travel Elite", amount: 222 }] });
+  const { cycle_id, card_account_id } = db.prepare("SELECT cycle_id,card_account_id FROM card_autopay_items WHERE statement_amount=111").get();
+  const manual = crypto.randomUUID();
+  db.prepare("INSERT INTO transactions(id,amount,type,account_id,occurred_at,status) VALUES (?,111,'income',?,'2026-12-02','posted')").run(manual, card_account_id);
+  const preview = () => post(tgPath, callback(`autopay_exec:${cycle_id}`));
+  await preview();
+  const decide = () => post(tgPath, callback(lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data?.startsWith("batch_ok:")).callback_data));
+  await decide();
+  assert.equal(db.prepare("SELECT count(*) n FROM transactions WHERE idempotency_key LIKE 'autopay:%'").get().n, 2);
+  await tool("delete_finance_transaction", { confirm: true, txn_id: manual });
+  await preview();
+  const text = JSON.parse(network.calls.at(-1).body).text;
+  assert.match(text, /VIB Super Card/);
+  assert.doesNotMatch(text, /VIB Travel Elite/);
+  await decide();
+  assert.equal(db.prepare("SELECT count(*) n FROM transactions WHERE idempotency_key LIKE 'autopay:%'").get().n, 4);
+  assert.equal(db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(cycle_id).status, "completed");
+});
+
 test("direct REST ledger writes fail closed when the bridge token is unconfigured", async (t) => {
   const { env, db, DB, post } = await fixture(t);
   const before = stateFingerprint(db);

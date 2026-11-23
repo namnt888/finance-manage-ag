@@ -64,6 +64,10 @@ export function autopayCommitFence({ cycle, items }, plans) {
     after.push({ sql: `UPDATE public.card_autopay_items SET status='paid', bank_out_txn_id=$1, card_in_txn_id=$2 WHERE id=$3`, params: [...ids, item.id] });
   }
   if (!offset || plans.length !== offset) throw new Error("Danh sách thẻ Auto-Pay đã thay đổi.");
-  after.push({ sql: "UPDATE public.card_autopay_cycles SET status='completed', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=$1", params: [cycle.id] });
+  // Manual coverage may later be corrected. Only persist completion when every
+  // positive statement has durable receipt links; otherwise discovery derives it.
+  after.push({ sql: `UPDATE public.card_autopay_cycles SET status='completed', completed_at=datetime('now'), updated_at=datetime('now')
+    WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0
+      AND (bank_out_txn_id IS NULL OR card_in_txn_id IS NULL))`, params: [cycle.id] });
   return { before, after };
 }
