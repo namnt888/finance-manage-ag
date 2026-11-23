@@ -12,7 +12,7 @@ Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-le
 | Confirmation and operation replay dispatch | `ledger/service.mjs`, using the existing `runIdempotent` |
 | Bounded post-commit FULL_SYNC | `infrastructure/gas.mjs`, injected into the service |
 
-**Size:** `src/index.js` 6,638 → 5,103 lines (**−1,535**, `wc -l`). No OAuth/AI routing or statement analytics moved.
+**Size:** `src/index.js` 6,638 → 5,107 lines (**−1,531**, `wc -l`). No OAuth/AI routing or statement analytics moved.
 
 **Compatibility:** 46 MCP tools, full registry `fnv1a-6655eb31`; read/write/simulate `fnv1a-fb2cd30e` / `fnv1a-91b730d1` / `fnv1a-2df47c44`. Schema/order goldens unchanged. No DB migration. Same UUID receipts, calculation inputs, duplicate warning and per-item counts. GAS failure is post-commit, not a reason to retry.
 
@@ -38,4 +38,6 @@ The later independent review rejected `fc803d8`: Samsung repeated the client-sup
 
 **Evidence:** the `123 VND / reviewed 123` regression rejects a modified echo with `400 PREVIEW_MISMATCH`, no SQL or outbound calls, and identical SQLite state. Valid confirmation stores the original amount and note; replay returns the same UUID with no state change. Missing/invalid/expired tokens and missing server configuration fail closed. REST's strict boolean gate is unchanged.
 
-**Fix verification:** **123/123** full; **32/32** Samsung/ledger/MCP/architecture focused (subset); simulator `all` and `autopay_batch` with zero SQL/outbound; Wrangler dry-run **818.61 KiB**, gzip **172.58 KiB**. Live Turso writes = **0**; tests used only local fixtures. No production keys were set, no deploy or merge performed. Independent re-review pending.
+The full-branch review of `cb5aa8f` requested three additional fixes. The token now also binds the resolved ledger plan (server-owned template names, every leg's bound values, receipt and fingerprint). Changes to lookup data cannot redirect a confirmed payment. Samsung declines unsupported transfer price adjustments before issuing a token. Unmarked yield groups from the legacy RPC require explicit group deletion; no inferred row is auto-deleted.
+
+**Fix verification:** **126/126** full; **35/35** Samsung/ledger/MCP/architecture focused (subset); simulator `all` and `autopay_batch` with zero SQL/outbound; Wrangler dry-run passed. Live Turso writes = **0**; tests used only local fixtures. No production keys were set, no deploy or merge performed. Independent re-review pending.

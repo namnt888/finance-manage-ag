@@ -10,8 +10,8 @@ export function createSubmissions({
   executeSqlTransaction, queryPrimary, prepareParsedTxnToSqlite, loadBatchLookup, clock, normalizeOccurredAt,
   runSubmissionPipeline, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, gasSyncTimeoutMs,
 }) {
-  async function submitParsedTxnToSqlite(env, parsed) {
-    const prepared = guardPreparedTransaction(await prepareParsedTxnToSqlite(env, parsed), parsed);
+  async function submitParsedTxnToSqlite(env, parsed, frozen) {
+    const prepared = guardPreparedTransaction(frozen ?? await prepareParsedTxnToSqlite(env, parsed), parsed);
     const results = await executeSqlTransaction(env, prepared.guarded_statements);
     const primaryResult = results[prepared.primary_statement_index];
     if (sqlStatementChangeCount(primaryResult) === 0) {
@@ -20,14 +20,14 @@ export function createSubmissions({
     return { ...prepared.result, inserted: true, duplicate_skipped: false };
   }
 
-  async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
+  async function submitParsedTxnToNeon(env, parsed, onCommitted = null, frozen = null) {
     const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
     const warnings = String(occurredAt || "").slice(0, 10) > clock.todayVietnam()
       ? ["future_occurred_at"]
       : [];
     return await runSubmissionPipeline({
       commit: async () => {
-        const txnResult = await submitParsedTxnToSqlite(env, parsed);
+        const txnResult = await submitParsedTxnToSqlite(env, parsed, frozen);
         return { ...txnResult, warnings };
       },
       readCommitted: async (txnResult) => {

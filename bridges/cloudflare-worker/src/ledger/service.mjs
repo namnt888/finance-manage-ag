@@ -5,7 +5,7 @@
  * Invariants: No transport clients. Unconfirmed commands cannot claim a key, issue DML or sync a sheet.
  */
 import { BridgeError } from "../core/errors.mjs";
-import { createPreparation } from "./prepare.mjs";
+import { createPreparation, packPrepared, unpackPrepared } from "./prepare.mjs";
 import { createSummaries } from "./summaries.mjs";
 import { createSubmissions } from "./submit.mjs";
 import { createMutationResolver } from "./mutation_resolver.mjs";
@@ -37,6 +37,24 @@ export function createLedgerService(deps) {
 
   /** Read-only even with confirm:true; no key claim, commit, rollback or GAS. */
   const previewSubmit = (env, args) => preparation.previewLedgerSubmit(env, SINGLE, args);
+
+  /** Read-only: freeze every resolved leg and the receipt metadata for a signed confirmation. */
+  async function prepareBoundSubmit(env, args) {
+    const prepared = await preparation.prepareParsedTxnToSqlite(env, args);
+    return { plan: packPrepared(prepared), preview: preparation.previewSingle(prepared, args) };
+  }
+
+  /** Only the server-verified plan enters here. Explicit confirmation and a replay key are required.
+   * All frozen legs commit or roll back together; keyed checkpoint and GAS follow the regular pipeline. */
+  function submitBound(env, args, plan) {
+    if (args.confirm !== true || !args.idempotency_key || args.idempotency_key !== plan.result.idempotency_key) {
+      throw new BridgeError("INVALID_CONFIRMATION_TOKEN", "Missing confirmed ledger plan");
+    }
+    assertAtomicBackend(env);
+    const prepared = unpackPrepared(plan);
+    return deps.runIdempotent(deps.queryNeon, env, SINGLE, args, (checkpoint) =>
+      submitParsedTxnToNeon(env, args, checkpoint, prepared));
+  }
 
   /** Only confirm:true commits all legs in one batch. Key/fingerprint guards retain the original UUID.
    * DB failure rolls back the batch; summary reads and optional GAS happen after commit, never a commit retry. */
@@ -89,7 +107,7 @@ export function createLedgerService(deps) {
   }
 
   return {
-    previewSubmit, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
+    previewSubmit, prepareBoundSubmit, submitBound, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
     getAccountCardSummary: summaries.getAccountCardSummary, executeOperation, handles: (name) => operations.has(name),
   };
 }

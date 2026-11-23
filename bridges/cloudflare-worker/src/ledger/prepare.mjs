@@ -8,6 +8,44 @@ import { BridgeError } from "../core/errors.mjs";
 import { computeCycleTagJs } from "../core/dates.mjs";
 import { inferCategoryName } from "./category.mjs";
 
+// Only server-owned templates are executable; a signed preview carries template names and bound values, never SQL.
+const INSERTS = Object.freeze({
+  yield_out: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
+                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7, $8)`,
+  yield_in: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
+                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7, $8)`,
+  transfer_in: `INSERT INTO public.transactions (
+                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
+                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
+  transfer_out: `INSERT INTO public.transactions (
+                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
+                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
+  ordinary: `INSERT INTO public.transactions (
+              id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
+              occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
+              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18)`,
+});
+
+export function packPrepared({ statements, ...receipt }) {
+  return { ...receipt, legs: statements.map(({ sql, params }) => {
+    const kind = Object.keys(INSERTS).find((name) => INSERTS[name] === sql);
+    if (!kind) throw new Error("Unknown prepared ledger statement");
+    return { kind, params };
+  }) };
+}
+
+export function unpackPrepared({ legs, ...receipt }) {
+  return { ...receipt, statements: legs.map(({ kind, params }) => {
+    if (!Object.hasOwn(INSERTS, kind)) throw new Error("Unknown signed ledger leg");
+    return { sql: INSERTS[kind], params };
+  }) };
+}
+
 export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietnameseText, uuid }) {
   async function loadBatchLookup(env) {
     const [accounts, people, categories, shops] = await Promise.all([
@@ -55,13 +93,11 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
         const cycNow = computeCycleTagJs(occurredAt, null);
         statements.push(
           {
-            sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
-                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7, $8)`,
+            sql: INSERTS.yield_out,
             params: [uuid(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-out` : null],
           },
           {
-            sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
-                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7, $8)`,
+            sql: INSERTS.yield_in,
             params: [uuid(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-in` : null],
           },
         );
@@ -152,11 +188,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
       pairedTxnId = uuid();
       statements.push(
         {
-          sql: `INSERT INTO public.transactions (
-                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
-                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
+          sql: INSERTS.transfer_in,
           params: [
             pairedTxnId, amount, parsed.subtype || null, targetAccount.id, execAcct.id,
             personId, shopId, parsed.shop_source || null, occurredAt,
@@ -166,11 +198,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
           ],
         },
         {
-          sql: `INSERT INTO public.transactions (
-                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
-                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
+          sql: INSERTS.transfer_out,
           params: [
             txnId, amount, parsed.subtype || null, execAcct.id, targetAccount.id,
             personId, shopId, parsed.shop_source || null, occurredAt, notes,
@@ -181,11 +209,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
       );
     } else {
       statements.push({
-        sql: `INSERT INTO public.transactions (
-              id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
-              occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18)`,
+        sql: INSERTS.ordinary,
         params: [
           txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
           personId, shopId, parsed.shop_source || null, occurredAt, notes,
@@ -232,19 +256,20 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
     return preview;
   }
 
+  function previewSingle(prepared, args) {
+    return {
+      status: "confirmation_required",
+      preview_only: true,
+      operation: "submit_finance_transaction",
+      transaction: sanitizeLedgerPreview(prepared.result),
+      ledger_insert_count: prepared.statements.length,
+      duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
+      confirmation_hint: "Call again with confirm=true to write; use the same idempotency_key for retries.",
+    };
+  }
+
   async function previewLedgerSubmit(env, toolName, args) {
-    if (toolName === "submit_finance_transaction") {
-      const prepared = await prepareParsedTxnToSqlite(env, args);
-      return {
-        status: "confirmation_required",
-        preview_only: true,
-        operation: toolName,
-        transaction: sanitizeLedgerPreview(prepared.result),
-        ledger_insert_count: prepared.statements.length,
-        duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
-        confirmation_hint: "Call again with confirm=true to write; use the same idempotency_key for retries.",
-      };
-    }
+    if (toolName === "submit_finance_transaction") return previewSingle(await prepareParsedTxnToSqlite(env, args), args);
     const items = Array.isArray(args.transactions) ? args.transactions : [];
     const lookup = await loadBatchLookup(env);
     const prepared = await Promise.all(items.map((item) => prepareParsedTxnToSqlite(env, item, lookup)));
@@ -261,5 +286,5 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
     };
   }
 
-  return { loadBatchLookup, prepareParsedTxnToSqlite, previewLedgerSubmit };
+  return { loadBatchLookup, prepareParsedTxnToSqlite, previewSingle, previewLedgerSubmit };
 }

@@ -8,7 +8,7 @@ import { base64UrlDecode, base64UrlEncode } from "../core/base64url.mjs";
 import { stableStringify } from "../core/canonical_json.mjs";
 
 const encoder = new TextEncoder();
-const prefix = "samsung-draft-v1.";
+const prefix = "samsung-draft-v2.";
 const ttl = 5 * 60_000;
 const maxBytes = 16_384;
 const invalid = { error_code: "INVALID_CONFIRMATION_TOKEN" };
@@ -27,8 +27,8 @@ function hmacKey(secret, usage) {
   return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
 
-export async function signSamsungDraft(parsed, secret) {
-  const bytes = encoder.encode(stableStringify({ parsed, exp: Date.now() + ttl }));
+export async function signSamsungDraft(parsed, plan, secret) {
+  const bytes = encoder.encode(stableStringify({ parsed, plan, exp: Date.now() + ttl }));
   if (bytes.length > maxBytes) return { error_code: "DRAFT_TOO_LARGE" };
   const payload = prefix + base64UrlEncode(bytes);
   const signature = await crypto.subtle.sign("HMAC", await hmacKey(secret, "sign"), encoder.encode(payload));
@@ -37,7 +37,7 @@ export async function signSamsungDraft(parsed, secret) {
 
 export async function verifySamsungDraft(token, echoed, secret) {
   if (typeof token !== "string" || token.length > Math.ceil(maxBytes * 4 / 3) + prefix.length + 44) return invalid;
-  const parts = /^samsung-draft-v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
+  const parts = /^samsung-draft-v2\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
   if (!parts) return invalid;
   const [, payload, mac] = parts;
   const signature = base64UrlDecode(mac);
@@ -45,11 +45,11 @@ export async function verifySamsungDraft(token, echoed, secret) {
     "HMAC", await hmacKey(secret, "verify"), signature, encoder.encode(prefix + payload),
   )) return invalid;
   // Only decode application data after authentication.
-  const { parsed, exp } = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
+  const { parsed, exp, plan } = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
   if (!Number.isSafeInteger(exp) || !isSamsungDraft(parsed)) return invalid;
   if (exp <= Date.now()) return { error_code: "EXPIRED_CONFIRMATION_TOKEN" };
   if (echoed !== undefined && (!isSamsungDraft(echoed) || stableStringify(echoed) !== stableStringify(parsed))) {
     return { error_code: "PREVIEW_MISMATCH" };
   }
-  return { parsed };
+  return { parsed, plan };
 }

@@ -8,8 +8,34 @@ import { BridgeError } from "../core/errors.mjs";
 
 export function createDeletes({
   queryNeon, queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked,
-  getAccountCardSummary, getPersonDebtSummary, runSubmissionPipeline, syncPersonSheet, gasSyncTimeoutMs, clock,
+  getAccountCardSummary, getPersonDebtSummary, runSubmissionPipeline, syncPersonSheet, gasSyncTimeoutMs, clock, getDbBackend,
 }) {
+  // The legacy RPC has no UUID markers: its two helper rows precede the root by
+  // one second. Never silently cascade (or partially delete) these inferred rows.
+  async function assertLegacyYieldComplete(env, ids) {
+    const refs = ids.map((_, i) => `$${i + 1}`).join(", ");
+    const secondsApart = getDbBackend(env) === "postgres" ? "EXTRACT(EPOCH FROM (r.occurred_at-i.occurred_at))"
+      : "(julianday(r.occurred_at)-julianday(i.occurred_at))*86400";
+    const groups = await queryPrimary(env, `
+      WITH selected AS (SELECT amount, occurred_at FROM public.transactions WHERE id IN (${refs}))
+      SELECT r.id AS root_id, i.id AS in_id, o.id AS out_id
+      FROM public.transactions r
+      JOIN public.transactions i ON i.account_id=r.account_id AND i.amount=r.amount
+        AND i.type='income' AND i.notes LIKE 'Từ % chuyển sang%' AND i.notes NOT LIKE '%[txn:%]'
+        AND ABS(${secondsApart} - 1) < 0.001
+      JOIN public.transactions o ON o.occurred_at=i.occurred_at AND o.amount=i.amount
+        AND o.type='expense' AND o.notes LIKE 'Rút % -> %' AND o.notes NOT LIKE '%[txn:%]'
+      WHERE r.type='expense'
+        AND r.amount IN (SELECT amount FROM selected)
+        AND EXISTS (SELECT 1 FROM selected s WHERE s.amount=r.amount AND
+              (s.occurred_at=r.occurred_at OR s.occurred_at=i.occurred_at))
+        AND (r.id IN (${refs}) OR i.id IN (${refs}) OR o.id IN (${refs}))
+    `, ids);
+    if (groups.some((g) => ![g.root_id, g.in_id, g.out_id].every((id) => ids.includes(id)))) {
+      throw new BridgeError("LEGACY_YIELD_REVIEW_REQUIRED", "Review all legacy yield legs and explicitly supply their UUIDs together in txn_ids; no deletion applied.");
+    }
+  }
+
   async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
     if (!txnId) {
       const resolved = await resolveTransactionForMutation(env, args);
@@ -46,6 +72,7 @@ export function createDeletes({
       return { status: "not_found", txn_id: txnId };
     }
     const backup = found[0];
+    await assertLegacyYieldComplete(env, [backup.id]);
     await assertTransactionsUnlocked(env, [backup.id], args.override_lock);
     const cascadeCandidates = await queryNeon(
       env,
@@ -128,6 +155,7 @@ export function createDeletes({
   async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
     const started = clock.now();
     const txnIds = validateTxnIds(args.txn_ids);
+    await assertLegacyYieldComplete(env, txnIds);
     const refs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
     const backups = await queryPrimary(
       env,

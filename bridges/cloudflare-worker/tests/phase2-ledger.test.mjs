@@ -134,6 +134,50 @@ test("Samsung confirms only the signed preview and replays its stored receipt", 
   assert.equal(network.calls.length, calls);
 });
 
+test("Samsung stores reviewed IDs and cycle even after account lookup changes", async (t) => {
+  const path = "/webhook/samsung";
+  const draft = { ...sample, account_name: "VIB Online 2in1", occurred_at: "2026-06-19" };
+  const { db, post } = await fixture(t, [{
+    match: ({ host }) => host === "api.mistral.ai",
+    respond: () => Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] }),
+  }]);
+  const account = db.prepare("SELECT id FROM accounts WHERE name=?").get(draft.account_name);
+  const approved = await post(path, { text: "fixture" });
+  const cycle = approved.inserted.transaction.persisted_cycle_tag;
+  db.prepare("UPDATE accounts SET billing_day=1, name='renamed card' WHERE id=?").run(account.id);
+  db.prepare("UPDATE accounts SET name=? WHERE name='TPBank'").run(draft.account_name);
+  const { inserted } = await post(path, { confirm: true, confirmation_token: approved.confirmation_token });
+  const stored = db.prepare("SELECT account_id,persisted_cycle_tag FROM transactions WHERE id=?").get(inserted.id);
+  assert.deepEqual({ ...stored }, { account_id: account.id, persisted_cycle_tag: cycle });
+});
+
+test("Samsung never issues approval for a transfer with a price its legs cannot store", async (t) => {
+  const draft = { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank", cashback_share_fixed: 5 };
+  const { DB, post } = await fixture(t, [{
+    match: ({ host }) => host === "api.mistral.ai",
+    respond: () => Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] }),
+  }]);
+  const out = await post("/webhook/samsung", { text: "fixture" }, 400);
+  assert.deepEqual(out, { error_code: "UNSUPPORTED_TRANSFER_ADJUSTMENT" });
+  assert.ok(!DB.log.some((s) => s.write));
+});
+
+test("legacy unmarked yield needs explicit confirmation of the entire group", async (t) => {
+  const { db, tool } = await fixture(t);
+  const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
+  const bank = db.prepare("SELECT id FROM accounts WHERE name='VIB'").get().id;
+  const stmt = db.prepare("INSERT INTO transactions(id,account_id,type,amount,notes,occurred_at) VALUES (?,?,?,100,?,?)");
+  stmt.run(ids[0], "pocket", "expense", "Rút Fixture pocket -> VIB (legacy)", "2026-06-01T10:00:00Z");
+  stmt.run(ids[1], bank, "income", "Từ Fixture pocket chuyển sang (legacy)", "2026-06-01T10:00:00Z");
+  stmt.run(ids[2], bank, "expense", "legacy", "2026-06-01T10:00:01Z");
+  const before = stateFingerprint(db);
+  for (const selector of [{ txn_id: ids[2] }, { txn_ids: ids.slice(0, 2) }]) {
+    await assert.rejects(tool("delete_finance_transaction", { ...selector, confirm: true }), /legacy yield/i);
+  }
+  assert.equal(stateFingerprint(db), before);
+  assert.equal((await tool("delete_finance_transaction", { txn_ids: ids, confirm: true })).deleted_ids.length, 3);
+});
+
 test("yield receipt has all three legs; injected late failures roll back transfer, yield and mixed batches", async (t) => {
   const { db, tool, network } = await fixture(t);
   const yieldItem = { ...sample, account_name: "Fixture pocket" };

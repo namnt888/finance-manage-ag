@@ -4497,7 +4497,7 @@ Quy tắc chuẩn hoá:
             return jsonResponse({ error_code: "PREVIEW_MISMATCH" }, 400, cors);
           }
           const parsed = verified.parsed;
-          const inserted = await LEDGER.executeOperation(env, "submit_finance_transaction", { ...parsed, confirm: true });
+          const inserted = await LEDGER.submitBound(env, { ...parsed, confirm: true }, verified.plan);
           return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
         }
         const parsed = await parseWithMistral(env, {
@@ -4509,8 +4509,12 @@ Quy tắc chuẩn hoá:
         delete parsed.confirm;
         parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
         parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
-        const inserted = await LEDGER.previewSubmit(env, parsed);
-        const signed = await signSamsungDraft(parsed, secret);
+        const { preview: inserted, plan } = await LEDGER.prepareBoundSubmit(env, parsed);
+        if (plan.result.type === "transfer" && (Number(parsed.cashback_share_fixed || 0) !== 0 ||
+            Number(parsed.cashback_share_percent || 0) !== 0 || plan.result.final_price !== plan.result.amount)) {
+          return jsonResponse({ error_code: "UNSUPPORTED_TRANSFER_ADJUSTMENT" }, 400, cors);
+        }
+        const signed = await signSamsungDraft(parsed, plan, secret);
         if (signed.error_code) return jsonResponse(signed, 400, cors);
         return jsonResponse({ status: "ok", parsed, inserted, ...signed }, 200, cors);
       }
