@@ -414,18 +414,32 @@ class EntityPageView {
       .ep-toast { position: fixed; right: 18px; bottom: 18px; z-index: 10000; background: #0f172a; color: #f8fafc; border: 1.5px solid #38bdf8; border-radius: 9px; padding: 8px 14px; font-size: 12.5px; font-weight: 700; box-shadow: 0 10px 28px rgba(0,0,0,0.4); pointer-events: none; }
       .ep-kpi-green { border: 1.5px solid #16a34a !important; background: rgba(22,163,74,0.13) !important; }
       .ep-kpi-alert { border: 1.5px solid #e11d48 !important; background: rgba(225,29,72,0.08) !important; }
-      .ep-linked-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 10px; }
-      .ep-linked-card { min-height: 66px; padding: 8px 10px; border-radius: 9px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 9px; font-size: 11.5px; text-decoration: none !important; }
+      .ep-relationships { container-type: inline-size; margin-top: 10px; }
+      .ep-relationships > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; font-size: 11px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; letter-spacing: .4px; }
+      .ep-relationships > summary::after { content: "⊕"; font-size: 13px; }
+      .ep-relationships[open] > summary::after { content: "⊖"; }
+      .ep-relationships-count { font-size: 10.5px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text-muted); }
+      .ep-linked-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 7px; }
+      .ep-linked-card { min-width: 0; min-height: 70px; padding: 8px 10px; border-radius: 9px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 9px; font-size: 11.5px; text-decoration: none !important; overflow: hidden; }
       .ep-linked-card:hover { border-color: var(--interactive-accent); }
       .ep-linked-thumb { width: 34px; height: 34px; border-radius: 7px; object-fit: contain; background: var(--background-secondary); }
       .ep-linked-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-      .ep-linked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .ep-rel-badge { display: inline-flex; align-items: center; width: fit-content; padding: 1px 6px; border-radius: 999px; background: rgba(37,99,235,0.12); color: #2563eb; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.25px; }
+      .ep-linked-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ep-rel-badge { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; padding: 1px 6px; border-radius: 999px; background: rgba(37,99,235,0.12); color: #2563eb; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.25px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .ep-rel-badge.parent { background: rgba(124,58,237,0.13); color: #7c3aed; }
       .ep-rel-badge.child { background: rgba(2,132,199,0.13); color: #0284c7; }
       .ep-rel-badge.independent { background: rgba(100,116,139,0.14); color: var(--text-muted); }
       .ep-linked-amt { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
       .ep-linked-amt .ep-copy-amount { margin-left: 2px; vertical-align: middle; }
+      @container (max-width: 560px) {
+        .ep-linked-cards { grid-template-columns: minmax(0, 1fr); }
+        .ep-linked-card { grid-template-columns: 34px minmax(0, 1fr) auto; min-height: 64px; }
+      }
+      @media (max-width: 560px) {
+        .ep-linked-cards { grid-template-columns: minmax(0, 1fr); }
+        .ep-relationships > summary { min-height: 34px; }
+        .ep-kpis { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+      }
       .ep-global-results { display: grid; gap: 7px; margin-top: 7px; }
       .ep-global-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); }
       .ep-global-entity { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -724,12 +738,12 @@ class EntityPageView {
 
     const linkedCards = [];
     const linkedKeys = new Set();
-    const pushLinkedCard = (roleLabel, icon, objOrName, fallbackWiki, tone = "") => {
+    const pushLinkedCard = (roleLabel, icon, objOrName, fallbackWiki, tone = "", tooltipLabel = roleLabel) => {
       const obj = typeof objOrName === "object"
         ? objOrName
         : this.acctByName[String(objOrName).toLowerCase()];
       const name = obj?.account_name || String(objOrName || "");
-      const key = `${roleLabel}:${String(obj?.account_id || name).toLowerCase()}`;
+      const key = String(obj?.account_id || name).toLowerCase();
       if (!name || linkedKeys.has(key)) return;
       linkedKeys.add(key);
       const wiki = obj?.wiki_path || fallbackWiki;
@@ -742,9 +756,9 @@ class EntityPageView {
       linkedCards.push(`
         <div class="ep-linked-card">
           <a class="internal-link" data-href="${escAttr(wiki)}" href="${escAttr(wiki)}">${image}</a>
-          <a class="internal-link ep-linked-main" data-href="${escAttr(wiki)}" href="${escAttr(wiki)}" style="color:var(--text-normal);text-decoration:none;">
-            <span class="ep-rel-badge ${tone}">${icon} ${escAttr(roleLabel)}</span>
-            <b class="ep-linked-name">${escAttr(name)}</b>
+          <a class="internal-link ep-linked-main ep-tip" data-tip="${escAttr(`${tooltipLabel} — ${name}`)}" data-href="${escAttr(wiki)}" href="${escAttr(wiki)}" style="color:var(--text-normal);text-decoration:none;">
+            <span class="ep-rel-badge ${tone}" title="${escAttr(tooltipLabel)}">${icon} ${escAttr(roleLabel)}</span>
+            <b class="ep-linked-name" title="${escAttr(name)}">${escAttr(name)}</b>
           </a>
           <span class="ep-linked-amt" style="color:${balColor};">${balText}${bal === null ? "" : this.amountCopyButton(bal, name)}</span>
         </div>
@@ -765,11 +779,12 @@ class EntityPageView {
       if (this.acct.parent_account_name) {
         const parent = this.acctByName[String(this.acct.parent_account_name).toLowerCase()];
         pushLinkedCard(
-          this.acct.type === "credit_card" ? this.tr("Parent • Shared limit", "Parent • Shared limit") : this.tr("Parent account", "Parent account"),
+          this.acct.type === "credit_card" ? this.tr("Parent", "Parent") : this.tr("Tài khoản gốc", "Parent account"),
           this.acct.type === "credit_card" ? "🔗" : "🏦",
           parent || this.acct.parent_account_name,
           parent?.wiki_path || "accounts/banks/_INDEX",
           "parent",
+          this.acct.type === "credit_card" ? this.tr("Parent • Shared limit", "Parent • Shared limit") : this.tr("Parent account", "Parent account"),
         );
       }
       const relatedFamily = (this.snap.balances || []).filter((candidate) => {
@@ -780,19 +795,23 @@ class EntityPageView {
       relatedFamily.forEach((candidate) => {
         const currentIsParent = !this.acct.parent_id;
         pushLinkedCard(
-          currentIsParent ? this.tr("Child • Shared limit", "Child • Shared limit") : this.tr("Sibling • Shared limit", "Sibling • Shared limit"),
+          currentIsParent ? this.tr("Child", "Child") : this.tr("Sibling", "Sibling"),
           "🔗",
           candidate,
           candidate.wiki_path,
           "child",
+          currentIsParent ? this.tr("Child • Shared limit", "Child • Shared limit") : this.tr("Sibling • Shared limit", "Sibling • Shared limit"),
         );
       });
       if (paymentBankName) {
         const bank = this.acctByName[String(paymentBankName).toLowerCase()];
-        pushLinkedCard(this.tr("Payment bank", "Payment bank"), "🏦", bank || paymentBankName, bank?.wiki_path || "accounts/banks/_INDEX");
+        pushLinkedCard(this.tr("Payment bank", "Payment bank"), "🏦", bank || paymentBankName, bank?.wiki_path || "accounts/banks/_INDEX", "", this.tr("Ngân hàng thanh toán", "Payment bank"));
         (this.snap.balances || [])
           .filter((candidate) => {
             if (candidate.type !== "credit_card" || candidate.account_id === this.acct.account_id) return false;
+            const currentFamilyRoot = String(this.acct.parent_id || this.acct.account_id || "");
+            const candidateFamilyRoot = String(candidate.parent_id || candidate.account_id || "");
+            if (currentFamilyRoot === candidateFamilyRoot) return false;
             const candidateBanks = normalizedAccountNo
               ? (this.snap.balances || []).filter((b) =>
                   b.type !== "credit_card"
@@ -803,11 +822,12 @@ class EntityPageView {
             return candidateBankName && String(candidateBankName).toLowerCase() === String(paymentBankName).toLowerCase();
           })
           .forEach((candidate) => pushLinkedCard(
-            this.tr("Thẻ cùng bank", "Same bank card"),
+            this.tr("Cùng bank", "Same bank"),
             "💳",
             candidate,
             candidate.wiki_path,
             candidate.parent_id ? "child" : "independent",
+            this.tr("Thẻ cùng bank thanh toán, hạn mức độc lập", "Same payment bank, independent limits"),
           ));
       }
       if (Array.isArray(this.acct.child_yield_pockets)) {
@@ -830,17 +850,24 @@ class EntityPageView {
           const card = this.acctByName[String(cn).toLowerCase()];
           const independent = !card?.parent_id;
           pushLinkedCard(
-            independent ? this.tr("Independent card", "Independent card") : this.tr("Shared-limit card", "Shared-limit card"),
+            independent ? this.tr("Độc lập", "Independent") : this.tr("Child", "Child"),
             "💳",
             card || cn,
             "accounts/cards/_INDEX",
             independent ? "independent" : "child",
+            independent ? this.tr("Thẻ độc lập", "Independent card") : this.tr("Thẻ dùng chung hạn mức", "Shared-limit card"),
           );
         });
       }
     }
     if (linkedCards.length > 0) {
-      html += `<div style="font-size:11px;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px;margin-top:10px;">🔗 ${this.tr("Liên kết tài khoản", "Account relationships")}</div><div class="ep-linked-cards">${linkedCards.join("")}</div>`;
+      html += `<details class="ep-relationships" open>
+        <summary>
+          <span>🔗 ${this.tr("Liên kết tài khoản", "Account relationships")}</span>
+          <span class="ep-relationships-count">${linkedCards.length} ${this.tr("liên kết", "links")}</span>
+        </summary>
+        <div class="ep-linked-cards">${linkedCards.join("")}</div>
+      </details>`;
     }
     const linksParts = [];
     if (this.person) {
@@ -887,6 +914,10 @@ class EntityPageView {
     }
 
     sec.innerHTML = html;
+    const relationshipDetails = sec.querySelector(".ep-relationships");
+    if (relationshipDetails && window.innerWidth <= 640) {
+      relationshipDetails.open = false;
+    }
     sec.querySelectorAll(".ep-copy-amount").forEach((btn) => {
       btn.onclick = (e) => {
         e.preventDefault();
@@ -895,6 +926,7 @@ class EntityPageView {
       };
       btn.onmousedown = (e) => e.stopPropagation();
     });
+    this.bindFloatingTooltips(sec);
     const sumCycle = sec.querySelector("#ep-summary-cycle");
     if (sumCycle) {
       sumCycle.value = this.state.periodScope;
