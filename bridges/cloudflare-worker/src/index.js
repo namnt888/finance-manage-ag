@@ -5508,7 +5508,7 @@ const MCP_SIMULATE_TOOLS = [{
     properties: {
       scenario: {
         type: "string",
-        enum: ["health", "read_batch", "write_preview", "account_crud", "transaction_pair", "all"],
+        enum: ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"],
       },
       delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
     },
@@ -5525,7 +5525,7 @@ function mcpProfileForPath(pathname) {
 async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
   if (profile.kind === "simulate" && toolName === "finance_simulate") {
     const scenario = String(args.scenario || "").trim();
-    const allowedScenarios = new Set(["health", "read_batch", "write_preview", "account_crud", "transaction_pair", "all"]);
+    const allowedScenarios = new Set(["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"]);
     if (!allowedScenarios.has(scenario)) {
       throw new BridgeError("VALIDATION_ERROR", `Unsupported simulator scenario: ${scenario || "<missing>"}`);
     }
@@ -5556,6 +5556,25 @@ async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
         preview_only: true,
         database_touched: false,
         result: { status: "confirmation_required", fake_uuid: "simulated-no-live-id" },
+      },
+      autopay_batch: {
+        simulated: true,
+        operation: "upsert_card_autopay_batch",
+        preview_only: true,
+        database_touched: false,
+        result: {
+          status: "confirmation_required",
+          cycle_month: "2026-12",
+          due_date: "2026-12-15",
+          cluster_name: "VCB Visa Signature",
+          source_bank_name: "Vcb Salad",
+          total_amount: 8608133,
+          items: [{
+            card_account_id: "7543fea2-abf8-421b-8419-cdd5056aa1f6",
+            card_name: "VCB Visa Signature",
+            statement_amount: 8608133,
+          }],
+        },
       },
       account_crud: {
         simulated: true,

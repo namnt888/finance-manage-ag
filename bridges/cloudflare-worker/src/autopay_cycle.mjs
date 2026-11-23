@@ -93,8 +93,10 @@ const upsertBatchSchema = z.object({
   cluster_key: z.string().trim().min(1).optional(),
   account_name: z.string().trim().min(1).optional(),
   card_name: z.string().trim().min(1).optional(),
+  card_account_id: z.string().trim().min(1).optional(),
   source_bank_name: z.string().trim().min(1).optional().nullable(),
   source_account_name: z.string().trim().min(1).optional().nullable(),
+  source_account: z.string().trim().min(1).optional().nullable(),
   source_bank_id: z.string().trim().min(1).optional().nullable(),
   statement_amount: z.number().finite().min(0).optional(),
   amount: z.number().finite().min(0).optional(),
@@ -112,6 +114,13 @@ const upsertBatchSchema = z.object({
     amount: z.number().finite().min(0).optional(),
     statement_amount: z.number().finite().min(0).optional(),
   }).passthrough()).min(1).optional(),
+  cards: z.array(z.object({
+    card_name: z.string().trim().min(1).optional(),
+    account_name: z.string().trim().min(1).optional(),
+    card_account_id: z.string().trim().min(1).optional(),
+    amount: z.number().finite().min(0).optional(),
+    statement_amount: z.number().finite().min(0).optional(),
+  }).passthrough()).min(1).optional(),
   notes: z.string().trim().optional().nullable(),
   confirm: z.boolean().optional().default(false),
 }).passthrough();
@@ -122,6 +131,15 @@ const getCyclesSchema = z.object({
   from_due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from_due_date must be YYYY-MM-DD").optional(),
   cluster_filter: z.string().trim().optional(),
 }).passthrough();
+
+function formatZodIssues(error) {
+  return error.issues.map((issue) => {
+    const path = Array.isArray(issue.path) && issue.path.length ? issue.path.map(String).join(".") : "<root>";
+    const received = issue.received === undefined ? "" : `; received=${issue.received}`;
+    const expected = issue.expected === undefined ? "" : `; expected=${issue.expected}`;
+    return `${path}: ${issue.message}${expected}${received}`;
+  }).join(" | ");
+}
 
 const toolDefinitions = [
   {
@@ -150,8 +168,10 @@ const toolDefinitions = [
         cluster_key: { type: "string", description: "Existing/discovered cluster key; alternative to account/card name" },
         account_name: { type: "string", description: "Friendly account/card name used to resolve its cluster" },
         card_name: { type: "string", description: "Alias of account_name" },
+        card_account_id: { type: "string", description: "Single-card shorthand UUID; alternative to account_name/card_name" },
         source_bank_name: { type: ["string", "null"], description: "Optional source bank; also accepts source_account_name" },
         source_account_name: { type: ["string", "null"], description: "Alias of source_bank_name" },
+        source_account: { type: ["string", "null"], description: "Alias of source_bank_name/source_account_name" },
         source_bank_id: { type: ["string", "null"], description: "Optional source bank UUID" },
         statement_amount: { type: "number", minimum: 0, description: "Single-card shorthand amount" },
         amount: { type: "number", minimum: 0, description: "Alias of single-card statement_amount" },
@@ -171,6 +191,7 @@ const toolDefinitions = [
           },
         },
         entries: { type: "array", description: "Alias of items with the same item shape" },
+        cards: { type: "array", description: "Alias of items/entries with the same item shape" },
         notes: { type: ["string", "null"] },
         confirm: { type: "boolean", default: false },
       },
@@ -495,7 +516,7 @@ export function createAutopayCycleTools({
 
   async function handleGetCycles(env, rawArgs) {
     const parsed = getCyclesSchema.safeParse(rawArgs || {});
-    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
+    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
     const fromDueDate = parsed.data.from_due_date || (!parsed.data.cycle_month && !parsed.data.due_date ? getVnDateParts().isoDate : null);
     const cycleMonth = parsed.data.due_date?.slice(0, 7) || parsed.data.cycle_month || null;
     let clusters = cycleMonth
@@ -523,22 +544,26 @@ export function createAutopayCycleTools({
 
   async function handleUpsertBatch(env, rawArgs) {
     const parsed = upsertBatchSchema.safeParse(rawArgs || {});
-    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
+    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
     const input = parsed.data;
     const cycleMonth = input.due_date?.slice(0, 7) || input.cycle_month || getVnDateParts().cycleMonth;
     const clusters = await discoverCardClusters(env, cycleMonth);
 
     const rootCardName = String(input.account_name || input.card_name || "").trim();
+    const rootCardId = String(input.card_account_id || "").trim();
     const rootAmount = input.statement_amount ?? input.amount;
-    const rawItems = [...(input.items || []), ...(input.entries || [])];
-    if (!rawItems.length && rootCardName && rootAmount !== undefined) {
-      rawItems.push({ card_name: rootCardName, statement_amount: rootAmount });
+    const rawItems = [...(input.items || []), ...(input.entries || []), ...(input.cards || [])];
+    if (!rawItems.length && (rootCardName || rootCardId) && rootAmount !== undefined) {
+      rawItems.push({
+        ...(rootCardId ? { card_account_id: rootCardId } : { card_name: rootCardName }),
+        statement_amount: rootAmount,
+      });
     }
-    if (!rawItems.length && input.cluster_key && input.account_name) {
-      throw new Error("VALIDATION_ERROR: cluster_key/account_name requires items/entries or root statement_amount");
+    if (!rawItems.length && (input.cluster_key || rootCardName || rootCardId)) {
+      throw new Error("VALIDATION_ERROR: statement_amount: Required for single-card root shorthand; or provide items/entries/cards");
     }
     if (!rawItems.length) {
-      throw new Error("VALIDATION_ERROR: items, entries, or single-card account_name + statement_amount is required");
+      throw new Error("VALIDATION_ERROR: items: Required (or entries/cards); alternative root fields: account_name/card_account_id + statement_amount");
     }
 
     const resolvedItems = [];
@@ -585,7 +610,7 @@ export function createAutopayCycleTools({
 
     let sourceBankId = matchedCluster.source_bank_id;
     let sourceBankName = matchedCluster.source_bank_name;
-    const sourceBankRef = input.source_bank_name || input.source_account_name || null;
+    const sourceBankRef = input.source_bank_name || input.source_account_name || input.source_account || null;
     if (input.source_bank_id || sourceBankRef) {
       const bRows = await queryPrimary(
         env,

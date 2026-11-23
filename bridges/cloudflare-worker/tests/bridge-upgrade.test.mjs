@@ -178,6 +178,18 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
   });
 
   {
+    const legacyList = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "autopay-schema", method: "tools/list", params: {} }),
+    });
+    const legacyTools = await legacyList.json();
+    const autopaySchema = legacyTools.result.tools.find((tool) => tool.name === "upsert_card_autopay_batch")?.inputSchema;
+    assert.ok(autopaySchema.properties.card_account_id);
+    assert.ok(autopaySchema.properties.items);
+    assert.ok(autopaySchema.properties.entries);
+    assert.equal(autopaySchema.additionalProperties, true);
+
     for (const [suffix, connector, facade] of [
       ["/read", "read", "finance_read"],
       ["/write", "write", "finance_write"],
@@ -213,6 +225,22 @@ test("OAuth discovery and dynamic registration routes are exposed", async () => 
     assert.equal(simulateResult.simulated, true);
     assert.equal(simulateResult.result.health.database_touched, false);
     assert.match(simulateResult.warning, /No Live DB/);
+
+    const simulateAutopayResponse = await fetch(endpoint + "/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "simulate-autopay",
+        method: "tools/call",
+        params: { name: "finance_simulate", arguments: { scenario: "autopay_batch", delay_ms: 1 } },
+      }),
+    });
+    const simulateAutopayBody = await simulateAutopayResponse.json();
+    const simulateAutopay = JSON.parse(simulateAutopayBody.result.content[0].text);
+    assert.equal(simulateAutopay.result.result.due_date, "2026-12-15");
+    assert.equal(simulateAutopay.result.result.total_amount, 8608133);
+    assert.equal(simulateAutopay.result.database_touched, false);
 
     const readResponse = await fetch(endpoint + "/read", {
       method: "POST",
@@ -1427,6 +1455,25 @@ test("autopay aliases share upcoming due-date semantics for MCP and Telegram", a
   assert.equal(preview.due_date, "2026-12-15");
   assert.equal(preview.total_amount, 8608133);
   assert.equal(preview.source_bank_name, "Vcb Salad");
+
+  const rootIdPreview = await cycleTools.handlers.upsert_card_autopay_batch({}, {
+    card_account_id: card.id,
+    due_date: "2026-12-15",
+    statement_amount: 8608133,
+    source_account: "Vcb Salad",
+    confirm: false,
+  });
+  assert.equal(rootIdPreview.total_amount, 8608133);
+  assert.equal(rootIdPreview.items[0].card_account_id, card.id);
+
+  await assert.rejects(
+    cycleTools.handlers.upsert_card_autopay_batch({}, {
+      card_account_id: card.id,
+      due_date: "2026-12-15",
+      statement_amount: "8608133",
+    }),
+    /statement_amount: .*expected=number.*received=string/i,
+  );
 });
 
 test("system settings API persists ON/OFF service toggles and recalculates active total", async () => {
