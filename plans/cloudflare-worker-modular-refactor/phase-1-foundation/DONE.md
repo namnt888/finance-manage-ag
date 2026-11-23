@@ -1,7 +1,7 @@
 # Phase 1 — Completion Report
 
 > Branch: `refactor/phase-1-foundation` · Base: `main` @ `75afa2a` (+ docs commits `3060761`, `f52c108`)
-> Status: `IMPLEMENTED — PENDING REVIEW` · Not merged, not deployed.
+> Status: `IMPLEMENTED — PENDING REVIEW` · Not merged, not deployed. Review round 1: `isReadOnlySql` hardened (see below); line-count claim corrected to −362.
 
 ## Summary
 
@@ -12,7 +12,7 @@ Phase 1 is a move-only extraction of the foundation layer out of `bridges/cloudf
   repository that owns the Turso-primary / D1-read-fallback / writes-fail-closed policy.
 - `mcp/protocol.mjs` — base64url, HMAC-signed OAuth tokens, PKCE, HTML escaping and the JSON/MCP response builders.
 
-No tool name, tool schema, response shape, registry fingerprint, header, financial write path or Telegram route changed.
+No tool name, tool schema, response shape, registry fingerprint, header, financial write path or Telegram route changed. The one deliberate behaviour change is the `isReadOnlySql` hardening listed below (review finding).
 `index.js` keeps every route, tool, Telegram flow and the `queryNeon` / `queryPrimary` / `executeSqlTransaction` call-site
 names; it now imports the extracted modules.
 
@@ -25,6 +25,7 @@ names; it now imports the extracted modules.
 | Turso execution | `turso.mjs` owns `executeTurso`/`batchTurso` (timeout, client reset on timeout); SQL translation stays in `repository.mjs`, outside the `try`, exactly as before. | README: "timeout-safe execute". Only observable nuance: in `executeSqlTransaction` statements are translated before the Turso secrets are validated (matters only if both fail at once). |
 | `isTimeoutError` | Added in `core/timeout.mjs` (same `/timed out/i` check that was inline in `executeSqlTransaction`). | README: "timeout error normalization". |
 | `requireIsoDate` | Moved as-is: throws a **plain `Error`** (not `BridgeError`). | Clients see `TOOL_EXECUTION_ERROR`; pinned by a test so nobody "fixes" it silently. |
+| `isReadOnlySql` | **Behaviour change (review finding, approved):** the old guard was a prefix check (`^SELECT|WITH|PRAGMA`), so with Turso down the D1 fallback would have executed `WITH … UPDATE/INSERT/DELETE/REPLACE` and mutating `PRAGMA`s (`user_version = n`, `writable_schema`, `foreign_keys`, …). It now accepts exactly one statement that is `SELECT`, `WITH … SELECT` (first top-level verb after the CTE list), or an allow-listed introspection `PRAGMA` without assignment; literals/comments are ignored, stacked statements and unterminated literals are rejected (fail closed). | Pre-existing hole carried over by the move; writes must never reach D1 while Turso is primary. All 160 SELECT/WITH literals in `src/` are still classified read-only. |
 | `probeFinanceDatabase` | Stays in `index.js`; it calls `executeD1`/`executePostgres`/`recordDatabaseSuccess` directly (imported). | Not in the Phase 1 symbol list. Candidate for `infrastructure/database/diagnostics.mjs`. |
 
 ## Files and symbols moved
@@ -51,7 +52,7 @@ Not moved on purpose (outside the Phase 1 list): `handleOauthRoutes`, `handleMcp
 - Registry fingerprint: `fnv1a-6655eb31` (full), `fnv1a-fb2cd30e` (read), `fnv1a-91b730d1` (write), `fnv1a-2df47c44` (simulate) — unchanged. Per-tool schema hashes and order are pinned in `tests/fixtures/phase1-golden.json`.
 - Bridge/schema version: `2026.11.23.4` / `2026.11.23.4`, migration `08_add_transaction_idempotency` — unchanged.
 - MCP contract: `initialize` serverInfo/instructions/`_meta`, `tools/list`, `ping`, error shapes (`-32001/-32601/-32602/-32700/-32000`, `data.error_code`, `reconnect_required`) and the four `X-Finance-*` headers + `Cache-Control: no-store` are byte-identical to the pre-refactor Worker (goldens) and to production (33 live sampled calls identical).
-- Database fallback: Turso primary; D1 answers only `SELECT/WITH/PRAGMA` after a Turso failure and only when `DB_READ_FALLBACK_ENABLED != false`; writes fail closed (D1 receives zero statements); `queryPrimary` never falls back; Turso client is reset on timeout/unavailable. Messages unchanged.
+- Database fallback: Turso primary; D1 answers only provably read-only SQL (`SELECT`, `WITH … SELECT`, allow-listed introspection `PRAGMA`) after a Turso failure and only when `DB_READ_FALLBACK_ENABLED != false`; writes — including `WITH … DML`, mutating `PRAGMA`s and stacked statements — fail closed (D1 receives zero statements, real state unchanged); `queryPrimary` never falls back; Turso client is reset on timeout/unavailable. Messages unchanged.
 - OAuth: discovery documents, dynamic registration, authorize page escaping, authorization-code + PKCE S256, refresh grant, bearer acceptance (raw secret via header/Bearer/query, signed access token) and rejection (refresh token, expired, tampered, foreign secret) unchanged; token format cross-checked with an independent `node:crypto` signer.
 - Telegram: `/batch`, `/autopay`, `/balance`, `/trace`, `/undo` reach zero AI providers even with all provider keys configured; provider 429/503 degrades to the compact fallback; callback double-click is idempotent. Telegram code itself was not touched.
 
@@ -59,12 +60,13 @@ Not moved on purpose (outside the Phase 1 list): `handleOauthRoutes`, `handleMcp
 
 Command (CI-equivalent): `pnpm --dir bridges/cloudflare-worker test` = `node --test --test-force-exit tests/*.test.mjs`.
 
-- Full Worker suite: **106 / 106 pass** (30 pre-existing end-to-end + 76 new Phase 1 tests), ~18 s. Baseline before any change: 30 / 30.
+- Full Worker suite: **109 / 109 pass** (30 pre-existing end-to-end + 79 new Phase 1 tests), ~19 s. Baseline before any change: 30 / 30.
   - `phase1-contract` (10) · `phase1-telegram` (9) · `phase1-outage` (3): characterization of the externally visible behaviour. Goldens were captured from the **unmodified** Worker, and all 22 tests also pass unchanged against the pre-refactor source (`f52c108` checked out as a temporary git worktree), so they describe the old behaviour, not the new code.
-  - `phase1-core` (13) · `phase1-database` (20) · `phase1-protocol` (13): unit tests of the extracted modules (real libSQL client against a refused port and a never-answering local server for the outage/timeout paths; in-memory SQLite D1 double).
+  - `phase1-core` (13) · `phase1-database` (23) · `phase1-protocol` (13): unit tests of the extracted modules (real libSQL client against a refused port and a never-answering local server for the outage/timeout paths; in-memory SQLite D1 double).
   - `architecture` (8): import graph has no cycles, layer allow-lists, nothing imports `index.js`, DI modules do not import infrastructure, every extracted module has the Purpose/Owns/Dependencies/Invariants header.
 - Characterization before deletion: goldens + unit tests ran green before any old definition was removed from `index.js`. A one-off differential check evaluated the **old** definitions straight from `git show HEAD:…` and compared them with the new modules over 383 inputs (dates, errors, backend selection, base64url, HMAC/OAuth tokens, PKCE, response builders, `withTimeout`): 0 differences. (Scratch script, not committed.)
 - Mutation sanity: 4 deliberate regressions (writes allowed to fall back to D1, refresh token accepted as bearer, tool-count header drift, no client reset after a batch timeout) were each caught; the last one exposed a gap, closed by the `batchTurso` timeout test.
+- `isReadOnlySql` review fix: written test-first. Against the old prefix guard the new tests failed (`WITH … UPDATE` resolved and executed on D1). Now 22 hostile statements (`WITH … UPDATE/INSERT/DELETE/REPLACE` incl. recursive/commented/multiline, `PRAGMA user_version = n`, `PRAGMA user_version(n)`, `writable_schema`, `foreign_keys`, `journal_mode`, `optimize`, `wal_checkpoint`, stacked statements, unterminated literals/comments) are rejected with the standard fail-closed error, D1 receives 0 statements and a fingerprint of the **real** in-memory database (all rows, schema text, connection pragmas, `user_version`) is byte-identical before/after; 14 genuine reads (incl. CTEs with `update`/`;` inside literals, `replace()`, `pragma_table_info`) still fall back. The D1 test double previously classified `WITH … UPDATE` and mutating PRAGMAs as non-writes; it now flags a statement as a write by independent text analysis **or** by observed state change (`total_changes`, schema count, pragmas), and a sensitivity test proves the fingerprint detects data and pragma changes.
 - Simulator (`finance_simulate`): all 7 scenarios incl. `all` and `autopay_batch` (`due_date=2026-12-15`, `preview_only=true`) return the pinned payloads with **0 SQL statements and 0 outbound calls** (recording D1 double + recording fetch). Production vs local responses identical for all 7 scenarios.
 - MCP chain `initialize → tools/list → ping → get_finance_database_status → get_finance_health`:
   in-process (D1 double), local `wrangler dev` on the refactored code against live Turso (read-only), and production — all consistent: `active_database=turso`, `is_primary_connected=true`, `is_fallback_active=false`, 46 tools.
@@ -86,7 +88,7 @@ Command (CI-equivalent): `pnpm --dir bridges/cloudflare-worker test` = `node --t
 - `fullpower.mjs`: `1283 → 1278` (class/constants now imported and re-exported).
 - New source modules: `core` 250 · `infrastructure/database` 375 · `mcp/protocol.mjs` 200 (≈ 825 lines, mostly the required headers/contracts).
 - Main extraction: the database layer incl. error/timeout/runtime helpers (≈ 212 lines), OAuth/MCP primitives (≈ 102), date helpers (≈ 76).
-- The 500–700 line estimate was **not reached**: the symbols explicitly listed for Phase 1 total ≈ 400 lines. Reaching 500+ would require moving route handlers (`handleOauthRoutes` ≈ 190 lines, `probeFinanceDatabase` ≈ 76 lines), which the Phase 1 rules ("no route business logic", fixed file list) exclude.
+- Result: Phase 1 reduces `index.js` by **362 lines** (7000 → 6638). That is the honest outcome of the listed scope; the earlier 500–700 estimate was not met and is not claimed. Reaching it would require moving route handlers (`handleOauthRoutes` ≈ 190 lines, `probeFinanceDatabase` ≈ 76 lines), which the Phase 1 rules ("no route business logic", fixed file list) exclude; those stay candidates for later phases.
 
 ## Remaining risks / next phase
 

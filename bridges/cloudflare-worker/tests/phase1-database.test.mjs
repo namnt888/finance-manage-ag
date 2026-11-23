@@ -10,7 +10,7 @@ import http from "node:http";
 import path from "node:path";
 import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
+import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { batchD1, executeD1 } from "../src/infrastructure/database/d1.mjs";
 import { executePostgres } from "../src/infrastructure/database/postgres.mjs";
 import { executeSqlTransaction, isReadOnlySql, queryNeon, queryPrimary } from "../src/infrastructure/database/repository.mjs";
@@ -66,9 +66,99 @@ test("recordDatabaseSuccess mutates the shared runtime object in place and keeps
   DATABASE_RUNTIME.lastError = null;
 });
 
-test("isReadOnlySql admits only SELECT/WITH/PRAGMA", () => {
-  for (const sql of ["select 1", "  WITH x AS (SELECT 1) SELECT * FROM x", "PRAGMA table_info(a)", "\n SELECT 1"]) assert.equal(isReadOnlySql(sql), true, sql);
-  for (const sql of ["INSERT INTO a VALUES (1)", "UPDATE a SET b=1", "DELETE FROM a", "CREATE TABLE x(a)", "", null, undefined, "selectx", "-- select"]) assert.equal(isReadOnlySql(sql), false, String(sql));
+const HOSTILE_SQL = [
+  "WITH x AS (SELECT 1) UPDATE accounts SET name = 'pwned'",
+  "WITH x AS (SELECT 1) INSERT INTO shops (id, name) VALUES ('s-evil', 'evil')",
+  "WITH x AS (SELECT 1) DELETE FROM accounts",
+  "WITH x AS (SELECT 1) REPLACE INTO shops (id, name) VALUES ('s-evil', 'evil')",
+  "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) UPDATE accounts SET name = 'pwned'",
+  "with x as (select 1)\n\tupdate accounts set name = 'pwned'",
+  "WITH x AS (SELECT 'a;b' AS v) /* note */ UPDATE accounts SET name = 'pwned'",
+  "WITH a AS (SELECT 1), b AS (SELECT 2) DELETE FROM accounts WHERE id IN (SELECT 1)",
+  "PRAGMA user_version = 42",
+  "PRAGMA user_version(42)",
+  "PRAGMA main.user_version = 7",
+  "PRAGMA writable_schema = 1",
+  "PRAGMA foreign_keys = OFF",
+  "PRAGMA recursive_triggers = ON",
+  "PRAGMA journal_mode = DELETE",
+  "PRAGMA optimize",
+  "PRAGMA wal_checkpoint(TRUNCATE)",
+  "PRAGMA table_info(accounts); DROP TABLE accounts",
+  "SELECT 1; DELETE FROM accounts",
+  "SELECT 1; UPDATE accounts SET name = 'pwned'",
+  "SELECT 'unterminated",
+  "SELECT 1 /* unterminated comment",
+];
+
+const LEGIT_READ_SQL = [
+  "SELECT 1",
+  "select 1;",
+  "-- note\nSELECT 1",
+  "WITH x AS (SELECT 1) SELECT * FROM x",
+  "WITH a AS (SELECT 1 AS n), b AS (SELECT 2 AS n) SELECT * FROM a, b",
+  "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c",
+  "WITH t AS (SELECT created_at, updated_at FROM x) SELECT * FROM t",
+  "WITH ranked AS (SELECT 'update; delete' AS note) SELECT note FROM ranked",
+  "SELECT replace(name, 'a', 'b') AS n FROM accounts",
+  "SELECT 'x;y' AS v",
+  "PRAGMA table_info(accounts)",
+  "PRAGMA main.table_xinfo('accounts')",
+  "PRAGMA index_list(accounts);",
+  "SELECT name FROM pragma_table_info('transactions')",
+];
+
+test("isReadOnlySql admits genuine reads and rejects every mutating shape", () => {
+  for (const sql of LEGIT_READ_SQL) assert.equal(isReadOnlySql(sql), true, sql);
+  for (const sql of HOSTILE_SQL) assert.equal(isReadOnlySql(sql), false, sql);
+  for (const sql of ["INSERT INTO a VALUES (1)", "UPDATE a SET b=1", "DELETE FROM a", "CREATE TABLE x(a)", "REPLACE INTO a VALUES (1)", "", "   ", null, undefined, "selectx", "-- select", "/* c */", "EXPLAIN SELECT 1", "VACUUM", "ATTACH DATABASE 'x' AS y"]) {
+    assert.equal(isReadOnlySql(sql), false, String(sql));
+  }
+});
+
+test("test oracle: the D1 double flags WITH…UPDATE, mutating PRAGMA and real state changes as writes", async () => {
+  const { db, binding } = d1Fixture();
+  const baseline = stateFingerprint(db);
+  assert.equal(stateFingerprint(db), baseline, "fingerprint is stable without changes");
+  for (const sql of ["SELECT 1", "SELECT replace(name, 'a', 'b') AS n FROM accounts", "PRAGMA table_info(accounts)", "WITH x AS (SELECT 1) SELECT * FROM x", "SELECT name FROM pragma_table_info('transactions')"]) {
+    await binding.prepare(sql).all();
+  }
+  assert.equal(binding.log.filter((entry) => entry.write).length, 0, "pure reads are never flagged as writes");
+  assert.equal(stateFingerprint(db), baseline);
+
+  await binding.prepare("WITH x AS (SELECT 1) UPDATE accounts SET name = 'changed'").run();
+  assert.equal(binding.log.at(-1).write, true, "WITH … UPDATE must be classified as a write");
+  assert.notEqual(stateFingerprint(db), baseline, "fingerprint detects data changes");
+  const afterData = stateFingerprint(db);
+  await binding.prepare("PRAGMA user_version = 42").run();
+  assert.equal(binding.log.at(-1).write, true, "mutating PRAGMA must be classified as a write");
+  assert.notEqual(stateFingerprint(db), afterData, "fingerprint detects pragma changes");
+  await binding.prepare("PRAGMA table_info(accounts)").all();
+  assert.equal(binding.log.at(-1).write, false, "read-only PRAGMA is not a write");
+});
+
+test("Turso down: WITH … DML, mutating PRAGMA and stacked statements never reach D1 and leave real state unchanged", async () => {
+  const { db, binding } = d1Fixture();
+  const env = tursoDownEnv(binding);
+  const baseline = stateFingerprint(db);
+  for (const sql of HOSTILE_SQL) {
+    await assert.rejects(queryNeon(env, sql), /^Error: DATABASE_UNAVAILABLE: Turso is unavailable; writes are not sent to D1 fallback$/, sql);
+  }
+  assert.equal(binding.log.length, 0, "no hostile statement may be executed by D1");
+  assert.equal(stateFingerprint(db), baseline, "database state (rows, schema, pragmas) must be byte-identical");
+  assert.equal(db.prepare("SELECT name FROM accounts WHERE id = 'f1000000-0000-4000-8000-000000000001'").get().name, "VIB");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM shops").get().n, 0);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 0);
+});
+
+test("Turso down: genuine WITH … SELECT and read-only PRAGMA still fall back to D1", async () => {
+  const { binding } = d1Fixture();
+  const env = tursoDownEnv(binding);
+  assert.deepEqual(await queryNeon(env, "WITH n AS (SELECT COUNT(*) AS c FROM public.accounts) SELECT c FROM n"), [{ c: FIXTURE_ACCOUNTS }]);
+  const columns = await queryNeon(env, "PRAGMA table_info(accounts)");
+  assert.ok(columns.some((column) => column.name === "name"));
+  assert.equal(binding.log.length, 2);
+  assert.equal(binding.log.filter((entry) => entry.write).length, 0);
 });
 
 test("executeD1 translates SQL, returns rows for reads and [] for plain writes", async () => {

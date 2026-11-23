@@ -20,14 +20,92 @@ import { executePostgres } from "./postgres.mjs";
 import { DATABASE_RUNTIME, recordDatabaseSuccess, useD1, useTurso } from "./runtime.mjs";
 import { batchTurso, executeTurso, resetTursoClient } from "./turso.mjs";
 
+const READ_ONLY_PRAGMAS = new Set([
+  "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
+  "database_list", "collation_list", "function_list", "module_list", "pragma_list", "compile_options",
+]);
+
 /**
- * Classifies SQL as safe to answer from the D1 fallback.
+ * Blanks string literals, quoted identifiers and comments so keyword/`;` scans cannot be fooled by text inside them.
+ * Returns null on an unterminated literal/comment (callers must treat that as "not read-only").
+ */
+function maskSqlLiterals(sql) {
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "-" && sql[i + 1] === "-") {
+      const end = sql.indexOf("\n", i);
+      out += " ";
+      i = end === -1 ? sql.length : end + 1;
+    } else if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end === -1) return null;
+      out += " ";
+      i = end + 2;
+    } else if (ch === "'" || ch === '"' || ch === "`" || ch === "[") {
+      const close = ch === "[" ? "]" : ch;
+      let j = i + 1;
+      for (;;) {
+        if (j >= sql.length) return null;
+        if (sql[j] === close) {
+          if (close !== "]" && sql[j + 1] === close) { j += 2; continue; }
+          break;
+        }
+        j += 1;
+      }
+      out += " ";
+      i = j + 1;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Classifies SQL as safe to answer from the D1 fallback. Fails closed: anything not provably read-only is rejected.
+ * Accepts exactly one statement that is
+ *  - SELECT;
+ *  - WITH … whose main statement (first top-level verb after the CTE list) is SELECT — `WITH … UPDATE/INSERT/DELETE/REPLACE` is rejected;
+ *  - PRAGMA limited to an allow-list of introspection pragmas without assignment (`PRAGMA user_version = 1`,
+ *    `PRAGMA writable_schema = 1`, `PRAGMA optimize`, … are rejected).
+ * String literals, quoted identifiers and comments are ignored; a second statement after `;` or an unterminated
+ * literal/comment makes the SQL non-read-only.
  * @param {string} sql Statement text.
- * @returns {boolean} True only when the statement starts with SELECT, WITH or PRAGMA.
+ * @returns {boolean} True only when the statement is provably read-only.
  * Side effects: none. Read/write: this is the read-only gate for the fallback.
  */
 export function isReadOnlySql(sql) {
-  return /^\s*(?:SELECT|WITH|PRAGMA)\b/i.test(String(sql || ""));
+  const masked = maskSqlLiterals(String(sql || ""));
+  if (masked === null) return false;
+  const text = masked.trim();
+  const semicolon = text.indexOf(";");
+  if (semicolon !== -1 && text.slice(semicolon + 1).trim() !== "") return false;
+  const body = (semicolon === -1 ? text : text.slice(0, semicolon)).trim();
+  const verb = /^(SELECT|WITH|PRAGMA)\b/i.exec(body)?.[1].toUpperCase();
+  if (verb === "SELECT") return true;
+  if (verb === "PRAGMA") {
+    const pragma = /^PRAGMA\s+(?:[A-Za-z_]\w*\s*\.\s*)?([A-Za-z_]\w*)\s*(?:\([^=;]*\))?$/i.exec(body);
+    return Boolean(pragma) && READ_ONLY_PRAGMAS.has(pragma[1].toLowerCase());
+  }
+  if (verb === "WITH") {
+    let depth = 0;
+    for (const match of body.matchAll(/[()]|[A-Za-z_]\w*/g)) {
+      const token = match[0];
+      if (token === "(") depth += 1;
+      else if (token === ")") {
+        depth -= 1;
+        if (depth < 0) return false;
+      } else if (depth === 0) {
+        const keyword = token.toUpperCase();
+        if (keyword === "SELECT") return true;
+        if (keyword === "INSERT" || keyword === "UPDATE" || keyword === "DELETE" || keyword === "REPLACE") return false;
+      }
+    }
+  }
+  return false;
 }
 
 /**

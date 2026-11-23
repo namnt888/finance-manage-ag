@@ -25,7 +25,7 @@ For every moved function:
 ## Database impact
 
 - [x] Turso query path unchanged — `executeTurso`/`batchTurso` wrap the same `withTimeout(client.execute|batch)`; translation stays outside the `try`; verified on live Turso (read-only) through a local `wrangler dev` run (status, health, context, transactions, autopay…).
-- [x] D1 read fallback unchanged — read-only SQL only, gated by `isReadOnlySql` and `DB_READ_FALLBACK_ENABLED`; both-down case reports `PRIMARY_AND_FALLBACK_UNAVAILABLE`.
+- [x] D1 read fallback unchanged for genuine reads — only provably read-only SQL (`SELECT`, `WITH … SELECT`, allow-listed introspection `PRAGMA`) is gated through `isReadOnlySql` (hardened in review: `WITH … DML`, mutating `PRAGMA`s and stacked statements are rejected) and `DB_READ_FALLBACK_ENABLED`; both-down case reports `PRIMARY_AND_FALLBACK_UNAVAILABLE`.
 - [x] writes fail closed on fallback — D1 receives 0 statements (write SQL, failed transaction, status/health under outage); mutation test proved the guard is enforced.
 - [x] timeout/cancellation behavior unchanged — `Database query timed out after <ms>ms`, loser promise observed, Turso client reset on timeout/unavailable, no background retry (real never-answering server).
 - [x] runtime diagnostics retain active database and last error — `DATABASE_RUNTIME` is one shared object mutated in place; `get_finance_database_status`/`get_finance_health` goldens (D1, outage) and live Turso smoke.
@@ -47,7 +47,7 @@ For every moved function:
 
 ## GitHub Actions/workflow impact
 
-- [x] Worker test command still resolves modules — `pnpm --dir bridges/cloudflare-worker test` runs 106 tests (CI Node 22 supports `node:sqlite` without flags).
+- [x] Worker test command still resolves modules — `pnpm --dir bridges/cloudflare-worker test` runs 109 tests (CI Node 22 supports `node:sqlite` without flags).
 - [x] deploy workflows use the composition root successfully — `main = "src/index.js"`; `wrangler deploy --dry-run` bundles OK (806 KiB); the workflow only triggers on `push` to `main` / `workflow_dispatch`, so pushing this branch does **not** deploy.
 - [x] backup/scheduled workflows unaffected — `turso-backup.yml` runs `scripts/export_turso_backup.mjs` (imports only `src/sql_compat.mjs`, unchanged); `mcp_smoke.mjs` imports only `src/mcp_contract.mjs`; the Worker `scheduled()` keepalive is covered by a test.
 - [x] no path-based workflow assumption was broken — no workflow references a moved file.

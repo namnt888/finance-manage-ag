@@ -8,7 +8,8 @@
 
 Extract low-risk foundation code from `bridges/cloudflare-worker/src/index.js` without changing external behavior.
 
-Target reduction: approximately `500–700` lines from `index.js`.
+Measured result: `index.js` shrinks by **362 lines** (7000 → 6638). Phase 1 keeps its module scope (listed symbols only); the
+original 500–700 estimate is not a goal that justifies moving OAuth routes or other out-of-scope code. See `DONE.md`.
 
 ## Non-goals
 
@@ -98,6 +99,7 @@ Do not comment obvious syntax.
 - No request/response shape changes.
 - Turso remains primary; D1 is read fallback only.
 - Writes still fail closed when Turso is unavailable.
+- Approved exception (review finding): `isReadOnlySql` is hardened so the D1 fallback can never execute `WITH … INSERT/UPDATE/DELETE/REPLACE`, mutating `PRAGMA`s (assignment forms, `optimize`, `wal_checkpoint`, …) or stacked statements. Genuine `SELECT`, `WITH … SELECT` and allow-listed introspection `PRAGMA`s are unchanged (all 160 production read queries re-checked).
 - `queryNeon` name stays stable at call sites during Phase 1 if needed as an injected adapter.
 
 ## Implementation steps
@@ -114,7 +116,7 @@ Do not comment obvious syntax.
 
 ## Success metrics
 
-- `index.js` decreases by 500–700 lines.
+- `index.js` decreases (measured: −362 lines, 7000 → 6638). The earlier 500–700 estimate is not a requirement; scope stays limited to the listed modules.
 - Full suite passes.
 - Legacy and split MCP connectors behave identically.
 - Tool count is `46`.
