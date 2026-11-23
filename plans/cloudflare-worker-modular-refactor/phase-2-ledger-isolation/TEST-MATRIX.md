@@ -35,6 +35,16 @@ npx wrangler deploy --dry-run
 
 The production smoke must use local read-only/refreshed `MCP_ENDPOINT` first. Never print credentials.
 
+**Final-review fix round — `15f0ffb`:** 131/131 whole Worker; 49/49 combined
+`phase1-telegram`, `phase2-ledger`, `phase1-contract`, `architecture` (subset).
+Authenticated ingress negative controls asserted zero SQL/outbound. Stale/changed/expired approvals
+preserved real SQLite state; concurrent submit consumed one decision. Ordinary versus linked edits
+and update/delete checkpoint ordering, warning and no-write replay were exercised locally.
+Loopback initialize → tools/list (46) → ping → database status → health passed against connected
+Turso with fallback disabled; only write-shaped call `confirm:false`. Both simulator scenarios and
+Wrangler dry-run passed. No live rows to clean. Nine whole-branch review findings remain unverified
+and block sign-off; see [DONE.md](DONE.md).
+
 ## Executed evidence
 
 | Cases | Evidence |

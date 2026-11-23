@@ -48,6 +48,14 @@
 
 ## Caller and workflow disposition
 
+**Final-review delta (`15f0ffb`):** Telegram now needs a webhook secret and chat allowlist; old
+interactive ledger buttons must be regenerated. An unthreaded `ok` no longer approves; a reply to
+the reviewed keyboard or its button does. SQL/session state is primary-only for approval consumption.
+No schema, tool registry, provider or deployment workflow edits. Samsung signing format unchanged.
+Independent review found unresolved impacts in automated payment confirmations, linked groups,
+mutation races, REST authentication and post-commit outcomes; the passing checks above are not
+approval to release (see [DONE.md](DONE.md)).
+
 `executeBridgeTool` validates and delegates to `LEDGER.executeOperation`; `finance_write` keeps the outer confirm gate. REST passes its request body; Samsung takes confirmation from the request, never the model. Telegram undo/update/draft buttons and text confirmation use the same service methods. Auto-Pay `submitRepayLeg` and System Automation `submitTxn` supply approval only on their existing authorized paths; those workflows still submit their individual expense/income legs as before. The single logical-transfer ledger command commits both legs together.
 
 The import graph check resolves the full Worker tree and rejects cycles or infrastructure/transport imports from ledger. `wrangler.toml` still points at the same composition root for fetch and scheduled events. The main-push deploy workflow runs the Worker suite, bundles and deploys; Pages also runs on main push. Monthly automation, services and Turso backup use scheduled/manual triggers and were not invoked or edited. **A normal merge is not a no-deploy operation.** Leave this PR unmerged.

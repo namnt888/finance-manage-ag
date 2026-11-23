@@ -65,3 +65,29 @@ Independent review of the complete final branch found additional security/correc
 Current Phase 2 status: **BLOCKED — not merge ready**.
 
 PR #12 stays open. No merge commit and no production deployment.
+
+### Verification and independent decision at `15f0ffb`
+
+Webhook ingress now requires both a secret and an authorized chat before SQL/outbound calls. Interactive
+ledger drafts, edits and undo/delete decisions use a five-minute HMAC-bound current session action;
+selection changes rotate the ID and a primary compare-and-swap consumes it. Normal transfer/yield edits
+(including notes) are rejected on either side. Confirmed update, single delete and batch delete checkpoint
+before summary/GAS; injected downstream failures returned committed receipts and replayed without DML.
+
+131/131 full; 49/49 focused (subset). Loopback Wrangler with live Turso: MCP chain passed, no fallback,
+only `confirm:false` on a mutation-shaped call. `finance_simulate` `all` and `autopay_batch` and dry-run passed.
+Entry point 6,638 → 4,968 lines (−1,670). **Live Turso writes = 0.**
+
+**Independent whole-branch code review: REQUEST CHANGES (9 High).** Passing tests do not close these:
+
+1. Couple reviewed row versions/cascade UUIDs to the final update/delete statement, not just its preflight.
+2. Bind salary, services and Auto-Pay payment buttons to reviewed amounts and single-use decisions.
+3. Include recorded Auto-Pay pairs and historically reparented yield pockets in linked-update protection.
+4. Prevent a single or batch delete of just the helper side of a linked group.
+5. Keep the batch replay claim if a duplicate-receipt lookup fails after commit.
+6. Do not release a claim when the database acknowledgement was lost and commit status is unknown.
+7. Check existence of frozen Samsung references inside the writing transaction.
+8. Use frozen person/account IDs, not reused names, for bound batch summaries and sheet refresh.
+9. Fail closed if the direct REST submit path lacks a configured bridge token.
+
+The review is a release block, not an approval of this revision. No merge/deployment.
