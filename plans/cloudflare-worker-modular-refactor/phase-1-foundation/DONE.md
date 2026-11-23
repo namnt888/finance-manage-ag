@@ -1,7 +1,7 @@
 # Phase 1 — Completion Report
 
-> Branch: `refactor/phase-1-foundation` · Base: `main` @ `75afa2a` (+ docs commits `3060761`, `f52c108`)
-> Status: `IMPLEMENTED — PENDING REVIEW` · Not merged, not deployed. Review round 1: `isReadOnlySql` hardened (see below); line-count claim corrected to −362.
+> Branch: `refactor/phase-1-foundation` · Base: `main` @ `75afa2a`
+> Status: `DONE — REVIEW APPROVED — MERGED` · PR #10 · Merge: `59bbbb4` · Not deployed by the phase.
 
 ## Summary
 
@@ -97,3 +97,10 @@ Command (CI-equivalent): `pnpm --dir bridges/cloudflare-worker test` = `node --t
 - Test suite needs Node ≥ 22.13 (`node:sqlite` without flags); CI pins Node 22 (latest 22.x). The new in-process tests import `src/index.js` as an ES module from a package without `"type"`, which prints Node's `MODULE_TYPELESS_PACKAGE_JSON` warning (stderr only).
 - `DATABASE_RUNTIME` and the Turso client are per-isolate singletons by design; they are exported from one module each so there is still exactly one instance per Worker isolate.
 - Next phase (Phase 2 — ledger isolation) can start from `repository.mjs` as the injected database boundary. Natural follow-ups: `infrastructure/database/diagnostics.mjs` (`probeFinanceDatabase`), `core/normalization.mjs` (`parseJsonObject`, `foldVietnameseText`, `clamp*`), and `mcp/oauth.mjs` (`handleOauthRoutes`) for the line-count goal.
+
+## Independent final review
+
+- Review result: `APPROVE — no significant issues`.
+- Full post-fix suite: `109 / 109 pass`.
+- Review blocker fixed in `cc8ea34`: mutating `WITH` CTE and PRAGMA can no longer reach D1 fallback.
+- Final documentation cleanup: `096ce2c`.

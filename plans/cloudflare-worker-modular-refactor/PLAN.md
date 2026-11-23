@@ -1,6 +1,6 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `PROPOSED`
+> Status: `ACTIVE — Phase 2 ready`
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
@@ -268,6 +268,13 @@ After every implementation phase, the implementation agent must run:
    - tests
    - simulator results
    - unresolved risk
+
+7. **Mandatory independent review**
+   - Open/update the phase PR.
+   - Run a read-only code-review agent against the complete branch diff.
+   - Fix every P0/P1 finding and rerun the entire affected matrix.
+   - Do not merge until the review returns `APPROVE` or `no significant issues`.
+   - Once approved, the implementation prompt explicitly permits merge to `main`; report the merge commit and do not deploy unless requested.
 
 ## 7. Comments and documentation standard
 

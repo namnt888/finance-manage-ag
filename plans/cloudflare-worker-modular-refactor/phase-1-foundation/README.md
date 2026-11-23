@@ -1,7 +1,7 @@
 # Phase 1 — Foundation Extraction
 
 > Branch: `refactor/phase-1-foundation`
-> Status: `IMPLEMENTED — PENDING REVIEW` (see [DONE.md](./DONE.md), [TEST-MATRIX.md](./TEST-MATRIX.md), [IMPACT-CHECKLIST.md](./IMPACT-CHECKLIST.md))
+> Status: `DONE — MERGED IN PR #10` (see [DONE.md](./DONE.md), [TEST-MATRIX.md](./TEST-MATRIX.md), [IMPACT-CHECKLIST.md](./IMPACT-CHECKLIST.md))
 > Depends on: `main` after the autopay validation fixes
 
 ## Objective
