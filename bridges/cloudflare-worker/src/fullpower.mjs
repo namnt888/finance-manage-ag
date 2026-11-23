@@ -1,8 +1,10 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
+import { BridgeError } from "./core/errors.mjs";
+import { MIGRATION_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 
-export const SCHEMA_VERSION = "2026.11.23.4";
-export const MIGRATION_VERSION = "08_add_transaction_idempotency";
+// Single definitions live in core/; re-exported so existing `./fullpower.mjs` imports keep working.
+export { BridgeError, MIGRATION_VERSION, SCHEMA_VERSION };
 export const CURRENCY = "VND";
 
 // Non-economic ledger flows excluded from analytics by default; callers may override.
@@ -23,13 +25,6 @@ const EXPECTED_MIGRATION_TABLES = [
   ["07_add_account_relationships", "account_relationships"],
   ["08_add_transaction_idempotency", "transactions:idempotency_key"],
 ];
-
-export class BridgeError extends Error {
-  constructor(code, message) {
-    super(`${code}: ${message}`);
-    this.code = code;
-  }
-}
 
 function intArg(value, defaultValue, min, max) {
   const parsed = Number.parseInt(String(value ?? ""), 10);

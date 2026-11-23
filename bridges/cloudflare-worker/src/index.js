@@ -1,6 +1,32 @@
-import { createClient } from "@libsql/client/web";
-import { translatePgToSqlite } from "./sql_compat.mjs";
-import { BridgeError, SCHEMA_VERSION, createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
+import { BRIDGE_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
+import { BridgeError, sanitizeDatabaseError } from "./core/errors.mjs";
+import {
+  computeCycleTagJs,
+  formatVietnamTimestamp,
+  isoDateTodayVietnam,
+  monthDistance,
+  normalizeOccurredAt,
+  previousMonths,
+  requireIsoDate,
+} from "./core/dates.mjs";
+import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useD1, useTurso } from "./infrastructure/database/runtime.mjs";
+import { executeD1 } from "./infrastructure/database/d1.mjs";
+import { executePostgres } from "./infrastructure/database/postgres.mjs";
+import { getTursoClient } from "./infrastructure/database/turso.mjs";
+import { executeSqlTransaction, queryNeon, queryPrimary } from "./infrastructure/database/repository.mjs";
+import {
+  base64UrlEncode,
+  htmlEscape,
+  isValidBridgeToken,
+  jsonResponse,
+  mcpJsonResponse,
+  oauthIssueTokens,
+  oauthSignCode,
+  oauthVerifyCode,
+  oauthVerifySignedToken,
+  pkceS256,
+} from "./mcp/protocol.mjs";
+import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay_cycle.mjs";
@@ -19,220 +45,11 @@ import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegr
  * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> AI provider -> Turso/libSQL ledger + Sheet Sync)
  * 7. POST /mcp             -> MCP JSON-RPC (tools/list, tools/call). Database: Turso/libSQL primary, D1 read-only fallback.
  * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Turso/libSQL ledger + Sheet Sync)
+ *
+ * Module layout (Phase 1 of the modular refactor): version/error/date/timeout primitives live in `core/`, database
+ * adapters and the Turso-primary/D1-read-fallback policy in `infrastructure/database/`, OAuth/MCP wire primitives in
+ * `mcp/protocol.mjs`. Everything else is still composed here; see plans/cloudflare-worker-modular-refactor/PLAN.md.
  */
-
-function useTurso(env) {
-  const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
-  return mode === "turso" || mode === "libsql";
-}
-
-function useD1(env) {
-  const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
-  return mode === "d1" || (!mode && Boolean(env.DB));
-}
-
-function getDbBackend(env) {
-  if (useTurso(env)) return "turso";
-  if (useD1(env)) return "d1";
-  return "postgres";
-}
-
-let tursoClient = null;
-let tursoClientKey = null;
-function getTursoClient(env) {
-  const url = String(env.TURSO_DATABASE_URL || "").trim();
-  const authToken = String(env.TURSO_AUTH_TOKEN || "").trim();
-  if (!url || !authToken) throw new Error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN secret");
-  const key = url + "\n" + authToken;
-  if (!tursoClient || tursoClientKey !== key) {
-    tursoClient = createClient({ url, authToken });
-    tursoClientKey = key;
-  }
-  return tursoClient;
-}
-
-function resetTursoClient() {
-  const staleClient = tursoClient;
-  tursoClient = null;
-  tursoClientKey = null;
-  try {
-    const closeResult = staleClient?.close();
-    if (closeResult && typeof closeResult.catch === "function") closeResult.catch(() => {});
-  } catch {}
-}
-
-const DATABASE_RUNTIME = {
-  configuredPrimary: "turso",
-  activeDatabase: null,
-  fallbackActive: false,
-  lastSuccessfulQueryAt: null,
-  lastSuccessfulDatabase: null,
-  lastError: null,
-};
-
-function isReadOnlySql(sql) {
-  return /^\s*(?:SELECT|WITH|PRAGMA)\b/i.test(String(sql || ""));
-}
-
-function sanitizeDatabaseError(error) {
-  const message = String(error?.message || error || "Unknown database error");
-  if (/unauthorized|auth|token|credential/i.test(message)) return "database_authentication_failed";
-  if (/timeout|timed out/i.test(message)) return "database_timeout";
-  if (/quota|limit|blocked/i.test(message)) return "database_quota_blocked";
-  if (/no such|syntax|input error/i.test(message)) return "database_query_error";
-  return "database_unavailable";
-}
-
-async function withTimeout(promise, timeoutMs = 10000) {
-  let timer;
-  const operation = Promise.resolve(promise);
-  operation.catch(() => {});
-  try {
-    return await Promise.race([
-      operation,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Database query timed out after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function recordDatabaseSuccess(backend, fallbackActive) {
-  DATABASE_RUNTIME.activeDatabase = backend;
-  DATABASE_RUNTIME.fallbackActive = fallbackActive;
-  DATABASE_RUNTIME.lastSuccessfulQueryAt = new Date().toISOString();
-  DATABASE_RUNTIME.lastSuccessfulDatabase = backend;
-}
-
-async function executeD1(env, sql, params = [], timeoutMs = 10000) {
-  if (!env.DB) throw new Error("D1 fallback binding is unavailable");
-  const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
-  const stmt = env.DB.prepare(sSql).bind(...sParams);
-  const returnsRows = /\bRETURNING\b/i.test(sSql);
-  const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
-  if (isWrite && !returnsRows) {
-    await withTimeout(stmt.run(), timeoutMs);
-    return [];
-  }
-  const res = await withTimeout(stmt.all(), timeoutMs);
-  return res.results || [];
-}
-
-async function executePostgres(env, sql, params = []) {
-  const dbUrl = (env.NEON_DATABASE_URL || "").trim();
-  const match = dbUrl.match(/@([^:/?]+)/);
-  if (!match) throw new Error("Missing or invalid legacy Postgres URL");
-  const res = await fetch(`https://${match[1]}/sql`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Neon-Connection-String": dbUrl,
-    },
-    body: JSON.stringify({ query: sql, params }),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!res.ok) throw new Error(`Legacy Postgres HTTP ${res.status}`);
-  const data = await res.json();
-  return data.rows || [];
-}
-
-async function executeSqlTransaction(env, statements) {
-  if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
-  if (useTurso(env)) {
-    const client = getTursoClient(env);
-    let results;
-    try {
-      results = await withTimeout(
-        client.batch(
-          statements.map(({ sql, params = [] }) => {
-            const translated = translatePgToSqlite(sql, params);
-            return { sql: translated.sql, args: translated.params };
-          }),
-          "write"
-        ),
-        10000
-      );
-    } catch (error) {
-      if (/timed out/i.test(String(error?.message || error))) resetTursoClient();
-      throw error;
-    }
-    recordDatabaseSuccess("turso", false);
-    return results;
-  }
-  if (useD1(env)) {
-    const results = await withTimeout(
-      env.DB.batch(statements.map(({ sql, params = [] }) => {
-        const translated = translatePgToSqlite(sql, params);
-        return env.DB.prepare(translated.sql).bind(...translated.params);
-      })),
-      10000
-    );
-    recordDatabaseSuccess("d1", true);
-    return results;
-  }
-  throw new Error("atomic finance writes require Turso or D1; legacy Postgres is recovery-only");
-}
-
-async function queryPrimary(env, sql, params = [], timeoutMs = 10000) {
-  if (!useTurso(env)) return await queryNeon(env, sql, params);
-  const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
-  try {
-    const result = await withTimeout(
-      getTursoClient(env).execute({ sql: sSql, args: sParams }),
-      timeoutMs
-    );
-    recordDatabaseSuccess("turso", false);
-    return result.rows.map((row) => ({ ...row }));
-  } catch (error) {
-    const errorCode = sanitizeDatabaseError(error);
-    if (errorCode === "database_timeout" || errorCode === "database_unavailable") resetTursoClient();
-    DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
-    throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; stale fallback reads are disabled for post-commit sync`);
-  }
-}
-
-async function queryNeon(env, sql, params = []) {
-  if (useTurso(env)) {
-    const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
-    try {
-      const result = await withTimeout(getTursoClient(env).execute({ sql: sSql, args: sParams }), 10000);
-      recordDatabaseSuccess("turso", false);
-      return result.rows.map((row) => ({ ...row }));
-    } catch (error) {
-      const errorCode = sanitizeDatabaseError(error);
-      if (errorCode === "database_timeout" || errorCode === "database_unavailable") resetTursoClient();
-      DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
-      const allowReadFallback = String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false";
-      if (isReadOnlySql(sql) && env.DB && allowReadFallback) {
-        try {
-          const fallbackRows = await executeD1(env, sql, params);
-          recordDatabaseSuccess("d1", true);
-          return fallbackRows;
-        } catch (fallbackError) {
-          DATABASE_RUNTIME.lastError = {
-            code: "primary_and_fallback_unavailable",
-            at: new Date().toISOString(),
-            primary_error: errorCode,
-            fallback_error: sanitizeDatabaseError(fallbackError),
-          };
-          throw new Error("PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request");
-        }
-      }
-      throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; writes are not sent to D1 fallback`);
-    }
-  }
-  if (useD1(env)) {
-    const rows = await executeD1(env, sql, params);
-    recordDatabaseSuccess("d1", true);
-    return rows;
-  }
-  const rows = await executePostgres(env, sql, params);
-  recordDatabaseSuccess("postgres", true);
-  return rows;
-}
-
 
 function parseJsonObject(value) {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
@@ -243,33 +60,6 @@ function parseJsonObject(value) {
   } catch {
     return {};
   }
-}
-
-function formatVietnamTimestamp(value) {
-  if (!value) return "";
-  const parsed = new Date(String(value));
-  if (Number.isNaN(parsed.getTime())) {
-    return String(value).replace(" ", "T").slice(0, 19);
-  }
-  return new Date(parsed.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 19);
-}
-
-function normalizeOccurredAt(value) {
-  if (!value) return new Date().toISOString();
-  const text = String(value).trim();
-  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
-    const parsed = new Date(text);
-    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
-  }
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)) {
-    return new Date(`${text.replace(" ", "T")}+07:00`).toISOString();
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-    return new Date(`${text}T00:00:00+07:00`).toISOString();
-  }
-  const parsed = new Date(text);
-  if (Number.isNaN(parsed.getTime())) throw new BridgeError("VALIDATION_ERROR", `Invalid occurred_at: ${value}`);
-  return parsed.toISOString();
 }
 
 function foldVietnameseText(value) {
@@ -514,19 +304,6 @@ function inferCategoryName(parsed) {
   if (/ăn|uống|cơm|phở|bún|cafe|coffee|trà sữa|grabfood|shopeefood/i.test(notes)) return "Food & Dining";
   if (st === "lent") return "Withdraw";
   return "Uncategorized";
-}
-
-function computeCycleTagJs(isoStr, billingDay) {
-  const d = isoStr ? new Date(isoStr) : new Date();
-  const vn = new Date(d.getTime() + 7 * 3600 * 1000);
-  let y = vn.getUTCFullYear();
-  let m = vn.getUTCMonth() + 1;
-  const day = vn.getUTCDate();
-  if (billingDay && Number(billingDay) > 0 && day >= Number(billingDay)) {
-    m += 1;
-    if (m > 12) { m = 1; y += 1; }
-  }
-  return `${y}-${String(m).padStart(2, "0")}`;
 }
 
 async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
@@ -1819,10 +1596,6 @@ function parseOrder(value) {
   return order.toUpperCase();
 }
 
-function isoDateTodayVietnam() {
-  return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
-
 function enrichTransactionDiagnostics(row) {
   const amount = Number(row.amount || 0);
   const finalPrice = Number(row.final_price ?? row.amount ?? 0);
@@ -1839,18 +1612,6 @@ function enrichTransactionDiagnostics(row) {
       : "fee_discount_or_unclassified_adjustment";
   }
   return { ...row, amount_final_difference: difference, difference_reason, warnings };
-}
-
-function requireIsoDate(value, fieldName) {
-  const text = String(value || "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-    throw new Error(`${fieldName} must use YYYY-MM-DD format`);
-  }
-  const parsed = new Date(`${text}T00:00:00Z`);
-  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
-    throw new Error(`${fieldName} is not a valid date`);
-  }
-  return text;
 }
 
 async function getFinanceTransactions(env, args = {}) {
@@ -2178,8 +1939,6 @@ async function getFinanceSnapshot(env, args = {}) {
   return result;
 }
 
-const BRIDGE_VERSION = "2026.11.23.4";
-
 async function resolveFinanceAccount(env, args = {}) {
   const id = String(args.account_id || "").trim();
   const name = String(args.account_name || "").trim();
@@ -2282,30 +2041,11 @@ async function assertTransactionsUnlocked(env, txnIds, overrideLock = false) {
   }
 }
 
-function monthDistance(fromMonth, toMonth) {
-  const from = fromMonth.match(/^(\d{4})-(\d{2})$/);
-  const to = toMonth.match(/^(\d{4})-(\d{2})$/);
-  if (!from || !to) return null;
-  return (Number(to[1]) * 12 + Number(to[2])) - (Number(from[1]) * 12 + Number(from[2]));
-}
-
 function signedBalanceDelta(row) {
   const amount = Math.abs(Number(row.amount || 0));
   if (row.type === "income") return amount;
   if (row.type === "expense") return -amount;
   return 0;
-}
-
-function currentFinanceMonth() {
-  return isoDateTodayVietnam().slice(0, 7);
-}
-
-function previousMonths(months, anchor = currentFinanceMonth()) {
-  const [year, month] = anchor.split("-").map(Number);
-  return Array.from({ length: months }, (_, index) => {
-    const total = year * 12 + (month - 1) - index;
-    return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
-  }).reverse();
 }
 
 async function probeFinanceDatabase(env, { includeCounts = false } = {}) {
@@ -5117,92 +4857,6 @@ const MCP_READ_RESOURCE_URL = `${MCP_RESOURCE_URL}/read`;
 const MCP_WRITE_RESOURCE_URL = `${MCP_RESOURCE_URL}/write`;
 const MCP_SIMULATE_RESOURCE_URL = `${MCP_RESOURCE_URL}/simulate`;
 
-function base64UrlEncode(bytes) {
-  const binary = typeof bytes === "string" ? bytes : String.fromCharCode(...new Uint8Array(bytes));
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function base64UrlDecode(text) {
-  const base = String(text).replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base + "=".repeat((4 - base.length % 4) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
-
-function htmlEscape(text) {
-  return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-async function oauthHmacSign(payload, secret) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return base64UrlEncode(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload)));
-}
-
-async function oauthSignCode(data, secret) {
-  const payload = base64UrlEncode(JSON.stringify(data));
-  return `${payload}.${await oauthHmacSign(payload, secret)}`;
-}
-
-async function oauthVerifySignedToken(token, secret) {
-  const parts = String(token).split(".");
-  if (parts.length !== 2) return null;
-  const expected = await oauthHmacSign(parts[0], secret);
-  if (parts[1] !== expected) return null;
-  try {
-    const data = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[0])));
-    if (!data || typeof data !== "object" || data.exp < Date.now()) return null;
-    return data;
-  } catch {
-    return null;
-  }
-}
-
-async function oauthVerifyCode(code, secret) {
-  const data = await oauthVerifySignedToken(code, secret);
-  return data?.kind === "authorization_code" ? data : null;
-}
-
-async function oauthIssueTokens(clientId, secret) {
-  const now = Date.now();
-  return {
-    access_token: await oauthSignCode({
-      kind: "access_token",
-      client_id: clientId || "",
-      exp: now + 30 * 24 * 60 * 60 * 1000,
-    }, secret),
-    refresh_token: await oauthSignCode({
-      kind: "refresh_token",
-      client_id: clientId || "",
-      exp: now + 180 * 24 * 60 * 60 * 1000,
-    }, secret),
-  };
-}
-
-async function isValidBridgeToken(token, secret) {
-  if (!secret || !token) return false;
-  if (token === secret) return true;
-  const data = await oauthVerifySignedToken(token, secret);
-  return data?.kind === "access_token";
-}
-
-async function pkceS256(verifier) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return base64UrlEncode(digest);
-}
-
-function jsonResponse(payload, status = 200, cors = {}) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
-
 async function handleOauthRoutes(request, env, url, cors) {
   const origin = url.origin;
 
@@ -5389,22 +5043,6 @@ async function handleOauthRoutes(request, env, url, cors) {
   }
 
   return null;
-}
-
-function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {}, tools = BRIDGE_TOOLS } = {}) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      ...cors,
-      ...headers,
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Finance-Bridge-Version": BRIDGE_VERSION,
-      "X-Finance-Schema-Version": SCHEMA_VERSION,
-      "X-Finance-Tool-Count": String(tools.length),
-      "X-Finance-Registry-Fingerprint": registryFingerprint(tools),
-    },
-  });
 }
 
 const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
