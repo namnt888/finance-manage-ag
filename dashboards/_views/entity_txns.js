@@ -331,6 +331,8 @@ class EntityPageView {
       .ep-copy-amount:hover { opacity: 1; color: var(--interactive-accent); border-color: var(--background-modifier-border); background: var(--background-secondary); }
       .ep-summary-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 2px; }
       .ep-summary-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; }
+      .ep-account-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; align-items: center; }
+      .ep-account-meta .ep-hdr-pill { height: 22px; padding: 0 7px; font-size: 10.5px; }
       .ep-year-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); }
       .ep-year-box { padding: 7px 10px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
       .ep-links-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--background-modifier-border); font-size: 12px; align-items: center; }
@@ -639,8 +641,16 @@ class EntityPageView {
         } else {
           collapsedBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         }
+        const compactReconBadge = reconciliation
+          ? (() => {
+              const displayDate = this.formatCheckpointAt(reconciliation.checkpoint_at);
+              const actor = escAttr(reconciliation.reconciled_by || "manual");
+              return `<span class="ep-hdr-pill" style="background:#475569;">🔒 ${displayDate} ICT · ${actor}</span>`;
+            })()
+          : `<span class="ep-hdr-pill" style="background:#64748b;">🆕 ${this.tr("Chưa đối soát", "No reconciliation")}</span>`;
+        const compactBalanceBadge = `<span class="ep-hdr-pill" style="background:#15803d;">${this.tr("Khả dụng", "Available")}: ${fmtVND(this.acct.available_balance)}</span>`;
         row1Kpis = `
-          <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div></div>
+          <div class="ep-kpi"><div class="lbl">🏦 ${this.tr("Số Tài Khoản", "Account No.")}</div><div class="val"><code>${this.acct.account_number || "—"}</code></div><div class="ep-account-meta">${compactBalanceBadge}${compactReconBadge}</div></div>
           <div class="ep-kpi"><div class="lbl">💰 ${this.tr("Số Dư Riêng", "Own Balance")}</div><div class="val" style="color:${Number(this.acct.own_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.own_balance)}</span>${this.amountCopyButton(this.acct.own_balance, this.tr("Số dư riêng", "Own balance"))}</div></div>
           <div class="ep-kpi ep-kpi-avail ${Number(this.acct.available_balance || 0) < 0 ? "neg" : ""}"><div class="lbl">🟢 ${this.tr("Khả Dụng Gộp", "Available Balance")}</div><div class="val" style="color:${Number(this.acct.available_balance || 0) >= 0 ? "#16a34a" : "#e11d48"}"><span>${fmtVND(this.acct.available_balance)}</span>${this.amountCopyButton(this.acct.available_balance, this.tr("Khả dụng gộp", "Available balance"))}</div></div>
           <div class="ep-kpi"><div class="lbl">🔀 ${this.tr("Luồng Tiền", "Routing")}</div><div class="val"><span class="ep-pill" style="background:#4338ca">${this.acct.batch_routing_mode || this.acct.type}</span></div></div>
@@ -697,8 +707,8 @@ class EntityPageView {
       <div class="ep-summary-row">${imgHtml}<div class="ep-kpis">${row1Kpis}</div></div>
       <div class="ep-summary-status">
         ${relationshipBadge}
-        ${collapsedBadge}
-        <span class="ep-summary-meta">${this.mode === "person" ? "" : reconciliationBadge}</span>
+        ${this.acct && this.acct.type !== "credit_card" && this.mode !== "person" ? "" : collapsedBadge}
+        <span class="ep-summary-meta">${this.mode === "person" || (this.acct && this.acct.type !== "credit_card") ? "" : reconciliationBadge}</span>
       </div>
       <div class="ep-year-strip">
         <div class="ep-year-box">
@@ -741,6 +751,17 @@ class EntityPageView {
       `);
     };
     if (this.acct) {
+      const normalizedAccountNo = String(this.acct.account_number || "").trim();
+      const uniquePaymentBanks = this.acct.type === "credit_card" && normalizedAccountNo
+        ? (this.snap.balances || []).filter((candidate) =>
+            candidate.type !== "credit_card"
+              && String(candidate.account_number || "").trim() === normalizedAccountNo
+              && candidate.is_active !== false)
+        : [];
+      const inferredPaymentBank = !this.acct.payment_bank_name && uniquePaymentBanks.length === 1
+        ? uniquePaymentBanks[0]
+        : null;
+      const paymentBankName = this.acct.payment_bank_name || inferredPaymentBank?.account_name || "";
       if (this.acct.parent_account_name) {
         const parent = this.acctByName[String(this.acct.parent_account_name).toLowerCase()];
         pushLinkedCard(
@@ -766,15 +787,46 @@ class EntityPageView {
           "child",
         );
       });
-      if (this.acct.payment_bank_name) {
-        const bank = this.acctByName[String(this.acct.payment_bank_name).toLowerCase()];
-        pushLinkedCard(this.tr("Payment bank", "Payment bank"), "🏦", bank || this.acct.payment_bank_name, bank?.wiki_path || "accounts/banks/_INDEX");
+      if (paymentBankName) {
+        const bank = this.acctByName[String(paymentBankName).toLowerCase()];
+        pushLinkedCard(this.tr("Payment bank", "Payment bank"), "🏦", bank || paymentBankName, bank?.wiki_path || "accounts/banks/_INDEX");
+        (this.snap.balances || [])
+          .filter((candidate) => {
+            if (candidate.type !== "credit_card" || candidate.account_id === this.acct.account_id) return false;
+            const candidateBanks = normalizedAccountNo
+              ? (this.snap.balances || []).filter((b) =>
+                  b.type !== "credit_card"
+                    && String(b.account_number || "").trim() === String(candidate.account_number || "").trim()
+                    && b.is_active !== false)
+              : [];
+            const candidateBankName = candidate.payment_bank_name || (candidateBanks.length === 1 ? candidateBanks[0].account_name : "");
+            return candidateBankName && String(candidateBankName).toLowerCase() === String(paymentBankName).toLowerCase();
+          })
+          .forEach((candidate) => pushLinkedCard(
+            this.tr("Thẻ cùng bank", "Same bank card"),
+            "💳",
+            candidate,
+            candidate.wiki_path,
+            candidate.parent_id ? "child" : "independent",
+          ));
       }
       if (Array.isArray(this.acct.child_yield_pockets)) {
         this.acct.child_yield_pockets.forEach((yp) => pushLinkedCard(this.tr("Hũ Sinh Lời", "Yield Pocket"), "🌱", yp, "accounts/yield-pockets/" + yp));
       }
-      if (Array.isArray(this.acct.linked_cards)) {
-        this.acct.linked_cards.forEach((cn) => {
+      const linkedCardsByName = Array.isArray(this.acct.linked_cards)
+        ? this.acct.linked_cards.slice()
+        : [];
+      if (this.acct.type !== "credit_card" && normalizedAccountNo && linkedCardsByName.length === 0) {
+        (this.snap.balances || []).forEach((candidate) => {
+          if (candidate.type === "credit_card"
+              && String(candidate.account_number || "").trim() === normalizedAccountNo
+              && candidate.is_active !== false) {
+            linkedCardsByName.push(candidate.account_name);
+          }
+        });
+      }
+      if (linkedCardsByName.length > 0) {
+        linkedCardsByName.forEach((cn) => {
           const card = this.acctByName[String(cn).toLowerCase()];
           const independent = !card?.parent_id;
           pushLinkedCard(

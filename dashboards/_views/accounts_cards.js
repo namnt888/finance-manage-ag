@@ -187,16 +187,24 @@ class AccountsCardGridView {
     const reconHtml = a.last_reconciliation
       ? `<div class="acg-recon">🔒 Chốt ${this.formatCheckpointAt(a.last_reconciliation.checkpoint_at)} ICT • ${a.last_reconciliation.reconciled_by || "manual"}</div>`
       : "";
-    const paymentBank = a.payment_bank_name
-      ? (this.acctByName[String(a.payment_bank_name).toLowerCase()] || null)
+    const accountNo = String(a.account_number || "").trim();
+    const inferredBanks = isCC && accountNo
+      ? (this.snap.balances || []).filter((candidate) =>
+          candidate.type !== "credit_card"
+            && String(candidate.account_number || "").trim() === accountNo
+            && candidate.is_active !== false)
+      : [];
+    const paymentBankName = a.payment_bank_name || (inferredBanks.length === 1 ? inferredBanks[0].account_name : "");
+    const paymentBank = paymentBankName
+      ? (this.acctByName[String(paymentBankName).toLowerCase()] || null)
       : null;
-    const paymentLinkHtml = a.payment_bank_name
+    const paymentLinkHtml = paymentBankName
       ? (() => {
           const wiki = paymentBank?.wiki_path || "accounts/banks/_INDEX";
           const thumb = paymentBank?.image_url
             ? `<img src="${paymentBank.image_url}" class="acg-payment-thumb" alt="" />`
             : `<span class="acg-payment-thumb" style="display:grid;place-items:center;">🏦</span>`;
-          return `<a class="internal-link acg-payment-link" data-href="${wiki}" href="${wiki}">${thumb}<span style="min-width:0;"><span class="acg-role bank">Payment bank</span> <b>${a.payment_bank_name}</b></span><span style="margin-left:auto;">↗</span></a>`;
+          return `<a class="internal-link acg-payment-link" data-href="${wiki}" href="${wiki}">${thumb}<span style="min-width:0;"><span class="acg-role bank">Payment bank</span> <b>${paymentBankName}</b></span><span style="margin-left:auto;">↗</span></a>`;
         })()
       : "";
 
