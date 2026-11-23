@@ -1,0 +1,1755 @@
+{
+  "contract.errors": {
+    "unauthorized_full": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "46",
+        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "www-authenticate": "Bearer resource_metadata=\"https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp\""
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32001,
+          "message": "Unauthorized: invalid BRIDGE_API_TOKEN"
+        },
+        "id": null
+      }
+    },
+    "unauthorized_read": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
+        "www-authenticate": "Bearer resource_metadata=\"https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp/read\""
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32001,
+          "message": "Unauthorized: invalid BRIDGE_API_TOKEN"
+        },
+        "id": null
+      }
+    },
+    "method_not_found": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "46",
+        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32601,
+          "message": "Method not found: does/not/exist"
+        },
+        "id": 1
+      }
+    },
+    "unknown_tool": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "46",
+        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32601,
+          "message": "UNKNOWN_TOOL: Unknown tool: no_such_tool",
+          "data": {
+            "error_code": "UNKNOWN_TOOL",
+            "tool": "no_such_tool",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-6655eb31",
+            "reconnect_required": true,
+            "hint": "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
+          }
+        },
+        "id": 1
+      }
+    },
+    "unknown_tool_on_read_facade": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32601,
+          "message": "UNKNOWN_TOOL: Tool not available on read connector: get_finance_health",
+          "data": {
+            "error_code": "UNKNOWN_TOOL",
+            "tool": "get_finance_health",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-fb2cd30e",
+            "reconnect_required": true,
+            "hint": "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
+          }
+        },
+        "id": 1
+      }
+    },
+    "read_facade_without_operations": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "VALIDATION_ERROR: finance_read.operations must contain 1-12 operations",
+          "data": {
+            "error_code": "VALIDATION_ERROR",
+            "tool": "finance_read",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-fb2cd30e",
+            "reconnect_required": false
+          }
+        },
+        "id": 1
+      }
+    },
+    "read_facade_forbidden_operation": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "VALIDATION_ERROR: Read connector does not allow operation: submit_finance_transaction",
+          "data": {
+            "error_code": "VALIDATION_ERROR",
+            "tool": "finance_read",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-fb2cd30e",
+            "reconnect_required": false
+          }
+        },
+        "id": 1
+      }
+    },
+    "write_facade_forbidden_operation": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-91b730d1",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "VALIDATION_ERROR: Write connector does not allow operation: get_finance_health",
+          "data": {
+            "error_code": "VALIDATION_ERROR",
+            "tool": "finance_write",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-91b730d1",
+            "reconnect_required": false
+          }
+        },
+        "id": 1
+      }
+    },
+    "simulate_unknown_scenario": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-2df47c44",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32602,
+          "message": "VALIDATION_ERROR: Unsupported simulator scenario: nope",
+          "data": {
+            "error_code": "VALIDATION_ERROR",
+            "tool": "finance_simulate",
+            "bridge_version": "2026.11.23.4",
+            "registry_fingerprint": "fnv1a-2df47c44",
+            "reconnect_required": false
+          }
+        },
+        "id": 1
+      }
+    },
+    "parse_error": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "46",
+        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "www-authenticate": null
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32700,
+          "message": "Parse error"
+        },
+        "id": null
+      }
+    }
+  },
+  "contract.facades": {
+    "read": {
+      "status": "ok",
+      "read_only": true,
+      "operation_count": 2,
+      "results": [
+        {
+          "name": "get_finance_database_status",
+          "result": {
+            "active_database": "d1",
+            "configured_primary": "turso",
+            "configured_backend": "d1",
+            "is_primary_connected": false,
+            "is_fallback_active": true,
+            "fallback_database": "d1",
+            "read_fallback_enabled": true,
+            "write_fallback": "disabled (writes fail closed when Turso is unavailable)",
+            "connection_status": "degraded_fallback",
+            "last_successful_query": "<volatile>",
+            "last_successful_database": "d1",
+            "last_error": null,
+            "schema_version": "2026.11.23.4",
+            "migration_version": "08_add_transaction_idempotency",
+            "migration_target": "08_add_transaction_idempotency",
+            "latency_ms": "<volatile>",
+            "db_ms": "<volatile>",
+            "duration_ms": "<volatile>",
+            "bridge_version": "2026.11.23.4",
+            "runtime_dependencies": {
+              "turso_libsql": false,
+              "cloudflare_d1_fallback": true,
+              "neon_postgres": false,
+              "supabase": false
+            }
+          },
+          "duration_ms": "<volatile>"
+        },
+        {
+          "name": "get_finance_health",
+          "result": {
+            "status": "degraded",
+            "backend": "d1",
+            "primary_backend": "turso",
+            "active_database": "d1",
+            "connection_status": "degraded_fallback",
+            "is_primary_connected": false,
+            "fallback_active": true,
+            "fallback_available": true,
+            "configured_backends": [
+              "d1"
+            ],
+            "bridge_version": "2026.11.23.4",
+            "schema_version": "2026.11.23.4",
+            "latency_ms": "<volatile>",
+            "db_ms": "<volatile>",
+            "duration_ms": "<volatile>",
+            "counts": {
+              "accounts": {
+                "count": 8
+              },
+              "transactions": {
+                "count": 2
+              },
+              "people": {
+                "count": 0
+              }
+            },
+            "primary_error": null,
+            "fallback_error": null,
+            "registry_fingerprint": "fnv1a-6655eb31",
+            "tool_count": 46,
+            "tools": [
+              "get_finance_context",
+              "get_finance_snapshot",
+              "get_finance_transactions",
+              "get_finance_health",
+              "get_finance_statement",
+              "get_finance_credit_pay_coverage",
+              "get_finance_data_quality",
+              "seal_account_reconciliation",
+              "set_account_opening_balance",
+              "get_finance_accounts",
+              "get_finance_admin_audit",
+              "update_finance_account",
+              "get_finance_cashback_rules",
+              "update_finance_cashback_rule",
+              "get_finance_people",
+              "update_finance_person",
+              "get_finance_deploy_configs",
+              "update_finance_deploy_config",
+              "submit_finance_transaction",
+              "submit_finance_transactions_batch",
+              "update_finance_transaction",
+              "delete_finance_transaction",
+              "sync_person_sheet",
+              "save_learned_alias",
+              "create_finance_account",
+              "create_finance_person",
+              "create_finance_category",
+              "create_finance_cashback_rule",
+              "create_finance_shop",
+              "delete_finance_account",
+              "get_card_autopay_cycles",
+              "upsert_card_autopay_batch",
+              "ping",
+              "get_finance_database_status",
+              "get_finance_statistics",
+              "get_finance_categories",
+              "get_finance_shops",
+              "get_finance_aliases",
+              "get_finance_reconciliation",
+              "get_finance_audit_logs",
+              "get_finance_monthly_summary",
+              "get_finance_category_summary",
+              "get_finance_account_summary",
+              "get_finance_person_debts",
+              "get_finance_cashback_summary",
+              "get_finance_spending_trends"
+            ]
+          },
+          "duration_ms": "<volatile>"
+        }
+      ]
+    },
+    "write_preview_status": "confirmation_required"
+  },
+  "contract.handshake_d1": {
+    "ping": {
+      "status": "ok",
+      "bridge_version": "2026.11.23.4",
+      "server_time": "<volatile>",
+      "configured_backend": "d1",
+      "tool_count": 46,
+      "tools": [
+        "get_finance_context",
+        "get_finance_snapshot",
+        "get_finance_transactions",
+        "get_finance_health",
+        "get_finance_statement",
+        "get_finance_credit_pay_coverage",
+        "get_finance_data_quality",
+        "seal_account_reconciliation",
+        "set_account_opening_balance",
+        "get_finance_accounts",
+        "get_finance_admin_audit",
+        "update_finance_account",
+        "get_finance_cashback_rules",
+        "update_finance_cashback_rule",
+        "get_finance_people",
+        "update_finance_person",
+        "get_finance_deploy_configs",
+        "update_finance_deploy_config",
+        "submit_finance_transaction",
+        "submit_finance_transactions_batch",
+        "update_finance_transaction",
+        "delete_finance_transaction",
+        "sync_person_sheet",
+        "save_learned_alias",
+        "create_finance_account",
+        "create_finance_person",
+        "create_finance_category",
+        "create_finance_cashback_rule",
+        "create_finance_shop",
+        "delete_finance_account",
+        "get_card_autopay_cycles",
+        "upsert_card_autopay_batch",
+        "ping",
+        "get_finance_database_status",
+        "get_finance_statistics",
+        "get_finance_categories",
+        "get_finance_shops",
+        "get_finance_aliases",
+        "get_finance_reconciliation",
+        "get_finance_audit_logs",
+        "get_finance_monthly_summary",
+        "get_finance_category_summary",
+        "get_finance_account_summary",
+        "get_finance_person_debts",
+        "get_finance_cashback_summary",
+        "get_finance_spending_trends"
+      ],
+      "db_ms": "<volatile>",
+      "duration_ms": "<volatile>"
+    },
+    "status": {
+      "active_database": "d1",
+      "configured_primary": "turso",
+      "configured_backend": "d1",
+      "is_primary_connected": false,
+      "is_fallback_active": true,
+      "fallback_database": "d1",
+      "read_fallback_enabled": true,
+      "write_fallback": "disabled (writes fail closed when Turso is unavailable)",
+      "connection_status": "degraded_fallback",
+      "last_successful_query": "<volatile>",
+      "last_successful_database": "d1",
+      "last_error": null,
+      "schema_version": "2026.11.23.4",
+      "migration_version": "08_add_transaction_idempotency",
+      "migration_target": "08_add_transaction_idempotency",
+      "latency_ms": "<volatile>",
+      "db_ms": "<volatile>",
+      "duration_ms": "<volatile>",
+      "bridge_version": "2026.11.23.4",
+      "runtime_dependencies": {
+        "turso_libsql": false,
+        "cloudflare_d1_fallback": true,
+        "neon_postgres": false,
+        "supabase": false
+      }
+    },
+    "health": {
+      "status": "degraded",
+      "backend": "d1",
+      "primary_backend": "turso",
+      "active_database": "d1",
+      "connection_status": "degraded_fallback",
+      "is_primary_connected": false,
+      "fallback_active": true,
+      "fallback_available": true,
+      "configured_backends": [
+        "d1"
+      ],
+      "bridge_version": "2026.11.23.4",
+      "schema_version": "2026.11.23.4",
+      "latency_ms": "<volatile>",
+      "db_ms": "<volatile>",
+      "duration_ms": "<volatile>",
+      "counts": {
+        "accounts": {
+          "count": 8
+        },
+        "transactions": {
+          "count": 2
+        },
+        "people": {
+          "count": 0
+        }
+      },
+      "primary_error": null,
+      "fallback_error": null,
+      "registry_fingerprint": "fnv1a-6655eb31",
+      "tool_count": 46,
+      "tools": [
+        "get_finance_context",
+        "get_finance_snapshot",
+        "get_finance_transactions",
+        "get_finance_health",
+        "get_finance_statement",
+        "get_finance_credit_pay_coverage",
+        "get_finance_data_quality",
+        "seal_account_reconciliation",
+        "set_account_opening_balance",
+        "get_finance_accounts",
+        "get_finance_admin_audit",
+        "update_finance_account",
+        "get_finance_cashback_rules",
+        "update_finance_cashback_rule",
+        "get_finance_people",
+        "update_finance_person",
+        "get_finance_deploy_configs",
+        "update_finance_deploy_config",
+        "submit_finance_transaction",
+        "submit_finance_transactions_batch",
+        "update_finance_transaction",
+        "delete_finance_transaction",
+        "sync_person_sheet",
+        "save_learned_alias",
+        "create_finance_account",
+        "create_finance_person",
+        "create_finance_category",
+        "create_finance_cashback_rule",
+        "create_finance_shop",
+        "delete_finance_account",
+        "get_card_autopay_cycles",
+        "upsert_card_autopay_batch",
+        "ping",
+        "get_finance_database_status",
+        "get_finance_statistics",
+        "get_finance_categories",
+        "get_finance_shops",
+        "get_finance_aliases",
+        "get_finance_reconciliation",
+        "get_finance_audit_logs",
+        "get_finance_monthly_summary",
+        "get_finance_category_summary",
+        "get_finance_account_summary",
+        "get_finance_person_debts",
+        "get_finance_cashback_summary",
+        "get_finance_spending_trends"
+      ]
+    }
+  },
+  "contract.initialize_ping": {
+    "full": {
+      "initialize": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "46",
+          "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "init-1",
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {
+                "listChanged": false
+              }
+            },
+            "serverInfo": {
+              "name": "finance-manage-ag-full",
+              "version": "2026.11.23.4"
+            },
+            "instructions": "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change.",
+            "_meta": {
+              "bridge_version": "2026.11.23.4",
+              "schema_version": "2026.11.23.4",
+              "connector": "full",
+              "tool_count": 46,
+              "registry_fingerprint": "fnv1a-6655eb31"
+            }
+          }
+        }
+      },
+      "ping": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "46",
+          "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "ping-1",
+          "result": {
+            "status": "ok",
+            "bridge_version": "2026.11.23.4",
+            "schema_version": "2026.11.23.4",
+            "connector": "full",
+            "tool_count": 46,
+            "registry_fingerprint": "fnv1a-6655eb31",
+            "server_time": "<volatile>",
+            "database_independent": true
+          }
+        }
+      }
+    },
+    "read": {
+      "initialize": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "init-1",
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {
+                "listChanged": false
+              }
+            },
+            "serverInfo": {
+              "name": "finance-manage-ag-read",
+              "version": "2026.11.23.4"
+            },
+            "instructions": "Use the single finance_read action with operations[] for all read-only queries. Batch up to 12 reads in one permission action.",
+            "_meta": {
+              "bridge_version": "2026.11.23.4",
+              "schema_version": "2026.11.23.4",
+              "connector": "read",
+              "tool_count": 1,
+              "registry_fingerprint": "fnv1a-fb2cd30e"
+            }
+          }
+        }
+      },
+      "ping": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "ping-1",
+          "result": {
+            "status": "ok",
+            "bridge_version": "2026.11.23.4",
+            "schema_version": "2026.11.23.4",
+            "connector": "read",
+            "tool_count": 1,
+            "registry_fingerprint": "fnv1a-fb2cd30e",
+            "server_time": "<volatile>",
+            "database_independent": true
+          }
+        }
+      }
+    },
+    "write": {
+      "initialize": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-91b730d1"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "init-1",
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {
+                "listChanged": false
+              }
+            },
+            "serverInfo": {
+              "name": "finance-manage-ag-write",
+              "version": "2026.11.23.4"
+            },
+            "instructions": "Use the single finance_write action. Omit confirm or set confirm=false for preview; execute only after explicit user approval.",
+            "_meta": {
+              "bridge_version": "2026.11.23.4",
+              "schema_version": "2026.11.23.4",
+              "connector": "write",
+              "tool_count": 1,
+              "registry_fingerprint": "fnv1a-91b730d1"
+            }
+          }
+        }
+      },
+      "ping": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-91b730d1"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "ping-1",
+          "result": {
+            "status": "ok",
+            "bridge_version": "2026.11.23.4",
+            "schema_version": "2026.11.23.4",
+            "connector": "write",
+            "tool_count": 1,
+            "registry_fingerprint": "fnv1a-91b730d1",
+            "server_time": "<volatile>",
+            "database_independent": true
+          }
+        }
+      }
+    },
+    "simulate": {
+      "initialize": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-2df47c44"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "init-1",
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {
+                "listChanged": false
+              }
+            },
+            "serverInfo": {
+              "name": "finance-manage-ag-simulate",
+              "version": "2026.11.23.4"
+            },
+            "instructions": "Use the single finance_simulate action only. Every response is fake and no database/GAS operation occurs.",
+            "_meta": {
+              "bridge_version": "2026.11.23.4",
+              "schema_version": "2026.11.23.4",
+              "connector": "simulate",
+              "tool_count": 1,
+              "registry_fingerprint": "fnv1a-2df47c44"
+            }
+          }
+        }
+      },
+      "ping": {
+        "status": 200,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-finance-bridge-version": "2026.11.23.4",
+          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-tool-count": "1",
+          "x-finance-registry-fingerprint": "fnv1a-2df47c44"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "ping-1",
+          "result": {
+            "status": "ok",
+            "bridge_version": "2026.11.23.4",
+            "schema_version": "2026.11.23.4",
+            "connector": "simulate",
+            "tool_count": 1,
+            "registry_fingerprint": "fnv1a-2df47c44",
+            "server_time": "<volatile>",
+            "database_independent": true
+          }
+        }
+      }
+    }
+  },
+  "contract.oauth_authorize_page": {
+    "incomplete": {
+      "error": "invalid_request",
+      "error_description": "Authorization request requires redirect_uri, client_id, and S256 code_challenge"
+    },
+    "page": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Authorize Finance MCP</title></head><body>\n<h1>Authorize Finance MCP</h1>\n<form method=\"post\" action=\"/oauth/authorize\">\n<input type=\"hidden\" name=\"redirect_uri\" value=\"https://client.example/cb?x=&quot;1&quot;&amp;y=&lt;2&gt;\">\n<input type=\"hidden\" name=\"state\" value=\"s&quot;&lt;t&gt;&amp;\">\n<input type=\"hidden\" name=\"client_id\" value=\"c1\">\n<input type=\"hidden\" name=\"code_challenge\" value=\"challenge\">\n<input type=\"hidden\" name=\"code_challenge_method\" value=\"S256\">\n<label>BRIDGE_API_TOKEN<br><input type=\"password\" name=\"bridge_api_token\" autocomplete=\"current-password\" required></label>\n<p><button type=\"submit\">Authorize</button></p>\n</form></body></html>",
+    "type": "text/html; charset=utf-8"
+  },
+  "contract.oauth_discovery": {
+    "/.well-known/oauth-protected-resource": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "resource": "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp",
+        "authorization_servers": [
+          "https://bridge.test"
+        ]
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "resource": "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp",
+        "authorization_servers": [
+          "https://bridge.test"
+        ]
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp/read": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "resource": "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/read",
+        "authorization_servers": [
+          "https://bridge.test"
+        ]
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp/write": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "resource": "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/write",
+        "authorization_servers": [
+          "https://bridge.test"
+        ]
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp/simulate": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "resource": "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/simulate",
+        "authorization_servers": [
+          "https://bridge.test"
+        ]
+      }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "issuer": "https://bridge.test",
+        "authorization_endpoint": "https://bridge.test/oauth/authorize",
+        "token_endpoint": "https://bridge.test/oauth/token",
+        "registration_endpoint": "https://bridge.test/oauth/register",
+        "response_types_supported": [
+          "code"
+        ],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "token_endpoint_auth_methods_supported": [
+          "none",
+          "client_secret_post"
+        ],
+        "code_challenge_methods_supported": [
+          "S256"
+        ],
+        "scopes_supported": []
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "status": 200,
+      "cache": "no-store",
+      "type": "application/json",
+      "body": {
+        "issuer": "https://bridge.test",
+        "authorization_endpoint": "https://bridge.test/oauth/authorize",
+        "token_endpoint": "https://bridge.test/oauth/token",
+        "registration_endpoint": "https://bridge.test/oauth/register",
+        "response_types_supported": [
+          "code"
+        ],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "token_endpoint_auth_methods_supported": [
+          "none",
+          "client_secret_post"
+        ],
+        "code_challenge_methods_supported": [
+          "S256"
+        ],
+        "scopes_supported": []
+      }
+    },
+    "register_missing": {
+      "status": 400,
+      "body": {
+        "error": "invalid_redirect_uri",
+        "error_description": "redirect_uris is required"
+      }
+    },
+    "register_insecure": {
+      "status": 400,
+      "body": {
+        "error": "invalid_redirect_uri"
+      }
+    },
+    "register_invalid": {
+      "status": 400,
+      "body": {
+        "error": "invalid_redirect_uri"
+      }
+    },
+    "register_ok": {
+      "status": 201,
+      "body": {
+        "client_id": "<random>",
+        "client_id_issued_at": "<now>",
+        "redirect_uris": [
+          "https://client.example/cb"
+        ],
+        "grant_types": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "response_types": [
+          "code"
+        ],
+        "token_endpoint_auth_method": "none"
+      }
+    }
+  },
+  "contract.oauth_flow": {
+    "denied": {
+      "status": 403,
+      "body": {
+        "error": "access_denied",
+        "error_description": "Invalid BRIDGE_API_TOKEN"
+      }
+    },
+    "rejected": {
+      "bad_verifier": {
+        "status": 400,
+        "body": {
+          "error": "invalid_grant",
+          "error_description": "Invalid PKCE verifier"
+        }
+      },
+      "bad_redirect": {
+        "status": 400,
+        "body": {
+          "error": "invalid_grant"
+        }
+      },
+      "bad_grant": {
+        "status": 400,
+        "body": {
+          "error": "unsupported_grant_type"
+        }
+      },
+      "forged_code": {
+        "status": 400,
+        "body": {
+          "error": "invalid_grant"
+        }
+      },
+      "expired_code": {
+        "status": 400,
+        "body": {
+          "error": "invalid_grant"
+        }
+      }
+    },
+    "token_shape": {
+      "access_token": "<signed>",
+      "refresh_token": "<signed>",
+      "token_type": "Bearer",
+      "expires_in": 2592000,
+      "refresh_expires_in": 15552000,
+      "scope": ""
+    },
+    "acceptance": {
+      "raw_secret_header": 200,
+      "raw_secret_bearer": 200,
+      "raw_secret_query": 200,
+      "issued_access_bearer": 200,
+      "issued_access_header": 200,
+      "independently_signed_access": 200,
+      "refresh_token_as_access": 401,
+      "expired_access": 401,
+      "tampered_access": 401,
+      "signed_with_other_secret": 401,
+      "missing_token": 401
+    }
+  },
+  "contract.simulate": {
+    "health": {
+      "simulated": true,
+      "scenario": "health",
+      "delay_ms": 0,
+      "result": {
+        "status": "ok",
+        "simulated": true,
+        "connector": "simulate",
+        "bridge_version": "2026.11.23.4",
+        "active_database": "simulated-turso",
+        "tool_count": 1,
+        "database_touched": false
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "read_batch": {
+      "simulated": true,
+      "scenario": "read_batch",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "operation_count": 3,
+        "results": [
+          {
+            "name": "get_finance_context",
+            "result": {
+              "accounts": 58,
+              "people": 16,
+              "categories": 40
+            }
+          },
+          {
+            "name": "get_finance_database_status",
+            "result": {
+              "active_database": "simulated-turso",
+              "connection_status": "connected"
+            }
+          },
+          {
+            "name": "get_card_autopay_cycles",
+            "result": {
+              "cycle_month": "2026-11",
+              "cluster_name": "Cụm 4 thẻ VIB",
+              "due_date": "2026-11-21",
+              "status": "completed"
+            }
+          }
+        ]
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "write_preview": {
+      "simulated": true,
+      "scenario": "write_preview",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "operation": "submit_finance_transaction",
+        "preview_only": true,
+        "database_touched": false,
+        "result": {
+          "status": "confirmation_required",
+          "fake_uuid": "simulated-no-live-id"
+        }
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "autopay_batch": {
+      "simulated": true,
+      "scenario": "autopay_batch",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "operation": "upsert_card_autopay_batch",
+        "preview_only": true,
+        "database_touched": false,
+        "result": {
+          "status": "confirmation_required",
+          "cycle_month": "2026-12",
+          "due_date": "2026-12-15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_name": "Vcb Salad",
+          "total_amount": 8608133,
+          "items": [
+            {
+              "card_account_id": "7543fea2-abf8-421b-8419-cdd5056aa1f6",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 8608133
+            }
+          ]
+        }
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "account_crud": {
+      "simulated": true,
+      "scenario": "account_crud",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "database_touched": false,
+        "lifecycle": [
+          {
+            "action": "create",
+            "status": "simulated_created",
+            "fake_account_id": "sim-account-001"
+          },
+          {
+            "action": "update",
+            "status": "simulated_updated",
+            "fake_account_id": "sim-account-001"
+          },
+          {
+            "action": "delete",
+            "status": "simulated_deleted",
+            "fake_account_id": "sim-account-001"
+          }
+        ]
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "transaction_pair": {
+      "simulated": true,
+      "scenario": "transaction_pair",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "database_touched": false,
+        "transfer": {
+          "amount": 4200000,
+          "source": "VPBank",
+          "target": "VIB",
+          "fake_source_id": "sim-txn-source",
+          "fake_target_id": "sim-txn-target"
+        }
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
+    "all": {
+      "simulated": true,
+      "scenario": "all",
+      "delay_ms": 0,
+      "result": {
+        "health": {
+          "status": "ok",
+          "simulated": true,
+          "connector": "simulate",
+          "bridge_version": "2026.11.23.4",
+          "active_database": "simulated-turso",
+          "tool_count": 1,
+          "database_touched": false
+        },
+        "read_batch": {
+          "simulated": true,
+          "operation_count": 3,
+          "results": [
+            {
+              "name": "get_finance_context",
+              "result": {
+                "accounts": 58,
+                "people": 16,
+                "categories": 40
+              }
+            },
+            {
+              "name": "get_finance_database_status",
+              "result": {
+                "active_database": "simulated-turso",
+                "connection_status": "connected"
+              }
+            },
+            {
+              "name": "get_card_autopay_cycles",
+              "result": {
+                "cycle_month": "2026-11",
+                "cluster_name": "Cụm 4 thẻ VIB",
+                "due_date": "2026-11-21",
+                "status": "completed"
+              }
+            }
+          ]
+        },
+        "write_preview": {
+          "simulated": true,
+          "operation": "submit_finance_transaction",
+          "preview_only": true,
+          "database_touched": false,
+          "result": {
+            "status": "confirmation_required",
+            "fake_uuid": "simulated-no-live-id"
+          }
+        },
+        "autopay_batch": {
+          "simulated": true,
+          "operation": "upsert_card_autopay_batch",
+          "preview_only": true,
+          "database_touched": false,
+          "result": {
+            "status": "confirmation_required",
+            "cycle_month": "2026-12",
+            "due_date": "2026-12-15",
+            "cluster_name": "VCB Visa Signature",
+            "source_bank_name": "Vcb Salad",
+            "total_amount": 8608133,
+            "items": [
+              {
+                "card_account_id": "7543fea2-abf8-421b-8419-cdd5056aa1f6",
+                "card_name": "VCB Visa Signature",
+                "statement_amount": 8608133
+              }
+            ]
+          }
+        },
+        "account_crud": {
+          "simulated": true,
+          "database_touched": false,
+          "lifecycle": [
+            {
+              "action": "create",
+              "status": "simulated_created",
+              "fake_account_id": "sim-account-001"
+            },
+            {
+              "action": "update",
+              "status": "simulated_updated",
+              "fake_account_id": "sim-account-001"
+            },
+            {
+              "action": "delete",
+              "status": "simulated_deleted",
+              "fake_account_id": "sim-account-001"
+            }
+          ]
+        },
+        "transaction_pair": {
+          "simulated": true,
+          "database_touched": false,
+          "transfer": {
+            "amount": 4200000,
+            "source": "VPBank",
+            "target": "VIB",
+            "fake_source_id": "sim-txn-source",
+            "fake_target_id": "sim-txn-target"
+          }
+        }
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    }
+  },
+  "contract.tools_list": {
+    "full": {
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "46",
+        "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+      },
+      "meta": {
+        "bridge_version": "2026.11.23.4",
+        "schema_version": "2026.11.23.4",
+        "connector": "full",
+        "tool_count": 46,
+        "registry_fingerprint": "fnv1a-6655eb31"
+      },
+      "tool_count": 46,
+      "tools_sha256": "bf0ac3b3f5508f4ddbd01d077ad6adae290f2ed81a20af2b67e84a50ec953d18",
+      "tools": [
+        [
+          "get_finance_context",
+          "0bd00868fe4410b5"
+        ],
+        [
+          "get_finance_snapshot",
+          "db16f611a19204d4"
+        ],
+        [
+          "get_finance_transactions",
+          "d3c76d4cbbfd23f7"
+        ],
+        [
+          "get_finance_health",
+          "513d399690a38e01"
+        ],
+        [
+          "get_finance_statement",
+          "85c354b8cd65d9bc"
+        ],
+        [
+          "get_finance_credit_pay_coverage",
+          "36c31c828df0dbb4"
+        ],
+        [
+          "get_finance_data_quality",
+          "d5b3df1685d313ec"
+        ],
+        [
+          "seal_account_reconciliation",
+          "ea68153be6b8a5aa"
+        ],
+        [
+          "set_account_opening_balance",
+          "c7eff43c17df56c4"
+        ],
+        [
+          "get_finance_accounts",
+          "06f3fd6e2a37a442"
+        ],
+        [
+          "get_finance_admin_audit",
+          "d942324cb3fceb01"
+        ],
+        [
+          "update_finance_account",
+          "0ad54732c0edba92"
+        ],
+        [
+          "get_finance_cashback_rules",
+          "aadf691b46cdb485"
+        ],
+        [
+          "update_finance_cashback_rule",
+          "df5f07aaecbc0072"
+        ],
+        [
+          "get_finance_people",
+          "242bfc1a13f60b39"
+        ],
+        [
+          "update_finance_person",
+          "960adbb7f645134a"
+        ],
+        [
+          "get_finance_deploy_configs",
+          "1969c0812c7f2bb7"
+        ],
+        [
+          "update_finance_deploy_config",
+          "a4f62d9155fd65a2"
+        ],
+        [
+          "submit_finance_transaction",
+          "3b7219617e2ef8fe"
+        ],
+        [
+          "submit_finance_transactions_batch",
+          "36d939c9f8d66f0a"
+        ],
+        [
+          "update_finance_transaction",
+          "71710b90ba1e9e26"
+        ],
+        [
+          "delete_finance_transaction",
+          "0075372c81aeae9b"
+        ],
+        [
+          "sync_person_sheet",
+          "51f0523481c1faa3"
+        ],
+        [
+          "save_learned_alias",
+          "00c19497091bfd16"
+        ],
+        [
+          "create_finance_account",
+          "50dd0f7e6ebd315b"
+        ],
+        [
+          "create_finance_person",
+          "0c897be5dc55b74b"
+        ],
+        [
+          "create_finance_category",
+          "48ec848686b84b2a"
+        ],
+        [
+          "create_finance_cashback_rule",
+          "fbed82e204e60546"
+        ],
+        [
+          "create_finance_shop",
+          "9ff0e9d1583e1722"
+        ],
+        [
+          "delete_finance_account",
+          "350f3a7843cda5ce"
+        ],
+        [
+          "get_card_autopay_cycles",
+          "5d81360e9bcf0be0"
+        ],
+        [
+          "upsert_card_autopay_batch",
+          "669a32c9a6fb7480"
+        ],
+        [
+          "ping",
+          "4a26616a184dc686"
+        ],
+        [
+          "get_finance_database_status",
+          "6f28d15b75712080"
+        ],
+        [
+          "get_finance_statistics",
+          "c61a2dcf79559146"
+        ],
+        [
+          "get_finance_categories",
+          "c671ce462d273ddf"
+        ],
+        [
+          "get_finance_shops",
+          "1a88758aa04dc922"
+        ],
+        [
+          "get_finance_aliases",
+          "72da02ccf34f867d"
+        ],
+        [
+          "get_finance_reconciliation",
+          "67fc2ae065cce7d4"
+        ],
+        [
+          "get_finance_audit_logs",
+          "675cf60faf19b155"
+        ],
+        [
+          "get_finance_monthly_summary",
+          "e73cfba42c76d8d5"
+        ],
+        [
+          "get_finance_category_summary",
+          "e850979f1c3d4794"
+        ],
+        [
+          "get_finance_account_summary",
+          "7e433b09d61e008c"
+        ],
+        [
+          "get_finance_person_debts",
+          "871ce80d6ff01fbe"
+        ],
+        [
+          "get_finance_cashback_summary",
+          "7bd51cba45e99b44"
+        ],
+        [
+          "get_finance_spending_trends",
+          "28ef475b2b90a946"
+        ]
+      ]
+    },
+    "read": {
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
+      },
+      "meta": {
+        "bridge_version": "2026.11.23.4",
+        "schema_version": "2026.11.23.4",
+        "connector": "read",
+        "tool_count": 1,
+        "registry_fingerprint": "fnv1a-fb2cd30e"
+      },
+      "tool_count": 1,
+      "tools_sha256": "3dfd02b53e02f2094a409a42f5f200c5f840a26c01e1124b6d812a605947ffa4",
+      "tools": [
+        [
+          "finance_read",
+          "3b3fd1621ec947f6"
+        ]
+      ]
+    },
+    "write": {
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-91b730d1"
+      },
+      "meta": {
+        "bridge_version": "2026.11.23.4",
+        "schema_version": "2026.11.23.4",
+        "connector": "write",
+        "tool_count": 1,
+        "registry_fingerprint": "fnv1a-91b730d1"
+      },
+      "tool_count": 1,
+      "tools_sha256": "121c6adbcd09cfc9220fe44167933d8f5371a9edba96743f190acf3d16ef5343",
+      "tools": [
+        [
+          "finance_write",
+          "d7434dfcb7b7e2a6"
+        ]
+      ]
+    },
+    "simulate": {
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+        "x-finance-bridge-version": "2026.11.23.4",
+        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-tool-count": "1",
+        "x-finance-registry-fingerprint": "fnv1a-2df47c44"
+      },
+      "meta": {
+        "bridge_version": "2026.11.23.4",
+        "schema_version": "2026.11.23.4",
+        "connector": "simulate",
+        "tool_count": 1,
+        "registry_fingerprint": "fnv1a-2df47c44"
+      },
+      "tool_count": 1,
+      "tools_sha256": "e69d33971425969fc4bd3c39c392aea62a0c2ffc9da6e1742c1b83204413580e",
+      "tools": [
+        [
+          "finance_simulate",
+          "7ae40e513bd4ab88"
+        ]
+      ]
+    }
+  },
+  "outage.fallback_disabled": {
+    "code": -32000,
+    "message": "DATABASE_UNAVAILABLE: Turso is unavailable; writes are not sent to D1 fallback",
+    "data": {
+      "error_code": "DATABASE_UNAVAILABLE",
+      "tool": "get_finance_transactions",
+      "bridge_version": "2026.11.23.4",
+      "registry_fingerprint": "fnv1a-6655eb31",
+      "reconnect_required": false
+    }
+  },
+  "outage.turso_down": {
+    "status": {
+      "active_database": "d1",
+      "configured_primary": "turso",
+      "configured_backend": "turso",
+      "is_primary_connected": false,
+      "is_fallback_active": true,
+      "fallback_database": "d1",
+      "read_fallback_enabled": true,
+      "write_fallback": "disabled (writes fail closed when Turso is unavailable)",
+      "connection_status": "degraded_fallback",
+      "last_successful_query": "<volatile>",
+      "last_successful_database": "d1",
+      "last_error": {
+        "code": "database_unavailable",
+        "at": "<volatile>",
+        "fallback_active": true
+      },
+      "schema_version": "2026.11.23.4",
+      "migration_version": "08_add_transaction_idempotency",
+      "migration_target": "08_add_transaction_idempotency",
+      "latency_ms": "<volatile>",
+      "db_ms": "<volatile>",
+      "duration_ms": "<volatile>",
+      "bridge_version": "2026.11.23.4",
+      "runtime_dependencies": {
+        "turso_libsql": true,
+        "cloudflare_d1_fallback": true,
+        "neon_postgres": false,
+        "supabase": false
+      }
+    },
+    "page": {
+      "served_by": "d1",
+      "total_count": 2
+    },
+    "write_error": {
+      "code": -32000,
+      "error_code": "TOOL_EXECUTION_ERROR"
+    },
+    "health": {
+      "status": "degraded",
+      "connection_status": "degraded_fallback",
+      "primary_error": "database_unavailable",
+      "fallback_error": null
+    }
+  },
+  "telegram.autopay": [
+    {
+      "method": "sendMessage",
+      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *2 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *2* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *0* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*\n\n_⚡ Fast-Path (0 token • Nms)_",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "📝 05/12•VIB",
+              "callback_data": "autopay_view:UPCOMING:0"
+            },
+            {
+              "text": "📝 15/12•VCB Visa Signa",
+              "callback_data": "autopay_view:UPCOMING:1"
+            }
+          ],
+          [
+            {
+              "text": "➕ Nhập Batch nhanh (2 cụm chưa nhập)",
+              "callback_data": "autopay_wiz_next:UPCOMING"
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "telegram.balance_vib": [
+    {
+      "method": "sendMessage",
+      "text": "🏦 *Tài khoản ngân hàng*\n🏦 *VIB*\n• Số dư riêng: *8.000.000 ₫*\n• Tổng khả dụng: *8.000.000 ₫*\n\n_⚡ Live DB • Fast-Path (0 token • Nms)_"
+    }
+  ],
+  "telegram.batch_vcb_signature": [
+    {
+      "method": "sendMessage",
+      "text": "⚠️ Không tìm thấy cụm Auto-Pay cho `vcb signature`.\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • Nms)_"
+    }
+  ],
+  "telegram.batch_vcb_visa": [
+    {
+      "method": "sendMessage",
+      "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *📝 Chưa nhập Batch*\n────────────────────\n• *VCB Visa Signature*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • Nms)_",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "✏️ Nhập / Sửa Batch cho cụm này",
+              "callback_data": "autopay_input:null"
+            }
+          ],
+          [
+            {
+              "text": "✅ Đủ tiền TK",
+              "callback_data": "autopay_funded:null"
+            },
+            {
+              "text": "⚪ Không nợ (0đ)",
+              "callback_data": "autopay_skip:null"
+            }
+          ],
+          [
+            {
+              "text": "🔄 Check số dư",
+              "callback_data": "autopay_refresh:null"
+            },
+            {
+              "text": "⬅️ Tất cả cụm",
+              "callback_data": "autopay_home:2026-12"
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "telegram.callback_double_click": [
+    {
+      "method": "answerCallbackQuery"
+    },
+    {
+      "method": "editMessageText",
+      "text": "❎ Đã huỷ giao dịch nháp. DB không thay đổi."
+    },
+    {
+      "method": "answerCallbackQuery"
+    },
+    {
+      "method": "editMessageText",
+      "text": "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý."
+    }
+  ],
+  "telegram.provider_outage": {
+    "provider_hosts": [
+      "api.groq.com",
+      "api.mistral.ai",
+      "generativelanguage.googleapis.com"
+    ],
+    "traffic": [
+      {
+        "method": "sendChatAction"
+      },
+      {
+        "method": "sendMessage",
+        "text": "⏳ Chờ chút nhé, đang xử lý..."
+      },
+      {
+        "method": "editMessageText",
+        "text": "⚠️ *AI Agent đang tạm quá tải.*\n• Dữ liệu Live DB không thay đổi.\n• Dùng lệnh 0-token: `/batch <tên thẻ>`, `/autopay`, `/balance <tên>`, `/undo`.\n• Nếu cần nhập giao dịch, gửi lại nội dung ngắn gọn sau vài giây."
+      }
+    ]
+  },
+  "telegram.trace_vib": [
+    {
+      "method": "sendMessage",
+      "text": "🔎 *Đối soát số dư khả dụng VIB*\n• App/real bạn nêu: *224.284.848 ₫*\n• Live DB hiện tại: *50.000.000 ₫*\n• Chênh lệch App − DB: *174.284.848 ₫*\n\n📌 *Bằng chứng từ DB*\n• Payment tự động đã ghi: *0 ₫*\n• Phần còn lại cần đối soát: *174.284.848 ₫*\n\n🕒 *Giao dịch gần nhất:*\n• 2026-11-20T12:00: -1.250.000 ₫ — fixture lunch\n\n💡 *Khả năng hợp lý*\n• Sau khi trừ khoản payment đã vào DB, còn **174.284.848 ₫** chưa khớp; chưa có một transaction đơn lẻ nào chứng minh nguyên nhân.\n• Chưa đủ evidence kết luận chính xác nguồn lệch. Gửi ảnh màn hình thẻ + thời điểm đo để soát giao dịch pending/credit/refund hoặc installment allocation.\n\n_⚡ Reconcile DB • Fast-Path (0 token • Nms)_"
+    }
+  ],
+  "telegram.typo_guard": [
+    {
+      "method": "sendChatAction"
+    },
+    {
+      "method": "sendMessage",
+      "text": "⏳ Chờ chút nhé, đang xử lý..."
+    },
+    {
+      "method": "editMessageText",
+      "text": "💬 Có vẻ bạn gõ nhầm (`v`) — bỏ qua để tiết kiệm token.\nGõ `/help` hoặc `/autopay` để dùng lệnh nhanh nhé!"
+    }
+  ],
+  "telegram.undo": [
+    {
+      "method": "sendMessage",
+      "text": "↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: `e1000000-0000-4000-8000-000000000002`\n• TK: *VIB* • *3.000.000 ₫* (income)\n• Ghi chú: fixture payment",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "📎 Copy ID",
+              "copy_text": {
+                "text": "e1000000-0000-4000-8000-000000000002"
+              }
+            }
+          ],
+          [
+            {
+              "text": "✅ Xác nhận xoá",
+              "callback_data": "del_ok:e1000000-0000-4000-8000-000000000002"
+            },
+            {
+              "text": "❌ Huỷ",
+              "callback_data": "del_cancel:e1000000-0000-4000-8000-000000000002"
+            }
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,204 @@
+/**
+ * Phase 1 characterization: Telegram webhook fixtures driven in-process (no real Telegram, AI provider, GAS or Turso).
+ * Proves the deterministic slash fast paths never reach an AI provider, that provider outages degrade to a compact
+ * message, and that callback double-clicks stay idempotent. Expected texts are goldens captured before the refactor.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, afterEach, before, beforeEach, mock, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createD1Binding, createSchemaDatabase, ledgerWrites } from "./helpers/d1.mjs";
+import { expectGolden } from "./helpers/golden.mjs";
+import { installFetchRecorder, isProviderCall, isTelegramCall, telegramRoute } from "./helpers/network.mjs";
+import { TEST_TOKEN, createContext, loadWorker, TEST_ORIGIN } from "./helpers/worker.mjs";
+
+const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
+const seedSql = fs.readFileSync(path.join(fixturesDir, "phase1-telegram-seed.sql"), "utf8");
+const CHAT_ID = 424242;
+const PROVIDER_SENTINEL = "RAW_PROVIDER_PAYLOAD_SENTINEL";
+const FIXTURE_UUID = /^(?:f1000000|e1000000)-/;
+
+let worker;
+let network;
+
+before(async () => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-23T10:00:00+07:00") });
+  worker = await loadWorker();
+});
+
+after(() => {
+  mock.timers.reset();
+});
+
+beforeEach(() => {
+  network = installFetchRecorder([telegramRoute()]);
+});
+
+afterEach(() => {
+  network.restore();
+});
+
+function createFixtureEnv(overrides = {}) {
+  const db = createSchemaDatabase([seedSql]);
+  const binding = createD1Binding(db, { onStatement: () => mock.timers.tick(1) });
+  const env = {
+    DB_BACKEND: "d1",
+    DB: binding,
+    BRIDGE_API_TOKEN: TEST_TOKEN,
+    TELEGRAM_BOT_TOKEN: "test-bot-token",
+    GROQ_API_KEY: "groq-test-key",
+    GROQ_MODEL: "groq-test-model",
+    MISTRAL_API_KEY: "mistral-test-key",
+    GEMINI_API_KEY: "gemini-test-key",
+    GEMINI_MODEL: "gemini-test-model",
+    ...overrides,
+  };
+  return { env, db, binding };
+}
+
+async function sendUpdate(env, update) {
+  const ctx = createContext();
+  const response = await worker.fetch(new Request(`${TEST_ORIGIN}/webhook/telegram`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(update),
+  }), env, ctx);
+  await ctx.settle();
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "OK");
+}
+
+const textUpdate = (text) => ({ update_id: 1, message: { message_id: 10, chat: { id: CHAT_ID }, text } });
+const callbackUpdate = (data) => ({
+  update_id: 2,
+  callback_query: { id: "cb-1", data, message: { message_id: 77, chat: { id: CHAT_ID }, text: "fixture card" } },
+});
+
+function normalizeText(text) {
+  return String(text ?? "")
+    .replace(/\d+ms/g, "Nms")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, (id) => (FIXTURE_UUID.test(id) ? id : "<uuid>"));
+}
+
+function telegramTraffic(calls) {
+  return calls.filter(isTelegramCall).map((call) => {
+    const payload = call.body ? JSON.parse(call.body) : {};
+    return {
+      method: call.url.split("/").pop(),
+      text: payload.text === undefined ? undefined : normalizeText(payload.text),
+      reply_markup: payload.reply_markup === undefined ? undefined : JSON.parse(normalizeText(JSON.stringify(payload.reply_markup))),
+    };
+  });
+}
+
+function outboundHosts(calls) {
+  return [...new Set(calls.map((call) => call.host))].sort();
+}
+
+async function runDeterministicCommand(command) {
+  const { env, binding } = createFixtureEnv();
+  await sendUpdate(env, textUpdate(command));
+  assert.equal(network.calls.filter(isProviderCall).length, 0, `${command} must not call any AI provider`);
+  assert.deepEqual(outboundHosts(network.calls), ["api.telegram.org"]);
+  assert.equal(ledgerWrites(binding).filter((entry) => !/CREATE TABLE IF NOT EXISTS/i.test(entry.sql)).length, 0, `${command} must not write ledger data`);
+  const traffic = telegramTraffic(network.calls);
+  assert.ok(traffic.some((entry) => entry.method === "sendMessage"), `${command} replies with sendMessage`);
+  return traffic;
+}
+
+test("/batch vcb signature stays on the deterministic fast path without AI", async () => {
+  const traffic = await runDeterministicCommand("/batch vcb signature");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+  expectGolden("telegram.batch_vcb_signature", traffic);
+});
+
+test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Signature cycle without AI", async () => {
+  const traffic = await runDeterministicCommand("/batch vcb visa");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /VCB Visa Signature/);
+  assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+  assert.match(reply.text, /15\/12|2026-12-15|12-15/);
+  expectGolden("telegram.batch_vcb_visa", traffic);
+});
+
+test("/autopay shows every card cluster without AI", async () => {
+  const traffic = await runDeterministicCommand("/autopay");
+  assert.match(traffic.find((entry) => entry.method === "sendMessage").text, /Fast-Path \(0 token/);
+  expectGolden("telegram.autopay", traffic);
+});
+
+test("/balance VIB reads Live DB views without AI", async () => {
+  const traffic = await runDeterministicCommand("/balance VIB");
+  assert.match(traffic.find((entry) => entry.method === "sendMessage").text, /Tài khoản ngân hàng[\s\S]*VIB/);
+  expectGolden("telegram.balance_vib", traffic);
+});
+
+test("/trace VIB reconciles against the DB without AI or writes", async () => {
+  const traffic = await runDeterministicCommand("/trace VIB 224284848");
+  expectGolden("telegram.trace_vib", traffic);
+});
+
+test("/undo asks for confirmation with the latest posted transaction and writes nothing", async () => {
+  const traffic = await runDeterministicCommand("/undo");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /e1000000-0000-4000-8000-000000000002/);
+  const callbacks = reply.reply_markup.inline_keyboard.flat().map((button) => button.callback_data).filter(Boolean);
+  assert.deepEqual(callbacks, ["del_ok:e1000000-0000-4000-8000-000000000002", "del_cancel:e1000000-0000-4000-8000-000000000002"]);
+  expectGolden("telegram.undo", traffic);
+});
+
+test("typo guard answers locally without AI", async () => {
+  const { env } = createFixtureEnv();
+  await sendUpdate(env, textUpdate("v"));
+  assert.equal(network.calls.filter(isProviderCall).length, 0);
+  expectGolden("telegram.typo_guard", telegramTraffic(network.calls));
+});
+
+test("all providers returning 429/503 degrade to a compact fallback without leaking provider JSON", async () => {
+  network.restore();
+  const statusByHost = { "api.groq.com": 429, "api.mistral.ai": 503, "generativelanguage.googleapis.com": 429 };
+  network = installFetchRecorder([
+    telegramRoute(),
+    {
+      match: isProviderCall,
+      respond: (call) => new Response(JSON.stringify({ error: { message: `${PROVIDER_SENTINEL} ${call.host}` } }), {
+        status: statusByHost[call.host] ?? 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    },
+  ]);
+  const { env, binding } = createFixtureEnv();
+  await sendUpdate(env, textUpdate("chi 50k an trua"));
+
+  const providerHosts = outboundHosts(network.calls.filter(isProviderCall));
+  assert.deepEqual(providerHosts, ["api.groq.com", "api.mistral.ai", "generativelanguage.googleapis.com"]);
+  const traffic = telegramTraffic(network.calls);
+  const finalReply = traffic.at(-1);
+  assert.equal(finalReply.method, "editMessageText");
+  assert.match(finalReply.text, /AI Agent đang tạm quá tải/);
+  for (const entry of traffic) assert.ok(!String(entry.text).includes(PROVIDER_SENTINEL), "provider payload must never reach Telegram");
+  assert.equal(ledgerWrites(binding).length, 0);
+  expectGolden("telegram.provider_outage", { provider_hosts: providerHosts, traffic });
+});
+
+test("callback double-click stays idempotent", async () => {
+  const { env, db, binding } = createFixtureEnv();
+  db.prepare("INSERT INTO telegram_sessions (chat_id, history, pending_action) VALUES (?, '[]', ?)").run(
+    String(CHAT_ID),
+    JSON.stringify({ type: "submit_draft", draft: { amount: 10000, type: "expense", account_name: "VIB", category_name: "Uncategorized" } }),
+  );
+  await sendUpdate(env, callbackUpdate("draft_cancel"));
+  await sendUpdate(env, callbackUpdate("draft_cancel"));
+
+  const traffic = telegramTraffic(network.calls);
+  const edits = traffic.filter((entry) => entry.method === "editMessageText");
+  assert.equal(edits.length, 2);
+  assert.match(edits[0].text, /Đã huỷ giao dịch nháp/);
+  assert.match(edits[1].text, /đã hết hạn hoặc đã được xử lý/);
+  assert.equal(traffic.filter((entry) => entry.method === "answerCallbackQuery").length, 2);
+  assert.equal(network.calls.filter(isProviderCall).length, 0);
+  assert.equal(ledgerWrites(binding).length, 0);
+  expectGolden("telegram.callback_double_click", traffic);
+});
