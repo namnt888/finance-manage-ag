@@ -23,6 +23,8 @@ database_id = "b498508c-38d3-4e79-84c9-2c9272df65ea"
 # - NEON_DATABASE_URL: Legacy Postgres fallback
 # - MISTRAL_API_KEY: Mistral API Key (for mistral-small-latest + pixtral-12b-2409 OCR)
 # - TELEGRAM_BOT_TOKEN: Telegram Bot token from @BotFather
+# - TELEGRAM_WEBHOOK_SECRET: Match Telegram setWebhook's secret_token; independent of bot and bridge tokens.
+# - TELEGRAM_CHAT_ID or TELEGRAM_ALLOWED_CHAT_IDS: Authorized numeric chat ID(s), comma-separated for an allowlist.
 # - BRIDGE_API_TOKEN: Read/Write PIN or token for /ui (iPad PWA) and /webhook/samsung
 # - SAMSUNG_DRAFT_SIGNING_KEY: Independent random server-only key (at least 32 characters). Never distribute to shortcuts.
 # - FINANCE_GITHUB_TOKEN: GitHub Fine-grained PAT (Contents: Read & Write) for Obsidian .md auto-commit

@@ -92,6 +92,16 @@ Trên **[Mistral Le Chat](https://chat.mistral.ai/)**:
 
 ## 💬 Telegram Bot Webhook (`/webhook/telegram`)
 
+Trước khi bật webhook, đặt `TELEGRAM_WEBHOOK_SECRET` độc lập với bot token và đăng ký
+`setWebhook` với `secret_token` trùng khớp. Đặt `TELEGRAM_CHAT_ID` hoặc danh sách ID chat
+được phép trong `TELEGRAM_ALLOWED_CHAT_IDS` (phân cách bởi dấu phẩy). Thiếu/sai secret
+hoặc chat không được phép: Worker trả `403` trước khi đọc DB hay trả lời qua Telegram.
+Chỉ cho phép chat riêng/tin cậy: quyền xác nhận áp dụng cho **cả chat**, không phải từng thành viên.
+
+Nút ghi/sửa/xoá chỉ dùng một lần, trong 5 phút. Khi thay nháp hoặc chọn lại tài khoản,
+dùng nút mới nhất. Có thể reply trực tiếp tin nhắn preview bằng `ok`; gửi `ok` riêng
+không ghi sổ. Nút cũ từ trước lần nâng cấp cần tạo preview lại.
+
 1. **Multi-Provider AI Fallback (18s timeout/provider):** Hỗ trợ `AI_PROVIDERS_JSON`, `GITHUB_TOKEN`, `OPENROUTER_API_KEY` (mặc định `openrouter/free` + model dự phòng), `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`.
 2. **Instant Feedback & Background Execution:** Gửi ngay `"⏳ Chờ chút nhé, đang xử lý..."` rồi chạy AI/DB qua `ctx.waitUntil(...)` và `editMessageText` kết quả vào đúng tin nhắn đó.
 3. **Session Memory & Inline Confirm Buttons:** Lưu 6–8 lượt chat gần nhất + `pending_action` vào bảng `public.telegram_sessions` trên Live DB (Turso) (gõ `/reset` hoặc `/clear` để làm mới). Khi xoá giao dịch (`xóa txn <uuid>`), bot chạy fast-path <1s trả về bản backup + nút **`✅ Xác nhận xoá`** / **`❌ Huỷ`** (hoặc xác nhận bằng text `"có"`/`"ok"`).

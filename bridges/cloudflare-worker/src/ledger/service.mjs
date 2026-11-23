@@ -26,8 +26,8 @@ export function createLedgerService(deps) {
     assertTransactionsUnlocked: createLockGuard(deps),
   };
   const { submitParsedTxnToNeon, submitBatchTxnsToNeon } = createSubmissions({ ...deps, ...preparation, ...summaries });
-  const updateTxnInNeon = createUpdate(mutationDeps);
-  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo } = createDeletes(mutationDeps);
+  const { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo, assertLegacyYieldComplete } = createDeletes(mutationDeps);
+  const updateTxnInNeon = createUpdate({ ...mutationDeps, assertLegacyYieldComplete });
 
   function assertAtomicBackend(env) {
     if (deps.getDbBackend(env) === "postgres") {
@@ -50,10 +50,21 @@ export function createLedgerService(deps) {
     if (args.confirm !== true || !args.idempotency_key || args.idempotency_key !== plan.result.idempotency_key) {
       throw new BridgeError("INVALID_CONFIRMATION_TOKEN", "Missing confirmed ledger plan");
     }
+
     assertAtomicBackend(env);
     const prepared = unpackPrepared(plan);
     return deps.runIdempotent(deps.queryNeon, env, SINGLE, args, (checkpoint) =>
       submitParsedTxnToNeon(env, args, checkpoint, prepared));
+  }
+
+  /** Confirmed server-side plans only: one keyed atomic batch, rollback on DB failure, GAS after commit. */
+  function submitBoundBatch(env, args, plans) {
+    if (args.confirm !== true || !args.idempotency_key || plans.length !== args.transactions.length) {
+      throw new BridgeError("INVALID_CONFIRMATION_TOKEN", "Missing confirmed batch plan");
+    }
+    assertAtomicBackend(env);
+    return deps.runIdempotent(deps.queryNeon, env, BATCH, args, (checkpoint) =>
+      submitBatchTxnsToNeon(env, args, checkpoint, plans.map(unpackPrepared)));
   }
 
   /** Only confirm:true commits all legs in one batch. Key/fingerprint guards retain the original UUID.
@@ -76,11 +87,11 @@ export function createLedgerService(deps) {
   const previewUpdate = (env, args) => updateTxnInNeon(env, { ...args, confirm: false });
   /** Only confirm:true permits one lock-guarded UPDATE; failure does not partially update a row.
    * Keyed commands replay through executeOperation. GAS and primary summaries follow the UPDATE. */
-  const update = (env, args) => updateTxnInNeon(env, args);
+  const update = (env, args, checkpoint) => updateTxnInNeon(env, args, checkpoint);
 
   /** Only confirm:true deletes the whole guarded set or none. No insert retry/dedup; keyed commands
    * replay through executeOperation. Summaries and any sheet refresh follow the atomic DELETE. */
-  const remove = (env, args) => deleteTxnFromNeon(env, args.txn_id, args.confirm === true, args);
+  const remove = (env, args, checkpoint) => deleteTxnFromNeon(env, args.txn_id, args.confirm === true, args, checkpoint);
   /** Only confirm:true deletes all unique requested/cascade IDs or none. Keyed commands replay;
    * primary reads and one GAS refresh per sheet target follow commit and cannot roll it back. */
   const deleteBatch = (env, args, onCommitted) => deleteTxnsBatchFromNeon(env, args, onCommitted);
@@ -90,7 +101,7 @@ export function createLedgerService(deps) {
   const operations = new Map([
     [SINGLE, submit], [BATCH, submitBatch], ["update_finance_transaction", update],
     ["delete_finance_transaction", (env, args, checkpoint) =>
-      Array.isArray(args.txn_ids) ? deleteBatch(env, args, checkpoint) : remove(env, args)],
+      Array.isArray(args.txn_ids) ? deleteBatch(env, args, checkpoint) : remove(env, args, checkpoint)],
   ]);
 
   /** Dispatch a validated command. Only confirm:true claims a replay key. Pass the original payload
@@ -107,7 +118,7 @@ export function createLedgerService(deps) {
   }
 
   return {
-    previewSubmit, prepareBoundSubmit, submitBound, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
+    previewSubmit, prepareBoundSubmit, submitBound, submitBoundBatch, submit, submitBatch, previewUpdate, update, previewDelete, previewUndo, delete: remove, deleteBatch,
     getAccountCardSummary: summaries.getAccountCardSummary, executeOperation, handles: (name) => operations.has(name),
   };
 }

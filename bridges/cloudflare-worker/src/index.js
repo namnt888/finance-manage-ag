@@ -1,6 +1,7 @@
 import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
 import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "./samsung/draft.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
+import { approvalTools, createTelegramApprovals, telegramChatAllowed } from "./telegram/approvals.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 import { BridgeError, sanitizeDatabaseError } from "./core/errors.mjs";
 import {
@@ -2054,6 +2055,10 @@ const CREATE_FINANCE = createFinanceCreateTools({
     await queryPrimary(env, "SELECT 1 AS ok");
   },
 });
+const TG_APPROVAL = createTelegramApprovals({
+  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt,
+  validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
+});
 BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
 
 const AUTOPAY_CYCLE = createAutopayCycleTools({
@@ -2524,7 +2529,9 @@ async function saveTgSession(env, chatId, history, pendingAction) {
          updated_at = now()`,
       [String(chatId), JSON.stringify(trimmed), pendingAction ? JSON.stringify(pendingAction) : null]
     );
-  } catch (e) {}
+  } catch (error) {
+    if (pendingAction?.fingerprint) throw error;
+  }
 }
 
 function needsToolGrounding(text) {
@@ -2949,12 +2956,52 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
   };
 }
 
-function confirmedDraftArgs(pending) {
-  if (pending.awaitingAccountChoice || pending.candidates?.length || !pending.draft?.account_name) {
-    throw new Error("Hãy chọn tài khoản trước khi xác nhận.");
+const approvalPrefixes = { draft: "submit_draft", upd: "update_txn", del: "delete_txn", batch: "submit_batch" };
+function approvalButtons(prefix, id, label) {
+  return { inline_keyboard: [[{ text: label, callback_data: `${prefix}_ok:${id}` }, { text: "❌ Huỷ", callback_data: `${prefix}_cancel:${id}` }]] };
+}
+
+async function deleteButtons(env, chatId, reviewed, history) {
+  const pending = await TG_APPROVAL.issue(env, chatId, { type: "delete_txn", args: { txn_id: reviewed.backup.id }, reviewed });
+  await saveTgSession(env, chatId, history ?? (await loadTgSession(env, chatId)).history, pending);
+  return approvalButtons("del", pending.id, "✅ Xác nhận xoá");
+}
+
+async function applyTelegramDecision(env, chatId, msgId, data) {
+  try {
+    const [action, id, choice] = data.split(":");
+    const type = approvalPrefixes[action.split("_")[0]];
+    const pending = await TG_APPROVAL.inspect(env, chatId, id, type);
+    if (action.endsWith("_cancel")) {
+      await TG_APPROVAL.replace(env, chatId, pending);
+      return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
+    }
+    if (action === "draft_pick_acc" || action === "draft_acc") {
+      const choosing = action === "draft_pick_acc";
+      const selected = pending.candidates?.[choice];
+      if (!choosing && (!pending.awaitingAccountChoice || !/^\d+$/.test(choice) || !selected?.name)) throw new Error("Lựa chọn tài khoản không hợp lệ.");
+      const candidates = choosing ? await queryPrimary(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16") : [];
+      if (choosing && !candidates.length) throw new Error("Không tải được danh sách tài khoản.");
+      const preview = buildDraftPreviewResult({
+        draft: choosing ? pending.draft : { ...pending.draft, account_name: selected.name },
+        needsAccountChoice: choosing, candidates, footer: "_⚡ Fast-Path (0 token)_",
+      });
+      await TG_APPROVAL.replace(env, chatId, pending, await TG_APPROVAL.issue(env, chatId, preview.pendingAction));
+      return await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
+    }
+    if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");
+    const out = await TG_APPROVAL.confirm(env, chatId, pending);
+    if (type === "delete_txn" && !pending.args.txn_ids) return await editTgText(env, chatId, msgId, formatDeleteResultMessage(out));
+    const receipts = extractWriteReceipts(approvalTools[type], pending.draft || pending.args, out);
+    const reply = receipts.length ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
+      : `Kết quả:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
+    const receipt = receipts[0]?.id;
+    return await editTgText(env, chatId, msgId, reply, receipt ? { inline_keyboard: [[
+      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipt}` }, { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipt}` },
+    ]] } : null);
+  } catch (error) {
+    await editTgText(env, chatId, msgId, `⚠️ ${error.message}`);
   }
-  if (!pending.id) throw new Error("Nháp đã hết hạn; vui lòng tạo lại để xác nhận.");
-  return { ...pending.draft, confirm: true, idempotency_key: `telegram-draft:${pending.id}` };
 }
 
 function cascadePreviewText(preview) {
@@ -3057,6 +3104,11 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       } catch (e) {}
       let out;
       try {
+        if (!tools.some((tool) => tool.function.name === fnName)) throw new Error("Tool không có trong phiên Telegram này.");
+        if (LEDGER.handles(fnName)) {
+          fnArgs.confirm = false;
+          delete fnArgs.idempotency_key;
+        }
         if (fnName === "submit_finance_transaction" && guardrailCtx) {
           const sanitized = sanitizeTelegramTxnDraft(fnArgs, guardrailCtx);
           const footer = formatTelegramTelemetryFooter({
@@ -3103,14 +3155,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         const b = out.before || {};
         const a = out.after_preview || {};
         const txnId = a.id || b.id;
-        const changes = [];
-        if (b.account_name !== a.account_name) changes.push(`• TK/Thẻ: *${b.account_name || "-"}* → *${a.account_name || "-"}*`);
-        if (Number(b.amount) !== Number(a.amount)) changes.push(`• Số tiền: *${fmtVnd(b.amount)}* → *${fmtVnd(a.amount)}*`);
-        if (b.type !== a.type) changes.push(`• Loại: *${b.type}* → *${a.type}*`);
-        if (b.category_name !== a.category_name) changes.push(`• Category: *${b.category_name || "-"}* → *${a.category_name || "-"}*`);
-        if (b.person_name !== a.person_name) changes.push(`• Người: *${b.person_name || "-"}* → *${a.person_name || "-"}*`);
-        if (b.notes !== a.notes) changes.push(`• Ghi chú: ${b.notes || "-"} → ${a.notes || "-"}`);
-        if (!changes.length) changes.push(`• Cập nhật trường theo yêu cầu`);
+        const changes = out.changed_fields.map((field) => `• ${field}: ${b[field] ?? "-"} → ${a[field] ?? "-"}`);
         const footer = formatTelegramTelemetryFooter({
           providerName: provider.name,
           model: provider.model,
@@ -3120,23 +3165,14 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         });
         return {
           text: `✏️ *Xác nhận cập nhật giao dịch:*\n• ID: \`${txnId}\`\n${changes.join("\n")}\n\n${footer}`,
-          pendingAction: { type: "update_txn", args: { ...fnArgs, txn_id: txnId, confirm: true } },
-          replyMarkup: {
-            inline_keyboard: [[
-              { text: "✅ Xác nhận cập nhật", callback_data: "upd_ok" },
-              { text: "❌ Huỷ", callback_data: "upd_cancel" },
-            ]],
-          },
+          pendingAction: { type: "update_txn", args: fnArgs.txn_id ? fnArgs : { txn_id: txnId, changes: fnArgs.changes, override_lock: fnArgs.override_lock }, reviewed: out },
         };
       }
-      if (fnName === "delete_finance_transaction" && out?.status === "confirmation_required" && out.backup?.id) {
-        pendingAction = { type: "delete_txn", txn_id: out.backup.id, backup: out.backup };
-        replyMarkup = {
-          inline_keyboard: [[
-            { text: "✅ Xác nhận xoá", callback_data: `del_ok:${out.backup.id}` },
-            { text: "❌ Huỷ", callback_data: `del_cancel:${out.backup.id}` },
-          ]],
-        };
+      if (out?.status === "confirmation_required" && ["delete_finance_transaction", "submit_finance_transactions_batch"].includes(fnName)) {
+        const deleting = fnName === "delete_finance_transaction";
+        const args = deleting && out.backup?.id ? { txn_id: out.backup.id, override_lock: fnArgs.override_lock } : fnArgs;
+        return { text: `🧾 Xác nhận ${deleting ? "xoá" : "ghi batch"}:\n${JSON.stringify(out.deleted_preview_ids || (out.backup ? [out.backup, ...(out.cascade_deleted_ids || [])] : fnArgs.transactions))}`,
+          pendingAction: { type: deleting ? "delete_txn" : "submit_batch", args, reviewed: out } };
       }
       messages.push({
         role: "tool",
@@ -4521,7 +4557,14 @@ Quy tắc chuẩn hoá:
 
       // 6. Telegram Bot Webhook
       if (url.pathname === "/webhook/telegram" && request.method === "POST") {
+        if (!env.TELEGRAM_WEBHOOK_SECRET?.trim() ||
+            request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TELEGRAM_WEBHOOK_SECRET) {
+          return new Response("Forbidden", { status: 403 });
+        }
         const update = await request.json();
+        if (!telegramChatAllowed(env, (update.callback_query ? update.callback_query.message : update.message)?.chat?.id)) {
+          return new Response("Forbidden", { status: 403 });
+        }
 
         // 6a. Inline Keyboard Callback (✅ Xác nhận xoá / ❌ Huỷ)
         if (update.callback_query) {
@@ -4568,115 +4611,8 @@ Quy tắc chuẩn hoá:
             const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
-          } else if (chatId && msgId && data.startsWith("draft_")) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              const pending = session.pending_action;
-              const [action, draftId, choice] = data.split(":");
-              const legacyCancel = data === "draft_cancel" && !pending?.id;
-              if (!pending || pending.type !== "submit_draft" || !pending.draft ||
-                  (!legacyCancel && (!draftId || draftId !== pending.id))) {
-                await editTgText(env, chatId, msgId, "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý.");
-                return;
-              }
-              if (action === "draft_cancel") {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ giao dịch nháp." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ giao dịch nháp. DB không thay đổi.");
-                return;
-              }
-              if (action === "draft_pick_acc") {
-                const accts = await queryNeon(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16").catch(() => []);
-                if (!accts.length) {
-                  await editTgText(env, chatId, msgId, "⚠️ Không tải được danh sách tài khoản.");
-                  return;
-                }
-                const pickPreview = buildDraftPreviewResult({
-                  id: pending.id,
-                  draft: pending.draft,
-                  needsAccountChoice: true,
-                  candidates: accts,
-                  footer: "_⚡ Fast-Path (0 token)_",
-                });
-                await saveTgSession(env, chatId, session.history, pickPreview.pendingAction);
-                await editTgText(env, chatId, msgId, pickPreview.text, pickPreview.replyMarkup);
-                return;
-              }
-              if (action === "draft_acc") {
-                const idx = Number(choice);
-                const chosen = Array.isArray(pending.candidates) ? pending.candidates[idx] : null;
-                if (!chosen) {
-                  await editTgText(env, chatId, msgId, "⚠️ Lựa chọn tài khoản không hợp lệ.");
-                  return;
-                }
-                const updatedDraft = { ...pending.draft, account_name: chosen.name };
-                const preview = buildDraftPreviewResult({
-                  id: pending.id,
-                  draft: updatedDraft,
-                  needsAccountChoice: false,
-                  candidates: [],
-                  footer: "_⚡ Fast-Path (0 token)_",
-                });
-                await saveTgSession(env, chatId, session.history, preview.pendingAction);
-                await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
-                return;
-              }
-              if (action === "draft_ok") {
-                await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
-                try {
-                  const out = await executeBridgeTool(env, "submit_finance_transaction", confirmedDraftArgs(pending));
-                  const receipts = extractWriteReceipts("submit_finance_transaction", pending.draft, out);
-                  const replyText = receipts.length
-                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                    : `✅ Đã ghi giao dịch:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                  const markup = receipts[0]?.id ? {
-                    inline_keyboard: [[
-                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                    ]],
-                  } : null;
-                  await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-                  await editTgText(env, chatId, msgId, replyText, markup);
-                } catch (err) {
-                  await editTgText(env, chatId, msgId, `⚠️ Lỗi khi ghi DB: ${err.message}`);
-                }
-              }
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
-          } else if (chatId && msgId && (data === "upd_ok" || data === "upd_cancel")) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              const pending = session.pending_action;
-              if (!pending || pending.type !== "update_txn" || !pending.args) {
-                await editTgText(env, chatId, msgId, "⚠️ Phiên cập nhật đã hết hạn hoặc đã được xử lý.");
-                return;
-              }
-              if (data === "upd_cancel") {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác cập nhật." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác cập nhật. DB không thay đổi.");
-                return;
-              }
-              await editTgText(env, chatId, msgId, "⏳ Đang cập nhật giao dịch trên Live DB...");
-              try {
-                const out = await executeBridgeTool(env, "update_finance_transaction", { ...pending.args, confirm: true });
-                const receipts = extractWriteReceipts("update_finance_transaction", pending.args, out);
-                const replyText = receipts.length
-                  ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                  : `✅ Đã cập nhật:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                const markup = receipts[0]?.id ? {
-                  inline_keyboard: [[
-                    { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                    { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                  ]],
-                } : null;
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, msgId, replyText, markup);
-              } catch (err) {
-                await editTgText(env, chatId, msgId, `⚠️ Lỗi khi cập nhật DB: ${err.message}`);
-              }
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
+          } else if (chatId && msgId && /^(?:draft|upd|del|batch)_/.test(data)) {
+            await applyTelegramDecision(env, chatId, msgId, data);
           } else if (chatId && msgId && data.startsWith("undo_ask:")) {
             const work = (async () => {
               const txnId = data.slice("undo_ask:".length).trim();
@@ -4692,34 +4628,7 @@ Quy tắc chuẩn hoá:
                 `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""})`,
                 `• Thẻ/TK: *${b.account_name || "-"}* • Ghi chú: ${b.notes || "-"}`,
               ].join("\n");
-              await sendTgText(env, chatId, confirmText, {
-                inline_keyboard: [[
-                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
-                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
-                ]],
-              });
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
-          } else if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              if (data.startsWith("del_cancel:")) {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác xoá giao dịch." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác xoá giao dịch.");
-                return;
-              }
-              const txnId = data.slice("del_ok:".length).trim();
-              await editTgText(env, chatId, msgId, "⏳ Đang xoá giao dịch trên Live DB và đồng bộ Google Sheet...");
-              let replyText;
-              try {
-                const delRes = await LEDGER.delete(env, { txn_id: txnId, confirm: true });
-                replyText = formatDeleteResultMessage(delRes);
-              } catch (err) {
-                replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
-              }
-              await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-              await editTgText(env, chatId, msgId, replyText);
+              await sendTgText(env, chatId, confirmText, await deleteButtons(env, chatId, res));
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
@@ -4845,12 +4754,7 @@ Quy tắc chuẩn hoá:
                 const preview = await LEDGER.previewUndo(env, rows[0]);
                 const r = preview.backup;
                 if (!r) throw new Error("Giao dịch không còn tồn tại.");
-                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`${cascadePreviewText(preview)}\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
-                  inline_keyboard: [[
-                    { text: "✅ Xác nhận xoá", callback_data: `del_ok:${r.id}` },
-                    { text: "❌ Huỷ", callback_data: `del_cancel:${r.id}` },
-                  ]],
-                });
+                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`${cascadePreviewText(preview)}\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, await deleteButtons(env, chatId, preview));
               }
             } catch (err) {
               await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${err.message}`);
@@ -4903,6 +4807,16 @@ Quy tắc chuẩn hoá:
             const session = await loadTgSession(env, chatId);
             const pending = session.pending_action;
             const norm = text.toLowerCase();
+            if (!imageUrl && /^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|confirm(?:\s*=?\s*true)?|xoá đi|xoa di|xoá|xoa|không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)
+                && (!pending || Object.hasOwn(approvalTools, pending.type))) {
+              // A standalone “ok” cannot identify the reviewed version. Reply to that preview or tap its button.
+              const cancel = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
+              const decision = msg.reply_to_message?.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)
+                .find((d) => new RegExp(`^(draft|upd|del|batch)_${cancel ? "cancel" : "ok"}:`).test(d));
+              if (decision) await applyTelegramDecision(env, chatId, placeholderMsgId, decision);
+              else await editTgText(env, chatId, placeholderMsgId, "Hãy dùng nút xác nhận hoặc trả lời trực tiếp bản xem trước.");
+              return;
+            }
 
             // Continuous Batch Input Wizard & Salary Input fast-path (0 AI tokens, never breaks chat flow)
             if (pending && pending.type === "salary_input" && !imageUrl) {
@@ -4951,71 +4865,9 @@ Quy tắc chuẩn hoá:
                 ``,
                 `⚠️ Thao tác này sẽ xoá vĩnh viễn trên Live DB và sync lại Google Sheet.`,
               ].join("\n");
-              const markup = {
-                inline_keyboard: [[
-                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
-                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
-                ]],
-              };
-              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], { type: "delete_txn", txn_id: b.id, backup: b });
+              const markup = await deleteButtons(env, chatId, res, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }]);
               await editTgText(env, chatId, placeholderMsgId, replyText, markup);
               return;
-            }
-
-            // Deterministic handling for pending update_txn / submit_draft via text ("confirm=true", "ok", "có", "huỷ"...)
-            if (pending && (pending.type === "update_txn" || pending.type === "submit_draft") && !imageUrl) {
-              const isConfirmText = /^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|confirm\s*=?\s*true|confirm)$/i.test(norm);
-              const isCancelText = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
-              if (isCancelText) {
-                const replyText = "❎ Đã huỷ thao tác đang chờ.";
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
-              if (isConfirmText) {
-                const toolName = pending.type === "update_txn" ? "update_finance_transaction" : "submit_finance_transaction";
-                try {
-                  const toolArgs = pending.type === "update_txn" ? { ...pending.args, confirm: true } : confirmedDraftArgs(pending);
-                  const out = await executeBridgeTool(env, toolName, toolArgs);
-                  const receipts = extractWriteReceipts(toolName, toolArgs, out);
-                  const replyText = receipts.length
-                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                    : `✅ Đã thực thi:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                  const markup = receipts[0]?.id ? {
-                    inline_keyboard: [[
-                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                    ]],
-                  } : null;
-                  await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                  await editTgText(env, chatId, placeholderMsgId, replyText, markup);
-                } catch (err) {
-                  await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi khi thực thi: ${err.message}`);
-                }
-                return;
-              }
-            }
-
-            // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
-            if (pending && pending.type === "delete_txn" && pending.txn_id && !imageUrl) {
-              if (/^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|xoá đi|xoa di|xoá|xoa)$/i.test(norm)) {
-                let replyText;
-                try {
-                  const delRes = await LEDGER.delete(env, { txn_id: pending.txn_id, confirm: true });
-                  replyText = formatDeleteResultMessage(delRes);
-                } catch (err) {
-                  replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
-                }
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
-              if (/^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)) {
-                const replyText = "❎ Đã huỷ thao tác xoá giao dịch.";
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
             }
 
             let agentOut = { text: "", pendingAction: null, replyMarkup: null };
@@ -5062,7 +4914,16 @@ Quy tắc chuẩn hoá:
               { role: "user", content: text || (imageUrl ? "[Đã gửi ảnh bill]" : "") },
               { role: "assistant", content: agentOut.text },
             ];
-            await saveTgSession(env, chatId, nextHistory, agentOut.pendingAction || null);
+            let approval;
+            if (agentOut.pendingAction) {
+              if (agentOut.text.length > 3800) throw new Error("Bản xem trước quá dài. Hãy chia nhỏ yêu cầu.");
+              approval = await TG_APPROVAL.issue(env, chatId, agentOut.pendingAction);
+              if (approval.type !== "submit_draft") {
+                const prefix = Object.keys(approvalPrefixes).find((k) => approvalPrefixes[k] === approval.type);
+                agentOut.replyMarkup = approvalButtons(prefix, approval.id, "✅ Xác nhận");
+              }
+            }
+            await saveTgSession(env, chatId, nextHistory, approval || null);
             await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
           } catch (fatalErr) {
             await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi hệ thống: ${fatalErr?.message || String(fatalErr)}`).catch(() => {});

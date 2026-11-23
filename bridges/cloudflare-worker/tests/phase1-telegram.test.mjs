@@ -47,6 +47,8 @@ function createFixtureEnv(overrides = {}) {
     DB: binding,
     BRIDGE_API_TOKEN: TEST_TOKEN,
     TELEGRAM_BOT_TOKEN: "test-bot-token",
+    TELEGRAM_CHAT_ID: String(CHAT_ID),
+    TELEGRAM_WEBHOOK_SECRET: "fixture-webhook",
     GROQ_API_KEY: "groq-test-key",
     GROQ_MODEL: "groq-test-model",
     MISTRAL_API_KEY: "mistral-test-key",
@@ -61,7 +63,7 @@ async function sendUpdate(env, update) {
   const ctx = createContext();
   const response = await worker.fetch(new Request(`${TEST_ORIGIN}/webhook/telegram`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "fixture-webhook" },
     body: JSON.stringify(update),
   }), env, ctx);
   await ctx.settle();
@@ -145,7 +147,7 @@ test("/undo asks for confirmation with the latest posted transaction and writes 
   const reply = traffic.find((entry) => entry.method === "sendMessage");
   assert.match(reply.text, /e1000000-0000-4000-8000-000000000002/);
   const callbacks = reply.reply_markup.inline_keyboard.flat().map((button) => button.callback_data).filter(Boolean);
-  assert.deepEqual(callbacks, ["del_ok:e1000000-0000-4000-8000-000000000002", "del_cancel:e1000000-0000-4000-8000-000000000002"]);
+  assert.deepEqual(callbacks, ["del_ok:<uuid>", "del_cancel:<uuid>"]);
   expectGolden("telegram.undo", traffic);
 });
 
@@ -183,7 +185,7 @@ test("all providers returning 429/503 degrade to a compact fallback without leak
   expectGolden("telegram.provider_outage", { provider_hosts: providerHosts, traffic });
 });
 
-test("callback double-click stays idempotent", async () => {
+test("legacy callback cannot cancel an unsigned action on either click", async () => {
   const { env, db, binding } = createFixtureEnv();
   db.prepare("INSERT INTO telegram_sessions (chat_id, history, pending_action) VALUES (?, '[]', ?)").run(
     String(CHAT_ID),
@@ -195,8 +197,9 @@ test("callback double-click stays idempotent", async () => {
   const traffic = telegramTraffic(network.calls);
   const edits = traffic.filter((entry) => entry.method === "editMessageText");
   assert.equal(edits.length, 2);
-  assert.match(edits[0].text, /Đã huỷ giao dịch nháp/);
-  assert.match(edits[1].text, /đã hết hạn hoặc đã được xử lý/);
+  assert.match(edits[0].text, /đã hết hạn/);
+  assert.match(edits[1].text, /đã hết hạn/);
+  assert.ok(db.prepare("SELECT pending_action FROM telegram_sessions WHERE chat_id=?").get(String(CHAT_ID)).pending_action);
   assert.equal(traffic.filter((entry) => entry.method === "answerCallbackQuery").length, 2);
   assert.equal(network.calls.filter(isProviderCall).length, 0);
   assert.equal(ledgerWrites(binding).length, 0);

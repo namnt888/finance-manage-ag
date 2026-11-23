@@ -5,6 +5,7 @@
  * Invariants: Only confirmed deletes execute; guard the whole set in one statement, never retry deletion after sheet errors.
  */
 import { BridgeError } from "../core/errors.mjs";
+import { finishMutation } from "./mutation_receipt.mjs";
 
 export function createDeletes({
   queryNeon, queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked,
@@ -48,7 +49,7 @@ export function createDeletes({
     }
   }
 
-  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
+  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}, onCommitted) {
     if (!txnId) {
       const resolved = await resolveTransactionForMutation(env, args);
       if (resolved.status !== "resolved") {
@@ -132,22 +133,25 @@ export function createDeletes({
       throw new BridgeError("LOCKED_RECONCILED_TXN", "A selected or cascade transaction became locked before delete; no transaction was deleted.");
     }
     const cascadeRows = deletedRows.filter((row) => String(row.id) !== String(backup.id));
-    let sheetSync = null;
-    if (backup.person_name && Boolean(backup.is_sync_sheet)) {
-      const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
-      sheetSync = await syncPersonSheet(env, backup.person_name, cycleTag).catch((e) => ({
-        status: "error",
-        error: e.message,
-      }));
-    }
-    const updatedAccount = await getAccountCardSummary(env, backup.account_name, true);
-    return {
-      status: "deleted",
-      deleted_backup: backup,
-      cascade_deleted_count: cascadeRows.length,
-      sheet_sync: sheetSync,
-      updated_account: updatedAccount,
-    };
+    const receipt = { status: "deleted", deleted_backup: backup, cascade_deleted_count: cascadeRows.length, sheet_sync: null, updated_account: null };
+    return finishMutation(receipt, onCommitted, async () => {
+      let sheetSync = null;
+      if (backup.person_name && Boolean(backup.is_sync_sheet)) {
+        const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
+        sheetSync = await syncPersonSheet(env, backup.person_name, cycleTag).catch((e) => ({
+          status: "error",
+          error: e.message,
+        }));
+      }
+      const updatedAccount = await getAccountCardSummary(env, backup.account_name, true);
+      return {
+        status: "deleted",
+        deleted_backup: backup,
+        cascade_deleted_count: cascadeRows.length,
+        sheet_sync: sheetSync,
+        updated_account: updatedAccount,
+      };
+    });
   }
 
   function validateTxnIds(txnIds) {
@@ -312,6 +316,7 @@ export function createDeletes({
       sheetEnabled: sheetTargets.size > 0,
       sheetTimeoutMs: gasSyncTimeoutMs(env),
       sheetResponseKey: "sheet_syncs",
+      checkpointBeforeReads: true,
       onCommitted,
     });
   }
@@ -329,5 +334,5 @@ export function createDeletes({
     return preview;
   }
 
-  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo };
+  return { deleteTxnFromNeon, deleteTxnsBatchFromNeon, previewUndo, assertLegacyYieldComplete };
 }

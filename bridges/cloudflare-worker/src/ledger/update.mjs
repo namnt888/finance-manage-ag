@@ -5,12 +5,13 @@
  * Invariants: Only literal true applies one UPDATE; no pre-commit sheet call or rollback on a post-commit timeout.
  */
 import { BridgeError } from "../core/errors.mjs";
+import { finishMutation } from "./mutation_receipt.mjs";
 
 export function createUpdate({
   queryNeon, queryPrimary, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
-  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock,
+  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, assertLegacyYieldComplete,
 }) {
-  async function updateTxnInNeon(env, args = {}) {
+  async function updateTxnInNeon(env, args = {}, onCommitted) {
     const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
       ? args.changes
       : {};
@@ -58,6 +59,20 @@ export function createUpdate({
     if (!found.length) return { status: "not_found", txn_id: txnId };
     const before = found[0];
     await assertTransactionsUnlocked(env, [txnId], args.override_lock);
+    await assertLegacyYieldComplete(env, [txnId]);
+    // Generated memo markers are group identity for older unkeyed rows, so even
+    // notes-only edits to a linked row must go through a future group operation.
+    const linked = await queryPrimary(env, `
+      SELECT root.id FROM public.transactions root WHERE root.id=$1 AND (
+        ((root.notes LIKE 'Rút % -> %' OR root.notes LIKE 'Từ % chuyển sang%') AND root.notes LIKE '%[txn:%]')
+        OR EXISTS (SELECT 1 FROM public.transactions leg WHERE leg.id<>root.id AND (
+          ((leg.notes LIKE 'Rút % -> %' OR leg.notes LIKE 'Từ % chuyển sang%') AND leg.notes LIKE '%[txn:' || root.id || ']')
+          OR leg.idempotency_key IN (root.idempotency_key || ':paired',root.idempotency_key || ':yield-out',root.idempotency_key || ':yield-in')
+          OR root.idempotency_key IN (leg.idempotency_key || ':paired',leg.idempotency_key || ':yield-out',leg.idempotency_key || ':yield-in')
+          OR (root.from_account_id=leg.account_id AND leg.from_account_id=root.account_id AND leg.amount=root.amount AND leg.occurred_at=root.occurred_at)
+        ))
+      )`, [txnId]);
+    if (linked.length) throw new BridgeError("LINKED_TRANSACTION_UPDATE_REJECTED", "Cannot edit a transfer/yield leg independently, including its notes.");
 
     let categoryId = null;
     const categoryNameUpdate = fieldUpdate("category_name");
@@ -307,69 +322,75 @@ export function createUpdate({
       return { status: "not_found", txn_id: txnId };
     }
 
-    let sheetSync = null;
-    const sheetTargets = new Map();
-    if (before.person_name && isSyncSheetUpdate !== false
-        && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
-      sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
-    }
-    if (resolvedPersonName && isSyncSheetUpdate !== false) {
-      const afterCycle = debtCycleUpdate || persistedCycleUpdate
-        || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
-        || before.debt_cycle_tag || before.persisted_cycle_tag;
-      sheetTargets.set(resolvedPersonName, afterCycle);
-    }
-    if (sheetTargets.size) {
-      sheetSync = await Promise.all([...sheetTargets.entries()].map(async ([personName, cycleTag]) => ({
-          person: personName,
-          cycle: cycleTag,
-          ...(await syncPersonSheet(env, personName, cycleTag).catch((e) => ({
-            status: "error",
-            error: e.message,
-          }))),
-        })));
-    }
-    const [updatedAccount, updatedTargetAccount] = await Promise.all([
-      getAccountCardSummary(env, resolvedAccountName || before.account_name, true),
-      resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true) : Promise.resolve(null),
-    ]);
-    const debtPersonName = resolvedPersonName || before.person_name;
-    const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
-      || before.debt_cycle_tag || before.persisted_cycle_tag;
-    const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true);
-    const afterRows = updated[0] ? await queryPrimary(
-      env,
-      `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-            t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            t.debt_cycle_tag, t.persisted_cycle_tag,
-            a.name AS account_name, fa.name AS target_account_name,
-            p.name AS person_name, c.name AS category_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.categories c ON c.id = t.category_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-      [txnId]
-    ) : [];
-    return {
-      status: "updated",
-      txn_id: txnId,
-      changed_fields: changedFields,
-      before,
-      after: afterRows[0] || (updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null),
-      sheet_sync: sheetSync,
-      updated_account: updatedAccount,
-      updated_target_account: updatedTargetAccount,
-      updated_debt: updatedDebt,
-      warnings: updated[0]?.occurred_at && String(updated[0].occurred_at).slice(0, 10) > clock.todayVietnam()
-        ? ["future_occurred_at"]
-        : [],
+    const receipt = {
+      status: "updated", txn_id: txnId, changed_fields: changedFields, before, after: updated[0],
+      sheet_sync: null, updated_account: null, updated_target_account: null, updated_debt: null,
     };
+    return finishMutation(receipt, onCommitted, async () => {
+      let sheetSync = null;
+      const sheetTargets = new Map();
+      if (before.person_name && isSyncSheetUpdate !== false
+          && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
+        sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
+      }
+      if (resolvedPersonName && isSyncSheetUpdate !== false) {
+        const afterCycle = debtCycleUpdate || persistedCycleUpdate
+          || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
+          || before.debt_cycle_tag || before.persisted_cycle_tag;
+        sheetTargets.set(resolvedPersonName, afterCycle);
+      }
+      if (sheetTargets.size) {
+        sheetSync = await Promise.all([...sheetTargets.entries()].map(async ([personName, cycleTag]) => ({
+            person: personName,
+            cycle: cycleTag,
+            ...(await syncPersonSheet(env, personName, cycleTag).catch((e) => ({
+              status: "error",
+              error: e.message,
+            }))),
+          })));
+      }
+      const [updatedAccount, updatedTargetAccount] = await Promise.all([
+        getAccountCardSummary(env, resolvedAccountName || before.account_name, true),
+        resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true) : Promise.resolve(null),
+      ]);
+      const debtPersonName = resolvedPersonName || before.person_name;
+      const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
+        || before.debt_cycle_tag || before.persisted_cycle_tag;
+      const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true);
+      const afterRows = updated[0] ? await queryPrimary(
+        env,
+        `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
+              t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
+              COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+              COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+              t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
+              t.debt_cycle_tag, t.persisted_cycle_tag,
+              a.name AS account_name, fa.name AS target_account_name,
+              p.name AS person_name, c.name AS category_name
+       FROM public.transactions t
+       LEFT JOIN public.accounts a ON a.id = t.account_id
+       LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
+       LEFT JOIN public.people p ON p.id = t.person_id
+       LEFT JOIN public.categories c ON c.id = t.category_id
+       WHERE t.id = $1::uuid
+       LIMIT 1`,
+        [txnId]
+      ) : [];
+      return {
+        status: "updated",
+        txn_id: txnId,
+        changed_fields: changedFields,
+        before,
+        after: afterRows[0] || (updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null),
+        sheet_sync: sheetSync,
+        updated_account: updatedAccount,
+        updated_target_account: updatedTargetAccount,
+        updated_debt: updatedDebt,
+        warnings: updated[0]?.occurred_at && String(updated[0].occurred_at).slice(0, 10) > clock.todayVietnam()
+          ? ["future_occurred_at"]
+          : [],
+      };
+    });
   }
 
   return updateTxnInNeon;

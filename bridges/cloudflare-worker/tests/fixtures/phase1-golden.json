@@ -1675,14 +1675,14 @@
     },
     {
       "method": "editMessageText",
-      "text": "❎ Đã huỷ giao dịch nháp. DB không thay đổi."
+      "text": "⚠️ Phiên xác nhận đã hết hạn, đã thay đổi hoặc đã được xử lý. Hãy xem lại bản nháp."
     },
     {
       "method": "answerCallbackQuery"
     },
     {
       "method": "editMessageText",
-      "text": "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý."
+      "text": "⚠️ Phiên xác nhận đã hết hạn, đã thay đổi hoặc đã được xử lý. Hãy xem lại bản nháp."
     }
   ],
   "telegram.provider_outage": {
@@ -1741,11 +1741,11 @@
           [
             {
               "text": "✅ Xác nhận xoá",
-              "callback_data": "del_ok:e1000000-0000-4000-8000-000000000002"
+              "callback_data": "del_ok:<uuid>"
             },
             {
               "text": "❌ Huỷ",
-              "callback_data": "del_cancel:e1000000-0000-4000-8000-000000000002"
+              "callback_data": "del_cancel:<uuid>"
             }
           ]
         ]

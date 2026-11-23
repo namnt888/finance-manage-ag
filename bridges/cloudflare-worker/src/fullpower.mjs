@@ -1223,7 +1223,9 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
     throw new BridgeError("IDEMPOTENCY_IN_PROGRESS", "could not claim idempotency_key");
   }
 
+  let committedReceipt;
   const persistCompleted = async (completedResponse) => {
+    committedReceipt = completedResponse;
     const transactionId = completedResponse?.id
       || completedResponse?.transaction?.id
       || completedResponse?.results?.[0]?.transaction?.id
@@ -1244,12 +1246,15 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
   try {
     response = await execute(persistCompleted);
   } catch (error) {
-    await queryNeon(
+    if (!committedReceipt) {
+      await queryNeon(
       env,
       "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 AND state = 'processing'",
       [operation, key]
-    ).catch(() => {});
-    throw error;
+      ).catch(() => {});
+      throw error;
+    }
+    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), `post_commit_failed: ${error.message}`] };
   }
   try {
     await persistCompleted(response);

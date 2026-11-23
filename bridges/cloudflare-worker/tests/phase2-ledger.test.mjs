@@ -20,6 +20,7 @@ async function fixture(t, routes = []) {
   `]);
   const DB = createD1Binding(db);
   const env = { DB, DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN, TELEGRAM_BOT_TOKEN: "fixture", MISTRAL_API_KEY: "fixture",
+    TELEGRAM_CHAT_ID: "424242", TELEGRAM_WEBHOOK_SECRET: "fixture-webhook",
     SAMSUNG_DRAFT_SIGNING_KEY: crypto.randomUUID() };
   const network = installFetchRecorder(routes);
   t.after(() => { network.restore(); db.close(); });
@@ -27,9 +28,10 @@ async function fixture(t, routes = []) {
   return {
     db, DB, network, env,
     tool: (name, args, options) => callTool(worker, env, name, args, options),
-    async post(path, body, status = 200) {
+    async post(path, body, status = 200, webhookSecret = "fixture-webhook") {
       const res = await httpRequest(worker, env, path, {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN }, body: JSON.stringify(body),
+        method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN,
+          ...(path === "/webhook/telegram" && webhookSecret ? { "X-Telegram-Bot-Api-Secret-Token": webhookSecret } : {}) }, body: JSON.stringify(body),
       });
       assert.equal(res.status, status, res.text);
       return path === "/webhook/telegram" ? res.text : JSON.parse(res.text);
@@ -188,6 +190,9 @@ test("legacy unmarked yield needs explicit confirmation of the entire group", as
   for (const selector of [{ txn_id: ids[2] }, { txn_ids: ids.slice(0, 2) }]) {
     await assert.rejects(tool("delete_finance_transaction", { ...selector, confirm: true }), /legacy yield/i);
   }
+  for (const id of ids) {
+    await assert.rejects(tool("update_finance_transaction", { txn_id: id, changes: { notes: "edited" }, confirm: true }), /legacy yield/i);
+  }
   assert.equal(stateFingerprint(db), before);
   assert.equal((await tool("delete_finance_transaction", { txn_ids: ids, confirm: true })).deleted_ids.length, 3);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE id IN (?,?,?)").get(...other).n, 3);
@@ -214,6 +219,69 @@ test("yield receipt has all three legs; injected late failures roll back transfe
   }
   assert.equal(network.calls.length, 0);
 });
+
+test("every transfer/yield leg rejects structural and notes-only edits; ordinary notes remain editable", async (t) => {
+  const { db, tool } = await fixture(t);
+  for (const item of [{ ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank" },
+    { ...sample, notes: "yield edit fixture", account_name: "Fixture pocket" }]) {
+    const root = await tool(single, { ...item, confirm: true });
+    const legs = db.prepare("SELECT id FROM transactions WHERE id=? OR notes LIKE ?").all(root.id, `%[txn:${root.id}]`);
+    assert.equal(legs.length, item.type === "transfer" ? 2 : 3);
+    const before = stateFingerprint(db);
+    for (const { id } of legs) {
+      for (const changes of [{ amount: 71 }, { account_name: "TPBank" }, { type: "income" }, { occurred_at: "2026-06-08" },
+        { persisted_cycle_tag: "2026-07" }, { notes: "erase marker" }]) {
+        await assert.rejects(tool("update_finance_transaction", { txn_id: id, changes, confirm: true }), /edit a transfer\/yield leg/i);
+      }
+    }
+    assert.equal(stateFingerprint(db), before);
+  }
+  assert.equal((await tool("update_finance_transaction", { txn_id: txnId, changes: { notes: "ordinary" }, confirm: true })).after.notes, "ordinary");
+});
+
+for (const [name, args, failure] of [
+  ["update_finance_transaction", { txn_id: txnId, changes: { amount: 781 } }, "summary"],
+  ["delete_finance_transaction", { txn_id: txnId }, "GAS"],
+  ["delete_finance_transaction", { txn_ids: [txnId] }, "summary"],
+]) {
+  test(`${name} (${Object.keys(args)[0]}): ${failure} failure sees completed receipt and cannot repeat committed DML`, async (t) => {
+    let checkCheckpoint, attempts = 0;
+    const { db, DB, tool } = await fixture(t, [{ match: ({ host }) => host === "gas.fixture", respond: () => {
+      checkCheckpoint();
+      return new Response("offline", { status: 503 });
+    } }]);
+    const key = "fixture-checkpoint";
+    const state = () => db.prepare("SELECT state, response_json FROM finance_idempotency WHERE idempotency_key=?").get(key);
+    const observed = [];
+    checkCheckpoint = () => { attempts++; observed.push(state()?.state); };
+    if (failure === "summary") {
+      const prepare = DB.prepare.bind(DB);
+      DB.prepare = (sql) => {
+        if (/SELECT b.account_id, b.account_name/.test(sql)) {
+          checkCheckpoint();
+          throw new Error("injected post-commit summary failure");
+        }
+        return prepare(sql);
+      };
+    } else {
+      db.exec("INSERT INTO people(id,name) VALUES ('person','Fixture Person'); INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES ('g','person','people_sync','https://gas.fixture/sync')");
+      db.prepare("UPDATE transactions SET person_id='person', is_sync_sheet=1 WHERE id=?").run(txnId);
+    }
+    const command = { ...args, idempotency_key: key, confirm: true };
+    const receipt = await tool(name, command);
+    assert.deepEqual(observed, ["completed"]);
+    assert.ok(receipt.post_commit_warnings?.length);
+    assert.equal(state().state, "completed");
+    assert.equal(JSON.parse(state().response_json).response.status, receipt.status);
+    assert.deepEqual(db.prepare("SELECT amount FROM transactions WHERE id=?").all(txnId).map((r) => r.amount),
+      name === "update_finance_transaction" ? [781] : []);
+    const n = DB.log.length;
+    const replay = await tool(name, command);
+    assert.deepEqual(replay, { ...receipt, idempotent_replay: true });
+    assert.ok(!DB.log.slice(n).some((q) => q.write));
+    assert.equal(attempts, 1);
+  });
+}
 
 test("pre-existing derived key cannot silently drop a transfer or yield leg", async (t) => {
   const { db, tool } = await fixture(t);
@@ -272,24 +340,81 @@ test("key replay chooses persisted primary/paired UUIDs even after a newer inten
 const callback = (data) => ({ callback_query: { id: "cb", data, message: { message_id: 77, chat: { id: 424242 } } } });
 const message = (text) => ({ message: { message_id: 78, chat: { id: 424242 }, text } });
 
-test("Telegram confirmed draft, update, undo and text confirmation operate on the receipt UUID", async (t) => {
-  const { db, post, network } = await fixture(t, [telegramRoute()]);
-  const pending = (action) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(action));
-  const telegram = (update) => post("/webhook/telegram", update);
-  pending({ id: "fixture-one", type: "submit_draft", draft: sample });
-  await telegram(callback("draft_ok:fixture-one"));
+const tgPath = "/webhook/telegram";
+function providerTool(fn) {
+  return { match: ({ host }) => host === "api.mistral.ai", respond: () => {
+    const [name, args] = fn();
+    return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{ id: "tool", type: "function",
+      function: { name, arguments: JSON.stringify({ ...args, confirm: true }) } }] } }] });
+  } };
+}
+const lastKeyboard = (net) => net.calls.filter((c) => c.host === "api.telegram.org")
+  .map((c) => JSON.parse(c.body)).findLast((r) => r.reply_markup).reply_markup;
+
+test("Telegram rejects unauthenticated or disallowed chats before any SQL or outbound API", async (t) => {
+  const { env, db, DB, post, network } = await fixture(t);
+  const before = stateFingerprint(db);
+  const update = callback(`del_ok:${txnId}`);
+  for (const secret of [null, "wrong"]) await post(tgPath, update, 403, secret);
+  await post(tgPath, { ...update, callback_query: { ...update.callback_query, message: { chat: { id: 99 } } } }, 403);
+  delete env.TELEGRAM_CHAT_ID;
+  await post(tgPath, message("/undo"), 403);
+  env.TELEGRAM_ALLOWED_CHAT_IDS = "99,424242";
+  delete env.TELEGRAM_WEBHOOK_SECRET;
+  await post(tgPath, update, 403);
+  assert.equal(stateFingerprint(db), before);
+  assert.equal(DB.log.length + network.calls.length, 0);
+});
+
+test("Telegram submit/update/delete bind the reviewed action; stale, forged, cross-chat and reused decisions do not write", async (t) => {
+  let toolCall = [single, sample];
+  const { db, DB, post, network, env } = await fixture(t, [telegramRoute(), providerTool(() => toolCall)]);
+  const telegram = (update) => post(tgPath, update);
+  await telegram(message("chi 123 VIB"));
+  const button = () => lastKeyboard(network).inline_keyboard.flat().find((b) => b.callback_data)?.callback_data;
+  const first = button();
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
+  await Promise.all([telegram(callback(first)), telegram(callback(first))]);
   const { id } = db.prepare("SELECT id FROM transactions WHERE notes=?").get(sample.notes);
-  pending({ type: "update_txn", args: { txn_id: id, changes: { amount: 456 } } });
-  await telegram(callback("upd_ok"));
+  toolCall = ["update_finance_transaction", { txn_id: id, changes: { amount: 456 } }];
+  await telegram(message("sửa 456"));
+  const oldUpdate = button();
+  await telegram(message("sửa 456"));
+  const current = button();
+  assert.notEqual(oldUpdate, current);
+  assert.match(current, /^upd_ok:/);
+  const reject = async (update) => {
+    const before = stateFingerprint(db);
+    const n = DB.log.length;
+    await telegram(update);
+    assert.equal(stateFingerprint(db), before);
+    assert.ok(!DB.log.slice(n).some((q) => q.write));
+  };
+  await reject(callback(oldUpdate));
+  await reject(callback("upd_ok"));
+  await reject(callback(`del_ok:${id}`));
+  env.TELEGRAM_ALLOWED_CHAT_IDS = "123456";
+  const other = callback(current);
+  other.callback_query.message.chat.id = 123456;
+  await reject(other);
+  const reply = message("ok");
+  reply.message.reply_to_message = { reply_markup: lastKeyboard(network) };
+  await telegram(reply);
   assert.equal(db.prepare("SELECT amount FROM transactions WHERE id=?").get(id).amount, 456);
+  await reject(callback(current));
   await telegram(callback(`undo_ask:${id}`));
-  assert.ok(db.prepare("SELECT id FROM transactions WHERE id=?").get(id));
-  await telegram(callback(`del_ok:${id}`));
-  assert.ok(!db.prepare("SELECT id FROM transactions WHERE id=?").get(id));
-  pending({ id: "fixture-two", type: "submit_draft", draft: sample });
-  await telegram(message("ok"));
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE notes=?").get(sample.notes).n, 1);
-  assert.ok(network.calls.every(({ host }) => host === "api.telegram.org"));
+  const oldDelete = button();
+  await telegram(message(`delete txn ${id}`));
+  const approved = button();
+  assert.match(approved, /^del_ok:/);
+  assert.notEqual(approved, oldDelete);
+  await reject(callback(oldDelete));
+  const clock = t.mock.method(Date, "now", () => new Date().getTime() + 300_001);
+  await reject(callback(approved));
+  clock.mock.restore();
+  await telegram(callback(approved));
+  assert.ok(!db.prepare("SELECT id FROM transactions WHERE id=?").get(id), JSON.parse(network.calls.at(-1).body).text);
+  await reject(callback(approved));
 });
 
 test("17:00 Auto-Pay confirmation records both ledger receipts; replay does not create more", async (t) => {
@@ -304,18 +429,18 @@ test("17:00 Auto-Pay confirmation records both ledger receipts; replay does not 
   assert.equal(stateFingerprint(db), before);
 });
 
-test("account picker blocks both approvals and preserves one draft key across button and text retries", async (t) => {
-  const { db, post } = await fixture(t, [telegramRoute()]);
-  const save = (pending) => db.prepare("INSERT OR REPLACE INTO telegram_sessions(chat_id,history,pending_action) VALUES ('424242','[]',?)").run(JSON.stringify(pending));
+test("account picker rotates reviewed IDs; changed persisted draft, stale button and bare text cannot approve", async (t) => {
+  const { db, post } = await fixture(t, [telegramRoute(), providerTool(() => [single, sample])]);
   const load = () => JSON.parse(db.prepare("SELECT pending_action FROM telegram_sessions WHERE chat_id='424242'").get().pending_action);
-  const { occurred_at, ...undated } = sample;
-  save({ type: "submit_draft", id: "current-draft", draft: undated });
   const telegram = (update) => post("/webhook/telegram", update);
-  for (const stale of ["draft_ok", "draft_ok:previous", "draft_pick_acc:previous", "draft_cancel:previous", "draft_acc:previous:0"]) {
-    await telegram(callback(stale));
-    assert.equal(load().id, "current-draft");
-  }
-  await telegram(callback("draft_pick_acc:current-draft"));
+  await telegram(message("chi 123 VIB"));
+  const original = load();
+  db.prepare("UPDATE telegram_sessions SET pending_action=?").run(JSON.stringify({ ...original, draft: { ...original.draft, amount: 8123 } }));
+  const before = stateFingerprint(db);
+  await telegram(callback(`draft_ok:${original.id}`));
+  assert.equal(stateFingerprint(db), before);
+  await telegram(message("chi 123 VIB"));
+  await telegram(callback(`draft_pick_acc:${load().id}`));
   const picker = load();
   assert.ok(picker.id && picker.awaitingAccountChoice);
   await telegram(message("ok"));
@@ -323,11 +448,12 @@ test("account picker blocks both approvals and preserves one draft key across bu
   assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
   await telegram(callback(`draft_acc:${picker.id}:0`));
   const selected = load();
-  assert.equal(selected.id, picker.id);
+  assert.notEqual(selected.id, picker.id);
   await telegram(message("ok"));
-  save(selected); // redelivery against the same persisted draft snapshot
   await telegram(callback(`draft_ok:${picker.id}`));
-  assert.deepEqual(db.prepare("SELECT idempotency_key FROM transactions WHERE notes=?").all(sample.notes).map((r) => r.idempotency_key), [`telegram-draft:${picker.id}`]);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE notes=?").get(sample.notes).n, 0);
+  await telegram(callback(`draft_ok:${selected.id}`));
+  assert.deepEqual(db.prepare("SELECT idempotency_key FROM transactions WHERE notes=?").all(sample.notes).map((r) => r.idempotency_key), [`telegram-draft:${selected.id}`]);
 });
 
 test("/undo selects the root and shows both UUIDs even when the paired row sorts last", async (t) => {
@@ -337,7 +463,8 @@ test("/undo selects the root and shows both UUIDs even when the paired row sorts
   await post("/webhook/telegram", message("/undo"));
   const preview = network.calls.map((c) => JSON.parse(c.body)).find((body) => body.text?.includes("Hoàn tác giao dịch gần nhất"));
   assert.ok(preview.text.includes(pair.id) && preview.text.includes(pair.paired_transaction_id));
-  assert.equal(preview.reply_markup.inline_keyboard[0][0].callback_data, `del_ok:${pair.id}`);
-  await post("/webhook/telegram", callback(`del_ok:${pair.id}`));
+  const decision = preview.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.notEqual(decision, `del_ok:${pair.id}`);
+  await post("/webhook/telegram", callback(decision));
   assert.equal(db.prepare("SELECT COUNT(*) n FROM transactions WHERE id IN (?,?)").get(pair.id, pair.paired_transaction_id).n, 0);
 });

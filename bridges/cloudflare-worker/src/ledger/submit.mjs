@@ -57,7 +57,7 @@ export function createSubmissions({
     });
   }
 
-  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
+  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null) {
     const items = Array.isArray(args.transactions) ? args.transactions : [];
     if (!items.length) throw new Error("transactions array is required and must be non-empty");
     const doSyncSheet = args.sync_sheet !== false;
@@ -68,10 +68,10 @@ export function createSubmissions({
     return await runSubmissionPipeline({
       commit: async () => {
         const results = [];
-        const lookup = await loadBatchLookup(env);
-        const prepared = await Promise.all(items.map(async (item) =>
+        const lookup = frozen ? null : await loadBatchLookup(env);
+        const prepared = await Promise.all(items.map(async (item, index) =>
           guardPreparedTransaction(
-            await prepareParsedTxnToSqlite(env, item, lookup),
+            frozen?.[index] ?? await prepareParsedTxnToSqlite(env, item, lookup),
             item,
             args.allow_duplicate === true,
           )));
