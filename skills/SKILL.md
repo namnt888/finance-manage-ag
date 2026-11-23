@@ -45,6 +45,15 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 ## 2. MCP Tools Reference (`finance-manage-ag-bridge`)
 
+### Gemini connector mapping
+
+- `finance_read` at `/mcp/read` for 1–12 read operations:
+  `{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_snapshot","arguments":{"account_name":"VIB"}}]}`
+- `finance_write` at `/mcp/write` for one mutation:
+  `{"operation":"submit_finance_transaction","arguments":{...},"confirm":false}`
+- `/mcp/simulate` is QA only; fake output never proves Live DB state.
+- Do not attach legacy `/mcp` when split connectors are available.
+
 The operation names below are payload names inside `finance_read.operations[].name` or `finance_write.operation`; they are not separate Gemini permission actions.
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
@@ -83,6 +92,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - After a write, use the returned UUID and `updated_account`/`updated_accounts`; do not call the snapshot again unless checking another entity.
 - Keep Turso as primary and D1 as temporary fallback. Legacy Postgres remains fallback only for recovery. Direct SQL MCP is for controlled read-only debugging, not normal Gemini workflows.
 - Google Sheets is a projection. Never write cells directly; submit to Turso first and then call `sync_person_sheet` once for the person/cycle.
+- Direct formatting/formula changes belong in `scripts/sheet-sync/Code.js`, not Gemini.
 
 ---
 

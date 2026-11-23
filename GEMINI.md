@@ -9,6 +9,7 @@
   - Write: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/write`, gọi action duy nhất `finance_write` với `{operation, arguments, confirm}`.
   - Simulator QA: `.../mcp/simulate`, chỉ test permission/UI; output giả không phải Live DB.
   - Không attach legacy `/mcp` 46-action vào Gemini khi đã có Read/Write.
+- Khi chỉ upload một file vào Gemini, dùng [`skills/SKILL.md`](skills/SKILL.md). Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết; chỉ re-upload master khi contract/rule đổi.
 - Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
 - Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level.
 - Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
@@ -41,4 +42,16 @@
   - When reconciling or fixing imported transactions (e.g., converting `expense` to `transfer`, linking target card `target_account_name`, updating `subtype`, `occurred_at`, or `category_name`), use `update_finance_transaction` directly instead of deleting and re-creating.
   - Call `sync_person_sheet` at most once per `(person, cycle)` per turn; never loop or retry if GAS is slow.
   - Google Sheets là projection từ Turso, không phải source of truth. Không ghi trực tiếp cell; transaction ghi DB trước, Worker rebuild Sheet qua GAS `FULL_SYNC`.
+  - Không dùng Gemini/Drive để sửa reconciliation. Nếu GAS lỗi, giữ UUID DB thật và báo lỗi Sheet; không retry trong cùng lượt.
+  - Format/formula/hidden columns Sheet chỉ được sửa qua Apps Script [`scripts/sheet-sync/Code.js`](scripts/sheet-sync/Code.js).
+
+## Compact examples
+
+```json
+{"operations":[{"name":"get_finance_context","arguments":{}},{"name":"get_finance_health","arguments":{}},{"name":"get_card_autopay_cycles","arguments":{"cycle_month":"2026-11","cluster_filter":"VIB"}}]}
+```
+
+```json
+{"operation":"seal_account_reconciliation","arguments":{"account_name":"Vib Max","verified_available_balance":224248848,"verified_utilized_debt":175751152,"reconciled_by":"gemini-mcp"},"confirm":false}
+```
   - **Git Branching Rule:** Whenever modifying Obsidian dashboards (`dashboards/**`), Worker code, scripts, or docs/skills, always create a dedicated branch (`ui/...`, `feat/...`, `fix/...`, `docs/...`) and push to that branch for user review — never commit/push directly onto `main` unless the user explicitly asks to merge/push to `main`.
