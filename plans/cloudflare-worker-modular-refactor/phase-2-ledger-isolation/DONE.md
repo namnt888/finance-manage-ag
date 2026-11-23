@@ -43,3 +43,25 @@ The full-branch review of `cb5aa8f` requested three additional fixes. The token 
 **Fix verification (`4ac2a2c`):** **126/126** full; **35/35** Samsung/ledger/MCP/architecture focused (subset); simulator `all` and `autopay_batch` with zero SQL/outbound; Wrangler dry-run passed. Live Turso writes = **0**; tests used only local fixtures. No production keys were set, no deploy or merge performed.
 
 **Independent re-review:** post-commit account/debt summaries and the GAS recipient now use the signed IDs, including after renames. Legacy yield detection binds each selected ID once and distinguishes groups by topology and historical memos rather than today's names. Final code-review agent verdict on `4ac2a2c`: **APPROVE — no significant issues found in the reviewed changes.** PR #12 remains open per owner.
+
+## Final full-branch review follow-up (REQUEST CHANGES)
+
+Independent review of the complete final branch found additional security/correctness gaps. Some existed before Phase 2, but all intersect directly with the newly isolated ledger/caller boundary and must be explicitly dispositioned before merge.
+
+1. **Critical — Telegram webhook destructive callbacks lack source authentication.**
+   - Validate Telegram webhook secret/token and configured authorized chat IDs.
+   - Require a server-side pending approval for `del_ok`, not a client UUID alone.
+2. **High — Telegram approvals are not bound to the reviewed action.**
+   - Encode approval ID in every update/delete/submit callback.
+   - Match the callback to a stored pending action with expiry and reviewed fingerprint.
+   - A stale button must not execute a newer session action.
+3. **High — linked transfer/yield legs can be updated independently.**
+   - Reject structural updates to linked legs, or update the complete logical group atomically.
+   - Do not allow one leg's amount/account/type/date to diverge from its pair/group.
+4. **High — update/delete idempotency checkpoint can be lost after commit.**
+   - Persist the completed idempotency checkpoint immediately after atomic DML and before fallible summary/GAS reads.
+   - Post-commit receipt failures must become warnings, not trigger deletion of the processing claim and permit a second mutation.
+
+Current Phase 2 status: **BLOCKED — not merge ready**.
+
+PR #12 stays open. No merge commit and no production deployment.
