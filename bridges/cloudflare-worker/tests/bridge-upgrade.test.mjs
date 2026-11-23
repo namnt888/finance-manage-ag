@@ -1465,6 +1465,14 @@ test("autopay aliases share upcoming due-date semantics for MCP and Telegram", a
   });
   assert.equal(rootIdPreview.total_amount, 8608133);
   assert.equal(rootIdPreview.items[0].card_account_id, card.id);
+  const nullAliasPreview = await cycleTools.handlers.upsert_card_autopay_batch({}, {
+    card_account_id: card.id,
+    cycle_month: null,
+    due_date: "2026-12-15",
+    statement_amount: 8608133,
+    confirm: false,
+  });
+  assert.equal(nullAliasPreview.cycle_month, "2026-12");
 
   await assert.rejects(
     cycleTools.handlers.upsert_card_autopay_batch({}, {

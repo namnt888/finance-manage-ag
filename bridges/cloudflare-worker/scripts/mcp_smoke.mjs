@@ -69,7 +69,7 @@ const autopay = await callTool("get_card_autopay_cycles", {});
 const previewCard = autopay.clusters?.[0]?.cards?.[0];
 if (!previewCard?.card_name) throw new Error("Autopay read did not return a card for preview verification");
 const autopayPreview = await callTool("upsert_card_autopay_batch", {
-  cycle_month: autopay.cycle_month,
+  due_date: autopay.clusters[0].due_date,
   items: [{ card_name: previewCard.card_name, amount: 0 }],
   confirm: false,
 });

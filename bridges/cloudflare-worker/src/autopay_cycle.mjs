@@ -88,8 +88,8 @@ function findLinkedBankForCard(card, banks) {
 }
 
 const upsertBatchSchema = z.object({
-  cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").optional(),
-  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").optional(),
+  cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").nullable().optional(),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").nullable().optional(),
   cluster_key: z.string().trim().min(1).optional(),
   account_name: z.string().trim().min(1).optional(),
   card_name: z.string().trim().min(1).optional(),
@@ -126,9 +126,9 @@ const upsertBatchSchema = z.object({
 }).passthrough();
 
 const getCyclesSchema = z.object({
-  cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").optional(),
-  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").optional(),
-  from_due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from_due_date must be YYYY-MM-DD").optional(),
+  cycle_month: z.string().regex(/^\d{4}-\d{2}$/, "cycle_month must be YYYY-MM").nullable().optional(),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "due_date must be YYYY-MM-DD").nullable().optional(),
+  from_due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from_due_date must be YYYY-MM-DD").nullable().optional(),
   cluster_filter: z.string().trim().optional(),
 }).passthrough();
 
@@ -149,9 +149,9 @@ const toolDefinitions = [
       type: "object",
       additionalProperties: true,
       properties: {
-        cycle_month: { type: "string", description: "Payment-due YYYY-MM. If omitted with from_due_date, resolves each cluster's nearest upcoming due date." },
-        due_date: { type: "string", description: "Explicit payment due date YYYY-MM-DD; takes precedence over cycle_month" },
-        from_due_date: { type: "string", description: "Resolve clusters whose due date is on/after this YYYY-MM-DD, matching Telegram /autopay" },
+        cycle_month: { type: ["string", "null"], description: "Payment-due YYYY-MM. Null is treated as omitted when resolving upcoming due dates." },
+        due_date: { type: ["string", "null"], description: "Explicit payment due date YYYY-MM-DD; takes precedence over cycle_month; null means omitted" },
+        from_due_date: { type: ["string", "null"], description: "Resolve clusters whose due date is on/after this YYYY-MM-DD, matching Telegram /autopay; null means today" },
         cluster_filter: { type: "string", description: "Keyword filter matched against cluster, source bank, and card names" },
       },
     },
@@ -163,8 +163,8 @@ const toolDefinitions = [
       type: "object",
       additionalProperties: true,
       properties: {
-        cycle_month: { type: "string", description: "Payment-due YYYY-MM; inferred from due_date when omitted" },
-        due_date: { type: "string", description: "Exact payment due date YYYY-MM-DD; drives cycle_month" },
+        cycle_month: { type: ["string", "null"], description: "Payment-due YYYY-MM; null is omitted and inferred from due_date" },
+        due_date: { type: ["string", "null"], description: "Exact payment due date YYYY-MM-DD; drives cycle_month; null means omitted" },
         cluster_key: { type: "string", description: "Existing/discovered cluster key; alternative to account/card name" },
         account_name: { type: "string", description: "Friendly account/card name used to resolve its cluster" },
         card_name: { type: "string", description: "Alias of account_name" },
