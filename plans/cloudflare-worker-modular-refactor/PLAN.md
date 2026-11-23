@@ -213,6 +213,62 @@ Every PR must preserve:
 
 Removal of aliases requires one deprecation release and a migration note.
 
+## 6.1 Phase naming and repository placement
+
+Every refactor phase must use the same hierarchy so humans and future agents can track it without searching the repository:
+
+```text
+plans/cloudflare-worker-modular-refactor/
+  PLAN.md
+  phase-1-foundation/
+    README.md
+    TEST-MATRIX.md
+    IMPACT-CHECKLIST.md
+    DONE.md
+  phase-2-ledger-isolation/
+    README.md
+    ...
+```
+
+Rules:
+
+- Branch: `refactor/<phase-id>-<short-scope>`.
+- Phase ID: `phase-1`, `phase-2`, `phase-3`.
+- Plan file: `plans/cloudflare-worker-modular-refactor/phase-N-<scope>/README.md`.
+- Each phase must have a test matrix, impact checklist and `DONE.md` before it is considered complete.
+- Never mix implementation from two phases in one branch unless the dependency is documented in the phase README.
+- Commit comments/docs in Vietnamese or concise English must identify the phase, invariant and test result.
+
+## 6.2 Mandatory phase completion automation
+
+After every implementation phase, the implementation agent must run:
+
+1. **Simulator**
+   - `finance_simulate` scenarios relevant to the phase.
+   - Assert no database, D1, GAS, Telegram or provider side effect.
+2. **Worker contract**
+   - full local suite.
+   - `initialize -> tools/list -> ping -> get_finance_database_status -> get_finance_health`.
+   - tool count, names and registry fingerprint.
+3. **Impact analysis**
+   - trace callers of moved functions.
+   - inspect workflow/GitHub Actions use of changed files/endpoints.
+   - inspect Telegram route/callback impact when applicable.
+4. **Failure-safe test data**
+   - use only local D1 fixtures or a dedicated test account.
+   - every created transaction must be asserted and cleaned up.
+   - never create live Turso test data during routine refactor verification unless the user explicitly approves.
+5. **Telegram simulator**
+   - feed webhook `message` and `callback_query` fixtures through the refactored router.
+   - verify deterministic command routing, expected tool calls, output text and absence of provider calls.
+6. **Final report**
+   - changed modules
+   - functions moved
+   - line-count delta
+   - tests
+   - simulator results
+   - unresolved risk
+
 ## 7. Comments and documentation standard
 
 Comments are for invariants, not narration.
