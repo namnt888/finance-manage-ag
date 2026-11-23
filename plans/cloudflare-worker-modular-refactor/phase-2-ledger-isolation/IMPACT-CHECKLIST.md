@@ -8,7 +8,7 @@
 - [x] Samsung `/webhook/samsung`: authenticated signed preview; caller echoes are checked, not used as commit input. Configure the server-only signing secret and update shortcuts **before** any future deployment. No changes to REST/MCP/Telegram write contracts for this fix.
 - [x] Telegram submit/update/delete callbacks
 - [x] Telegram text confirmation flow
-- [x] Auto-Pay `submitRepayLeg`
+- [x] Auto-Pay reminder → fresh bound batch → atomic statement and ledger update
 - [x] System automation `submitTxn`
 - [x] legacy tool fallback (unreachable duplicate ledger dispatch removed; same commands routed before fallback)
 
@@ -56,6 +56,15 @@ Independent review found unresolved impacts in automated payment confirmations, 
 mutation races, REST authentication and post-commit outcomes; the passing checks above are not
 approval to release (see [DONE.md](DONE.md)).
 
-`executeBridgeTool` validates and delegates to `LEDGER.executeOperation`; `finance_write` keeps the outer confirm gate. REST passes its request body; Samsung takes confirmation from the request, never the model. Telegram undo/update/draft buttons and text confirmation use the same service methods. Auto-Pay `submitRepayLeg` and System Automation `submitTxn` supply approval only on their existing authorized paths; those workflows still submit their individual expense/income legs as before. The single logical-transfer ledger command commits both legs together.
+At `87e9214`, MCP retains its registry and `finance_write` confirm gate. Direct REST rejects missing
+token configuration before dispatch. Samsung and Telegram commit server-bound IDs; linked single
+and batch mutations verify the exact reviewed group inside DML. Scheduled salary/service/Auto-Pay
+reminders open a new preview; neither the old button nor a bare text reply posts money. Auto-Pay
+receipt legs cannot be edited or deleted independently of their statement, and manual coverage is
+rechecked in the writing transaction. Ordinary scheduled automation is separate from this interactive flow.
+
+**Rollout gate:** The live MCP chain passed, but the extra delete preview exposed a missing pre-existing
+migration 08 column. No database schema or deploy workflow was changed; do not enable the release until
+the owner verifies the deployment schema and repeats the read-only check.
 
 The import graph check resolves the full Worker tree and rejects cycles or infrastructure/transport imports from ledger. `wrangler.toml` still points at the same composition root for fetch and scheduled events. The main-push deploy workflow runs the Worker suite, bundles and deploys; Pages also runs on main push. Monthly automation, services and Turso backup use scheduled/manual triggers and were not invoked or edited. **A normal merge is not a no-deploy operation.** Leave this PR unmerged.

@@ -1,5 +1,16 @@
 # Phase 2 — Test Matrix
 
+## Final verification (`87e9214`)
+
+| Gate | Result |
+|---|---|
+| Full Worker suite | 175 passed; zero failures or skips. Includes temporary Wrangler D1 and simulator `all` / `autopay_batch`. |
+| Focused subset | 93 passed across `phase2-ledger`, `phase2-atomic-receipts`, `reviewed-mutations`, `phase1-contract`, `phase1-telegram`, and `architecture`. |
+| Financial state | Covered statement-time row/group drift, lost acknowledgement, original duplicate UUIDs, frozen references and sheet IDs, two-step reminders, manual payment reversal and rollback of both Auto-Pay legs on cycle-close failure. |
+| Loopback live-Turso MCP | Initialize → list (46) → ping → database status → health; standard smoke including `confirm:false` Auto-Pay preview passed with no fallback. |
+| Additional live delete preview | **Blocked by schema prerequisite:** `transactions.idempotency_key` not present. No live migration or write attempted. |
+| Bundle / safety | `wrangler deploy --dry-run` passed. No production deploy. Live Turso writes = 0. |
+
 | ID | Area | Required verification |
 |---|---|---|
 | P2-PREP-1 | Preview | single submit, batch submit, update and delete with missing/false confirm create no SQL write and no GAS call |
@@ -55,7 +66,7 @@ and block sign-off; see [DONE.md](DONE.md).
 | GAS-1 | `bridge-upgrade`: timed-out sheet after commit, primary summaries retained; disabled sync does no work. |
 | UPDATE-1/2, DELETE-1/2/3 | `bridge-upgrade`: direct/smart edits, before/after, locked-row checks/override, guarded batch deletion and cascade previews. |
 | MCP-1, SIM-1 | `phase1-contract`: unchanged schema/order/headers; all seven simulated scenarios, zero SQL/outbound. Local Wrangler additionally called `all` and `autopay_batch`. |
-| TG-1, AUTO-1 | `phase1-telegram` goldens + `phase2-ledger`: pending draft button/text, update button, undo preview/confirm, and 17:00 `autopay_exec` callback with both persisted leg IDs; second click adds no rows. |
+| TG-1, AUTO-1 | `phase1-telegram` goldens + `phase2-ledger`: bound draft/button/reply, update, undo; `autopay_exec` issues a preview only. Its fresh approval commits both legs and bookkeeping atomically. |
 | IMPACT-1, CLEAN-1 | Static layer/cycle tests, Wrangler dry-run, isolated fixture disposal. Local live smoke: connected primary, no D1 fallback, only `confirm:false` for the write-shaped preview. |
 | SAMSUNG-1 | `phase2-ledger`: mismatch across economic fields; unchanged DB fingerprint, statement and network counters; positive commit `123 / reviewed 123`, then token-only replay returns its UUID. Missing signing config returns 503 before parsing. |
 

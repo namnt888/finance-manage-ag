@@ -2,6 +2,25 @@
 
 Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-ledger-isolation`.
 
+## Current disposition — code `87e9214`
+
+PR #12 is open; **do not merge or deploy**. Whole-branch review at `5d217fb` identified three
+remaining payment defects. Follow-ups `02f1be4` and `87e9214` addressed them; the independent
+review of the last correction returned **APPROVE**. This is a code-review result, not production approval.
+
+**175/175 full Worker tests; 93/93 focused (subset); Live Turso writes = 0.** Both simulator
+scenarios, the standard loopback live-Turso MCP smoke (including `confirm:false` Auto-Pay preview),
+and Wrangler dry-run passed. A separate `confirm:false` ledger delete preview **did not pass** on
+live Turso: read-only metadata confirmed that `transactions.idempotency_key` is absent. The repository's
+[existing migration 08](../../../database/d1/08_add_transaction_idempotency.sql) is a rollout
+prerequisite. It was **not** run. Verify the target schema and repeat that preview before release.
+
+The final code binds Telegram decisions to the reviewed targets, including transfer destinations;
+the reminder itself never authorizes a payment. Update/delete compare row versions and linked sets
+inside the final DML. Receipt lookup and frozen-reference checks run in the atomic submission batch.
+An unacknowledged write retains its claim; retries cannot silently post again. Auto-Pay records both
+legs and bookkeeping together; a manual reversal reopens only the uncovered card in a mixed cycle.
+
 | Former owner: Worker `src/index.js` | New owner under `bridges/cloudflare-worker/src/` |
 |---|---|
 | Category inference, single/batch lookup, sanitized previews, SQL/parameter preparation | `ledger/category.mjs`, `ledger/prepare.mjs` |
@@ -12,7 +31,7 @@ Base: `3b5d457` (includes Phase 1 merge `59bbbb4`). Branch: `refactor/phase-2-le
 | Confirmation and operation replay dispatch | `ledger/service.mjs`, using the existing `runIdempotent` |
 | Bounded post-commit FULL_SYNC | `infrastructure/gas.mjs`, injected into the service |
 
-**Size:** `src/index.js` 6,638 → 5,107 lines (**−1,531**, `wc -l`). No OAuth/AI routing or statement analytics moved.
+**Final size:** `src/index.js` 6,638 → 4,997 lines (**−1,641**, `wc -l`). No OAuth/AI routing or statement analytics moved.
 
 **Compatibility:** 46 MCP tools, full registry `fnv1a-6655eb31`; read/write/simulate `fnv1a-fb2cd30e` / `fnv1a-91b730d1` / `fnv1a-2df47c44`. Schema/order goldens unchanged. No DB migration. Same UUID receipts, calculation inputs, duplicate warning and per-item counts. GAS failure is post-commit, not a reason to retry.
 
@@ -62,7 +81,7 @@ Independent review of the complete final branch found additional security/correc
    - Persist the completed idempotency checkpoint immediately after atomic DML and before fallible summary/GAS reads.
    - Post-commit receipt failures must become warnings, not trigger deletion of the processing claim and permit a second mutation.
 
-Current Phase 2 status: **BLOCKED — not merge ready**.
+Status at that review: **BLOCKED — not merge ready**. See current disposition above.
 
 PR #12 stays open. No merge commit and no production deployment.
 
