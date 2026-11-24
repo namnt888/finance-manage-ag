@@ -1,15 +1,15 @@
-// Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
-// Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
+/** Purpose: Provide finance analytics and write-safety helpers; Owns: research, validation and idempotency.
+ * Dependencies: Injected database/configuration and core primitives; Invariants: Turso primary, D1 read-only fallback.
+ */
 import { BridgeError } from "./core/errors.mjs";
 import { stableStringify } from "./core/canonical_json.mjs";
 import { MIGRATION_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
-
-// Single definitions live in core/; re-exported so existing `./fullpower.mjs` imports keep working.
+// Compatibility: Phase 1 tests/downstream imports; Finance Bridge owns removal in Phase 5 after a release and caller audit.
 export { BridgeError, MIGRATION_VERSION, SCHEMA_VERSION };
-export const CURRENCY = "VND";
+const CURRENCY = "VND";
 
 // Non-economic ledger flows excluded from analytics by default; callers may override.
-export const DEFAULT_EXCLUDED_CATEGORY_CODES = [
+const DEFAULT_EXCLUDED_CATEGORY_CODES = [
   "internal_transfer",
   "credit_pay",
   "create_initial",
@@ -138,7 +138,7 @@ const LEDGER_FROM = `FROM public.transactions t
   LEFT JOIN public.categories c ON c.id = t.category_id`;
 
 export function createFullPowerTools(deps) {
-  const { queryNeon, probeDatabase, runtime, getDbBackend, bridgeVersion, listToolNames } = deps;
+  const { queryNeon, probeDatabase, runtime, getDbBackend, bridgeVersion, listToolNames, config } = deps;
 
   async function completeness(env, period, filter) {
     const params = [period.start_date, period.end_date];
@@ -184,14 +184,15 @@ export function createFullPowerTools(deps) {
     }
     const configuredBackend = getDbBackend(env);
     const active = probe.active_database;
+    const { hasD1, readFallbackEnabled } = config.databaseStatus(env);
     return {
       active_database: active,
       configured_primary: "turso",
       configured_backend: configuredBackend,
       is_primary_connected: active === "turso",
       is_fallback_active: Boolean(active && active !== "turso"),
-      fallback_database: env.DB ? "d1" : null,
-      read_fallback_enabled: String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false",
+      fallback_database: hasD1 ? "d1" : null,
+      read_fallback_enabled: readFallbackEnabled,
       write_fallback: "disabled (writes fail closed when Turso is unavailable)",
       connection_status: probe.connection_status,
       last_successful_query: runtime.lastSuccessfulQueryAt,
@@ -212,7 +213,7 @@ export function createFullPowerTools(deps) {
       bridge_version: bridgeVersion,
       runtime_dependencies: {
         turso_libsql: configuredBackend === "turso",
-        cloudflare_d1_fallback: Boolean(env.DB),
+        cloudflare_d1_fallback: hasD1,
         neon_postgres: configuredBackend === "postgres",
         supabase: false,
       },
@@ -1257,15 +1258,15 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
       ).catch(() => {});
       throw error;
     }
-    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), `post_commit_failed: ${error.message}`] };
+    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), "post_commit_failed"] };
   }
   try {
     await persistCompleted(response);
   } catch (error) {
     try {
       await persistCompleted(response);
-    } catch (retryError) {
-      const warning = `Idempotency completion could not be persisted after the database write: ${String(retryError?.message || retryError)}`;
+    } catch {
+      const warning = "Idempotency completion could not be persisted after the database write; reconcile the original key before retrying.";
       return {
         ...(response && typeof response === "object" ? response : { result: response }),
         idempotent_replay: false,

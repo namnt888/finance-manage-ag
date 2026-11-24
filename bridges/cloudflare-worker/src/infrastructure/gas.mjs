@@ -41,7 +41,7 @@ async function readBoundedJson(response, maxBytes = 65536) {
   try {
     return JSON.parse(text);
   } catch {
-    return { status: response.status, body: text.slice(0, 512) };
+    return { status: response.status, invalid_response: true };
   }
 }
 
@@ -144,14 +144,16 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
         : AbortSignal.timeout(gasTimeoutMs),
     });
     const gasJson = await readBoundedJson(gasRes);
-    if (!gasRes.ok) {
+    if (!gasRes.ok || !gasJson || typeof gasJson !== "object" || Array.isArray(gasJson) || gasJson.error
+        || gasJson.success === false || gasJson.status === "error" || gasJson.invalid_response
+        || (gasJson.success !== true && gasJson.status !== "ok")) {
       return {
         status: "error",
         person: person.name,
         cycle_tag: cycleTag,
         http_status: gasRes.status,
         count: records.length,
-        gas: gasJson,
+        gas: { error: "GAS request failed" },
       };
     }
     return {
@@ -160,7 +162,12 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
       cycle_tag: cycleTag,
       count: records.length,
       spreadsheet_url: person.spreadsheet_url || null,
-      gas: gasJson,
+      gas: {
+        ...(gasJson.success === true ? { success: true } : {}),
+        ...(gasJson.status === "ok" ? { status: "ok" } : {}),
+        ...(gasJson.action === "full_sync" ? { action: "full_sync" } : {}),
+        ...(Number.isSafeInteger(gasJson.count) ? { count: gasJson.count } : {}),
+      },
     };
   } catch (err) {
     const timedOut = err?.name === "TimeoutError" || /timeout|timed out|abort/i.test(String(err?.message || err));
@@ -170,10 +177,10 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
       cycle_tag: cycleTag,
       count: records.length,
       timeout_ms: gasTimeoutMs,
-      error: String(err?.message || err),
+      error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_SYNC_FAILED",
       message: timedOut
         ? `GAS không phản hồi trong ${gasTimeoutMs}ms. Giao dịch DB đã được giữ; không tự gọi lại.`
-        : `GAS sync thất bại: ${err.message}. Giao dịch DB đã được giữ.`,
+        : "GAS sync thất bại. Giao dịch DB đã được giữ.",
     };
   }
 }

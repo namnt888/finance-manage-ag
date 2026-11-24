@@ -126,21 +126,23 @@ test("transport modules use injected services, not ledger or infrastructure inte
   }
 });
 
-test("transport modules do not own finance SQL", () => {
-  const financeSql = /\b(?:from|join|into|update)\s+(?:public\.)?(?:transactions|accounts|people|categories|shops|cashback_entries|cashback_rules|batch_items|batches|v_(?:account|person|card|transactions)_[a-z_]*)\b/i;
+test("transport and protocol modules do not own finance SQL", () => {
+  const table = String.raw`(?:public\.)?["\x60\[]?(?:transactions|accounts|account_relationships|people|categories|shops|cashback_entries|cashback_rules|cashback_cycles|batch_items|batches|services|subscriptions|card_autopay_cycles|card_autopay_items|finance_idempotency|transaction_audit_log|admin_audit_log|reconciliation_checkpoints|deploy_configs|agent_aliases|v_(?:account|person|card|transactions)_[a-z_]*)\b`;
+  const financeSql = new RegExp(String.raw`\b(?:(?:select|with)\b[\s\S]*?\b(?:from|join)\s+${table}|insert\b[\s\S]*?\binto\s+${table}|delete\s+from\s+${table}|update\s+${table}[\s\S]*?\bset\b)`, "i");
+  const hasFinancialSql = (source) => [...source.matchAll(/(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1/g)]
+    .some((match) => financeSql.test(match[0]));
   for (const file of files.map(rel)) {
-    if (!inDir(file, "telegram") && !inDir(file, "http/routes")) continue;
+    if (!["telegram", "http/routes", "mcp", "samsung"].some((dir) => inDir(file, dir))) continue;
     const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
-    assert.ok(!financeSql.test(source), `${file} contains financial SQL`);
+    assert.ok(!hasFinancialSql(source), `${file} contains financial SQL`);
   }
+  assert.ok(hasFinancialSql('const sql = `SELECT * FROM public.accounts`;'));
+  assert.ok(hasFinancialSql('const sql = "UPDATE transactions SET amount=1";'));
+  assert.ok(!hasFinancialSql('const description = "category name from public.categories";'));
 });
 
-test("extracted modules carry the Purpose/Owns/Dependencies/Invariants header", () => {
-  const extracted = files.map(rel).filter((file) =>
-    ["ledger", "core", "infrastructure", "finance", "telegram", "http", "samsung", "ui", "mcp"].some((dir) => inDir(file, dir))
-  );
-  assert.ok(extracted.length >= 10, `expected the Phase 1 modules, found ${extracted.length}`);
-  for (const file of extracted) {
+test("all modules carry the Purpose/Owns/Dependencies/Invariants header", () => {
+  for (const file of files.map(rel)) {
     const header = fs.readFileSync(path.join(srcDir, file), "utf8").slice(0, 2500);
     for (const label of ["Purpose:", "Owns:", "Dependencies:", "Invariants:"]) assert.ok(header.includes(label), `${file} header is missing "${label}"`);
   }
@@ -152,5 +154,53 @@ test("ledger modules may only import core primitives or ledger siblings", () => 
     if (!inDir(file, "ledger")) continue;
     for (const edge of edges) assert.ok(inDir(edge, "core") || inDir(edge, "ledger"), `${file} -> ${edge}`);
     assert.deepEqual(external.get(file), []);
+  }
+});
+
+test("finance modules cannot import transport, ledger or infrastructure internals", () => {
+  for (const [file, edges] of graph) {
+    if (!inDir(file, "finance")) continue;
+    for (const edge of edges) {
+      assert.ok(!["http", "telegram", "ledger", "infrastructure"].some((dir) => inDir(edge, dir)),
+        `${file} -> ${edge} must be injected`);
+    }
+  }
+});
+
+const directBindingRead = /\benv\s*(?:\?\.|\.)\s*[A-Za-z_$]|\benv\s*(?:\?\.)?\s*\[|\b(?:process|globalThis)\.env\b|\b(?:const|let|var)\s*\{[^}]*\}\s*=\s*env\b|\.\.\.\s*env\b/;
+
+test("Worker bindings are read only in composition or infrastructure", () => {
+  for (const file of files.map(rel)) {
+    if (file === "index.js" || inDir(file, "infrastructure")) continue;
+    const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
+    assert.ok(!directBindingRead.test(source), `${file} reads Worker bindings directly`);
+    assert.ok(!(graph.get(file) ?? []).includes("infrastructure/config.mjs"), `${file} must receive configuration by injection`);
+  }
+  for (const source of ["env.TOKEN", "env?.TOKEN", "env['TOKEN']", "env?.['TOKEN']", "process.env.TOKEN",
+    "const { TOKEN } = env", "{ ...env }"]) assert.match(source, directBindingRead);
+});
+
+test("route and finance modules expose one public entry point", () => {
+  for (const file of files.map(rel)) {
+    if (!inDir(file, "http/routes") && !inDir(file, "finance")) continue;
+    const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
+    const exports = [...source.matchAll(/^\s*export\s+(?:async\s+)?(?:function|class|const|let|var|default)\b/gm)];
+    assert.equal(exports.length, 1, `${file} must expose one public route/service entry`);
+  }
+});
+
+test("module line budgets prevent new or growing oversized files", () => {
+  // Finance Bridge owns these legacy exceptions: split Auto-Pay scheduling, analytics, and finance reads respectively.
+  const legacyBudgets = new Map([
+    ["autopay_cycle.mjs", 1307],
+    ["fullpower.mjs", 1280],
+    ["finance/reads.mjs", 827],
+  ]);
+  for (const file of files.map(rel)) {
+    const source = fs.readFileSync(path.join(srcDir, file), "utf8");
+    const lines = source.split("\n").length - (source.endsWith("\n") ? 1 : 0);
+    const limit = legacyBudgets.get(file) ?? (file === "index.js" ? 299
+      : ["telegram", "http", "mcp"].some((dir) => inDir(file, dir)) ? 600 : 800);
+    assert.ok(lines <= limit, `${file} has ${lines} lines (limit ${limit})`);
   }
 });

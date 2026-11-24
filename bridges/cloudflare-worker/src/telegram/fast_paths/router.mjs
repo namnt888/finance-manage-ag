@@ -5,11 +5,12 @@
  * Invariants: Recognized commands never enter an AI provider; only undo preview can issue an approval.
  */
 import { createAutopayFastPath } from "./autopay.mjs";
+import { publicTelegramError } from "../../core/errors.mjs";
 import { createRecentFastPath } from "./recent.mjs";
 import { createUndoFastPath } from "./undo.mjs";
 
 export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgText,
-  handleTelegramBalanceFastPath, reads, LEDGER, deleteButtons }) {
+  handleTelegramBalanceFastPath, reads, LEDGER, deleteButtons, observer, config }) {
   const autopayFastPath = createAutopayFastPath({ AUTOPAY_CYCLE, getVnDateParts, sendTgText });
   const recentFastPath = createRecentFastPath({ reads, sendTgText });
   const undoFastPath = createUndoFastPath({ reads, LEDGER, sendTgText, deleteButtons });
@@ -24,6 +25,7 @@ export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgT
     const arg = (slashMatch[2] || "").trim();
     const fastWork = (async () => {
       const t0 = Date.now();
+      const startedAt = performance.now();
       try {
         if (cmd === "autopay" || cmd === "batch") return await autopayFastPath(env, chatId, cmd, arg, t0);
         if (cmd === "balance" || cmd === "sodu" || cmd === "trace") {
@@ -45,7 +47,8 @@ export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgT
         if (["debts", "no", "today", "recent"].includes(cmd)) return await recentFastPath(env, chatId, cmd, arg, t0);
         if (cmd === "undo") return await undoFastPath(env, chatId, cmd);
       } catch (err) {
-        await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${err.message}`);
+        observer.failure({ route: "telegram", operation: "telegram_fast_path", phase: "fast_path", error: err, startedAt });
+        await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${publicTelegramError(err, config.sensitiveValues(env))}`);
       }
     })();
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(fastWork);

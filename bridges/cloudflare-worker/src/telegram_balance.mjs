@@ -1,3 +1,6 @@
+/** Purpose: Parse and format Telegram balance requests; Owns: intent matching and compact balance cards.
+ * Dependencies: None; Invariants: formatting uses supplied live values and performs no database access.
+ */
 function foldText(value) {
   return String(value || "")
     .normalize("NFD")

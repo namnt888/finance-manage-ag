@@ -21,7 +21,7 @@ export function createTelegramCallbackRouter({ tgApi, sendTgText, editTgText, re
       if (chatId && msgId && data.startsWith("show_log:")) {
         const work = (async () => {
           const txnId = data.slice("show_log:".length).trim();
-          const rows = await reads.getTransactionLog(env, txnId).catch(() => []);
+          const rows = await reads.getTransactionLog(env, txnId);
           if (!rows.length) {
             await editTgText(env, chatId, msgId, `⚠️ Không tìm thấy log cho \`${txnId}\` (có thể đã bị xoá).`);
             return;
@@ -48,7 +48,7 @@ export function createTelegramCallbackRouter({ tgApi, sendTgText, editTgText, re
       } else if (chatId && msgId && data.startsWith("undo_ask:")) {
         const work = (async () => {
           const txnId = data.slice("undo_ask:".length).trim();
-          const res = await LEDGER.delete(env, { txn_id: txnId, confirm: false }).catch(() => null);
+          const res = await LEDGER.delete(env, { txn_id: txnId, confirm: false });
           if (!res || res.status === "not_found") {
             await sendTgText(env, chatId, `⚠️ Không tìm thấy giao dịch \`${txnId}\` để hoàn tác.`);
             return;

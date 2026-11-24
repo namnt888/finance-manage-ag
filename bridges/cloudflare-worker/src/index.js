@@ -1,3 +1,6 @@
+/** Purpose: Compose Worker routes and services; Owns: injected dispatch and cron wiring.
+ * Dependencies: Worker modules and runtime bindings; Invariants: primary-only writes and explicit confirmation.
+ */
 import { createFinanceReads } from "./finance/reads.mjs";
 import { createFinanceReconciliation } from "./finance/reconciliation.mjs";
 import { createFinanceAdmin } from "./finance/admin.mjs";
@@ -24,12 +27,15 @@ import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
 import { createTelegramAgent } from "./telegram/agent/runner.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
+import { publicErrorMessage } from "./core/errors.mjs";
+import { createBridgeObserver } from "./core/observability.mjs";
 import { createSamsungParser } from "./samsung/parser.mjs";
 import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs";
 import { createTelegramClient } from "./telegram/client.mjs";
 import { createTelegramSessions } from "./telegram/sessions.mjs";
 import { fmtVnd } from "./telegram/formatters.mjs";
 import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
+import { runtimeConfig as config } from "./infrastructure/config.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { createTelegramApprovals } from "./telegram/approvals.mjs";
 import { autopayTransactions, readAutopayPayment } from "./autopay_payment.mjs";
@@ -45,8 +51,7 @@ import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay_cycle.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
-import { assertMcpToolRegistry } from "./mcp_contract.mjs";
-
+import { assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
 /**
  * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
  * =======================================================================================
@@ -62,26 +67,23 @@ import { assertMcpToolRegistry } from "./mcp_contract.mjs";
  * Composition root: finance/ledger services are injected into Telegram and HTTP transports; database adapters
  * retain the Turso-primary/D1-read-fallback policy. See plans/cloudflare-worker-modular-refactor/PLAN.md.
  */
-
 const BRIDGE_TOOLS = createBaseBridgeTools();
+const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => registryFingerprint(BRIDGE_TOOLS) });
 const fetchApi = (...args) => globalThis.fetch(...args);
-const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi });
-const { tgApi, sendTgText, editTgText } = createTelegramClient({ fetch: fetchApi });
+const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi, config });
+const { tgApi, sendTgText, editTgText } = createTelegramClient({ fetch: fetchApi, config });
 const { loadTgSession, saveTgSession, getRecentChatRows } = createTelegramSessions({ queryNeon, queryPrimary });
 const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
 const handleTelegramBalanceFastPath = createTelegramBalanceFastPath({ reads: telegramReads });
-
 const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
   syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal, personId);
-
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
   runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
   uuid: () => crypto.randomUUID(), clock: { now: () => performance.now(), todayVietnam: isoDateTodayVietnam },
 });
-
 const financeReads = createFinanceReads({
-  queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend, DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS,
+  queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend,   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config,
 });
 const { probeFinanceDatabase, getFinanceTransactions } = financeReads;
 const reconciliation = createFinanceReconciliation({ queryNeon, executeSqlTransaction, LEDGER, reads: financeReads });
@@ -90,6 +92,7 @@ const admin = createFinanceAdmin({ queryNeon, clampLimit: financeReads.clampLimi
 const executeLegacyTool = createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, reads: financeReads, reconciliation, admin });
 
 const CREATE_FINANCE = createFinanceCreateTools({
+  config,
   queryPrimary,
   executeSqlTransaction,
   assertPrimaryWritable: async (env) => {
@@ -97,14 +100,15 @@ const CREATE_FINANCE = createFinanceCreateTools({
   },
 });
 const TG_APPROVAL = createTelegramApprovals({
-  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt,
+  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt, config,
   validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
 });
 const { showPaymentDecision, deleteButtons, applyTelegramDecision } =
-  createTelegramDecisions({ TG_APPROVAL, reads: telegramReads, loadTgSession, saveTgSession, editTgText });
+  createTelegramDecisions({ TG_APPROVAL, reads: telegramReads, loadTgSession, saveTgSession, editTgText, observer: OBSERVE, config });
 BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
 
 const AUTOPAY_CYCLE = createAutopayCycleTools({
+  config,
   queryPrimary,
   executeSqlTransaction,
   assertPrimaryWritable: async (env) => {
@@ -124,6 +128,7 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
 BRIDGE_TOOLS.push(...AUTOPAY_CYCLE.tools);
 
 const SYSTEM_AUTO = createSystemAutomation({
+  config,
   queryPrimary,
   executeSqlTransaction,
   submitTxn: (env, payload) => LEDGER.submit(env, { ...payload, confirm: true }),
@@ -135,6 +140,7 @@ const SYSTEM_AUTO = createSystemAutomation({
 });
 
 const FULL_POWER = createFullPowerTools({
+  config,
   queryNeon,
   probeDatabase: probeFinanceDatabase,
   runtime: DATABASE_RUNTIME,
@@ -144,9 +150,9 @@ const FULL_POWER = createFullPowerTools({
 });
 BRIDGE_TOOLS.push(...FULL_POWER.tools);
 assertMcpToolRegistry(BRIDGE_TOOLS);
-const handleMcpRoute = createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool });
+const handleMcpRoute = createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer: OBSERVE });
 const { runTelegramAgent } = createTelegramAgent({
-  BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads: telegramReads, fetch: fetchApi,
+  BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads: telegramReads, fetch: fetchApi, config,
 });
 const handleTelegramCallback = createTelegramCallbackRouter({
   tgApi, sendTgText, editTgText, reads: telegramReads, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
@@ -154,22 +160,22 @@ const handleTelegramCallback = createTelegramCallbackRouter({
 });
 const handleTelegramFastPaths = createTelegramFastPaths({
   AUTOPAY_CYCLE, getVnDateParts, sendTgText, handleTelegramBalanceFastPath,
-  reads: telegramReads, LEDGER, deleteButtons,
+  reads: telegramReads, LEDGER, deleteButtons, observer: OBSERVE, config,
 });
 const handleTelegramUpdate = createTelegramRouter({
   handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi,
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi, config, observer: OBSERVE,
 });
-const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate });
+const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, config, observer: OBSERVE, sendTgText });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
-const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions });
-const { handleSettings, handleNotifyTelegram } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText });
-const { handleSql, handleBackup } = createDataRoutes({ httpReads });
-const handleLedgerRest = createLedgerRestRoute({ LEDGER });
-const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi });
-const handleAiModels = createAiModelsRoute({ fetch: fetchApi });
-const handleSamsungWebhook = createSamsungWebhook({ LEDGER, parseWithMistral: createSamsungParser({ fetch: fetchApi }) });
+const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
+const { handleSettings, handleNotifyTelegram } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, config });
+const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
+const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
+const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
+const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config });
+const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: createSamsungParser({ fetch: fetchApi, config }) });
 
 async function executeBridgeTool(env, toolName, args = {}) {
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
@@ -192,6 +198,7 @@ async function executeBridgeTool(env, toolName, args = {}) {
 
 export default {
   async fetch(request, env, ctx) {
+    const startedAt = performance.now();
     const url = new URL(request.url);
     const cors = {
       "Access-Control-Allow-Origin": "*",
@@ -201,7 +208,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
     try {
-      const oauthResponse = await handleOauthRoutes(request, env, url, cors);
+      const oauthResponse = await handleOauthRoutes(request, env, url, cors, config);
       if (oauthResponse) return oauthResponse;
 
       if (["/mcp", "/mcp/read", "/mcp/write", "/mcp/simulate"].includes(url.pathname)) {
@@ -264,7 +271,8 @@ export default {
         headers: { ...cors, "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ error: err.message }), {
+      OBSERVE.failure({ route: "http", operation: "http_request", phase: "request", error: err, startedAt });
+      return new Response(JSON.stringify({ error: publicErrorMessage(err, config.sensitiveValues(env)) }), {
         status: 500,
         headers: { ...cors, "Content-Type": "application/json" },
       });
@@ -273,15 +281,15 @@ export default {
   async scheduled(event, env, ctx) {
     const tasks = [];
     if (useTurso(env)) {
-      tasks.push(getTursoClient(env).execute("SELECT 1 AS ok").catch(() => {}));
+      tasks.push(OBSERVE.watch(Promise.resolve().then(() => getTursoClient(env).execute("SELECT 1 AS ok")), { route: "cron", operation: "primary_probe", phase: "scheduled" }));
     }
     const cronExpr = String(event?.cron || "");
     if (cronExpr === "0 * * * *") {
-      tasks.push(SYSTEM_AUTO.runHourlySystemCron(env, { autopayCycle: AUTOPAY_CYCLE }).catch(() => {}));
+      tasks.push(OBSERVE.watch(SYSTEM_AUTO.runHourlySystemCron(env, { autopayCycle: AUTOPAY_CYCLE }), { route: "cron", operation: "hourly_cron", phase: "scheduled" }));
     } else if (cronExpr === "0 1 * * *") {
-      tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "08h" }).catch(() => {}));
+      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "08h" }), { route: "cron", operation: "autopay_08h", phase: "scheduled" }));
     } else if (cronExpr === "0 10 * * *") {
-      tasks.push(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "17h" }).catch(() => {}));
+      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "17h" }), { route: "cron", operation: "autopay_17h", phase: "scheduled" }));
     }
     if (tasks.length) {
       ctx.waitUntil(Promise.all(tasks));

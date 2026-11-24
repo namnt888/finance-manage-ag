@@ -4,9 +4,9 @@
  * Dependencies: Injected fetch and per-request Telegram configuration.
  * Invariants: Never sends a message during module construction or changes ledger state.
  */
-export function createTelegramClient({ fetch: fetchApi }) {
+export function createTelegramClient({ fetch: fetchApi, config }) {
   async function tgApi(env, method, payload) {
-    const res = await fetchApi(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    const res = await fetchApi(`https://api.telegram.org/bot${config.telegramBotToken(env)}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

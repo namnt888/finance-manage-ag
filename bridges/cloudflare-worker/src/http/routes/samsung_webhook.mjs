@@ -8,15 +8,16 @@ import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "../../sams
 import { normalizeOccurredAt } from "../../core/dates.mjs";
 import { jsonResponse } from "../../mcp/protocol.mjs";
 
-export function createSamsungWebhook({ LEDGER, parseWithMistral }) {
+export function createSamsungWebhook({ LEDGER, parseWithMistral, config }) {
   /** Requires a matching bridge token; preview calls AI with a 10s timeout, and confirmed signed plans delegate to ledger. */
   return async function handleSamsungWebhook(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
-    if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (!bridgeToken || token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
-    const secret = env.SAMSUNG_DRAFT_SIGNING_KEY;
-    if (typeof secret !== "string" || secret.trim().length < 32 || secret === env.BRIDGE_API_TOKEN) {
+    const secret = config.samsungSigningKey(env);
+    if (typeof secret !== "string" || secret.trim().length < 32 || secret === bridgeToken) {
       return jsonResponse({ error_code: "DRAFT_SIGNING_UNAVAILABLE" }, 503, cors);
     }
     const body = await request.json();

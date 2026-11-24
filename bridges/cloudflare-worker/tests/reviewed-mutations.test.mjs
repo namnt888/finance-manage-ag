@@ -6,6 +6,7 @@ import { createTelegramApprovals } from "../src/telegram/approvals.mjs";
 import { queryPrimary, executeSqlTransaction } from "../src/infrastructure/database/repository.mjs";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 import { runIdempotent, validateWriteArgs } from "../src/fullpower.mjs";
+import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 
 function fixture(t) {
   const db = createSchemaDatabase();
@@ -19,7 +20,7 @@ function fixture(t) {
     clock: { now: () => performance.now(), todayVietnam: () => "2026-06-01" },
     syncPersonSheet: () => assert.fail("unexpected sheet sync"),
   });
-  const approvals = createTelegramApprovals({ ledger, queryPrimary, validate: (...args) => validateWriteArgs(queryPrimary, ...args) });
+  const approvals = createTelegramApprovals({ ledger, queryPrimary, config, validate: (...args) => validateWriteArgs(queryPrimary, ...args) });
   async function issue(type, args) {
     const reviewed = await (type === "update_txn" ? ledger.previewUpdate : ledger.previewDelete)(env, args);
     const pending = await approvals.issue(env, 42, { type, args, reviewed });

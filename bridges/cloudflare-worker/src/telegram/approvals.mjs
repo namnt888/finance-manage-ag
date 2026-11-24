@@ -9,8 +9,8 @@ import { stableStringify } from "../core/canonical_json.mjs";
 import { base64UrlEncode } from "../core/base64url.mjs";
 import { autopayCommitFence, readAutopayPayment } from "../autopay_payment.mjs";
 
-export function telegramChatAllowed(env, chatId) {
-  return Number.isSafeInteger(chatId) && [env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS]
+export function telegramChatAllowed(chatId, configuredChatId, allowedChatIds) {
+  return Number.isSafeInteger(chatId) && [configuredChatId, allowedChatIds]
     .flatMap((s) => String(s ?? "").split(",")).some((id) => id.trim() === String(chatId));
 }
 
@@ -25,12 +25,12 @@ function comparable(preview) {
   return stable;
 }
 
-async function fingerprint(env, record) {
-  const key = await crypto.subtle.importKey("raw", encode(env.TELEGRAM_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+async function fingerprint(secret, record) {
+  const key = await crypto.subtle.importKey("raw", encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return base64UrlEncode(await crypto.subtle.sign("HMAC", key, encode(`telegram-approval-v1:${stableStringify(record)}`)));
 }
 
-export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate }) {
+export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config }) {
   /** Construct only from a server preview. No DML or GAS; fresh ID for every revised picker/decision. */
   async function issue(env, chatId, action) {
     const id = action.id || crypto.randomUUID(); // draft renderer already generates a fresh UUID
@@ -55,7 +55,7 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
           stableStringify(record.reviewed.transactions.map((item) => item.transaction))) throw stale();
     }
     const stored = JSON.parse(JSON.stringify(record));
-    return { ...stored, fingerprint: await fingerprint(env, stored) };
+    return { ...stored, fingerprint: await fingerprint(config.telegramWebhookSecret(env), stored) };
   }
 
   async function inspect(env, chatId, id, type) {
@@ -65,7 +65,7 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
     const pending = typeof raw === "string" ? JSON.parse(raw) : raw;
     const { fingerprint: mac, ...record } = pending;
     if (record.id !== id || record.type !== type || record.chat !== String(chatId) ||
-        !(record.expires > Date.now()) || !mac || mac !== await fingerprint(env, record)) throw stale();
+        !(record.expires > Date.now()) || !mac || mac !== await fingerprint(config.telegramWebhookSecret(env), record)) throw stale();
     return pending;
   }
 

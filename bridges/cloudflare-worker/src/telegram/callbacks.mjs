@@ -5,10 +5,11 @@
  * Invariants: Only an authenticated current, fingerprint-bound approval may reach a confirmed ledger write.
  */
 import { approvalTools } from "./approvals.mjs";
+import { publicTelegramError } from "../core/errors.mjs";
 import { formatDeleteResultMessage, extractWriteReceipts, formatCompactWriteSummary } from "./formatters.mjs";
 import { buildDraftPreviewResult, approvalPrefixes, reviewedTransferText, approvalButtons } from "./drafts.mjs";
 
-export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, saveTgSession, editTgText }) {
+export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, saveTgSession, editTgText, observer, config }) {
   async function showPaymentDecision(env, chatId, msgId, summary, action) {
     const text = `🧾 Xem trước (chưa ghi sổ):\n${summary}\nXác nhận trong 5 phút.`;
     if (text.length > 3800) throw new Error("Bản xem trước vượt giới hạn Telegram.");
@@ -24,6 +25,7 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
   }
 
   async function applyTelegramDecision(env, chatId, msgId, data) {
+    const startedAt = performance.now();
     try {
       const [action, id, choice] = data.split(":");
       const type = approvalPrefixes[action.split("_")[0]];
@@ -59,7 +61,8 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
         { text: "📋 Xem thêm logs", callback_data: `show_log:${receipt}` }, { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipt}` },
       ]] } : null);
     } catch (error) {
-      await editTgText(env, chatId, msgId, `⚠️ ${error.message}`);
+      observer.failure({ route: "telegram", operation: "telegram_callback", phase: "callback", error, startedAt });
+      await editTgText(env, chatId, msgId, `⚠️ ${publicTelegramError(error, config.sensitiveValues(env))}`);
     }
   }
   return { showPaymentDecision, deleteButtons, applyTelegramDecision };

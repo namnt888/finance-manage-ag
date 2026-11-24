@@ -4,11 +4,12 @@
  * Dependencies: Injected finance read services.
  * Invariants: No financial SQL or writes in the transport layer; response shapes remain unchanged.
  */
-export function createSnapshotRoutes({ httpReads, getFinanceTransactions }) {
+export function createSnapshotRoutes({ httpReads, getFinanceTransactions, config }) {
   /** Enforces the configured token when present; read-only service calls use adapter DB timeouts. */
   async function handleFullSnapshot(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const payload = await httpReads.getFullSnapshot(env);
@@ -19,7 +20,8 @@ export function createSnapshotRoutes({ httpReads, getFinanceTransactions }) {
   /** Enforces the configured token when present; compact snapshot is read-only and uses adapter DB timeouts. */
   async function handleSnapshot(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const payload = await httpReads.getSnapshot(env);
@@ -30,7 +32,8 @@ export function createSnapshotRoutes({ httpReads, getFinanceTransactions }) {
   /** Enforces the configured token when present; validates filters and uses read-only, DB-timeout-bounded queries. */
   async function handleTransactions(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const payload = await getFinanceTransactions(env, {

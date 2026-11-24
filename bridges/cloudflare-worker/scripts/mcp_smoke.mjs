@@ -1,18 +1,43 @@
-import { MCP_CONTRACT } from "../src/mcp_contract.mjs";
+import { MCP_CONTRACT, registryFingerprint, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
+import { MIGRATION_VERSION, SCHEMA_VERSION } from "../src/core/version.mjs";
 
 const endpoint = process.env.MCP_ENDPOINT
   || "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const token = process.env.BRIDGE_API_TOKEN;
 const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
+const expectedBuildId = String(process.env.EXPECTED_BUILD_ID || "").trim();
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
+const expectedFingerprint = "fnv1a-6655eb31";
 
 if (!token) throw new Error("BRIDGE_API_TOKEN is required for authenticated MCP smoke verification");
+let endpointUrl;
+try { endpointUrl = new URL(endpoint); }
+catch { throw new Error("MCP_ENDPOINT must be a valid HTTP(S) /mcp URL"); }
+if (!["http:", "https:"].includes(endpointUrl.protocol) || endpointUrl.pathname !== "/mcp"
+    || endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
+  throw new Error("MCP_ENDPOINT must be an HTTP(S) /mcp URL without credentials or query parameters");
+}
+if (!["localhost", "127.0.0.1", "[::1]"].includes(endpointUrl.hostname.toLowerCase())
+    && !/^[0-9a-f]{40}$/i.test(expectedBuildId)) {
+  throw new Error("EXPECTED_BUILD_ID must be the full 40-character release SHA for a non-loopback MCP smoke");
+}
 
 let requestId = 0;
 
-async function rpc(method, params = {}) {
+async function safeFetch(target, options) {
+  try { return await fetch(target, options); }
+  catch { throw new Error("MCP request failed or timed out"); }
+}
+
+function assertBuild(headers) {
+  if (expectedBuildId && headers.get("x-finance-build-id") !== expectedBuildId) {
+    throw new Error("MCP response build identity does not match the release");
+  }
+}
+
+async function rpc(method, params = {}, target = endpoint) {
   const started = performance.now();
-  const response = await fetch(endpoint, {
+  const response = await safeFetch(target, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -22,13 +47,16 @@ async function rpc(method, params = {}) {
     body: JSON.stringify({ jsonrpc: "2.0", id: `smoke-${++requestId}`, method, params }),
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
+  assertBuild(response.headers);
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.startsWith("application/json")) {
-    throw new Error(`${method} returned non-JSON content type: ${contentType}`);
+    throw new Error(`${method} returned a non-JSON response`);
   }
-  const body = await response.json();
+  let body;
+  try { body = await response.json(); }
+  catch { throw new Error(`${method} returned invalid JSON`); }
   if (!response.ok || body.error) {
-    throw new Error(`${method} failed: ${JSON.stringify(body.error || body)}`);
+    throw new Error(`${method} failed with HTTP ${response.status} or a JSON-RPC error`);
   }
   if (response.headers.get("cache-control") !== "no-store") {
     throw new Error(`${method} is missing Cache-Control: no-store`);
@@ -36,14 +64,24 @@ async function rpc(method, params = {}) {
   return { result: body.result, duration_ms: Math.round(performance.now() - started), headers: response.headers };
 }
 
-async function callTool(name, args = {}) {
-  const response = await rpc("tools/call", { name, arguments: args });
-  return { ...JSON.parse(response.result.content[0].text), request_duration_ms: response.duration_ms };
+async function callTool(name, args = {}, target = endpoint) {
+  const response = await rpc("tools/call", { name, arguments: args }, target);
+  let payload;
+  try { payload = JSON.parse(response.result.content[0].text); }
+  catch { throw new Error(`${name} returned invalid tool content`); }
+  return { ...payload, request_duration_ms: response.duration_ms };
 }
 
 function assertVersion(version) {
-  if (String(version || "") < minimumVersion) {
-    throw new Error(`Bridge version ${version || "<missing>"} is older than ${minimumVersion}`);
+  const format = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
+  if (!format.test(String(version || "")) || !format.test(minimumVersion)) {
+    throw new Error("Bridge version or minimum version is invalid");
+  }
+  const current = version.split(".").map(Number);
+  const minimum = minimumVersion.split(".").map(Number);
+  for (let i = 0; i < current.length; i++) {
+    if (current[i] > minimum[i]) return;
+    if (current[i] < minimum[i]) throw new Error("Bridge version is older than the release minimum");
   }
 }
 
@@ -53,6 +91,7 @@ function summarizeHeaders(headers) {
     schema_version: headers.get("x-finance-schema-version"),
     tool_count: Number(headers.get("x-finance-tool-count")),
     registry_fingerprint: headers.get("x-finance-registry-fingerprint"),
+    build_id: headers.get("x-finance-build-id"),
   };
 }
 
@@ -65,6 +104,8 @@ const listed = await rpc("tools/list", {});
 const ping = await callTool("ping");
 const status = await callTool("get_finance_database_status");
 const health = await callTool("get_finance_health");
+const simulated = await callTool("finance_simulate", { scenario: "all" }, `${endpoint}/simulate`);
+const simulatedAutopay = await callTool("finance_simulate", { scenario: "autopay_batch" }, `${endpoint}/simulate`);
 const autopay = await callTool("get_card_autopay_cycles", {});
 const previewCard = autopay.clusters?.[0]?.cards?.[0];
 if (!previewCard?.card_name) throw new Error("Autopay read did not return a card for preview verification");
@@ -75,7 +116,7 @@ const autopayPreview = await callTool("upsert_card_autopay_batch", {
 });
 
 const facadeEndpoint = endpoint.replace(/\/mcp$/, "/mcp/read");
-const readFacadeResponse = await fetch(facadeEndpoint, {
+const readFacadeResponse = await safeFetch(facadeEndpoint, {
   method: "POST",
   headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
   body: JSON.stringify({
@@ -94,32 +135,79 @@ const readFacadeResponse = await fetch(facadeEndpoint, {
   }),
   signal: AbortSignal.timeout(requestTimeoutMs),
 });
-const readFacadeBody = await readFacadeResponse.json();
+assertBuild(readFacadeResponse.headers);
+let readFacadeBody;
+try { readFacadeBody = await readFacadeResponse.json(); }
+catch { throw new Error("Read MCP facade returned invalid JSON"); }
 if (!readFacadeResponse.ok || readFacadeBody.error) {
-  throw new Error(`Read MCP facade failed: ${JSON.stringify(readFacadeBody.error || readFacadeBody)}`);
+  throw new Error(`Read MCP facade failed with HTTP ${readFacadeResponse.status} or a JSON-RPC error`);
 }
-const readFacade = JSON.parse(readFacadeBody.result.content[0].text);
+let readFacade;
+try { readFacade = JSON.parse(readFacadeBody.result.content[0].text); }
+catch { throw new Error("Read MCP facade returned invalid tool content"); }
 
 const listedNames = listed.result.tools.map((tool) => tool.name);
 assertVersion(initialized.result.serverInfo.version);
 assertVersion(ping.bridge_version);
+const bridgeVersion = initialized.result.serverInfo.version;
+if ([initialized.result._meta?.bridge_version, listed.result._meta?.bridge_version,
+  initialized.headers.get("x-finance-bridge-version"), listed.headers.get("x-finance-bridge-version"),
+  ping.bridge_version, status.bridge_version, health.bridge_version,
+  readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result?.bridge_version,
+  readFacade.results?.find((item) => item.name === "get_finance_health")?.result?.bridge_version]
+  .some((value) => value !== bridgeVersion)) {
+  throw new Error("MCP bridge version metadata is inconsistent");
+}
+if ([initialized.result._meta?.schema_version, listed.result._meta?.schema_version,
+  initialized.headers.get("x-finance-schema-version"), listed.headers.get("x-finance-schema-version"),
+  status.schema_version, health.schema_version,
+  readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result?.schema_version,
+  readFacade.results?.find((item) => item.name === "get_finance_health")?.result?.schema_version]
+  .some((value) => value !== SCHEMA_VERSION)
+    || status.migration_target !== MIGRATION_VERSION || status.migration_version !== MIGRATION_VERSION) {
+  throw new Error("MCP schema or migration metadata does not match the release");
+}
 if (listedNames.length !== MCP_CONTRACT.toolCount) {
   throw new Error(`tools/list returned ${listedNames.length}, expected ${MCP_CONTRACT.toolCount}`);
+}
+const registry = validateMcpToolRegistry(listed.result.tools);
+const fingerprint = registryFingerprint(listed.result.tools);
+if (!registry.ok || fingerprint !== expectedFingerprint || initialized.result._meta?.registry_fingerprint !== fingerprint
+    || listed.result._meta?.registry_fingerprint !== fingerprint
+    || initialized.headers.get("x-finance-registry-fingerprint") !== fingerprint
+    || listed.headers.get("x-finance-registry-fingerprint") !== fingerprint) {
+  throw new Error("MCP registry or fingerprint does not match the release contract");
 }
 for (const required of MCP_CONTRACT.requiredToolNames) {
   if (!listedNames.includes(required)) throw new Error(`Missing required MCP tool: ${required}`);
 }
 if (ping.tool_count !== MCP_CONTRACT.toolCount || ping.tools.length !== MCP_CONTRACT.toolCount) {
-  throw new Error(`ping registry mismatch: ${JSON.stringify({ tool_count: ping.tool_count, names: ping.tools?.length })}`);
+  throw new Error("ping registry count mismatch");
 }
-if (status.active_database !== "turso" || status.is_fallback_active || status.connection_status !== "connected") {
-  throw new Error(`Turso primary not connected: ${JSON.stringify(status)}`);
+if (status.active_database !== "turso" || status.is_primary_connected !== true
+    || status.is_fallback_active !== false || status.connection_status !== "connected") {
+  throw new Error("Turso primary is not connected or fallback is active");
 }
 if (autopayPreview.status !== "confirmation_required") {
-  throw new Error(`Autopay preview did not require confirmation: ${JSON.stringify(autopayPreview)}`);
+  throw new Error("Autopay preview did not require confirmation");
 }
-if (health.backend !== "turso" || health.fallback_active || health.connection_status !== "connected") {
-  throw new Error(`Health does not report connected Turso: ${JSON.stringify(health)}`);
+if (health.backend !== "turso" || health.status !== "ok" || health.fallback_active !== false || health.connection_status !== "connected") {
+  throw new Error("Health does not report connected Turso");
+}
+if (simulated.simulated !== true || simulated.scenario !== "all" || simulated.result?.health?.database_touched !== false
+    || simulated.result?.autopay_batch?.preview_only !== true || simulated.result?.autopay_batch?.database_touched !== false
+    || simulatedAutopay.simulated !== true || simulatedAutopay.scenario !== "autopay_batch" || simulatedAutopay.result?.preview_only !== true
+    || simulatedAutopay.result?.database_touched !== false) {
+  throw new Error("Read-only simulator did not return the expected safe scenarios");
+}
+const facadeStatus = readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result;
+const facadeHealth = readFacade.results?.find((item) => item.name === "get_finance_health")?.result;
+if (readFacade.status !== "ok" || readFacade.operation_count !== 2
+    || facadeStatus?.active_database !== "turso" || facadeStatus?.is_primary_connected !== true
+    || facadeStatus?.is_fallback_active !== false
+    || facadeStatus?.connection_status !== "connected" || facadeHealth?.backend !== "turso"
+    || facadeHealth?.status !== "ok" || facadeHealth?.fallback_active !== false || facadeHealth?.connection_status !== "connected") {
+  throw new Error("Read MCP facade did not confirm healthy primary Turso");
 }
 if (initialized.duration_ms > 1500 || listed.duration_ms > 1500 || ping.request_duration_ms > 1500) {
   throw new Error("initialize/tools/list/ping exceeded the 1500ms handshake budget");
@@ -166,8 +254,8 @@ console.log(JSON.stringify({
     schema_version: health.schema_version,
     tool_count: health.tool_count,
     duration_ms: health.duration_ms,
-    counts: health.counts,
   },
+  simulator: { scenarios: [simulated.scenario, simulatedAutopay.scenario], database_touched: false },
   autopay: {
     cycle_month: autopay.cycle_month,
     cluster_count: autopay.cluster_count,

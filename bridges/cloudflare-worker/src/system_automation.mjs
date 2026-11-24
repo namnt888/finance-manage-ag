@@ -1,3 +1,6 @@
+/** Purpose: Coordinate scheduled system automation; Owns: salary and service reminders and callbacks.
+ * Dependencies: Injected database, ledger and Telegram services; Invariants: payment decisions use delegated safeguards.
+ */
 import { getVnDateParts, roundUpTopup } from "./autopay_cycle.mjs";
 
 const SETTINGS_CONFIG_ID = "system_settings_v1";
@@ -87,6 +90,7 @@ function getVnNowDetails(now = new Date()) {
 }
 
 export function createSystemAutomation({
+  config,
   queryPrimary,
   executeSqlTransaction,
   submitTxn,
@@ -125,7 +129,8 @@ export function createSystemAutomation({
   }
 
   async function resolveDefaultChatId(env) {
-    if (env?.TELEGRAM_CHAT_ID) return String(env.TELEGRAM_CHAT_ID).trim();
+    const configuredChatId = config.telegramChatId(env);
+    if (configuredChatId) return String(configuredChatId).trim();
     const rows = await queryPrimary(
       env,
       "SELECT chat_id FROM public.telegram_sessions ORDER BY updated_at DESC LIMIT 1",

@@ -4,11 +4,12 @@
  * Dependencies: Injected database service.
  * Invariants: SQL execution and backend timeout/routing policy remain in the database layer.
  */
-export function createDataRoutes({ httpReads }) {
+export function createDataRoutes({ httpReads, config }) {
   /** Enforces the configured token when present; executes supplied SQL with timeout/routing delegated to the adapter. */
   async function handleSql(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const body = await request.json();
@@ -20,7 +21,8 @@ export function createDataRoutes({ httpReads }) {
   /** Enforces the configured token when present; exports through timeout-bounded, read-only database calls. */
   async function handleBackup(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const dump = await httpReads.exportBackup(env);

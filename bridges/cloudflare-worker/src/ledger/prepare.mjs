@@ -4,7 +4,7 @@
  * Dependencies: Injected reads, normalization, UUID generator and core date/category helpers.
  * Invariants: Read-only, including previews; IDs in a preview are not receipts.
  */
-import { BridgeError } from "../core/errors.mjs";
+import { BridgeError, PublicError } from "../core/errors.mjs";
 import { computeCycleTagJs } from "../core/dates.mjs";
 import { inferCategoryName } from "./category.mjs";
 
@@ -34,7 +34,7 @@ const INSERTS = Object.freeze({
 export function packPrepared({ statements, ...receipt }) {
   return { ...receipt, legs: statements.map(({ sql, params }) => {
     const kind = Object.keys(INSERTS).find((name) => INSERTS[name] === sql);
-    if (!kind) throw new Error("Unknown prepared ledger statement");
+    if (!kind) throw new PublicError("Unknown prepared ledger statement");
     return { kind, params };
   }) };
 }
@@ -51,7 +51,7 @@ const legRefs = {
 export function unpackPrepared({ legs, ...receipt }) {
   const refs = new Map();
   const statements = legs.map(({ kind, params }) => {
-    if (!Object.hasOwn(INSERTS, kind)) throw new Error("Unknown signed ledger leg");
+    if (!Object.hasOwn(INSERTS, kind)) throw new PublicError("Unknown signed ledger leg");
     for (const [table, positions] of Object.entries(legRefs[kind])) {
       if (!refs.has(table)) refs.set(table, new Set());
       for (const pos of positions) {
@@ -99,7 +99,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
     const acctRows = lookup
       ? [lookup.accountsByName.get(accountName)].filter(Boolean)
       : await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
-    if (!acctRows.length) throw new Error(`Account not found: ${parsed.account_name}`);
+    if (!acctRows.length) throw new PublicError(`Account not found: ${parsed.account_name}`);
     let execAcct = acctRows[0];
     const amount = Math.abs(Number(parsed.amount || 0));
     const txnType = String(parsed.type || "expense").toLowerCase();
