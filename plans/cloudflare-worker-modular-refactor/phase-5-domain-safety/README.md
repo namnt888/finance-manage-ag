@@ -1,6 +1,6 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A IMPLEMENTED — REVIEW / MERGE PENDING; 5B–5C NOT STARTED`
+> Status: `5A IMPLEMENTED / REVIEW APPROVED — MERGE HELD (NO DEPLOY); 5B–5C NOT STARTED`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`

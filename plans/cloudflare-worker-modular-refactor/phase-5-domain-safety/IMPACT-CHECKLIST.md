@@ -33,6 +33,6 @@
 - [x] no real GAS/Telegram/provider call in 5A tests
 - [x] full tests and dry-run pass for 5A
 - [x] live-primary MCP smoke is read-only through local Wrangler; no production deploy
-- [ ] independent review approve
+- [x] independent read-only review APPROVE for 5A (`6fb2d69`); no unresolved P0/P1
 - [x] no migration
 - [ ] merge after approval without violating the no-production-deploy requirement (main merge currently triggers deployment)
