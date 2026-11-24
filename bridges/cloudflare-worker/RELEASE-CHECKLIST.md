@@ -12,7 +12,7 @@
 8. Chỉ thử `confirm=true` trên D1/in-memory fixture. Live Turso chỉ đọc và preview `confirm=false`; không in hoặc commit `.env.local`, token, provider body hay snapshot cá nhân.
 9. Sau approval và deploy, chạy lại cùng smoke trên production, xác nhận build SHA, `bridge_version`, `schema_version`, backend và registry. Nếu connector cache schema cũ, refresh/remove-add; không retry write với key mới.
 
-**Release hiện bị chặn:** live schema thiếu `account_relationships`; hai P1 có sẵn trong scheduled transfer (settings lỗi có thể bật mặc định và hai bút toán có thể commit lẻ) chưa được sửa. Migration/backfill và thay đổi hành vi tài chính cần approval riêng. Nếu đã gửi ảnh Telegram qua AI trước đây, token bot có thể đã lộ cho provider; user cần xem xét rotate token và cập nhật binding/webhook an toàn.
+**Release schema hiện đã sẵn sàng:** `account_relationships` đã được áp migration/backfill và schema gate kiểm tra đầy đủ object/cột/index/view. Phase 5A đã sửa hai P1 scheduled transfer trên main (`settings read/parse fail-closed` và một logical transfer atomic). Nếu đã gửi ảnh Telegram qua AI trước đây, token bot có thể đã lộ cho provider; user cần xem xét rotate token và cập nhật binding/webhook an toàn.
 
 ## Khi lỗi và rollback
 

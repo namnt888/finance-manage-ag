@@ -111,5 +111,5 @@ Keep the current Read/Write/Simulate connectors. No Phase 5 connector is needed.
 - The occurrence timestamp is pinned to the scheduled Vietnam hour, so a retry later in the same hour has the same payload. Changing the configured amount/accounts/schedule after a completed attempt fails with the existing key-conflict guard rather than creating another transfer.
 - Legacy monthly note matches without this key remain skipped, not repaired automatically. Their prior state requires manual reconciliation.
 - Transfer notifications reuse the primary summaries in the committed receipt. Replays do not repeat transfer notifications; missing summaries surface an error rather than displaying zero balances. A lost commit acknowledgement retains the key and requires reconciliation, not an automatic retry.
-- Verification and release state are recorded in [DONE.md](DONE.md). Core P1–P4 remain 100% complete; Phase 5 remains 0/3 merged subphases until 5A is approved and merged.
+- Verification and release state are recorded in [DONE.md](DONE.md). Core P1–P4 remain 100% complete; Phase 5 is 3/3 approved with 5A and 5B merged and 5C awaiting merge.
 - The current deployment workflow deploys on a `main` merge. A merge is held while production deployment is not authorized; this PR does not change or bypass that workflow.

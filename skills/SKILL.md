@@ -67,6 +67,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
 - `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
 - `get_card_autopay_cycles(from_due_date?, cycle_month?, due_date?, cluster_filter?)` / `upsert_card_autopay_batch(...)`: Shared MCP/Telegram Auto-Pay source. Use `from_due_date` for Telegram parity; upsert accepts account/card aliases, items/entries, or single-card root shorthand. Preview before write.
+  - Telegram phrase `Lưu batch <cluster/card> kỳ YYYY-MM` is a deterministic cluster-opening fast path. If the user includes an amount, do not treat it as a read-only prompt: use the Auto-Pay preview/write flow and require approval.
 - `get_finance_health()`: Backend/auth diagnostics, record counts, schema/bridge version, latency and live tool list. Use it as the MCP ping/refresh check.
 - `get_finance_statement(account_name|account_id, from_date, to_date, group_by=month, order=desc)`: Opening balance, monthly totals, chronological `seq`, and running balance.
 - `get_finance_credit_pay_coverage(months=4)`: Card/payment-period coverage, ending debt, and category-mismatch warnings.

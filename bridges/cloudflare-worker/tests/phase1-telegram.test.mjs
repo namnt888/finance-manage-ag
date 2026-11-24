@@ -125,6 +125,40 @@ test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Si
   expectGolden("telegram.batch_vcb_visa", traffic);
 });
 
+test("natural Auto-Pay batch prompt stays deterministic and opens the advertised cluster", async () => {
+  const traffic = await runDeterministicCommand("Lưu batch VCB Visa Signature kỳ 2026-12");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /VCB Visa Signature/);
+  assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+  assert.match(reply.text, /2026-12-15|15\/12/);
+  assert.ok(reply.reply_markup?.inline_keyboard?.length > 0);
+});
+
+test("numeric Auto-Pay cluster names stay on the deterministic fast path", async () => {
+  const traffic = await runDeterministicCommand("Lưu batch VIB Online 2in1 kỳ 2026-12");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /VIB Online 2in1/);
+  assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+});
+
+test("amount-bearing batch prompts stay on the provider tool flow", async () => {
+  network.restore();
+  network = installFetchRecorder([
+    telegramRoute(),
+    { match: isProviderCall, respond: () => Response.json({ choices: [{ message: { role: "assistant", content: "Cần xác nhận batch" } }] }) },
+  ]);
+  const { env } = createFixtureEnv();
+  for (const text of [
+    "Lưu batch VCB Visa Signature kỳ 2026-12: 8.608.133 đ",
+    "Lưu batch VCB Visa Signature 8.608.133 đ kỳ 2026-12",
+    "Nhập batch VCB Visa Signature 500đ kỳ 2026-12",
+    "Nhập batch VCB Visa Signature 500000 kỳ 2026-12",
+  ]) {
+    await sendUpdate(env, textUpdate(text));
+  }
+  assert.ok(network.calls.filter(isProviderCall).length >= 4);
+});
+
 test("/autopay shows every card cluster without AI", async () => {
   const traffic = await runDeterministicCommand("/autopay");
   assert.match(traffic.find((entry) => entry.method === "sendMessage").text, /Fast-Path \(0 token/);
