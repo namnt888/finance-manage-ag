@@ -61,7 +61,7 @@ The full-branch review of `cb5aa8f` requested three additional fixes. The token 
 
 **Fix verification (`4ac2a2c`):** **126/126** full; **35/35** Samsung/ledger/MCP/architecture focused (subset); simulator `all` and `autopay_batch` with zero SQL/outbound; Wrangler dry-run passed. Live Turso writes = **0**; tests used only local fixtures. No production keys were set, no deploy or merge performed.
 
-**Independent re-review:** post-commit account/debt summaries and the GAS recipient now use the signed IDs, including after renames. Legacy yield detection binds each selected ID once and distinguishes groups by topology and historical memos rather than today's names. Final code-review agent verdict on `4ac2a2c`: **APPROVE — no significant issues found in the reviewed changes.** PR #12 remains open per owner.
+**Independent re-review:** post-commit account/debt summaries and the GAS recipient now use the signed IDs, including after renames. Legacy yield detection binds each selected ID once and distinguishes groups by topology and historical memos rather than today's names. Final code-review agent verdict on `4ac2a2c`: **APPROVE — no significant issues found in the reviewed changes.**
 
 ## Final full-branch review follow-up (REQUEST CHANGES)
 
@@ -83,7 +83,9 @@ Independent review of the complete final branch found additional security/correc
 
 Status at that review: **BLOCKED — not merge ready**. See current disposition above.
 
-PR #12 stays open. No merge commit and no production deployment.
+Final follow-up `22c275f` makes all update/delete summaries and GAS targets use frozen account/person IDs, and forces a FULL_SYNC of the previous person/cycle when `is_sync_sheet` is disabled. Full suite **177/177 pass**; Wrangler dry-run **835.01 KiB / 180.60 KiB gzip**; independent final review **APPROVE**.
+
+**Release status:** ready to merge PR #12. No production deployment performed by Phase 2.
 
 ### Verification and independent decision at `15f0ffb`
 
