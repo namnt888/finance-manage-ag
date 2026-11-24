@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import * as analytics from "../src/fullpower.mjs";
+import * as analytics from "../src/analytics/index.mjs";
 import { queryPrimary } from "../src/infrastructure/database/repository.mjs";
 import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 

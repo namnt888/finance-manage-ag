@@ -46,7 +46,7 @@ import { executeD1 } from "./infrastructure/database/d1.mjs";
 import { executePostgres } from "./infrastructure/database/postgres.mjs";
 import { getTursoClient } from "./infrastructure/database/turso.mjs";
 import { executeSqlTransaction, queryNeon, queryPrimary } from "./infrastructure/database/repository.mjs";
-import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
+import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./analytics/index.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay/index.mjs";

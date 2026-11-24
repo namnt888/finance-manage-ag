@@ -1,13 +1,13 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A MERGED (#19); 5B MERGED (#20); 5C ACTIVE`
+> Status: `5A MERGED (#19); 5B MERGED (#20); 5C IMPLEMENTED (review pending)`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
-Phase 5A and 5B are merged. Phase 5C is active on `refactor/phase-5c-analytics-split`.
+Phase 5A and 5B are merged. Phase 5C is implemented on `refactor/phase-5c-analytics-split` and awaits review/merge.
 
 ## Objective
 
@@ -88,6 +88,8 @@ analytics/
   idempotency.mjs
   validation.mjs
 ```
+
+Implemented layout also adds `common.mjs` (shared helpers, `completeness`), `catalog.mjs` (categories/shops/aliases) and `index.mjs` (tool registry wiring and compatibility exports); `statistics.mjs` owns `ping` and `databaseStatus`.
 
 Keep all 46 MCP operations, schemas and response shapes stable.
 

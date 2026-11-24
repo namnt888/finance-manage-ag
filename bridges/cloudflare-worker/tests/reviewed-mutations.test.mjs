@@ -5,7 +5,7 @@ import { createLedgerService } from "../src/ledger/service.mjs";
 import { createTelegramApprovals } from "../src/telegram/approvals.mjs";
 import { queryPrimary, executeSqlTransaction } from "../src/infrastructure/database/repository.mjs";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
-import { runIdempotent, validateWriteArgs } from "../src/fullpower.mjs";
+import { runIdempotent, validateWriteArgs } from "../src/analytics/index.mjs";
 import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 
 function fixture(t) {

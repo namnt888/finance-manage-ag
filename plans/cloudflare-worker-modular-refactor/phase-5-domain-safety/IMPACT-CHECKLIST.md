@@ -25,10 +25,12 @@
 
 ## 5C Analytics
 
-- [ ] all operation names and schemas unchanged
-- [ ] totals/filter/pagination parity
-- [ ] read-only behavior preserved
-- [ ] idempotency/validation compatibility preserved
+- [x] all operation names and schemas unchanged (46 tools, `fnv1a-6655eb31`; `tools` array copied verbatim into `analytics/index.mjs`)
+- [x] totals/filter/pagination parity (131-step golden with raw SQL/params/results)
+- [x] read-only behavior preserved (state-unchanged test; architecture test forbids DML outside `analytics/idempotency.mjs`)
+- [x] idempotency/validation compatibility preserved (golden covers every `runIdempotent` path and `validateWriteArgs` branch)
+- [x] callers rewired: `index.js`, tests, `RELEASE-CHECKLIST.md`, `runtime.mjs` comment; `fullpower.mjs` deleted
+- [x] `analytics/*` imports only `core/*` and siblings; no packages; no migration, new tool or connector
 
 ## Safety for every subphase
 

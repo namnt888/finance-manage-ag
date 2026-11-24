@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
-import { BridgeError as FullpowerBridgeError, MIGRATION_VERSION as FullpowerMigration, SCHEMA_VERSION as FullpowerSchema } from "../src/fullpower.mjs";
+import { BridgeError as FullpowerBridgeError, MIGRATION_VERSION as FullpowerMigration, SCHEMA_VERSION as FullpowerSchema } from "../src/analytics/index.mjs";
 import {
   computeCycleTagJs,
   currentFinanceMonth,
@@ -20,7 +20,7 @@ import { BridgeError, sanitizeDatabaseError } from "../src/core/errors.mjs";
 import { isTimeoutError, withTimeout } from "../src/core/timeout.mjs";
 import { BRIDGE_VERSION, MIGRATION_VERSION, SCHEMA_VERSION, VERSION_INFO } from "../src/core/version.mjs";
 
-test("version identifiers are frozen contract values and fullpower keeps re-exporting them", () => {
+test("version identifiers are frozen contract values and analytics/index keeps the fullpower re-exports", () => {
   assert.equal(BRIDGE_VERSION, "2026.11.23.4");
   assert.equal(SCHEMA_VERSION, "2026.11.23.4");
   assert.equal(MIGRATION_VERSION, "08_add_transaction_idempotency");
@@ -28,7 +28,7 @@ test("version identifiers are frozen contract values and fullpower keeps re-expo
   assert.ok(Object.isFrozen(VERSION_INFO));
   assert.equal(FullpowerSchema, SCHEMA_VERSION);
   assert.equal(FullpowerMigration, MIGRATION_VERSION);
-  assert.equal(FullpowerBridgeError, BridgeError, "fullpower must re-export the single BridgeError class");
+  assert.equal(FullpowerBridgeError, BridgeError, "analytics/index must re-export the single BridgeError class");
 });
 
 test("BridgeError prefixes the code in the message and exposes the bare code", () => {

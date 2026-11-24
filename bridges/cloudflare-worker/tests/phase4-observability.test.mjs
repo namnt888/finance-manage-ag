@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { BridgeError, PublicError, publicErrorCode, publicErrorMessage } from "../src/core/errors.mjs";
 import { createBridgeObserver } from "../src/core/observability.mjs";
 import { VERSION_INFO } from "../src/core/version.mjs";
-import { runIdempotent } from "../src/fullpower.mjs";
+import { runIdempotent } from "../src/analytics/index.mjs";
 import { createMcpRoute } from "../src/http/routes/mcp.mjs";
 import { createTelegramWebhook } from "../src/http/routes/telegram_webhook.mjs";
 import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
