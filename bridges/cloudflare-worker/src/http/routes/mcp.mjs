@@ -1,0 +1,402 @@
+/**
+ * Purpose: Serve MCP JSON-RPC profiles and guarded facade operations.
+ * Owns: Profile schemas, transport headers, request authentication and simulator responses.
+ * Dependencies: Injected registry/dispatcher and pure MCP protocol primitives.
+ * Invariants: Tool names, schemas, fingerprints and confirmation gates remain unchanged; no finance SQL.
+ */
+import { BridgeError } from "../../core/errors.mjs";
+import { BRIDGE_VERSION, SCHEMA_VERSION } from "../../core/version.mjs";
+import { isValidBridgeToken, mcpJsonResponse } from "../../mcp/protocol.mjs";
+import { MCP_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
+  MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
+import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
+
+export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
+  const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
+    name === "ping"
+    || name === "get_finance_health"
+    || name === "get_finance_database_status"
+    || name.startsWith("get_")
+  )));
+
+  const WRITE_FACADE_OPERATIONS = Object.freeze([
+    "seal_account_reconciliation",
+    "set_account_opening_balance",
+    "update_finance_account",
+    "update_finance_cashback_rule",
+    "update_finance_person",
+    "update_finance_deploy_config",
+    "submit_finance_transaction",
+    "submit_finance_transactions_batch",
+    "update_finance_transaction",
+    "delete_finance_transaction",
+    "sync_person_sheet",
+    "save_learned_alias",
+    "create_finance_account",
+    "create_finance_person",
+    "create_finance_category",
+    "create_finance_cashback_rule",
+    "create_finance_shop",
+    "delete_finance_account",
+    "upsert_card_autopay_batch",
+  ]);
+
+  const MCP_READ_TOOLS = [{
+    name: "finance_read",
+    description: "One consolidated read-only action for Finance OS. Pass operations=[{name, arguments}] to run several read tools in one Gemini permission/action. DB balance, debt and cashback values always come from Turso. This action cannot write or sync Sheet.",
+    annotations: {
+      title: "Finance read-only facade",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["operations"],
+      properties: {
+        operations: {
+          type: "array",
+          minItems: 1,
+          maxItems: 12,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name"],
+            properties: {
+              name: { type: "string", enum: READ_FACADE_OPERATIONS },
+              arguments: { type: "object", default: {} },
+            },
+          },
+        },
+      },
+    },
+  }];
+
+  const MCP_WRITE_TOOLS = [{
+    name: "finance_write",
+    description: "One guarded Finance OS mutation action. It runs exactly one supported operation. confirm=false is forced by default and returns a preview; confirm=true is required only after explicit user approval. Transaction writes must return Live DB UUID receipts.",
+    annotations: {
+      title: "Finance guarded mutation facade",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["operation"],
+      properties: {
+        operation: { type: "string", enum: WRITE_FACADE_OPERATIONS },
+        arguments: { type: "object", default: {} },
+        confirm: { type: "boolean", default: false, description: "false=preview only; true=execute after explicit approval" },
+      },
+    },
+  }];
+
+  const MCP_SIMULATE_TOOLS = [{
+    name: "finance_simulate",
+    description: "Read-only Gemini UI/MCP simulator. Returns deterministic fake receipts and never opens Turso, D1, GAS, or any write path. Use before enabling the production Write connector.",
+    annotations: {
+      title: "Finance simulator",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["scenario"],
+      properties: {
+        scenario: {
+          type: "string",
+          enum: ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"],
+        },
+        delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
+      },
+    },
+  }];
+
+  function mcpProfileForPath(pathname) {
+    if (pathname === "/mcp/read") return { kind: "read", tools: MCP_READ_TOOLS, resource: MCP_READ_RESOURCE_URL };
+    if (pathname === "/mcp/write") return { kind: "write", tools: MCP_WRITE_TOOLS, resource: MCP_WRITE_RESOURCE_URL };
+    if (pathname === "/mcp/simulate") return { kind: "simulate", tools: MCP_SIMULATE_TOOLS, resource: MCP_SIMULATE_RESOURCE_URL };
+    return { kind: "full", tools: BRIDGE_TOOLS, resource: MCP_RESOURCE_URL };
+  }
+
+  async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
+    if (profile.kind === "simulate" && toolName === "finance_simulate") {
+      const scenario = String(args.scenario || "").trim();
+      const allowedScenarios = new Set(["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"]);
+      if (!allowedScenarios.has(scenario)) {
+        throw new BridgeError("VALIDATION_ERROR", `Unsupported simulator scenario: ${scenario || "<missing>"}`);
+      }
+      const delayMs = Math.min(1500, Math.max(0, Number.parseInt(String(args.delay_ms || 0), 10) || 0));
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const scenarios = {
+        health: {
+          status: "ok",
+          simulated: true,
+          connector: "simulate",
+          bridge_version: BRIDGE_VERSION,
+          active_database: "simulated-turso",
+          tool_count: 1,
+          database_touched: false,
+        },
+        read_batch: {
+          simulated: true,
+          operation_count: 3,
+          results: [
+            { name: "get_finance_context", result: { accounts: 58, people: 16, categories: 40 } },
+            { name: "get_finance_database_status", result: { active_database: "simulated-turso", connection_status: "connected" } },
+            { name: "get_card_autopay_cycles", result: { cycle_month: "2026-11", cluster_name: "Cụm 4 thẻ VIB", due_date: "2026-11-21", status: "completed" } },
+          ],
+        },
+        write_preview: {
+          simulated: true,
+          operation: "submit_finance_transaction",
+          preview_only: true,
+          database_touched: false,
+          result: { status: "confirmation_required", fake_uuid: "simulated-no-live-id" },
+        },
+        autopay_batch: {
+          simulated: true,
+          operation: "upsert_card_autopay_batch",
+          preview_only: true,
+          database_touched: false,
+          result: {
+            status: "confirmation_required",
+            cycle_month: "2026-12",
+            due_date: "2026-12-15",
+            cluster_name: "VCB Visa Signature",
+            source_bank_name: "Vcb Salad",
+            total_amount: 8608133,
+            items: [{
+              card_account_id: "7543fea2-abf8-421b-8419-cdd5056aa1f6",
+              card_name: "VCB Visa Signature",
+              statement_amount: 8608133,
+            }],
+          },
+        },
+        account_crud: {
+          simulated: true,
+          database_touched: false,
+          lifecycle: [
+            { action: "create", status: "simulated_created", fake_account_id: "sim-account-001" },
+            { action: "update", status: "simulated_updated", fake_account_id: "sim-account-001" },
+            { action: "delete", status: "simulated_deleted", fake_account_id: "sim-account-001" },
+          ],
+        },
+        transaction_pair: {
+          simulated: true,
+          database_touched: false,
+          transfer: {
+            amount: 4200000,
+            source: "VPBank",
+            target: "VIB",
+            fake_source_id: "sim-txn-source",
+            fake_target_id: "sim-txn-target",
+          },
+        },
+      };
+      const selected = scenario === "all"
+        ? Object.fromEntries(Object.entries(scenarios).map(([name, value]) => [name, value]))
+        : scenarios[scenario];
+      return { simulated: true, scenario, delay_ms: delayMs, result: selected, warning: "No Live DB, Turso, D1, GAS, account or transaction was touched." };
+    }
+    if (profile.kind === "read" && toolName === "finance_read") {
+      const operations = Array.isArray(args.operations) ? args.operations : [];
+      if (!operations.length || operations.length > 12) {
+        throw new BridgeError("VALIDATION_ERROR", "finance_read.operations must contain 1-12 operations");
+      }
+      const results = [];
+      for (const operation of operations) {
+        const name = String(operation?.name || "").trim();
+        if (!READ_FACADE_OPERATIONS.includes(name)) {
+          throw new BridgeError("VALIDATION_ERROR", `Read connector does not allow operation: ${name || "<missing>"}`);
+        }
+        const started = performance.now();
+        results.push({
+          name,
+          result: await executeBridgeTool(env, name, operation?.arguments || {}),
+          duration_ms: Math.round(performance.now() - started),
+        });
+      }
+      return { status: "ok", read_only: true, operation_count: results.length, results };
+    }
+    if (profile.kind === "write" && toolName === "finance_write") {
+      const operation = String(args.operation || "").trim();
+      if (!WRITE_FACADE_OPERATIONS.includes(operation)) {
+        throw new BridgeError("VALIDATION_ERROR", `Write connector does not allow operation: ${operation || "<missing>"}`);
+      }
+      const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
+      if (args.confirm === true) operationArgs.confirm = true;
+      else operationArgs.confirm = false;
+      return {
+        operation,
+        preview_only: operationArgs.confirm !== true,
+        result: await executeBridgeTool(env, operation, operationArgs),
+      };
+    }
+    if (profile.kind !== "full") {
+      throw new BridgeError("UNKNOWN_TOOL", `Tool not available on ${profile.kind} connector: ${toolName}`);
+    }
+    return await executeBridgeTool(env, toolName, args);
+  }
+
+  async function handleMcpRequest(request, env, cors) {
+    const profile = mcpProfileForPath(new URL(request.url).pathname);
+    const token = new URL(request.url).searchParams.get("token")
+      || request.headers.get("X-Bridge-Token")
+      || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (env.BRIDGE_API_TOKEN && !await isValidBridgeToken(token, env.BRIDGE_API_TOKEN)) {
+      return mcpJsonResponse({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }, {
+        status: 401,
+        cors,
+        tools: profile.tools,
+        headers: {
+          "WWW-Authenticate": `Bearer resource_metadata="${profile.resource.replace(MCP_RESOURCE_URL, `${MCP_RESOURCE_URL.replace("/mcp", "/.well-known/oauth-protected-resource/mcp")}`)}"`,
+        },
+      });
+    }
+
+    let rpc;
+    try {
+      rpc = await request.json();
+    } catch {
+      return mcpJsonResponse({
+        jsonrpc: "2.0",
+        error: { code: -32700, message: "Parse error" },
+        id: null,
+      }, { cors, tools: profile.tools });
+    }
+    const id = rpc.id ?? null;
+    const method = rpc.method;
+    const params = rpc.params || {};
+
+    if (method === "notifications/initialized" || method === "notifications/cancelled") {
+      return new Response(null, {
+        status: 202,
+        headers: { ...cors, "Cache-Control": "no-store" },
+      });
+    }
+
+    let result;
+    if (method === "initialize") {
+      result = {
+        protocolVersion: MCP_CONTRACT.protocolVersion,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: `finance-manage-ag-${profile.kind}`, version: BRIDGE_VERSION },
+        instructions: profile.kind === "simulate"
+          ? "Use the single finance_simulate action only. Every response is fake and no database/GAS operation occurs."
+          : profile.kind === "read"
+          ? "Use the single finance_read action with operations[] for all read-only queries. Batch up to 12 reads in one permission action."
+          : profile.kind === "write"
+            ? "Use the single finance_write action. Omit confirm or set confirm=false for preview; execute only after explicit user approval."
+            : "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change.",
+        _meta: {
+          bridge_version: BRIDGE_VERSION,
+          schema_version: SCHEMA_VERSION,
+          connector: profile.kind,
+          tool_count: profile.tools.length,
+          registry_fingerprint: registryFingerprint(profile.tools),
+        },
+      };
+    } else if (method === "ping") {
+      result = {
+        status: "ok",
+        bridge_version: BRIDGE_VERSION,
+        schema_version: SCHEMA_VERSION,
+        connector: profile.kind,
+        tool_count: profile.tools.length,
+        registry_fingerprint: registryFingerprint(profile.tools),
+        server_time: new Date().toISOString(),
+        database_independent: true,
+      };
+    } else if (method === "tools/list") {
+      result = {
+        tools: profile.tools,
+        _meta: {
+          bridge_version: BRIDGE_VERSION,
+          schema_version: SCHEMA_VERSION,
+          connector: profile.kind,
+          tool_count: profile.tools.length,
+          registry_fingerprint: registryFingerprint(profile.tools),
+        },
+      };
+    } else if (method === "tools/call") {
+      const toolName = params.name;
+      const args = params.arguments || {};
+      let payload;
+      try {
+        payload = await executeMcpFacadeTool(env, profile, toolName, args);
+      } catch (err) {
+        const message = String(err?.message || err);
+        const errorCode = err?.code || (message.match(/^([A-Z][A-Z0-9_]{2,}):/) || [])[1] || "TOOL_EXECUTION_ERROR";
+        const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
+        return mcpJsonResponse({
+          jsonrpc: "2.0",
+          error: {
+            code: rpcCode,
+            message,
+            data: {
+              error_code: errorCode,
+              tool: toolName,
+              bridge_version: BRIDGE_VERSION,
+              registry_fingerprint: registryFingerprint(profile.tools),
+              reconnect_required: errorCode === "UNKNOWN_TOOL",
+              hint: errorCode === "UNKNOWN_TOOL"
+                ? "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
+                : undefined,
+            },
+          },
+          id,
+        }, { cors, tools: profile.tools });
+      }
+      result = {
+        content: [{ type: "text", text: JSON.stringify(payload) }],
+      };
+    } else {
+      return mcpJsonResponse({
+        jsonrpc: "2.0",
+        error: { code: -32601, message: `Method not found: ${method}` },
+        id,
+      }, { cors, tools: profile.tools });
+    }
+
+    return mcpJsonResponse({ jsonrpc: "2.0", id, result }, { cors, tools: profile.tools });
+  }
+
+  /** Validates MCP bearer tokens and JSON-RPC; mutations/timeouts are delegated to guarded services. */
+  return async function handleMcpRoute(request, env, cors) {
+    if (request.method === "POST") {
+      return await handleMcpRequest(request, env, cors);
+    }
+    if (request.method === "DELETE") {
+      return new Response(null, { status: 204, headers: cors });
+    }
+    if (request.method === "GET" && (request.headers.get("Accept") || "").includes("text/html")) {
+      return new Response(`<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Finance Manage Ag Bridge</title></head>
+<body style="font-family:system-ui;max-width:720px;margin:4rem auto;padding:0 1rem;line-height:1.55">
+<h1>Finance Manage Ag Bridge đang hoạt động</h1>
+<p>URL này là endpoint MCP Streamable HTTP, không phải trang web thao tác.</p>
+<p>Connector phải cấu hình URL dưới dạng:</p>
+<pre style="padding:1rem;background:#f3f4f6;overflow:auto">${MCP_RESOURCE_URL}</pre>
+<p>Nếu connector yêu cầu xác thực, hệ thống sẽ tự mở OAuth hoặc yêu cầu nhập <code>BRIDGE_API_TOKEN</code>.</p>
+<p>Phiên bản: <strong>${BRIDGE_VERSION}</strong> · Backend chính: <strong>Turso/libSQL</strong></p>
+</body></html>`, {
+        status: 200,
+        headers: { ...cors, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    return new Response(JSON.stringify({ error: "Method Not Allowed: use POST /mcp" }), {
+      status: 405,
+      headers: { ...cors, Allow: "POST, DELETE, OPTIONS", "Content-Type": "application/json" },
+    });
+  };
+}

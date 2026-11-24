@@ -55,6 +55,25 @@ test("all ledger commands preview without a key claim, DML or outbound side effe
   assert.equal(network.calls.length, 0);
 });
 
+test("Samsung provider failures return compact errors without provider content or ledger writes", async (t) => {
+  let attempts = 0;
+  const { db, DB, network, post } = await fixture(t, [{
+    match: ({ host }) => host === "api.mistral.ai",
+    respond: () => ++attempts === 1
+      ? new Response("private provider body", { status: 503, headers: { "X-Private": "private provider header" } })
+      : Response.json({ choices: [{ message: { content: "private provider body" } }] }),
+  }]);
+  const before = stateFingerprint(db);
+  const response = await post("/webhook/samsung", { text: "fixture" }, 500);
+  assert.deepEqual(response, { error: "Mistral HTTP 503" });
+  assert.ok(!JSON.stringify(response).includes("private provider"));
+  const invalid = await post("/webhook/samsung", { text: "fixture" }, 500);
+  assert.deepEqual(invalid, { error: "Mistral returned an invalid draft" });
+  assert.equal(stateFingerprint(db), before);
+  assert.ok(!DB.log.some((entry) => entry.write));
+  assert.equal(network.calls.length, 2);
+});
+
 for (const path of ["/api/submit-txn", "/webhook/samsung"]) {
   test(`${path}: only explicit request confirmation can produce a receipt`, async (t) => {
     // Parsed fields, even a model-generated confirm:true, are never authorization.

@@ -1,7 +1,7 @@
 # Phase 3 — Telegram and HTTP Transport Split
 
 > Branch: `refactor/phase-3-telegram-http-split`
-> Status: `READY FOR IMPLEMENTATION`
+> Status: `IMPLEMENTED — INDEPENDENT REVIEW PENDING`
 > Prerequisite: Phase 2 merged in PR #12 (`fa00523`)
 
 ## Objective
@@ -52,6 +52,8 @@ http/
 ```
 
 `index.js` must only compose dependencies and dispatch fetch/scheduled events.
+The implementation also moves the finance read/admin/reconciliation dispatch and base MCP registry out of
+`index.js` to satisfy that requirement without changing their underlying financial logic.
 
 ## Mandatory invariants
 
