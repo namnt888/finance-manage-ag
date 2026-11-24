@@ -23,12 +23,14 @@ cd bridges/cloudflare-worker
 node --test --test-force-exit tests/architecture.test.mjs tests/phase1-contract.test.mjs tests/phase1-telegram.test.mjs tests/phase2-ledger.test.mjs tests/bridge-upgrade.test.mjs
 node --test --test-force-exit tests/*.test.mjs
 CI=1 WRANGLER_SEND_METRICS=false npx --no-install wrangler deploy --dry-run
-# Start a loopback-only Wrangler with --local --env-file ../../.env.local first.
-MCP_ENDPOINT=http://127.0.0.1:<port>/mcp node --env-file=../../.env.local "$(command -v npm)" run smoke:mcp
+# Start a loopback-only Wrangler on port 18881 with --local --env-file ../../.env.local first.
+MCP_ENDPOINT=http://127.0.0.1:18881/mcp node --env-file=../../.env.local "$(command -v npm)" run smoke:mcp
 ```
 
 - Focused suite: **101/101 passed** before review.
 - Full suite: **191/191 passed** before review.
+- Database fallback/ledger reliability subset: **53/53 passed**.
+- Real abort-signal timing against mock providers: Samsung/model discovery aborted after **10,024 ms**.
 - Differential: **22** read/preview fixture cases match `main`, with 0 SQL writes and 0 outbound calls.
 - Local smoke: Turso connected, fallback false, health `ok`, Auto-Pay `confirmation_required`; no live transaction written.
 - Wrangler dry-run: passed, no deployment.

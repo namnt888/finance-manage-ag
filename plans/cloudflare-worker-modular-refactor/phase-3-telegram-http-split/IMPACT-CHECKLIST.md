@@ -36,5 +36,6 @@
 - [x] No real Telegram/GAS/AI provider call in tests; local mock/fixture data only.
 - [x] No production deploy; the unrelated snapshot remains untouched and must not be staged.
 - [ ] Independent full-diff review and post-review matrix.
-- [ ] Production prerequisite: live Turso lacks `transactions.idempotency_key`; separately review/authorize the migration.
+- [ ] Production prerequisite: live Turso lacks `transactions.idempotency_key`; separately review/authorize
+  [`08_add_transaction_idempotency.sql`](../../../database/d1/08_add_transaction_idempotency.sql).
 - [ ] Merge: user chose to keep the PR open because a push to `main` triggers the deploy workflow.

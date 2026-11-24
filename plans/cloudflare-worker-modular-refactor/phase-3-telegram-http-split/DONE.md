@@ -31,6 +31,7 @@ requests/scheduled events. Ledger logic, schemas, provider routing and MCP/OAuth
 
 - Full tests: **191/191** before review.
 - Focused Telegram/ledger/Auto-Pay/MCP/OAuth/architecture: **101/101**.
+- Database fallback/ledger reliability subset: **53/53**; mock AI calls aborted after **10,024 ms**.
 - Simulator: seven scenarios, including `all` and `autopay_batch`; 0 DB/outbound calls.
 - MCP local Worker + live Turso smoke: connected, fallback false, health `ok`, Auto-Pay preview `confirmation_required`.
 - D1 differential against `main`: **22** matching read/preview cases, no writes or outbound calls.
@@ -42,13 +43,14 @@ requests/scheduled events. Ledger logic, schemas, provider routing and MCP/OAuth
 - Live Turso writes/DDL: **0**; fixture writes use isolated D1 only. No real Telegram/GAS/AI provider calls in tests.
 - Read-only live schema inspection shows `transactions.idempotency_key` is **absent**. Phase 2 ledger write/mutation and
   `/undo` queries reference that column and may fail until an independently reviewed migration is applied. No migration
-  was performed in this phase.
+  was performed in this phase. The existing candidate is
+  [`08_add_transaction_idempotency.sql`](../../../database/d1/08_add_transaction_idempotency.sql); review it separately before use.
 - The unrelated `dashboards/_data/neon_snapshot.json` change is not part of this phase.
 
 ## Line count and rollout
 
 - `index.js`: **4,997 → 290**, delta **−4,707 lines**. The larger reduction also moves existing finance reads and the
   registry so the entry point is composition/dispatch only.
-- PR: pending creation; independent review pending.
+- PR: [#14](https://github.com/namnt888/finance-manage-ag/pull/14); independent review pending.
 - Merge: **not performed** — user chose to keep the PR open because the main-branch push triggers production deployment.
 - Production deployment: **not performed**.
