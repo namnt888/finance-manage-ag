@@ -1,6 +1,6 @@
 # Phase 3 — Completion Report
 
-> Implementation, independent review and post-review validation complete. PR remains open at the owner's request.
+> Status: `DONE — REVIEW APPROVED — MERGED` · PR #14 · Merge: `7e441d9`.
 
 ## Summary
 
@@ -52,5 +52,5 @@ requests/scheduled events. Ledger logic, schemas, provider routing and MCP/OAuth
 - `index.js`: **4,997 → 290**, delta **−4,707 lines**. The larger reduction also moves existing finance reads and the
   registry so the entry point is composition/dispatch only.
 - PR: [#14](https://github.com/namnt888/finance-manage-ag/pull/14); independent review approved.
-- Merge: **not performed** — user chose to keep the PR open because the main-branch push triggers production deployment.
-- Production deployment: **not performed**.
+- Merge: PR #14 / `7e441d9`.
+- Production deployment: GitHub Actions `Deploy Finance Bridge` run `45332957625` completed successfully after the Turso idempotency migration was applied.
