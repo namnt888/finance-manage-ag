@@ -4,6 +4,8 @@
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
+Current progress: **75% of planned phases complete (3 / 4)**. See [PROGRESS.md](PROGRESS.md) for metrics, large-module risks and MCP recommendations.
+
 ## 1. Why this sprint exists
 
 The Worker entry point is currently `7,000` lines and the `src/` directory is about `11.3k` lines. This is already beyond the safe size for one primary module.
