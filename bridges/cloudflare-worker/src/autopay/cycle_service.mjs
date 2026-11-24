@@ -1,0 +1,361 @@
+/**
+ * Purpose: Own persisted Auto-Pay cycle state.
+ * Owns: Lazy card_autopay_* table guard, cycle-row creation, the get/upsert MCP handlers and the small cycle status
+ * transitions (funded, skipped zero, notified stage) used by Telegram callbacks and cron.
+ * Dependencies: Injected primary query, SQL transaction executor, writable-primary guard and cycle resolver;
+ * core/errors; Auto-Pay schemas and resolver helpers.
+ * Invariants: confirm !== true performs no DDL/DML. Confirmed saves write the cycle and every cluster card item in one
+ * SQL transaction; a completed cycle stays completed and a paid item stays paid. Status updates are idempotent
+ * absolute assignments, so a repeated Telegram click rewrites the same state.
+ */
+import { PublicError } from "../core/errors.mjs";
+import { formatZodIssues, getCyclesSchema, upsertBatchSchema } from "./schemas.mjs";
+import { getVnDateParts, normText, roundUpTopup, ZERO_DEBT_NOTE } from "./cycle_resolver.mjs";
+
+const NOTIFIED_STAGE_STATEMENTS = {
+  "T-10": (cycleId) => ({
+    sql: "UPDATE public.card_autopay_cycles SET last_notified_stage = 'T-10', updated_at = datetime('now') WHERE id = $1",
+    params: [cycleId],
+  }),
+  "T-0_17H": (cycleId) => ({
+    sql: "UPDATE public.card_autopay_cycles SET last_notified_stage = 'T-0_17H', updated_at = datetime('now') WHERE id = $1",
+    params: [cycleId],
+  }),
+};
+
+export function createCycleService({ queryPrimary, executeSqlTransaction, assertPrimaryWritable, resolver }) {
+  let tablesEnsured = false;
+
+  /** Idempotent CREATE TABLE IF NOT EXISTS guard, run at most once per service instance. */
+  async function ensureAutopayTables(env) {
+    if (tablesEnsured) return;
+    await executeSqlTransaction(env, [
+      {
+        sql: `CREATE TABLE IF NOT EXISTS public.card_autopay_cycles (
+          id TEXT PRIMARY KEY,
+          cycle_month TEXT NOT NULL,
+          cluster_key TEXT NOT NULL,
+          cluster_name TEXT NOT NULL,
+          source_bank_id TEXT,
+          payment_due_day INTEGER NOT NULL,
+          due_date TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'missing_batch',
+          total_amount REAL DEFAULT 0,
+          funded_confirmed_at TEXT,
+          completed_at TEXT,
+          last_notified_stage TEXT,
+          notes TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          UNIQUE(cycle_month, cluster_key)
+        )`,
+        params: [],
+      },
+      {
+        sql: `CREATE TABLE IF NOT EXISTS public.card_autopay_items (
+          id TEXT PRIMARY KEY,
+          cycle_id TEXT NOT NULL,
+          card_account_id TEXT NOT NULL,
+          statement_amount REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          bank_out_txn_id TEXT,
+          card_in_txn_id TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          UNIQUE(cycle_id, card_account_id)
+        )`,
+        params: [],
+      },
+    ]);
+    tablesEnsured = true;
+  }
+
+  /** Inserts (INSERT OR IGNORE) the missing_batch row for a discovered cluster and returns its id; no-op when present. */
+  async function ensureCycleRow(env, cluster) {
+    if (cluster.cycle_id) return cluster.cycle_id;
+    const cycleId = crypto.randomUUID();
+    await executeSqlTransaction(env, [
+      {
+        sql: `INSERT OR IGNORE INTO public.card_autopay_cycles
+                (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, 'missing_batch', 0)`,
+        params: [
+          cycleId,
+          cluster.cycle_month,
+          cluster.cluster_key,
+          cluster.cluster_name,
+          cluster.source_bank_id,
+          cluster.payment_due_day,
+          cluster.due_date,
+        ],
+      },
+    ]);
+    const rows = await queryPrimary(
+      env,
+      "SELECT id FROM public.card_autopay_cycles WHERE cycle_month = $1 AND cluster_key = $2 LIMIT 1",
+      [cluster.cycle_month, cluster.cluster_key],
+    );
+    cluster.cycle_id = rows?.[0]?.id || cycleId;
+    return cluster.cycle_id;
+  }
+
+  /**
+   * MCP get_card_autopay_cycles. Read-only, no confirmation. due_date (YYYY-MM-DD) wins over cycle_month (YYYY-MM);
+   * with neither, from_due_date (default: today in Vietnam) selects the upcoming view. cluster_filter is accent-folded.
+   */
+  async function handleGetCycles(env, rawArgs) {
+    const parsed = getCyclesSchema.safeParse(rawArgs || {});
+    if (!parsed.success) throw new PublicError(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
+    const fromDueDate = parsed.data.from_due_date || (!parsed.data.cycle_month && !parsed.data.due_date ? getVnDateParts().isoDate : null);
+    const cycleMonth = parsed.data.due_date?.slice(0, 7) || parsed.data.cycle_month || null;
+    let clusters = cycleMonth
+      ? await resolver.discoverCardClusters(env, cycleMonth)
+      : (await resolver.discoverUpcomingClusters(env, null, new Date(), fromDueDate)).clusters;
+    if (parsed.data.due_date) {
+      clusters = clusters.filter((cluster) => cluster.due_date === parsed.data.due_date);
+    }
+    if (parsed.data.cluster_filter) {
+      const f = normText(parsed.data.cluster_filter);
+      clusters = clusters.filter((c) =>
+        normText(c.cluster_name).includes(f)
+        || normText(c.source_bank_name || "").includes(f)
+        || c.cards.some((card) => normText(card.card_name).includes(f))
+      );
+    }
+    return {
+      cycle_month: cycleMonth,
+      due_date: parsed.data.due_date || null,
+      from_due_date: fromDueDate,
+      cluster_count: clusters.length,
+      clusters,
+    };
+  }
+
+  /**
+   * MCP upsert_card_autopay_batch (also the Telegram wizard's save). cycle_month is the payment-due month, inferred
+   * from due_date, else the current Vietnam month. confirm !== true returns a confirmation_required preview with no
+   * DDL/DML/GAS/Telegram side effect. confirm=true asserts the primary is writable, then upserts the cycle and all
+   * cluster card items in one transaction (cards not provided are stored as 0 / skipped). Re-sending the same batch is
+   * an idempotent upsert keyed by (cycle_month, cluster_key) and (cycle_id, card_account_id).
+   */
+  async function handleUpsertBatch(env, rawArgs) {
+    const parsed = upsertBatchSchema.safeParse(rawArgs || {});
+    if (!parsed.success) throw new PublicError(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
+    const input = parsed.data;
+    const cycleMonth = input.due_date?.slice(0, 7) || input.cycle_month || getVnDateParts().cycleMonth;
+    const clusters = await resolver.discoverCardClusters(env, cycleMonth);
+
+    const rootCardName = String(input.account_name || input.card_name || "").trim();
+    const rootCardId = String(input.card_account_id || "").trim();
+    const rootAmount = input.statement_amount ?? input.amount;
+    const rawItems = [...(input.items || []), ...(input.entries || []), ...(input.cards || [])];
+    if (!rawItems.length && (rootCardName || rootCardId) && rootAmount !== undefined) {
+      rawItems.push({
+        ...(rootCardId ? { card_account_id: rootCardId } : { card_name: rootCardName }),
+        statement_amount: rootAmount,
+      });
+    }
+    if (!rawItems.length && (input.cluster_key || rootCardName || rootCardId)) {
+      throw new PublicError("VALIDATION_ERROR: statement_amount: Required for single-card root shorthand; or provide items/entries/cards");
+    }
+    if (!rawItems.length) {
+      throw new PublicError("VALIDATION_ERROR: items: Required (or entries/cards); alternative root fields: account_name/card_account_id + statement_amount");
+    }
+
+    const resolvedItems = [];
+    let matchedCluster = input.cluster_key
+      ? clusters.find((cluster) => cluster.cluster_key === input.cluster_key) || null
+      : null;
+    if (input.cluster_key && !matchedCluster) {
+      throw new PublicError(`Cluster not found for cycle ${cycleMonth}: ${input.cluster_key}`);
+    }
+    for (const item of rawItems) {
+      const wantedName = normText(item.card_name || item.account_name);
+      const wantedId = String(item.card_account_id || "").trim();
+      const amount = item.statement_amount ?? item.amount;
+      if ((!wantedName && !wantedId) || amount === undefined) {
+        throw new PublicError("VALIDATION_ERROR: each item requires card_name/account_name/card_account_id and amount/statement_amount");
+      }
+      let foundCard = null;
+      let foundCluster = null;
+      for (const cl of matchedCluster ? [matchedCluster] : clusters) {
+        const exact = cl.cards.find((c) =>
+          (wantedId && String(c.card_account_id) === wantedId)
+          || (wantedName && normText(c.card_name) === wantedName));
+        const partial = exact || (wantedName
+          ? cl.cards.find((c) => normText(c.card_name).includes(wantedName))
+          : null);
+        if (partial) {
+          foundCard = partial;
+          foundCluster = cl;
+          break;
+        }
+      }
+      if (!foundCard || !foundCluster) {
+        throw new PublicError(`Card not found or missing payment_due_day: ${item.card_name || item.account_name || item.card_account_id}`);
+      }
+      if (!matchedCluster) matchedCluster = foundCluster;
+      else if (matchedCluster.cluster_key !== foundCluster.cluster_key) {
+        throw new PublicError(`Cards belong to different clusters (${matchedCluster.cluster_name} vs ${foundCluster.cluster_name}). Submit one cluster per batch.`);
+      }
+      resolvedItems.push({ card_account_id: foundCard.card_account_id, card_name: foundCard.card_name, amount: Number(amount) });
+    }
+    if (input.due_date && matchedCluster.due_date !== input.due_date) {
+      throw new PublicError(`DUE_DATE_MISMATCH: ${matchedCluster.cluster_name} resolves to ${matchedCluster.due_date}, not ${input.due_date}`);
+    }
+
+    let sourceBankId = matchedCluster.source_bank_id;
+    let sourceBankName = matchedCluster.source_bank_name;
+    const sourceBankRef = input.source_bank_name || input.source_account_name || input.source_account || null;
+    if (input.source_bank_id || sourceBankRef) {
+      const bRows = await queryPrimary(
+        env,
+        `SELECT id, name
+         FROM public.accounts
+         WHERE type = 'bank' AND is_active = 1
+           AND (($1 <> '' AND CAST(id AS TEXT) = $1) OR ($2 <> '' AND LOWER(name) = LOWER(TRIM($2))))
+         LIMIT 1`,
+        [input.source_bank_id || "", sourceBankRef || ""],
+      );
+      if (!bRows.length) throw new PublicError(`Source bank not found: ${input.source_bank_id || sourceBankRef}`);
+      sourceBankId = bRows[0].id;
+      sourceBankName = bRows[0].name;
+    }
+
+    const amountByCardId = new Map(resolvedItems.map((i) => [i.card_account_id, i.amount]));
+    const fullClusterItems = matchedCluster.cards.map((c) => {
+      const amt = amountByCardId.has(c.card_account_id) ? amountByCardId.get(c.card_account_id) : 0;
+      return {
+        card_account_id: c.card_account_id,
+        card_name: c.card_name,
+        statement_amount: amt,
+        zero_debt_reminder: amt <= 0 ? ZERO_DEBT_NOTE : null,
+      };
+    });
+    const totalAmount = fullClusterItems.reduce((sum, i) => sum + i.statement_amount, 0);
+    const exactShortfall = Math.max(0, Math.round(totalAmount - matchedCluster.bank_own_balance));
+    const roundedShortfall = roundUpTopup(exactShortfall);
+
+    if (input.confirm !== true) {
+      return {
+        status: "confirmation_required",
+        cycle_month: cycleMonth,
+        cluster_key: matchedCluster.cluster_key,
+        cluster_name: matchedCluster.cluster_name,
+        due_date: matchedCluster.due_date,
+        source_bank_name: sourceBankName,
+        total_amount: totalAmount,
+        bank_own_balance: matchedCluster.bank_own_balance,
+        exact_shortfall: exactShortfall,
+        rounded_shortfall: roundedShortfall,
+        items: fullClusterItems,
+        warning: "No data changed. Review items (all cluster cards included), then repeat with confirm=true.",
+      };
+    }
+
+    await assertPrimaryWritable(env);
+    await ensureAutopayTables(env);
+    const cycleId = matchedCluster.cycle_id || crypto.randomUUID();
+    const statements = [
+      {
+        sql: `INSERT INTO public.card_autopay_cycles
+                (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, 'batch_ready', $8, $9, datetime('now'))
+              ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET
+                cluster_name = excluded.cluster_name,
+                source_bank_id = excluded.source_bank_id,
+                payment_due_day = excluded.payment_due_day,
+                due_date = excluded.due_date,
+                total_amount = excluded.total_amount,
+                status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
+                notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
+                updated_at = datetime('now')`,
+        params: [
+          cycleId,
+          cycleMonth,
+          matchedCluster.cluster_key,
+          matchedCluster.cluster_name,
+          sourceBankId,
+          matchedCluster.payment_due_day,
+          matchedCluster.due_date,
+          totalAmount,
+          input.notes || null,
+        ],
+      },
+    ];
+
+    const existingRow = await queryPrimary(
+      env,
+      "SELECT id FROM public.card_autopay_cycles WHERE cycle_month = $1 AND cluster_key = $2 LIMIT 1",
+      [cycleMonth, matchedCluster.cluster_key],
+    );
+    const effectiveCycleId = existingRow?.[0]?.id || cycleId;
+
+    for (const item of fullClusterItems) {
+      statements.push({
+        sql: `INSERT INTO public.card_autopay_items
+                (id, cycle_id, card_account_id, statement_amount, status)
+              VALUES ($1, $2, $3, $4, $5)
+              ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET
+                statement_amount = excluded.statement_amount,
+                status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END`,
+        params: [
+          crypto.randomUUID(),
+          effectiveCycleId,
+          item.card_account_id,
+          item.statement_amount,
+          item.statement_amount > 0 ? "pending" : "skipped",
+        ],
+      });
+    }
+    await executeSqlTransaction(env, statements);
+
+    return {
+      status: "saved",
+      cycle_id: effectiveCycleId,
+      cycle_month: cycleMonth,
+      cluster_key: matchedCluster.cluster_key,
+      cluster_name: matchedCluster.cluster_name,
+      due_date: matchedCluster.due_date,
+      source_bank_name: sourceBankName,
+      total_amount: totalAmount,
+      exact_shortfall: exactShortfall,
+      rounded_shortfall: roundedShortfall,
+      items: fullClusterItems,
+    };
+  }
+
+  /** Reads one cycle row by id; returns the raw row array so callers keep their not-found branches. */
+  async function getCycleRows(env, cycleId) {
+    return queryPrimary(env, "SELECT * FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1", [cycleId]);
+  }
+
+  /** Telegram "Đã đủ tiền": absolute status=funded_ready; repeat clicks only refresh the timestamps. */
+  async function markFunded(env, cycleId) {
+    await executeSqlTransaction(env, [{
+      sql: "UPDATE public.card_autopay_cycles SET status = 'funded_ready', funded_confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = $1",
+      params: [cycleId],
+    }]);
+  }
+
+  /** "Kỳ này không nợ" or a zero-total wizard batch: absolute status=skipped_zero, so 17:00 sends no reminder. */
+  async function markSkippedZero(env, cycleId) {
+    await executeSqlTransaction(env, [{
+      sql: "UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = $1",
+      params: [cycleId],
+    }]);
+  }
+
+  /** Records the last reminder stage (T-10, T-1_08H, T-0_08H, T-0_17H) after its Telegram message was sent. */
+  async function recordNotifiedStage(env, cycleId, stageTag) {
+    const statement = NOTIFIED_STAGE_STATEMENTS[stageTag]?.(cycleId) ?? {
+      sql: "UPDATE public.card_autopay_cycles SET last_notified_stage = $1, updated_at = datetime('now') WHERE id = $2",
+      params: [stageTag, cycleId],
+    };
+    await executeSqlTransaction(env, [statement]);
+  }
+
+  return {
+    ensureAutopayTables, ensureCycleRow, handleGetCycles, handleUpsertBatch,
+    getCycleRows, markFunded, markSkippedZero, recordNotifiedStage,
+  };
+}

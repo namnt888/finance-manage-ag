@@ -111,7 +111,8 @@ test("mcp/protocol.mjs depends only on core/* and the pure registry contract", (
 });
 
 test("dependency-injected feature modules never import infrastructure directly", () => {
-  const injected = ["fullpower.mjs", "autopay_cycle.mjs", "finance_create.mjs", "system_automation.mjs", "submission_pipeline.mjs", "telegram_balance.mjs"];
+  const injected = ["fullpower.mjs", "finance_create.mjs", "system_automation.mjs", "submission_pipeline.mjs", "telegram_balance.mjs",
+    ...[...graph.keys()].filter((file) => inDir(file, "autopay"))];
   for (const file of injected) {
     for (const edge of graph.get(file) ?? []) assert.ok(!inDir(edge, "infrastructure"), `${file} must receive database access by injection, not import ${edge}`);
   }
@@ -126,13 +127,25 @@ test("transport modules use injected services, not ledger or infrastructure inte
   }
 });
 
+test("Auto-Pay modules depend only on core primitives, zod and Auto-Pay siblings", () => {
+  const modules = [...graph.keys()].filter((file) => inDir(file, "autopay"));
+  assert.deepEqual(modules.sort(), ["autopay/cron.mjs", "autopay/cycle_resolver.mjs", "autopay/cycle_service.mjs", "autopay/index.mjs",
+    "autopay/payment_service.mjs", "autopay/schemas.mjs", "autopay/telegram.mjs"]);
+  for (const file of modules) {
+    for (const edge of graph.get(file)) assert.ok(inDir(edge, "core") || inDir(edge, "autopay"), `${file} -> ${edge}`);
+    assert.deepEqual(external.get(file), file === "autopay/schemas.mjs" ? ["zod"] : [], `${file} packages`);
+  }
+  assert.ok(!fs.existsSync(path.join(srcDir, "autopay_cycle.mjs")) && !fs.existsSync(path.join(srcDir, "autopay_payment.mjs")));
+});
+
 test("transport and protocol modules do not own finance SQL", () => {
   const table = String.raw`(?:public\.)?["\x60\[]?(?:transactions|accounts|account_relationships|people|categories|shops|cashback_entries|cashback_rules|cashback_cycles|batch_items|batches|services|subscriptions|card_autopay_cycles|card_autopay_items|finance_idempotency|transaction_audit_log|admin_audit_log|reconciliation_checkpoints|deploy_configs|agent_aliases|v_(?:account|person|card|transactions)_[a-z_]*)\b`;
   const financeSql = new RegExp(String.raw`\b(?:(?:select|with)\b[\s\S]*?\b(?:from|join)\s+${table}|insert\b[\s\S]*?\binto\s+${table}|delete\s+from\s+${table}|update\s+${table}[\s\S]*?\bset\b)`, "i");
   const hasFinancialSql = (source) => [...source.matchAll(/(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1/g)]
     .some((match) => financeSql.test(match[0]));
   for (const file of files.map(rel)) {
-    if (!["telegram", "http/routes", "mcp", "samsung"].some((dir) => inDir(file, dir))) continue;
+    const autopayPresentation = ["autopay/telegram.mjs", "autopay/cron.mjs"].includes(file);
+    if (!autopayPresentation && !["telegram", "http/routes", "mcp", "samsung"].some((dir) => inDir(file, dir))) continue;
     const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
     assert.ok(!hasFinancialSql(source), `${file} contains financial SQL`);
   }
@@ -190,9 +203,8 @@ test("route and finance modules expose one public entry point", () => {
 });
 
 test("module line budgets prevent new or growing oversized files", () => {
-  // Finance Bridge owns these legacy exceptions: split Auto-Pay scheduling, analytics, and finance reads respectively.
+  // Finance Bridge owns these legacy exceptions: split analytics and finance reads respectively.
   const legacyBudgets = new Map([
-    ["autopay_cycle.mjs", 1307],
     ["fullpower.mjs", 1280],
     ["finance/reads.mjs", 827],
   ]);

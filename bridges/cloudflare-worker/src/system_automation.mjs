@@ -2,7 +2,7 @@
  * Dependencies: Injected database, ledger and Telegram services.
  * Invariants: Unreadable settings stop automation; monthly service transfers are atomic, keyed ledger operations.
  */
-import { getVnDateParts, roundUpTopup } from "./autopay_cycle.mjs";
+import { getVnDateParts, roundUpTopup } from "./autopay/index.mjs";
 import { BridgeError } from "./core/errors.mjs";
 import { z } from "zod";
 

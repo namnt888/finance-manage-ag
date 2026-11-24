@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
-import { createAutopayCycleTools } from "../src/autopay_cycle.mjs";
+import { createAutopayCycleTools } from "../src/autopay/index.mjs";
 import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 import { MCP_CONTRACT, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
 import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation, isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "../src/telegram_balance.mjs";
@@ -1304,7 +1304,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
 });
 
 test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible, and round topup", async () => {
-  const { roundUpTopup } = await import("../src/autopay_cycle.mjs");
+  const { roundUpTopup } = await import("../src/autopay/index.mjs");
   assert.equal(roundUpTopup(0), 0);
   assert.equal(roundUpTopup(42100), 50000);
   assert.equal(roundUpTopup(2999000), 3000000);

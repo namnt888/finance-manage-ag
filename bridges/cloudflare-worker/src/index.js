@@ -38,7 +38,7 @@ import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
 import { runtimeConfig as config } from "./infrastructure/config.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { createTelegramApprovals } from "./telegram/approvals.mjs";
-import { autopayTransactions, readAutopayPayment } from "./autopay_payment.mjs";
+import { autopayTransactions, readAutopayPayment } from "./autopay/payment_service.mjs";
 import { BRIDGE_VERSION } from "./core/version.mjs";
 import { isoDateTodayVietnam, normalizeOccurredAt } from "./core/dates.mjs";
 import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useTurso } from "./infrastructure/database/runtime.mjs";
@@ -49,7 +49,7 @@ import { executeSqlTransaction, queryNeon, queryPrimary } from "./infrastructure
 import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./fullpower.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
-import { createAutopayCycleTools, getVnDateParts } from "./autopay_cycle.mjs";
+import { createAutopayCycleTools, getVnDateParts } from "./autopay/index.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
 /**

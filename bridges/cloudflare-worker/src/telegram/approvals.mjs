@@ -7,7 +7,7 @@
  */
 import { stableStringify } from "../core/canonical_json.mjs";
 import { base64UrlEncode } from "../core/base64url.mjs";
-import { autopayCommitFence, readAutopayPayment } from "../autopay_payment.mjs";
+import { autopayCommitFence, readAutopayPayment } from "../autopay/payment_service.mjs";
 
 export function telegramChatAllowed(chatId, configuredChatId, allowedChatIds) {
   return Number.isSafeInteger(chatId) && [configuredChatId, allowedChatIds]
