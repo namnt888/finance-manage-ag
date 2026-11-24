@@ -6,16 +6,16 @@ Updated: 2026-11-24
 
 | Measure | Current | Target | Status |
 |---|---:|---:|---|
-| Planned phases completed | 3 / 4 | 4 / 4 | 75% |
+| Planned phases completed | 4 / 4 | 4 / 4 | 100% |
 | `index.js` lines | 290 | <= 300 | Achieved |
 | `index.js` reduction | 6,710 / 7,000 | composition-only | 95.9% reduced |
-| Full Worker tests | 191 / 191 | 100% | Pass |
+| Full Worker tests | 260 / 260 | 100% | Pass |
 | MCP tools | 46 | preserve contract | Stable |
 | Registry fingerprint | `fnv1a-6655eb31` | preserve unless approved | Stable |
 | Production deploy after P3 | success | smoke pass | Pass |
-| Phase 4 production hardening | not started | complete | In progress |
+| Phase 4 production hardening | Done, merged + deployed | complete | Achieved |
 
-**Overall roadmap progress: 75%.**
+**Overall roadmap progress: 100%.**
 
 This percentage counts completed planned phases, not line count. The implementation has exceeded the line-reduction target, but production-hardening work is still required.
 
@@ -26,11 +26,11 @@ This percentage counts completed planned phases, not line count. The implementat
 | Phase 1 — Foundation | Done, merged | Database/core/MCP primitives extracted; D1 read fallback hardened |
 | Phase 2 — Ledger isolation | Done, merged | Ledger service, reviewed writes, idempotency/approval binding, 177/177 at close |
 | Phase 3 — Telegram/HTTP split | Done, merged + deployed | `index.js` reduced to 290 lines; transport/finance/MCP routing extracted; 191/191 |
-| Phase 4 — Production hardening | Planned | Compatibility cleanup, CI architecture gates, Telegram E2E simulator, observability, rollback/migration gates |
+| Phase 4 — Production hardening | Done, merged + deployed | Schema/release gates, observability, Telegram simulator, rollback and compatibility hardening |
 
 ## Current module inventory
 
-- `index.js`: 290 lines.
+- `index.js`: 298 lines.
 - `src/*.mjs` files: 76 modules.
 - Total source lines: approximately 12,910.
 
@@ -84,5 +84,13 @@ Only consider a separate connector if a future security boundary genuinely requi
 ## Release evidence
 
 - Phase 3 merge: PR #14 / `7e441d9`.
-- Deploy workflow: `45332957625` completed successfully.
+- Phase 4 merge: PR #16 / `65f2323`.
+- Phase 4 deploy workflow: `45366687618` completed successfully.
 - Turso prerequisite `transactions.idempotency_key`: applied and verified before Phase 3 deploy.
+- Turso prerequisite `account_relationships`: migration 07 applied, columns/indexes/backfill verified, and schema gate passed before Phase 4 deploy.
+
+## Remaining follow-ups outside the completed refactor
+
+- Scheduled settings read errors currently fall back to defaults that can enable automatic transfer; pre-existing from `62e1bea`.
+- Scheduled service transfer expense/income legs commit separately; pre-existing from `62e1bea`.
+- These require separately approved financial-behavior changes; they do not block the refactor phases or Phase 4 deploy.
