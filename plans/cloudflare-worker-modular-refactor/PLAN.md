@@ -1,10 +1,10 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `ACTIVE — Phase 4 ready`
+> Status: `COMPLETE — 4 / 4 phases`
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
-Current progress: **75% of planned phases complete (3 / 4)**. See [PROGRESS.md](PROGRESS.md) for metrics, large-module risks and MCP recommendations.
+Current progress: **100% of planned phases complete (4 / 4)**. See [PROGRESS.md](PROGRESS.md) for metrics, remaining follow-ups and MCP recommendations.
 
 ## 1. Why this sprint exists
 
