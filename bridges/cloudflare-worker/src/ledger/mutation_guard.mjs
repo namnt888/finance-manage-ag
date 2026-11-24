@@ -123,7 +123,7 @@ export function createMutationGuard({ queryPrimary, getDbBackend }) {
     const refs = ids.map((_, i) => `$${i + 1}::uuid`).join(",");
     const extras = mode === "update" ? `t.final_price,t.from_account_id,t.account_id,t.person_id,
       a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name`
-      : `${mode === "batch" ? "t.final_price," : ""}s.name AS shop_name`;
+      : `t.from_account_id,t.account_id,t.person_id,${mode === "batch" ? "t.final_price," : ""}s.name AS shop_name`;
     const rows = await queryPrimary(env, `WITH ${relations(refs, pg, hasAutoPay, mode)}
       SELECT f.kind,f.a,f.b,f.c,t.id,t.type,t.subtype,t.occurred_at,t.notes,t.amount,t.shop_source,
         t.cashback_share_percent,t.cashback_share_fixed,

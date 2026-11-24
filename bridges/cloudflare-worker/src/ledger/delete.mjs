@@ -69,12 +69,12 @@ export function createDeletes({
       let sheetSync = null;
       if (backup.person_name && Boolean(backup.is_sync_sheet)) {
         const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
-        sheetSync = await syncPersonSheet(env, backup.person_name, cycleTag).catch((e) => ({
+        sheetSync = await syncPersonSheet(env, backup.person_name, cycleTag, undefined, backup.person_id).catch((e) => ({
           status: "error",
           error: e.message,
         }));
       }
-      const updatedAccount = await getAccountCardSummary(env, backup.account_name, true);
+      const updatedAccount = await getAccountCardSummary(env, backup.account_name, true, backup.account_id);
       return {
         status: "deleted",
         deleted_backup: backup,
@@ -132,15 +132,28 @@ export function createDeletes({
       };
     }
 
-    const accountNames = new Set(
-      [...backups, ...cascadeBackups].map((row) => row.account_name).filter(Boolean)
+    const accountTargets = new Map(
+      [...backups, ...cascadeBackups]
+        .filter((row) => row.account_id || row.account_name)
+        .map((row) => [row.account_id || row.account_name, {
+          accountId: row.account_id || null,
+          accountName: row.account_name,
+        }])
     );
-    const debtTargets = new Set(backups
-      .filter((row) => row.person_name)
-      .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
-    const sheetTargets = new Set(backups
-      .filter((row) => row.person_name && Boolean(row.is_sync_sheet))
-      .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
+    const debtTargets = new Map(backups
+      .filter((row) => row.person_id || row.person_name)
+      .map((row) => [`${row.person_id || row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`, {
+        personId: row.person_id || null,
+        personName: row.person_name,
+        cycleTag: row.debt_cycle_tag || row.persisted_cycle_tag || "",
+      }]));
+    const sheetTargets = new Map(backups
+      .filter((row) => (row.person_id || row.person_name) && Boolean(row.is_sync_sheet))
+      .map((row) => [`${row.person_id || row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`, {
+        personId: row.person_id || null,
+        personName: row.person_name,
+        cycleTag: row.debt_cycle_tag || row.persisted_cycle_tag || "",
+      }]));
 
     return await runSubmissionPipeline({
       commit: async () => {
@@ -158,13 +171,13 @@ export function createDeletes({
       },
       readCommitted: async () => {
         const [updatedAccounts, updatedDebts] = await Promise.all([
-          Promise.all([...accountNames].map((name) => getAccountCardSummary(env, name, true))),
-          Promise.all([...debtTargets].map(async (key) => {
-            const [personName, cycleTag] = key.split("|||");
+          Promise.all([...accountTargets.values()].map(({ accountId, accountName }) =>
+            getAccountCardSummary(env, accountName, true, accountId))),
+          Promise.all([...debtTargets.values()].map(async ({ personId, personName, cycleTag }) => {
             return {
               person_name: personName,
               cycle_tag: cycleTag || null,
-              debt: await getPersonDebtSummary(env, personName, cycleTag || null, true),
+              debt: await getPersonDebtSummary(env, personName, cycleTag || null, true, personId),
             };
           })),
         ]);
@@ -173,12 +186,11 @@ export function createDeletes({
           updated_debts: updatedDebts,
         };
       },
-      syncSheet: async (_committed, signal) => await Promise.all([...sheetTargets].map(async (key) => {
-        const [person, cycle] = key.split("|||");
+      syncSheet: async (_committed, signal) => await Promise.all([...sheetTargets.values()].map(async ({ personId, personName, cycleTag }) => {
         return {
-          person,
-          cycle,
-          result: await syncPersonSheet(env, person, cycle || null, signal),
+          person: personName,
+          cycle: cycleTag,
+          result: await syncPersonSheet(env, personName, cycleTag || null, signal, personId),
         };
       })),
       sheetEnabled: sheetTargets.size > 0,

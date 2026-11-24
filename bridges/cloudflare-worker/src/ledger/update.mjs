@@ -302,34 +302,42 @@ export function createUpdate({
     return finishMutation(receipt, onCommitted, async () => {
       let sheetSync = null;
       const sheetTargets = new Map();
-      if (before.person_name && isSyncSheetUpdate !== false
-          && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
-        sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
+      const afterPersonId = resolvedPersonId !== undefined ? resolvedPersonId : before.person_id;
+      const afterSyncEnabled = isSyncSheetUpdate !== undefined ? Boolean(isSyncSheetUpdate) : Boolean(before.is_sync_sheet);
+      const addSheetTarget = (personId, personName, cycleTag) => {
+        if (!personId && !personName) return;
+        const key = `${personId || personName}|||${cycleTag || ""}`;
+        sheetTargets.set(key, { personId, personName, cycleTag });
+      };
+      if (before.person_name && Boolean(before.is_sync_sheet)) {
+        addSheetTarget(before.person_id, before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
       }
-      if (resolvedPersonName && isSyncSheetUpdate !== false) {
+      if (resolvedPersonName && afterSyncEnabled) {
         const afterCycle = debtCycleUpdate || persistedCycleUpdate
           || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
           || before.debt_cycle_tag || before.persisted_cycle_tag;
-        sheetTargets.set(resolvedPersonName, afterCycle);
+        addSheetTarget(afterPersonId, resolvedPersonName, afterCycle);
       }
       if (sheetTargets.size) {
-        sheetSync = await Promise.all([...sheetTargets.entries()].map(async ([personName, cycleTag]) => ({
+        sheetSync = await Promise.all([...sheetTargets.values()].map(async ({ personId, personName, cycleTag }) => ({
             person: personName,
             cycle: cycleTag,
-            ...(await syncPersonSheet(env, personName, cycleTag).catch((e) => ({
+            ...(await syncPersonSheet(env, personName, cycleTag, undefined, personId).catch((e) => ({
               status: "error",
               error: e.message,
             }))),
           })));
       }
+      const afterAccountId = resolvedAccountId !== undefined ? resolvedAccountId : before.account_id;
+      const afterTargetId = resolvedTargetId !== undefined ? resolvedTargetId : before.from_account_id;
       const [updatedAccount, updatedTargetAccount] = await Promise.all([
-        getAccountCardSummary(env, resolvedAccountName || before.account_name, true),
-        resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true) : Promise.resolve(null),
+        getAccountCardSummary(env, resolvedAccountName || before.account_name, true, afterAccountId),
+        resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true, afterTargetId) : Promise.resolve(null),
       ]);
       const debtPersonName = resolvedPersonName || before.person_name;
       const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
         || before.debt_cycle_tag || before.persisted_cycle_tag;
-      const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true);
+      const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true, afterPersonId);
       const afterRows = updated[0] ? await queryPrimary(
         env,
         `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,

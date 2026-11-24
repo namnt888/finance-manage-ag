@@ -160,6 +160,86 @@ test("Samsung pins row, receipt and sheet identities after account/person names 
   assert.deepEqual(network.calls.filter((c) => c.host.endsWith(".fixture")).map((c) => c.host), ["first.fixture"]);
 });
 
+test("update and delete receipts/sheets stay on frozen entity IDs through name reuse", async (t) => {
+  const { db, network, tool } = await fixture(t, [
+    { match: ({ host }) => host === "first.fixture", respond: () => Response.json({ ok: true }) },
+    { match: ({ host }) => host === "second.fixture", respond: () => Response.json({ ok: true }) },
+  ]);
+  db.exec(`INSERT INTO people(id,name) VALUES ('p1','Review One'),('p2','Review Two');
+    INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES
+      ('gas1','p1','people_sync','https://first.fixture/sync'),
+      ('gas2','p2','people_sync','https://second.fixture/sync')`);
+  const submitted = await tool(single, {
+    ...sample,
+    person_name: "Review One",
+    subtype: "lent",
+    debt_cycle_tag: "2026-06",
+    notes: "frozen receipt identities",
+    confirm: true,
+  });
+  const submitSheetCalls = network.calls.filter((call) => call.host.endsWith(".fixture")).length;
+  const originalAccount = db.prepare("SELECT id FROM accounts WHERE name='VIB'").get();
+  const renameNames = () => db.exec(`
+    UPDATE accounts SET name='VIB renamed' WHERE name='VIB';
+    UPDATE accounts SET name='VIB' WHERE name='TPBank';
+    UPDATE people SET name='Review One renamed' WHERE name='Review One';
+    UPDATE people SET name='Review One' WHERE name='Review Two';
+  `);
+  db.exec(`CREATE TRIGGER rename_before_update BEFORE UPDATE OF amount ON transactions
+    WHEN NEW.id='${submitted.id}'
+    BEGIN
+      UPDATE accounts SET name='VIB renamed' WHERE id='${originalAccount.id}';
+      UPDATE accounts SET name='VIB' WHERE name='TPBank';
+      UPDATE people SET name='Review One renamed' WHERE id='p1';
+      UPDATE people SET name='Review One' WHERE id='p2';
+    END;`);
+  const changed = await tool("update_finance_transaction", {
+    txn_id: submitted.id,
+    changes: { amount: 456 },
+    confirm: true,
+  });
+  assert.equal(changed.after.account_id, originalAccount.id);
+  assert.equal(changed.updated_account.account_id, originalAccount.id);
+  assert.equal(changed.updated_debt.person_id, "p1");
+  assert.deepEqual(
+    network.calls.filter((call) => call.host.endsWith(".fixture")).map((call) => call.host).slice(submitSheetCalls),
+    ["first.fixture"],
+  );
+
+  const beforeDelete = stateFingerprint(db);
+  renameNames();
+  db.exec("DELETE FROM deploy_configs; INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES ('gas3','p1','people_sync','https://first.fixture/sync')");
+  const deleted = await tool("delete_finance_transaction", { txn_id: submitted.id, confirm: true });
+  assert.equal(deleted.deleted_backup.account_name, "VIB renamed");
+  assert.equal(deleted.updated_account.account_id, originalAccount.id);
+  assert.notEqual(stateFingerprint(db), beforeDelete);
+  assert.deepEqual(network.calls.filter((call) => call.host.endsWith(".fixture")).map((call) => call.host).slice(-1), ["first.fixture"]);
+});
+
+test("disabling sheet sync still FULL_SYNCs the previous person/cycle", async (t) => {
+  const { db, tool, network } = await fixture(t, [
+    { match: ({ host }) => host === "first.fixture", respond: () => Response.json({ ok: true }) },
+  ]);
+  db.exec(`INSERT INTO people(id,name) VALUES ('p1','Sync Person');
+    INSERT INTO deploy_configs(id,person_id,type,sheet_url) VALUES ('gas1','p1','people_sync','https://first.fixture/sync')`);
+  const submitted = await tool(single, {
+    ...sample,
+    person_name: "Sync Person",
+    subtype: "lent",
+    debt_cycle_tag: "2026-06",
+    notes: "disable sheet fixture",
+    confirm: true,
+  });
+  const callsBefore = network.calls.filter((call) => call.host === "first.fixture").length;
+  const disabled = await tool("update_finance_transaction", {
+    txn_id: submitted.id,
+    changes: { is_sync_sheet: false },
+    confirm: true,
+  });
+  assert.equal(disabled.after.is_sync_sheet, 0);
+  assert.equal(network.calls.filter((call) => call.host === "first.fixture").length, callsBefore + 1);
+});
+
 test("Samsung never issues approval for a transfer with a price its legs cannot store", async (t) => {
   const draft = { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank", cashback_share_fixed: 5 };
   const { DB, post } = await fixture(t, [{
