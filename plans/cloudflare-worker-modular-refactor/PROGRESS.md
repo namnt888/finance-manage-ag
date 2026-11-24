@@ -7,17 +7,17 @@ Updated: 2026-11-24
 | Measure | Current | Target | Status |
 |---|---:|---:|---|
 | Planned phases completed | 4 / 4 | 4 / 4 | 100% |
-| `index.js` lines | 290 | <= 300 | Achieved |
+| `index.js` lines | 298 | <= 300 | Achieved |
 | `index.js` reduction | 6,710 / 7,000 | composition-only | 95.9% reduced |
 | Full Worker tests | 293 / 293 | 100% | Pass |
 | MCP tools | 46 | preserve contract | Stable |
 | Registry fingerprint | `fnv1a-6655eb31` | preserve unless approved | Stable |
-| Production deploy after P3 | success | smoke pass | Pass |
+| Latest Phase 5C production deploy | merged + deployed | smoke pass | Pass after rollout convergence |
 | Phase 4 production hardening | Done, merged + deployed | complete | Achieved |
 
 **Core refactor: 100% complete (4 / 4).**
 
-Phase 5 extension progress: 3 / 3 approved; PR #21 merge pending.
+Phase 5 extension progress: 3 / 3 approved, merged and deployed. A bounded release-smoke propagation hotfix is being prepared on `fix/phase5c-release-smoke-propagation`.
 
 This percentage counts completed planned phases, not line count. The implementation has exceeded the line-reduction target, but production-hardening work is still required.
 
@@ -29,7 +29,7 @@ This percentage counts completed planned phases, not line count. The implementat
 | Phase 2 — Ledger isolation | Done, merged | Ledger service, reviewed writes, idempotency/approval binding, 177/177 at close |
 | Phase 3 — Telegram/HTTP split | Done, merged + deployed | `index.js` reduced to 290 lines; transport/finance/MCP routing extracted; 191/191 |
 | Phase 4 — Production hardening | Done, merged + deployed | Schema/release gates, observability, Telegram simulator, rollback and compatibility hardening |
-| Phase 5 — Follow-up domain safety | Approved | 5A + 5B merged; 5C analytics split approved (PR #21), awaiting merge |
+| Phase 5 — Follow-up domain safety | Done, merged + deployed | 5A / 5B / 5C merged; Telegram Auto-Pay batch routing and analytics split verified in production |
 
 ## Current module inventory
 
@@ -48,7 +48,7 @@ Total lines grew after extraction because explicit modules, contracts, comments 
 | `src/mcp/registry.mjs` | 463 | Acceptable; schema registry is intentionally centralized |
 | `src/http/routes/mcp.mjs` | 402 | Acceptable |
 | `src/ledger/update.mjs` | 378 | Acceptable but security-sensitive; keep focused tests |
-| `src/index.js` | 290 | Achieved composition-root target |
+| `src/index.js` | 298 | Achieved composition-root target |
 
 Auto-Pay is now split into six modules, all under the 800-line limit. Phase 5C split `fullpower.mjs` into 14 `analytics/*` modules (largest 212 lines).
 
@@ -95,5 +95,6 @@ Only consider a separate connector if a future security boundary genuinely requi
 - Scheduled settings read errors currently fall back to defaults that can enable automatic transfer; pre-existing from `62e1bea`, assigned to Phase 5A.
 - Scheduled service transfer expense/income legs commit separately; fixed in Phase 5A.
 - Phase 5B Auto-Pay split: merged PR #20 / `def4b7b`; 286/286, independent review APPROVE.
-- Phase 5C analytics split: `fullpower.mjs` (1,280) → 14 `analytics/*` modules; 293/293, golden parity; PR #21 review APPROVE, merge pending.
+- Phase 5C analytics split: `fullpower.mjs` (1,280) → 14 `analytics/*` modules; 293/293, golden parity; merged as PR #21 / `dfe81ad` and deployed.
+- Latest release smoke: deploy upload succeeded and a transient stale build header caused the workflow probe to fail; manual post-convergence smoke passed. The follow-up hotfix retries only successful read-only stale-build responses within a bounded rollout window and never retries writes or HTTP/tool failures.
 - These require separately approved financial-behavior changes; they do not block the refactor phases or Phase 4 deploy.

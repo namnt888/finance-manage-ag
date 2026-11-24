@@ -40,6 +40,8 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
 
   let scenario = "ok";
   const requests = [];
+  let badBuildResponses = 0;
+  let badFacadeBuildResponses = 0;
   const privateBody = "PRIVATE_MCP_ERROR_BODY";
   const expectedBuild = "a".repeat(40);
   const server = http.createServer(async (req, res) => {
@@ -93,10 +95,14 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       "x-finance-tool-count": String(tools.length), "x-finance-registry-fingerprint": fingerprint,
     };
     if (scenario !== "missing_build") {
-      headers["x-finance-build-id"] = scenario === "bad_build" || (scenario === "bad_facade_build" && req.url === "/mcp/read")
+      headers["x-finance-build-id"] = scenario === "bad_build"
+        || (scenario === "bad_facade_build" && req.url === "/mcp/read")
+        || (scenario === "rollout_facade_build" && req.url === "/mcp/read" && badFacadeBuildResponses++ === 0)
+        || (scenario === "write_build" && rpc.params?.name === "upsert_card_autopay_batch")
+        || (scenario === "rollout_build" && badBuildResponses++ === 0)
         ? "b".repeat(40) : expectedBuild;
     }
-    res.writeHead(200, headers);
+    res.writeHead(scenario === "build_http_failure" ? 500 : 200, headers);
     if (scenario === "malformed" && rpc.params?.name === "get_finance_health") res.end(`${privateBody} ${TEST_TOKEN}`);
     else res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
   });
@@ -107,7 +113,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   const runSmoke = (overrides = {}) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["scripts/mcp_smoke.mjs"], {
       cwd: new URL("..", import.meta.url),
-      env: { MCP_ENDPOINT: endpoint, BRIDGE_API_TOKEN: TEST_TOKEN, EXPECTED_BUILD_ID: expectedBuild, ...overrides },
+      env: { MCP_ENDPOINT: endpoint, BRIDGE_API_TOKEN: TEST_TOKEN, EXPECTED_BUILD_ID: expectedBuild, MCP_ROLLOUT_WINDOW_MS: "0", ...overrides },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "", stderr = "";
@@ -119,11 +125,14 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
 
   for (const variant of ["ok", "old_version", "bad_fingerprint", "fallback", "primary_disconnected", "missing_fallback_flag",
     "degraded_health", "unsafe_simulator", "bad_preview", "malformed", "bad_build", "missing_build", "bad_facade_build",
+    "rollout_build", "rollout_facade_build", "build_http_failure", "write_build",
     "bad_status_version", "bad_status_schema", "bad_header_schema", "bad_facade_schema", "bad_migration"]) {
     scenario = variant;
     requests.length = 0;
-    const result = await runSmoke();
-    assert.equal(result.code, variant === "ok" ? 0 : 1, `${variant}: ${result.stderr}`);
+    badBuildResponses = 0;
+    badFacadeBuildResponses = 0;
+    const result = await runSmoke(["rollout_build", "rollout_facade_build"].includes(variant) ? { MCP_ROLLOUT_WINDOW_MS: "2500" } : {});
+    assert.equal(result.code, ["ok", "rollout_build", "rollout_facade_build"].includes(variant) ? 0 : 1, `${variant}: ${result.stderr}`);
     assert.ok(!result.stdout.includes(TEST_TOKEN) && !result.stderr.includes(TEST_TOKEN));
     assert.ok(!result.stdout.includes(privateBody) && !result.stderr.includes(privateBody));
     assert.ok(requests.every((request) => request.args?.confirm !== true));
@@ -132,11 +141,19 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       assert.equal(requests.filter((request) => request.name === "upsert_card_autopay_batch").length, 1);
       assert.equal(requests.find((request) => request.name === "upsert_card_autopay_batch").args.confirm, false);
     }
+    if (variant === "write_build") {
+      assert.equal(requests.filter((request) => request.name === "upsert_card_autopay_batch").length, 1);
+    }
   }
   for (const id of ["", "local"]) {
     const invalidExpected = await runSmoke({ MCP_ENDPOINT: "https://fixture.invalid/mcp", EXPECTED_BUILD_ID: id });
     assert.equal(invalidExpected.code, 1);
     assert.match(invalidExpected.stderr, /EXPECTED_BUILD_ID must be the full 40-character release SHA/);
     assert.ok(!invalidExpected.stderr.includes(TEST_TOKEN));
+  }
+  scenario = "ok";
+  for (const window of ["not-a-number", "2500ms"]) {
+    const invalidWindow = await runSmoke({ MCP_ROLLOUT_WINDOW_MS: window });
+    assert.equal(invalidWindow.code, 0, `${window}: ${invalidWindow.stderr}`);
   }
 });

@@ -36,13 +36,15 @@
 - PR: #21
 - Review: independent read-only code review **APPROVE** — no P0/P1/P2; line-by-line parity vs `def4b7b:fullpower.mjs`, golden unchanged since `e85052f`.
 - Tests: full **293/293**, focused **22/22** for Telegram/Auto-Pay/analytics routing; dry-run passed (882.99 KiB / gzip 190.73 KiB); local read-only Live Turso smoke passed (46 tools, `fnv1a-6655eb31`, Turso connected, fallback false) plus 12 live analytics reads returning 200.
+- Production: merged as PR #21 / `dfe81ad` and deployed by workflow `45419269529`. The immediate post-deploy probe observed a transient stale `x-finance-build-id`; a later manual read-only smoke passed with the deployed SHA, Turso connected, fallback false and 46 tools. No Live Turso writes.
 - Line delta: `fullpower.mjs` 1,280 lines → 14 `analytics/*` modules of 49–212 lines (1,545 total including headers and handler contracts). The 1,280-line legacy budget was removed; only `finance/reads.mjs` (827) remains a legacy exception.
 - Deviation from the plan layout: added `common.mjs` (shared period/filter/number helpers and `completeness`) and `catalog.mjs` (categories/shops/aliases); `statistics.mjs` also owns `ping` and `databaseStatus`; `index.mjs` keeps the compatibility exports `BridgeError`, `MIGRATION_VERSION`, `SCHEMA_VERSION`.
 - Live writes: **0**.
-- Merge: _pending user authorization (merge to `main` auto-deploys)_
+- Merge: PR #21 / `dfe81ad`.
+- Release-smoke follow-up: `fix/phase5c-release-smoke-propagation` adds a bounded stale-build rollout retry. Only successful read-only handshake/status/health/simulator/facade probes may retry; writes, HTTP failures, JSON-RPC errors and invalid responses fail immediately. `/mcp/read` follows the same policy.
 
 ## Final
 
-- Total Phase 5 status: **3/3 approved**, with 5A + 5B merged and 5C approved in PR #21 awaiting merge. Core P1–P4 remain **100%**.
-- Production deployment by this agent: not performed.
+- Total Phase 5 status: **3/3 approved, merged and deployed**. Core P1–P4 remain **100%**.
+- Production deployment: 5C completed; post-convergence health/contract smoke passed. The release-smoke propagation hotfix remains pending its own review/merge.
 - MCP connector count: 3

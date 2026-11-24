@@ -9,6 +9,8 @@
 5. Đối chiếu compatibility: các re-export ở `analytics/index.mjs` (thay `fullpower.mjs` từ Phase 5C) và `mcp/protocol.mjs` được Finance Bridge giữ cho caller cũ; mục tiêu Phase 5, chỉ loại bỏ sau một release và kiểm tra lại caller.
 6. Smoke local phải đặt `MCP_ENDPOINT=http://127.0.0.1:<port>/mcp` và `BRIDGE_API_TOKEN` qua môi trường; chạy `pnpm smoke:mcp`. Script mặc định trỏ production nếu không đặt `MCP_ENDPOINT`. Ngoài loopback, bắt buộc đặt `EXPECTED_BUILD_ID` bằng commit SHA đã deploy; workflow tự đặt từ `github.sha`.
 7. Smoke kiểm tra `initialize → tools/list → ping → database status → health → simulator (all, autopay_batch) → Auto-Pay confirm=false → read facade`. Phải thấy đúng build ID trong header chẩn đoán, version/schema/migration nhất quán, Turso connected, không fallback, 46 tools và fingerprint khớp; handshake mỗi bước không quá 1.500 ms. Không bỏ qua bước khi thiếu dữ liệu preview.
+   - Chỉ lỗi `x-finance-build-id` tạm lệch sau deploy mới được retry trong `MCP_ROLLOUT_WINDOW_MS` (mặc định 20.000 ms, trần 60.000 ms), và chỉ với response read-only thành công. Lỗi HTTP, JSON-RPC/tool, JSON không hợp lệ hoặc `upsert_card_autopay_batch` (kể cả `confirm=false`) phải fail ngay, không retry.
+   - `/mcp/read` dùng cùng policy với `/mcp`; thời gian chờ edge propagation không được cộng vào duration của request thành công cuối cùng.
 8. Chỉ thử `confirm=true` trên D1/in-memory fixture. Live Turso chỉ đọc và preview `confirm=false`; không in hoặc commit `.env.local`, token, provider body hay snapshot cá nhân.
 9. Sau approval và deploy, chạy lại cùng smoke trên production, xác nhận build SHA, `bridge_version`, `schema_version`, backend và registry. Nếu connector cache schema cũ, refresh/remove-add; không retry write với key mới.
 
