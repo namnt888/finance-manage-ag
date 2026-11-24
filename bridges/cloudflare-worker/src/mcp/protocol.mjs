@@ -13,30 +13,9 @@
  *    tool list of the profile being served (full registry or a one-tool facade).
  */
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../core/version.mjs";
+import { base64UrlEncode, base64UrlDecode } from "../core/base64url.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
-
-/**
- * @param {string|ArrayBuffer|Uint8Array} bytes A binary string, or bytes to encode.
- * @returns {string} URL-safe base64 without padding.
- * Side effects: none. Read/write: n/a.
- */
-export function base64UrlEncode(bytes) {
-  const binary = typeof bytes === "string" ? bytes : String.fromCharCode(...new Uint8Array(bytes));
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/**
- * @param {string} text URL-safe base64 (padding optional).
- * @returns {Uint8Array} Decoded bytes.
- * @throws {Error} When the text is not valid base64.
- * Side effects: none. Read/write: n/a.
- */
-export function base64UrlDecode(text) {
-  const base = String(text).replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base + "=".repeat((4 - base.length % 4) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
+export { base64UrlEncode, base64UrlDecode };
 
 /**
  * Escapes text for safe interpolation into HTML text or double-quoted attributes.

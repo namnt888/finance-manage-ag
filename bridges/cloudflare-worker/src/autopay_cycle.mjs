@@ -203,7 +203,7 @@ export function createAutopayCycleTools({
   queryPrimary,
   executeSqlTransaction,
   assertPrimaryWritable,
-  submitRepayLeg,
+  previewPayment,
   sendTgText,
   editTgText,
 }) {
@@ -806,9 +806,10 @@ export function createAutopayCycleTools({
   }
 
   async function handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession }) {
-    await ensureAutopayTables(env);
     const parts = String(data || "").split(":");
     const action = parts[0];
+    if (action === "autopay_exec") return previewPayment(env, chatId, msgId, parts[1]);
+    await ensureAutopayTables(env);
 
     if (action === "autopay_home") {
       const navScope = parts[1] === "UPCOMING" ? null : (parts[1] || null);
@@ -1004,69 +1005,6 @@ export function createAutopayCycleTools({
       return;
     }
 
-    if (action === "autopay_exec") {
-      if (cycleRow.status === "completed") {
-        await editTgText(env, chatId, msgId, `✅ Cụm *${cycleRow.cluster_name}* (\`${cycleRow.cycle_month}\`) đã được hạch toán Repay trước đó rồi.`);
-        return;
-      }
-      const clusters = await discoverCardClusters(env, cycleRow.cycle_month);
-      const cluster = clusters.find((c) => c.cycle_id === cycleId || c.cluster_key === cycleRow.cluster_key);
-      if (!cluster || !cluster.source_bank_name) {
-        await editTgText(env, chatId, msgId, "⚠️ Thiếu thông tin Bank nguồn để tạo luồng giao dịch Repay.");
-        return;
-      }
-      const payableCards = cluster.cards.filter((c) => c.statement_amount > 0 && !c.bank_out_txn_id);
-      if (!payableCards.length) {
-        await executeSqlTransaction(env, [{
-          sql: "UPDATE public.card_autopay_cycles SET status = 'completed', completed_at = datetime('now'), updated_at = datetime('now') WHERE id = $1",
-          params: [cycleId],
-        }]);
-        await editTgText(env, chatId, msgId, `✅ Không còn thẻ nào cần tạo giao dịch cho *${cluster.cluster_name}* (\`${cluster.cycle_month}\`). Đã đánh dấu hoàn tất!`);
-        return;
-      }
-
-      await editTgText(env, chatId, msgId, `⏳ Đang tạo ${payableCards.length * 2} giao dịch Repay (Bank → Thẻ) trên Turso Live DB...`);
-      const receiptLines = [];
-      for (const card of payableCards) {
-        const outLeg = await submitRepayLeg(env, {
-          account_name: cluster.source_bank_name,
-          type: "expense",
-          amount: card.statement_amount,
-          category_name: "Internal Transfer",
-          notes: `Auto-pay thanh toán thẻ ${card.card_name} kỳ ${cluster.cycle_month}`,
-        });
-        const inLeg = await submitRepayLeg(env, {
-          account_name: card.card_name,
-          type: "income",
-          amount: card.statement_amount,
-          category_name: "Internal Transfer",
-          notes: `Từ ${cluster.source_bank_name} thanh toán sao kê kỳ ${cluster.cycle_month}`,
-        });
-        await executeSqlTransaction(env, [{
-          sql: `UPDATE public.card_autopay_items
-                SET status = 'paid', bank_out_txn_id = $1, card_in_txn_id = $2
-                WHERE cycle_id = $3 AND card_account_id = $4`,
-          params: [outLeg.id, inLeg.id, cycleId, card.card_account_id],
-        }]);
-        receiptLines.push(`• *${card.card_name}* (${fmtVnd(card.statement_amount)})\n  ↳ Bank Out: \`${outLeg.id}\`\n  ↳ Card In: \`${inLeg.id}\``);
-      }
-
-      await executeSqlTransaction(env, [{
-        sql: "UPDATE public.card_autopay_cycles SET status = 'completed', completed_at = datetime('now'), updated_at = datetime('now') WHERE id = $1",
-        params: [cycleId],
-      }]);
-
-      const zeroCards = cluster.cards.filter((c) => c.statement_amount <= 0);
-      const zeroLines = zeroCards.map((c) => `• *${c.card_name}*: \`0 ₫\` — _${ZERO_DEBT_NOTE}_`);
-      const summary = [
-        `✅ *Đã tạo xong luồng Repay cho ${cluster.cluster_name} (${cluster.cycle_month}):*`,
-        ...receiptLines,
-        ...(zeroLines.length ? ["", ...zeroLines] : []),
-        ``,
-        `_⚡ Fast-Path Auto-Pay (0 token)_`,
-      ].join("\n");
-      await editTgText(env, chatId, msgId, summary);
-    }
   }
 
   function parseVndInput(raw) {

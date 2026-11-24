@@ -1,7 +1,7 @@
 # Phase 2 — Ledger Write Isolation
 
 > Branch: `refactor/phase-2-ledger-isolation`
-> Status: `READY FOR IMPLEMENTATION`
+> Status: `DONE — FINAL REVIEW APPROVED — READY TO MERGE`. See [completion report](DONE.md).
 > Prerequisite: Phase 1 merged in PR #10 (`59bbbb4`)
 
 ## Objective
@@ -157,3 +157,12 @@ Every exported write function documents:
 - Simulator/MCP/Telegram output remains contract-compatible.
 - `DONE.md` is complete.
 - Independent code-review agent reports `APPROVE` or no significant issues.
+
+## Caller migration notes
+
+- `POST /api/submit-txn` and `POST /webhook/samsung` now require **boolean** `confirm: true` in the request body to commit. Without it, read the preview under `result` (REST) or `inserted` (Samsung). The parser's output is not authorization. Update external shortcuts/connectors before deploying.
+- Samsung: preview once, review the returned `parsed` and `inserted` preview, then send `{"confirm":true,"confirmation_token":"<returned token>"}`. An optional `parsed` echo must match exactly (object key order is irrelevant). No other confirm fields are accepted. Retry the same token within five minutes; a completed request returns its stored UUID. On expiry, check the prior receipt before starting another preview. Tokens contain signed, **not encrypted**, transaction data; do not log them.
+- Before a future deployment, provision `SAMSUNG_DRAFT_SIGNING_KEY` as an independent high-entropy Worker secret (at least 32 characters), never the client-visible bridge token. Missing signing configuration disables only Samsung (`503`); rotation invalidates outstanding previews. No production secrets were provisioned for this PR.
+- Telegram: select the account before approving an ambiguous draft. Drafts created before this change without a persistent ID must be recreated. Single-delete preview lists linked cascade UUIDs when present; unlinked notes alone are not authorization to delete a row.
+- Postgres recovery still serves reads, but rejects single and batch ledger submissions: it cannot provide the atomic libSQL/D1 batch contract. No automatic switch to another write backend.
+- After review, leave the PR open. A push of these changes to `main` triggers the production deploy workflow.

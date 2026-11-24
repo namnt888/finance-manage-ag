@@ -90,6 +90,7 @@ export function createSystemAutomation({
   queryPrimary,
   executeSqlTransaction,
   submitTxn,
+  previewPayment,
   sendTgText,
   editTgText,
 }) {
@@ -360,26 +361,18 @@ export function createSystemAutomation({
     if (action === "sal_ok") {
       const cycleMonth = parts[1] || getVnDateParts().cycleMonth;
       const amount = Number(parts[2] || 0);
-      if (amount <= 0) {
+      if (!settings.salary.enabled || !Number.isFinite(amount) || amount <= 0) {
         await editTgText(env, chatId, msgId, "⚠️ Số tiền lương không hợp lệ.");
         return;
       }
       const monthNum = Number(cycleMonth.slice(5, 7));
-      const res = await submitTxn(env, {
+      return previewPayment(env, chatId, msgId, {
         account_name: settings.salary.account_name,
         type: "income",
         amount,
         category_name: "Salary",
         notes: `Salad T${monthNum}`,
-      });
-      const bal = await getAccountOwnBalance(env, settings.salary.account_name);
-      await editTgText(
-        env,
-        chatId,
-        msgId,
-        `✅ *Đã ghi nhận lương \`${settings.salary.account_name}\` kỳ \`${cycleMonth}\`!*\n• Số tiền: *${fmtVnd(amount)}* (\`Salary\`)\n• ID: \`${res.id}\`\n• Số dư mới \`${settings.salary.account_name}\`: *${fmtVnd(bal.available)}*\n_💡 Đã sẵn sàng cho lệnh tự động chuyển tiền dịch vụ sáng mùng 1._`,
-      );
-      return;
+      }, `salary:${cycleMonth}`);
     }
 
     if (action === "svc_pay_skip") {
@@ -393,7 +386,7 @@ export function createSystemAutomation({
       const svcKey = parts[1];
       const cycleMonth = parts[2] || getVnDateParts().cycleMonth;
       const svc = (settings.services_digi.items || []).find((i) => i.key === svcKey);
-      if (!svc) {
+      if (!svc?.enabled) {
         await editTgText(env, chatId, msgId, `⚠️ Không tìm thấy cấu hình dịch vụ \`${svcKey}\`.`);
         return;
       }
@@ -402,20 +395,13 @@ export function createSystemAutomation({
         await editTgText(env, chatId, msgId, `✅ Giao dịch *Thanh toán ${svc.name}* kỳ \`${cycleMonth}\` đã tồn tại trong DB rồi.`);
         return;
       }
-      const res = await submitTxn(env, {
+      return previewPayment(env, chatId, msgId, {
         account_name: settings.services_digi.target_account,
         type: "expense",
         amount: svc.amount,
         category_name: "Bills & Utilities",
         notes: `Thanh toán ${svc.name}`,
-      });
-      const bal = await getAccountOwnBalance(env, settings.services_digi.target_account);
-      await editTgText(
-        env,
-        chatId,
-        msgId,
-        `✅ *Đã ghi thanh toán dịch vụ ${svc.name} (\`${cycleMonth}\`)!*\n• Tài khoản: *${settings.services_digi.target_account}*\n• Số tiền: *${fmtVnd(svc.amount)}* (\`Bills & Utilities\`)\n• ID: \`${res.id}\`\n• Số dư mới \`${settings.services_digi.target_account}\`: *${fmtVnd(bal.available)}*`,
-      );
+      }, `service:${svcKey}:${cycleMonth}`);
     }
   }
 
@@ -435,21 +421,13 @@ export function createSystemAutomation({
     }
     const cycleMonth = pending.cycle_month || getVnDateParts().cycleMonth;
     const monthNum = Number(cycleMonth.slice(5, 7));
-    const res = await submitTxn(env, {
+    await previewPayment(env, chatId, pending.msg_id, {
       account_name: pending.account_name || "Vcb Salad",
       type: "income",
       amount: amt,
       category_name: "Salary",
       notes: `Salad T${monthNum}`,
-    });
-    const bal = await getAccountOwnBalance(env, pending.account_name || "Vcb Salad");
-    await saveTgSession(env, chatId, session.history || [], null);
-    await editTgText(
-      env,
-      chatId,
-      pending.msg_id,
-      `✅ *Đã ghi nhận lương \`${pending.account_name || "Vcb Salad"}\` kỳ \`${cycleMonth}\`!*\n• Số tiền: *${fmtVnd(amt)}* (\`Salary\`)\n• ID: \`${res.id}\`\n• Số dư mới: *${fmtVnd(bal.available)}*\n_💡 Đã sẵn sàng cho lệnh tự động chuyển tiền dịch vụ sáng mùng 1._`,
-    );
+    }, `salary:${cycleMonth}`);
     return true;
   }
 

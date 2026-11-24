@@ -45,6 +45,7 @@ export async function runSubmissionPipeline({
   readCommitted,
   syncSheet,
   onCommitted,
+  checkpointBeforeReads = false,
   sheetEnabled = Boolean(syncSheet),
   sheetTimeoutMs = 5000,
   sheetResponseKey = "sheet_sync",
@@ -54,6 +55,11 @@ export async function runSubmissionPipeline({
   const committed = await commit();
   const commitMs = durationMs(dbStarted);
 
+  const earlyWarnings = [];
+  if (checkpointBeforeReads && onCommitted) {
+    try { await onCommitted({ ...committed, [sheetResponseKey]: sheetEnabled ? { status: "pending" } : null }); }
+    catch (error) { earlyWarnings.push(`idempotency_checkpoint_failed: ${error.message}`); }
+  }
   let committedState = {};
   try {
     committedState = await readCommitted(committed);
@@ -66,7 +72,8 @@ export async function runSubmissionPipeline({
   }
   const dbMs = durationMs(dbStarted);
   const result = { ...committed, ...committedState };
-  if (onCommitted) {
+  if (earlyWarnings.length) result.post_commit_warnings = [...earlyWarnings, ...(result.post_commit_warnings || [])];
+  if (onCommitted && !checkpointBeforeReads) {
     const checkpointResponse = {
       ...result,
       [sheetResponseKey]: sheetEnabled && syncSheet ? { status: "pending" } : null,
@@ -90,6 +97,9 @@ export async function runSubmissionPipeline({
     ? await callSheetSync(syncSheet, result, sheetTimeoutMs)
     : null;
   const sheetMs = sheetEnabled && syncSheet ? durationMs(sheetStarted) : 0;
+  if (checkpointBeforeReads && [sheetResult].flat().some((s) => ["error", "timeout"].includes((s?.result ?? s)?.status))) {
+    result.post_commit_warnings = [...(result.post_commit_warnings || []), "post_commit_sheet_failed"];
+  }
 
   return {
     ...result,

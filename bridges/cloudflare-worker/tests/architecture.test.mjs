@@ -118,10 +118,19 @@ test("dependency-injected feature modules never import infrastructure directly",
 });
 
 test("extracted modules carry the Purpose/Owns/Dependencies/Invariants header", () => {
-  const extracted = files.map(rel).filter((file) => inDir(file, "core") || inDir(file, "infrastructure/database") || file === "mcp/protocol.mjs");
+  const extracted = files.map(rel).filter((file) => inDir(file, "ledger") || inDir(file, "core") || inDir(file, "infrastructure") || file === "mcp/protocol.mjs");
   assert.ok(extracted.length >= 10, `expected the Phase 1 modules, found ${extracted.length}`);
   for (const file of extracted) {
     const header = fs.readFileSync(path.join(srcDir, file), "utf8").slice(0, 2500);
     for (const label of ["Purpose:", "Owns:", "Dependencies:", "Invariants:"]) assert.ok(header.includes(label), `${file} header is missing "${label}"`);
+  }
+});
+
+test("ledger modules may only import core primitives or ledger siblings", () => {
+  assert.ok(graph.has("ledger/service.mjs"));
+  for (const [file, edges] of graph) {
+    if (!inDir(file, "ledger")) continue;
+    for (const edge of edges) assert.ok(inDir(edge, "core") || inDir(edge, "ledger"), `${file} -> ${edge}`);
+    assert.deepEqual(external.get(file), []);
   }
 });

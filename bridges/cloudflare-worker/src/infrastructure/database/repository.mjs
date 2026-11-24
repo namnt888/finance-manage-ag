@@ -123,14 +123,14 @@ export async function queryPrimary(env, sql, params = [], timeoutMs = 10000) {
   if (!useTurso(env)) return await queryNeon(env, sql, params);
   const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
   try {
-    const rows = await executeTurso(env, { sql: sSql, args: sParams }, timeoutMs);
+    const rows = await executeTurso(env, { sql: sSql, args: sParams }, timeoutMs, !isReadOnlySql(sql));
     recordDatabaseSuccess("turso", false);
     return rows;
   } catch (error) {
     const errorCode = sanitizeDatabaseError(error);
     if (errorCode === "database_timeout" || errorCode === "database_unavailable") resetTursoClient();
     DATABASE_RUNTIME.lastError = { code: errorCode, at: new Date().toISOString() };
-    throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; stale fallback reads are disabled for post-commit sync`);
+    throw Object.assign(new Error(`${errorCode.toUpperCase()}: Turso is unavailable; stale fallback reads are disabled for post-commit sync`), { writeOutcomeUnknown: error?.writeOutcomeUnknown === true });
   }
 }
 
@@ -150,7 +150,7 @@ export async function queryNeon(env, sql, params = []) {
   if (useTurso(env)) {
     const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
     try {
-      const rows = await executeTurso(env, { sql: sSql, args: sParams }, 10000);
+      const rows = await executeTurso(env, { sql: sSql, args: sParams }, 10000, !isReadOnlySql(sql));
       recordDatabaseSuccess("turso", false);
       return rows;
     } catch (error) {
@@ -173,15 +173,15 @@ export async function queryNeon(env, sql, params = []) {
           throw new Error("PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request");
         }
       }
-      throw new Error(`${errorCode.toUpperCase()}: Turso is unavailable; writes are not sent to D1 fallback`);
+      throw Object.assign(new Error(`${errorCode.toUpperCase()}: Turso is unavailable; writes are not sent to D1 fallback`), { writeOutcomeUnknown: error?.writeOutcomeUnknown === true });
     }
   }
   if (useD1(env)) {
-    const rows = await executeD1(env, sql, params);
+    const rows = await executeD1(env, sql, params, 10000, !isReadOnlySql(sql));
     recordDatabaseSuccess("d1", true);
     return rows;
   }
-  const rows = await executePostgres(env, sql, params);
+  const rows = await executePostgres(env, sql, params, !isReadOnlySql(sql));
   recordDatabaseSuccess("postgres", true);
   return rows;
 }

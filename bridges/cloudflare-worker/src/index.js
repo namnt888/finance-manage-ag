@@ -1,15 +1,19 @@
+import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
+import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "./samsung/draft.mjs";
+import { createLedgerService } from "./ledger/service.mjs";
+import { approvalTools, createTelegramApprovals, telegramChatAllowed } from "./telegram/approvals.mjs";
+import { autopayTransactions, readAutopayPayment } from "./autopay_payment.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 import { BridgeError, sanitizeDatabaseError } from "./core/errors.mjs";
 import {
   computeCycleTagJs,
-  formatVietnamTimestamp,
   isoDateTodayVietnam,
   monthDistance,
   normalizeOccurredAt,
   previousMonths,
   requireIsoDate,
 } from "./core/dates.mjs";
-import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useD1, useTurso } from "./infrastructure/database/runtime.mjs";
+import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useTurso } from "./infrastructure/database/runtime.mjs";
 import { executeD1 } from "./infrastructure/database/d1.mjs";
 import { executePostgres } from "./infrastructure/database/postgres.mjs";
 import { getTursoClient } from "./infrastructure/database/turso.mjs";
@@ -48,7 +52,7 @@ import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegr
  *
  * Module layout (Phase 1 of the modular refactor): version/error/date/timeout primitives live in `core/`, database
  * adapters and the Turso-primary/D1-read-fallback policy in `infrastructure/database/`, OAuth/MCP wire primitives in
- * `mcp/protocol.mjs`. Everything else is still composed here; see plans/cloudflare-worker-modular-refactor/PLAN.md.
+ * `mcp/protocol.mjs`. Transaction writes live behind the injected Phase 2 `ledger/service.mjs`; see plans/cloudflare-worker-modular-refactor/PLAN.md.
  */
 
 function parseJsonObject(value) {
@@ -69,177 +73,6 @@ function foldVietnameseText(value) {
     .replace(/đ/g, "d")
     .replace(/Đ/g, "D")
     .toLowerCase();
-}
-
-function gasSyncTimeoutMs(env) {
-  const configured = Number.parseInt(String(env.GAS_SYNC_TIMEOUT_MS || ""), 10);
-  return Number.isFinite(configured) ? Math.min(5000, Math.max(3000, configured)) : 5000;
-}
-
-async function readBoundedJson(response, maxBytes = 65536) {
-  const contentLength = Number.parseInt(response.headers.get("Content-Length") || "", 10);
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await response.body?.cancel();
-    throw new Error(`GAS response exceeded ${maxBytes} bytes`);
-  }
-  if (!response.body) return { status: response.status };
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      throw new Error(`GAS response exceeded ${maxBytes} bytes`);
-    }
-    chunks.push(value);
-  }
-  const buffer = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    buffer.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const text = new TextDecoder().decode(buffer);
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { status: response.status, body: text.slice(0, 512) };
-  }
-}
-
-async function syncPersonSheetFromWorker(env, personName, cycleTag, externalSignal = null) {
-  if (!personName) return null;
-  const querySheet = (sql, params = []) => queryPrimary(env, sql, params);
-  const pRows = await querySheet(
-    `SELECT
-       p.id, p.name,
-       COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
-       COALESCE(NULLIF(dc.spreadsheet_url, ''), p.sheet_url) AS spreadsheet_url,
-       p.sheet_receipt_info,
-       COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
-       COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
-     FROM public.people p
-     LEFT JOIN public.deploy_configs dc ON dc.person_id = p.id AND dc.type = 'people_sync'
-     WHERE LOWER(p.name) = LOWER(TRIM($1)) OR LOWER(COALESCE(p.label, '')) = LOWER(TRIM($1))
-     LIMIT 1`,
-    [personName]
-  );
-  if (!pRows.length) {
-    return {
-      status: "skipped",
-      reason: `Person not found: ${personName}`,
-      person: personName,
-      cycle_tag: cycleTag || null,
-    };
-  }
-  if (!pRows[0].gas_url) {
-    return {
-      status: "skipped",
-      reason: "No GAS Web App URL configured in deploy_configs or people.sheet_url",
-      person: pRows[0].name,
-      cycle_tag: cycleTag || null,
-    };
-  }
-  const person = pRows[0];
-  const txns = await querySheet(
-    `SELECT
-       t.id, t.type, t.subtype,
-       t.occurred_at,
-       t.notes,
-       COALESCE(t.amount, 0) AS amount,
-       COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
-       COALESCE(t.cashback_share_fixed, 0) AS cashback_share_fixed,
-       COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
-       COALESCE(t.recon, '') AS recon
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.person_id = $1
-       AND t.status = 'posted'
-       AND COALESCE(t.is_sync_sheet, true) = true
-       AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
-     ORDER BY t.occurred_at ASC, t.created_at ASC`,
-    [person.id, cycleTag]
-  );
-
-  const records = txns.map((r) => ({
-    id: r.id,
-    type: r.type,
-    subtype: r.subtype,
-    occurred_at: formatVietnamTimestamp(r.occurred_at),
-    notes: r.notes || "",
-    amount: Math.round(Number(r.amount || 0)),
-    cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
-    cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Math.round(Number(r.cashback_share_fixed)) : "",
-    shop_source: r.shop_source || "",
-    recon: r.recon || "",
-    cycle_tag: cycleTag,
-  }));
-
-  const receipt = parseJsonObject(person.sheet_receipt_info);
-  const bankInfoStr =
-    receipt.bank_receive && receipt.account_number && receipt.receiver_name
-      ? `${receipt.bank_receive} ${receipt.account_number} ${receipt.receiver_name}`
-      : "";
-
-  const gasTimeoutMs = gasSyncTimeoutMs(env);
-  try {
-    const gasRes = await fetch(person.gas_url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "FULL_SYNC",
-        table: "transactions",
-        record: {
-          cycle_tag: cycleTag,
-          records,
-          sheet_bank_info: bankInfoStr,
-          sheet_full_img: receipt.sheet_full_img || "",
-          sheet_show_bank_account: Boolean(person.sheet_show_bank_account),
-          sheet_show_qr_image: Boolean(person.sheet_show_qr_image),
-        },
-      }),
-      redirect: "follow",
-      signal: externalSignal
-        ? AbortSignal.any([externalSignal, AbortSignal.timeout(gasTimeoutMs)])
-        : AbortSignal.timeout(gasTimeoutMs),
-    });
-    const gasJson = await readBoundedJson(gasRes);
-    if (!gasRes.ok) {
-      return {
-        status: "error",
-        person: person.name,
-        cycle_tag: cycleTag,
-        http_status: gasRes.status,
-        count: records.length,
-        gas: gasJson,
-      };
-    }
-    return {
-      status: "ok",
-      person: person.name,
-      cycle_tag: cycleTag,
-      count: records.length,
-      spreadsheet_url: person.spreadsheet_url || null,
-      gas: gasJson,
-    };
-  } catch (err) {
-    const timedOut = err?.name === "TimeoutError" || /timeout|timed out|abort/i.test(String(err?.message || err));
-    return {
-      status: timedOut ? "timeout" : "error",
-      person: person.name,
-      cycle_tag: cycleTag,
-      count: records.length,
-      timeout_ms: gasTimeoutMs,
-      error: String(err?.message || err),
-      message: timedOut
-        ? `GAS không phản hồi trong ${gasTimeoutMs}ms. Giao dịch DB đã được giữ; không tự gọi lại.`
-        : `GAS sync thất bại: ${err.message}. Giao dịch DB đã được giữ.`,
-    };
-  }
 }
 
 async function parseWithMistral(env, { text, imageBase64, imageUrl }) {
@@ -285,1297 +118,6 @@ Chỉ trả về JSON hợp lệ.`;
   if (!res.ok) throw new Error(`Mistral HTTP ${res.status}: ${await res.text()}`);
   const data = await res.json();
   return JSON.parse(data.choices[0].message.content);
-}
-
-function inferCategoryName(parsed) {
-  const explicit = parsed.category_name || parsed.category;
-  if (explicit && String(explicit).trim()) return String(explicit).trim();
-  const t = String(parsed.type || "expense").toLowerCase();
-  const st = String(parsed.subtype || "").toLowerCase();
-  const notes = String(parsed.notes || "");
-  if (st === "repayment") return "Repayment";
-  if (/hoàn tiền|refund/i.test(notes)) return "Refund";
-  if (t === "transfer" || /chuyển|rút|internal transfer|pay .*sao kê/i.test(notes)) return "Internal Transfer";
-  if (t === "income") {
-    if (/lương|salary|salad\s*t\d+/i.test(notes)) return "Salary";
-    return "Other Income";
-  }
-  if (/youtube|icloud|google one|tiền điện|tiền nước|internet|bill/i.test(notes)) return "Bills & Utilities";
-  if (/ăn|uống|cơm|phở|bún|cafe|coffee|trà sữa|grabfood|shopeefood/i.test(notes)) return "Food & Dining";
-  if (st === "lent") return "Withdraw";
-  return "Uncategorized";
-}
-
-async function prepareParsedTxnToSqlite(env, parsed, lookup = null) {
-  const txnId = crypto.randomUUID();
-  const idempotencyKey = String(parsed.idempotency_key || "").trim() || null;
-  const accountName = String(parsed.account_name || "").trim().toLowerCase();
-  const acctRows = lookup
-    ? [lookup.accountsByName.get(accountName)].filter(Boolean)
-    : await queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.account_name]);
-  if (!acctRows.length) throw new Error(`Account not found: ${parsed.account_name}`);
-  let execAcct = acctRows[0];
-  const amount = Math.abs(Number(parsed.amount || 0));
-  const txnType = String(parsed.type || "expense").toLowerCase();
-  const occurredAt = normalizeOccurredAt(parsed.occurred_at);
-  const notes = String(parsed.notes || "Auto-submitted via Online Bridge").trim();
-  const statements = [];
-
-  if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
-    const pRows = lookup
-      ? [lookup.accountsById.get(String(execAcct.parent_id))].filter(Boolean)
-      : await queryNeon(env, "SELECT id, name, type, billing_day FROM public.accounts WHERE id = $1 LIMIT 1", [execAcct.parent_id]);
-    if (pRows.length) {
-      const parentAcct = pRows[0];
-      const xferCat = lookup
-        ? [lookup.categoriesByName.get("internal transfer")].filter(Boolean)
-        : await queryNeon(env, "SELECT id FROM public.categories WHERE LOWER(name) = 'internal transfer' LIMIT 1");
-      const xferCatId = xferCat[0]?.id || null;
-      if (!xferCatId) throw new BridgeError("CATEGORY_NOT_FOUND", "Category not found: Internal Transfer");
-      const cycNow = computeCycleTagJs(occurredAt, null);
-      statements.push(
-        {
-          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
-                VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, 'posted', $7, $8)`,
-          params: [crypto.randomUUID(), amount, execAcct.id, xferCatId, occurredAt, `Rút ${execAcct.name} -> ${parentAcct.name} (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-out` : null],
-        },
-        {
-          sql: `INSERT INTO public.transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, persisted_cycle_tag, idempotency_key)
-                VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, 'posted', $7, $8)`,
-          params: [crypto.randomUUID(), amount, parentAcct.id, xferCatId, occurredAt, `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`, cycNow, idempotencyKey ? `${idempotencyKey}:yield-in` : null],
-        },
-      );
-      execAcct = parentAcct;
-    }
-  }
-
-  let personId = null;
-  if (parsed.person_name) {
-    const personKey = String(parsed.person_name).trim();
-    const personFold = foldVietnameseText(personKey);
-    const pRows = lookup
-      ? [lookup.people.find((person) =>
-          foldVietnameseText(person.name) === personFold
-          || foldVietnameseText(person.label || "") === personFold)].filter(Boolean)
-      : await queryNeon(
-          env,
-          `SELECT id FROM public.people
-           WHERE LOWER(name) = LOWER(TRIM($1))
-              OR LOWER(COALESCE(label,'')) = LOWER(TRIM($1))
-              OR LOWER(name) = $2
-              OR LOWER(COALESCE(label,'')) = $2
-           LIMIT 1`,
-          [personKey, personFold]
-        );
-    if (pRows.length) personId = pRows[0].id;
-  }
-  let shopId = null;
-  if (parsed.shop_source) {
-    const shopKey = String(parsed.shop_source).trim().toLowerCase();
-    const sRows = lookup
-      ? [lookup.shopsByName.get(shopKey)].filter(Boolean)
-      : await queryNeon(env, "SELECT id FROM public.shops WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [parsed.shop_source]);
-    if (sRows.length) shopId = sRows[0].id;
-  }
-
-  const persistedCycle = parsed.persisted_cycle_tag || computeCycleTagJs(occurredAt, execAcct.type === "credit_card" ? execAcct.billing_day : null);
-  const debtCycle = parsed.debt_cycle_tag || (personId ? persistedCycle : null);
-  const sharePct = Number(parsed.cashback_share_percent || 0);
-  const shareFix = Number(parsed.cashback_share_fixed || 0);
-  const finalPrice = parsed.final_price !== undefined && parsed.final_price !== null
-    ? Math.max(0, Math.round(Number(parsed.final_price)))
-    : Math.max(0, Math.round(amount - (amount * sharePct / 100) - shareFix));
-  const categoryName = inferCategoryName(parsed);
-  const categoryKey = String(categoryName).trim().toLowerCase();
-  const categoryRows = lookup
-    ? [lookup.categoriesByName.get(categoryKey) || lookup.categoriesByCode.get(categoryKey)].filter(Boolean)
-    : await queryNeon(
-        env,
-        `SELECT id, name FROM public.categories
-         WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
-         LIMIT 1`,
-        [categoryName]
-      );
-  if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
-  let pairedTxnId = null;
-  let targetAccount = null;
-  if (txnType === "transfer") {
-    const targetName = String(parsed.target_account_name || "").trim();
-    const targetId = String(parsed.to_account_id || "").trim();
-    if (!targetName && !targetId) {
-      throw new BridgeError("VALIDATION_ERROR", "transfer requires target_account_name or to_account_id");
-    }
-    const targetRows = lookup
-      ? [
-          targetId
-            ? lookup.accountsById.get(targetId)
-            : lookup.accountsByName.get(targetName.toLowerCase()),
-        ].filter(Boolean)
-      : await queryNeon(
-          env,
-          targetId
-            ? "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE id = $1 LIMIT 1"
-            : "SELECT id, name, type, parent_id, billing_day FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1",
-          [targetId || targetName],
-        );
-    if (!targetRows.length) {
-      throw new BridgeError("ACCOUNT_NOT_FOUND", `Target account not found: ${targetId || targetName}`);
-    }
-    targetAccount = targetRows[0];
-    if (String(targetAccount.id) === String(execAcct.id)) {
-      throw new BridgeError("VALIDATION_ERROR", "transfer source and target accounts must be different");
-    }
-    const categoryKey = `${String(categoryRows[0].name || "").trim().toLowerCase()} ${String(categoryRows[0].code || "").trim().toLowerCase()}`;
-    if (!categoryKey.includes("internal transfer")) {
-      throw new BridgeError("VALIDATION_ERROR", "transfer category_name must be Internal Transfer");
-    }
-    pairedTxnId = crypto.randomUUID();
-    statements.push(
-      {
-        sql: `INSERT INTO public.transactions (
-                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
-                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-              ) VALUES ($1, $2, $2, 'income', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
-        params: [
-          pairedTxnId, amount, parsed.subtype || null, targetAccount.id, execAcct.id,
-          personId, shopId, parsed.shop_source || null, occurredAt,
-          `Từ ${execAcct.name} chuyển sang (${notes}) [txn:${txnId}]`,
-          persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-          categoryRows[0].id, idempotencyKey ? `${idempotencyKey}:paired` : null,
-        ],
-      },
-      {
-        sql: `INSERT INTO public.transactions (
-                id, amount, final_price, type, subtype, account_id, from_account_id, person_id, shop_id, shop_source,
-                occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-                cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-              ) VALUES ($1, $2, $2, 'expense', $3, $4, $5, $6, $7, $8, $9, $10, 'posted', $11, $12, $13, $14, $15, $16, $17)`,
-        params: [
-          txnId, amount, parsed.subtype || null, execAcct.id, targetAccount.id,
-          personId, shopId, parsed.shop_source || null, occurredAt, notes,
-          persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-          categoryRows[0].id, idempotencyKey,
-        ],
-      },
-    );
-  } else {
-    statements.push({
-      sql: `INSERT INTO public.transactions (
-              id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
-              occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18)`,
-      params: [
-        txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
-        personId, shopId, parsed.shop_source || null, occurredAt, notes,
-        persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-        categoryRows[0].id, idempotencyKey,
-      ],
-    });
-  }
-
-  const primaryFingerprint = {
-    account_id: execAcct.id,
-    type: txnType === "transfer" ? "expense" : txnType,
-    amount,
-    occurred_at: occurredAt,
-    notes,
-  };
-  return {
-    statements,
-    primary_statement_index: statements.length - 1,
-    primary_fingerprint: primaryFingerprint,
-    result: {
-      id: txnId,
-      paired_transaction_id: pairedTxnId,
-      executed_account: execAcct.name,
-      type: txnType,
-      ledger_source_type: txnType === "transfer" ? "expense" : txnType,
-      ledger_target_type: txnType === "transfer" ? "income" : null,
-      target_account_name: targetAccount?.name || null,
-      amount,
-      final_price: finalPrice,
-      category_id: categoryRows[0].id,
-      category_name: categoryRows[0].name,
-      persisted_cycle_tag: persistedCycle,
-      debt_cycle_tag: debtCycle,
-      person_name: parsed.person_name || null,
-      is_sync_sheet: parsed.is_sync_sheet !== false,
-      idempotency_key: idempotencyKey,
-    },
-  };
-}
-
-function sqlStatementChangeCount(result) {
-  return Number(result?.rowsAffected ?? result?.changes ?? result?.meta?.changes ?? 0);
-}
-
-function guardPreparedTransaction(prepared, parsed, batchAllowDuplicate = false) {
-  const fingerprint = prepared.primary_fingerprint;
-  const idempotencyKey = String(prepared.result?.idempotency_key || parsed.idempotency_key || "").trim() || null;
-  const allowDuplicate = parsed.allow_duplicate === true || batchAllowDuplicate === true;
-  if (!idempotencyKey && allowDuplicate) return { ...prepared, guarded_statements: prepared.statements };
-
-  const guardedStatements = prepared.statements.map((statement) => {
-    const values = statement.sql.match(/\bVALUES\s*\(([\s\S]*)\)\s*$/i);
-    if (!values) throw new BridgeError("DUPLICATE_GUARD_ERROR", "transaction INSERT could not be guarded");
-    const params = [...statement.params];
-    const add = (value) => { params.push(value); return `$${params.length}`; };
-    const keyRef = idempotencyKey ? add(idempotencyKey) : null;
-    const accountRef = add(fingerprint.account_id);
-    const typeRef = add(fingerprint.type);
-    const amountRef = add(fingerprint.amount);
-    const occurredRef = add(fingerprint.occurred_at);
-    const notesRef = add(fingerprint.notes || "");
-    const conditions = [];
-    if (keyRef) conditions.push(`idempotency_key = ${keyRef}`);
-    if (!allowDuplicate) {
-      conditions.push(`(
-        status = 'posted'
-        AND account_id = ${accountRef}
-        AND type = ${typeRef}
-        AND amount = ${amountRef}
-        AND occurred_at = ${occurredRef}
-        AND COALESCE(notes, '') = ${notesRef}
-        AND (
-          julianday(created_at) >= julianday('now', '-10 minutes')
-          OR (
-            date(created_at) = date('now')
-            AND julianday(occurred_at) = julianday(${occurredRef})
-          )
-        )
-      )`);
-    }
-    const predicate = conditions.length ? conditions.join(" OR ") : "0";
-    const prefix = statement.sql.slice(0, values.index).trimEnd();
-    return {
-      sql: `${prefix} SELECT ${values[1]} WHERE NOT EXISTS (
-        SELECT 1 FROM public.transactions WHERE ${predicate}
-      ) ON CONFLICT(idempotency_key) DO NOTHING`,
-      params,
-    };
-  });
-  return { ...prepared, guarded_statements: guardedStatements };
-}
-
-async function findDuplicateTransaction(env, prepared) {
-  const fingerprint = prepared.primary_fingerprint;
-  const idempotencyKey = String(prepared.result?.idempotency_key || "").trim() || null;
-  const rows = await queryPrimary(
-    env,
-    `SELECT id, amount, type, account_id, occurred_at, notes, created_at, status,
-            idempotency_key, persisted_cycle_tag, debt_cycle_tag
-     FROM public.transactions
-     WHERE (${idempotencyKey ? "idempotency_key = $1 OR (" : ""}
-              status = 'posted'
-              AND account_id = ${idempotencyKey ? "$2" : "$1"}
-              AND type = ${idempotencyKey ? "$3" : "$2"}
-              AND amount = ${idempotencyKey ? "$4" : "$3"}
-              AND occurred_at = ${idempotencyKey ? "$5" : "$4"}
-              AND COALESCE(notes, '') = ${idempotencyKey ? "$6" : "$5"}
-            ${idempotencyKey ? ")" : ""}
-       )
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    idempotencyKey
-      ? [idempotencyKey, fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""]
-      : [fingerprint.account_id, fingerprint.type, fingerprint.amount, fingerprint.occurred_at, fingerprint.notes || ""],
-  );
-  return rows[0] || null;
-}
-
-function duplicateSubmitResult(prepared, original) {
-  return {
-    ...prepared.result,
-    id: original?.id || prepared.result.id,
-    duplicate_skipped: true,
-    inserted: false,
-    warning_code: "DUPLICATE_TRANSACTION_SKIPPED",
-    warning: "A matching posted transaction already exists; no ledger row was inserted.",
-    original_transaction: original,
-  };
-}
-
-async function submitParsedTxnToSqlite(env, parsed) {
-  const prepared = guardPreparedTransaction(await prepareParsedTxnToSqlite(env, parsed), parsed);
-  const results = await executeSqlTransaction(env, prepared.guarded_statements);
-  const primaryResult = results[prepared.primary_statement_index];
-  if (sqlStatementChangeCount(primaryResult) === 0) {
-    return duplicateSubmitResult(prepared, await findDuplicateTransaction(env, prepared));
-  }
-  return { ...prepared.result, inserted: true, duplicate_skipped: false };
-}
-
-async function submitParsedTxnToNeon(env, parsed, onCommitted = null) {
-  const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
-  const warnings = String(occurredAt || "").slice(0, 10) > isoDateTodayVietnam()
-    ? ["future_occurred_at"]
-    : [];
-  return await runSubmissionPipeline({
-    commit: async () => {
-      let txnResult;
-      if (useD1(env) || useTurso(env)) {
-        txnResult = await submitParsedTxnToSqlite(env, parsed);
-      } else {
-        const rows = await queryNeon(
-          env,
-          `SELECT public.submit_agent_txn(
-            $1::numeric, $2::text, $3::text, $4::text, $5::text,
-            COALESCE($6::timestamptz, now()), $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
-          ) AS result`,
-          [
-            Number(parsed.amount),
-            parsed.type || "expense",
-            parsed.account_name,
-            parsed.person_name || null,
-            parsed.notes || "Auto-submitted via Online Bridge",
-            occurredAt,
-            parsed.subtype || null,
-            parsed.shop_source || null,
-            Number(parsed.cashback_share_percent || 0),
-            Number(parsed.cashback_share_fixed || 0),
-            parsed.persisted_cycle_tag || null,
-            parsed.debt_cycle_tag || null,
-          ]
-        );
-        txnResult = rows[0]?.result || rows[0];
-        if (txnResult?.id) {
-          const categoryName = inferCategoryName(parsed);
-          const categoryRows = await queryNeon(
-            env,
-            `SELECT id, name FROM public.categories
-             WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code, '')) = LOWER(TRIM($1))
-             LIMIT 1`,
-            [categoryName]
-          );
-          if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
-          await queryNeon(
-            env,
-            "UPDATE public.transactions SET category_id = $1::uuid WHERE id = $2::uuid",
-            [categoryRows[0].id, txnResult.id]
-          );
-          txnResult.category_id = categoryRows[0].id;
-          txnResult.category_name = categoryRows[0].name;
-        }
-        if (txnResult?.id && parsed.is_sync_sheet === false) {
-          await queryNeon(env, "UPDATE public.transactions SET is_sync_sheet = false WHERE id = $1::uuid", [txnResult.id]);
-          txnResult.is_sync_sheet = false;
-        }
-      }
-      return { ...txnResult, warnings };
-    },
-    readCommitted: async (txnResult) => {
-      const targetAcct = txnResult?.executed_account || parsed.account_name;
-      const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
-      const [updatedAccount, updatedTargetAccount, updatedDebt] = await Promise.all([
-          parsed.skip_account_summary ? Promise.resolve(null) : getAccountCardSummary(env, targetAcct, true),
-          parsed.skip_account_summary || !txnResult?.target_account_name
-            ? Promise.resolve(null)
-            : getAccountCardSummary(env, txnResult.target_account_name, true),
-          parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true) : Promise.resolve(null),
-      ]);
-      return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt };
-    },
-    syncSheet: (txnResult, signal) => txnResult?.duplicate_skipped
-      ? Promise.resolve({ status: "skipped_duplicate" })
-      : syncPersonSheetFromWorker(
-          env,
-          parsed.person_name,
-          txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag,
-          signal
-        ),
-    sheetEnabled: Boolean(parsed.person_name && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
-    sheetTimeoutMs: gasSyncTimeoutMs(env),
-    onCommitted,
-  });
-}
-
-async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null) {
-  const items = Array.isArray(args.transactions) ? args.transactions : [];
-  if (!items.length) throw new Error("transactions array is required and must be non-empty");
-  const doSyncSheet = args.sync_sheet !== false;
-  const syncTargets = new Set();
-  const touchedAccounts = new Set();
-  const debtTargets = new Set();
-
-  return await runSubmissionPipeline({
-    commit: async () => {
-      const results = [];
-      if (useTurso(env) || useD1(env)) {
-        const [accounts, people, categories, shops] = await Promise.all([
-          queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts"),
-          queryNeon(env, "SELECT id, name, label FROM public.people"),
-          queryNeon(env, "SELECT id, name, code FROM public.categories"),
-          queryNeon(env, "SELECT id, name FROM public.shops"),
-        ]);
-        const lookup = {
-          accountsByName: new Map(accounts.map((row) => [String(row.name).trim().toLowerCase(), row])),
-          accountsById: new Map(accounts.map((row) => [String(row.id), row])),
-          people,
-          categoriesByName: new Map(categories.map((row) => [String(row.name).trim().toLowerCase(), row])),
-          categoriesByCode: new Map(categories.filter((row) => row.code).map((row) => [String(row.code).trim().toLowerCase(), row])),
-          shopsByName: new Map(shops.map((row) => [String(row.name).trim().toLowerCase(), row])),
-        };
-        const prepared = await Promise.all(items.map(async (item) =>
-          guardPreparedTransaction(
-            await prepareParsedTxnToSqlite(env, item, lookup),
-            item,
-            args.allow_duplicate === true,
-          )));
-        const execution = await executeSqlTransaction(env, prepared.flatMap((entry) => entry.guarded_statements));
-        let statementOffset = 0;
-        for (let index = 0; index < prepared.length; index += 1) {
-          const entry = prepared[index];
-          const primaryResult = execution[statementOffset + entry.primary_statement_index];
-          statementOffset += entry.guarded_statements.length;
-          if (sqlStatementChangeCount(primaryResult) === 0) {
-            results.push({
-              index,
-              transaction: duplicateSubmitResult(entry, await findDuplicateTransaction(env, entry)),
-            });
-          } else {
-            results.push({
-              index,
-              transaction: { ...entry.result, inserted: true, duplicate_skipped: false },
-            });
-          }
-        }
-      } else {
-        for (let index = 0; index < items.length; index += 1) {
-          const transaction = await submitParsedTxnToNeon(env, {
-            ...items[index],
-            skip_sheet_sync: true,
-            skip_account_summary: true,
-          });
-          results.push({
-            index,
-            transaction: { ...transaction, inserted: transaction?.duplicate_skipped !== true, duplicate_skipped: false },
-          });
-        }
-      }
-
-      for (let index = 0; index < results.length; index += 1) {
-        const item = items[index];
-        const result = results[index].transaction;
-        if (result?.inserted && result?.executed_account) touchedAccounts.add(result.executed_account);
-        if (result?.inserted && result?.target_account_name) touchedAccounts.add(result.target_account_name);
-        if (result?.inserted && item.account_name) touchedAccounts.add(item.account_name);
-        const cycle = result?.debt_cycle_tag || result?.persisted_cycle_tag;
-        if (result?.inserted && item.person_name && cycle) {
-          debtTargets.add(`${item.person_name}|||${cycle}`);
-          if (doSyncSheet && item.is_sync_sheet !== false) syncTargets.add(`${item.person_name}|||${cycle}`);
-        }
-      }
-      return {
-        count: results.length,
-        inserted_count: results.filter((entry) => entry.transaction?.inserted).length,
-        duplicate_skipped_count: results.filter((entry) => entry.transaction?.duplicate_skipped).length,
-        results,
-      };
-    },
-    readCommitted: async (committed) => {
-      const [updatedAccounts, updatedDebts] = await Promise.all([
-        Promise.all([...touchedAccounts].map((name) => getAccountCardSummary(env, name, true))),
-        Promise.all([...debtTargets].map((key) => {
-          const [personName, cycleTag] = key.split("|||");
-          return getPersonDebtSummary(env, personName, cycleTag, true)
-            .then((debt) => ({ person_name: personName, cycle_tag: cycleTag, debt }));
-        })),
-      ]);
-      const accounts = updatedAccounts.filter(Boolean);
-      for (const item of committed.results) {
-        const accountName = String(item.transaction?.executed_account || "").toLowerCase();
-        item.transaction.updated_account = accounts.find((account) =>
-          String(account.account_name || "").toLowerCase() === accountName
-        ) || null;
-        const targetAccountName = String(item.transaction?.target_account_name || "").toLowerCase();
-        item.transaction.updated_target_account = targetAccountName
-          ? accounts.find((account) => String(account.account_name || "").toLowerCase() === targetAccountName) || null
-          : null;
-        const personName = String(item.transaction?.person_name || items[item.index]?.person_name || "").toLowerCase();
-        const cycleTag = String(item.transaction?.debt_cycle_tag || item.transaction?.persisted_cycle_tag || "");
-        item.transaction.updated_debt = updatedDebts.find((entry) =>
-          String(entry.person_name).toLowerCase() === personName && String(entry.cycle_tag) === cycleTag
-        )?.debt || null;
-      }
-      return {
-        updated_accounts: accounts,
-        updated_debts: updatedDebts,
-      };
-    },
-    syncSheet: async (_committed, signal) => await Promise.all([...syncTargets].map(async (key) => {
-      const [person, cycle] = key.split("|||");
-      return {
-        person,
-        cycle,
-        result: await syncPersonSheetFromWorker(env, person, cycle, signal),
-      };
-    })),
-    sheetEnabled: doSyncSheet && items.some((item) => item.person_name && item.is_sync_sheet !== false),
-    sheetTimeoutMs: gasSyncTimeoutMs(env),
-    sheetResponseKey: "sheet_syncs",
-    onCommitted,
-  });
-}
-
-async function getAccountCardSummary(env, accountName, primaryOnly = false) {
-  if (!accountName) return null;
-  const read = primaryOnly ? queryPrimary : queryNeon;
-  const balances = await read(
-    env,
-    `SELECT b.account_id, b.account_name, b.type, b.own_balance, b.available_balance,
-            (SELECT COALESCE(SUM(yb.own_balance), 0)
-             FROM public.accounts ya
-             JOIN public.v_account_available_balance yb ON yb.account_id = ya.id
-             WHERE ya.parent_id = b.account_id AND ya.is_active = true) AS yield_balance,
-            CASE WHEN b.type = 'credit_card'
-              THEN (COALESCE(b.effective_credit_limit, 0) - COALESCE(b.available_balance, 0))
-              ELSE NULL
-            END AS utilized_debt,
-            b.effective_credit_limit, b.billing_day, b.payment_due_day
-     FROM public.v_account_available_balance b
-     WHERE LOWER(b.account_name) = LOWER($1)
-     LIMIT 1`,
-    [accountName]
-  );
-  if (!balances.length) return null;
-  const balance = balances[0];
-  const cashback = balance.type === "credit_card"
-    ? await read(
-        env,
-        `SELECT cycle_tag, spent_amount, est_cashback, max_cashback_cap,
-                remaining_cb_cap, is_min_spend_met, min_spend_needed
-         FROM public.v_card_cycle_cashback
-         WHERE account_id = $1 AND cycle_tag IS NOT NULL
-         ORDER BY cycle_tag DESC LIMIT 1`,
-        [balance.account_id]
-      )
-    : [];
-  return { ...balance, ...(cashback[0] || {}) };
-}
-
-async function resolveTransactionForMutation(env, args = {}) {
-  const rawId = String(args.txn_id || "").trim();
-  if (rawId) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId)) {
-      return { status: "invalid_id", txn_id: rawId, candidates: [] };
-    }
-    return { status: "resolved", txn_id: rawId, candidates: [{ id: rawId }] };
-  }
-
-  const params = [];
-  const predicates = ["t.status = 'posted'"];
-  const add = (value) => { params.push(value); return `$${params.length}`; };
-  if (args.account_name) {
-    const ref = add(`%${String(args.account_name).trim()}%`);
-    predicates.push(`LOWER(COALESCE(a.name, '')) LIKE LOWER(${ref})`);
-  }
-  if (args.person_name) {
-    const ref = add(`%${String(args.person_name).trim()}%`);
-    predicates.push(`(LOWER(COALESCE(p.name, '')) LIKE LOWER(${ref}) OR LOWER(COALESCE(p.label, '')) LIKE LOWER(${ref}))`);
-  }
-  if (args.amount !== undefined) {
-    const amount = Number(args.amount);
-    const ref = add(amount);
-    predicates.push(`(ABS(t.amount - ${ref}) < 0.01 OR ABS(t.final_price - ${ref}) < 0.01)`);
-  }
-  if (args.final_price !== undefined) {
-    const finalPrice = Number(args.final_price);
-    const ref = add(finalPrice);
-    predicates.push(`ABS(t.final_price - ${ref}) < 0.01`);
-  }
-  if (args.notes || args.keyword) {
-    const ref = add(`%${String(args.notes || args.keyword).trim()}%`);
-    predicates.push(`(LOWER(COALESCE(t.notes, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(s.name, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(a.name, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(c.name, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(p.name, '')) LIKE LOWER(${ref})
-      OR LOWER(COALESCE(p.label, '')) LIKE LOWER(${ref}))`);
-  }
-  if (args.occurred_at) {
-    const date = String(args.occurred_at).slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      predicates.push(`substr(CAST(t.occurred_at AS TEXT), 1, 10) = ${add(date)}`);
-    }
-  }
-  if (args.cycle_tag || args.persisted_cycle_tag || args.debt_cycle_tag) {
-    const cycle = String(args.cycle_tag || args.persisted_cycle_tag || args.debt_cycle_tag).trim();
-    const ref = add(cycle);
-    predicates.push(`(COALESCE(t.persisted_cycle_tag, '') = ${ref} OR COALESCE(t.debt_cycle_tag, '') = ${ref})`);
-  }
-
-  const limitRef = add(200);
-  let rows = await queryNeon(
-    env,
-    `SELECT t.id, t.occurred_at, t.notes, t.amount, t.final_price,
-            a.name AS account_name, p.name AS person_name, c.name AS category_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     LEFT JOIN public.categories c ON c.id = t.category_id
-     WHERE ${predicates.join(" AND ")}
-     ORDER BY t.occurred_at DESC, t.created_at DESC
-     LIMIT ${limitRef}`,
-    params
-  );
-
-  if (args.person_name) {
-    const wanted = foldVietnameseText(args.person_name);
-    rows = rows.filter((row) => {
-      const person = foldVietnameseText(row.person_name || "");
-      return person.includes(wanted) || wanted.includes(person);
-    });
-  }
-  const unique = rows.slice(0, 10);
-  if (unique.length === 1) return { status: "resolved", txn_id: unique[0].id, candidates: unique };
-  if (unique.length > 1) return { status: "multiple", txn_id: null, candidates: unique };
-  return { status: "not_found", txn_id: null, candidates: [] };
-}
-
-async function getPersonDebtSummary(env, personName, cycleTag, primaryOnly = false) {
-  if (!personName) return null;
-  const read = primaryOnly ? queryPrimary : queryNeon;
-  const rows = await read(
-    env,
-    `SELECT person_id, person_name, person_label, debt_cycle_tag,
-            total_original, total_cashback, total_final_price, total_repaid, net_debt, txn_count
-     FROM public.v_person_cycle_debt
-     WHERE LOWER(person_name) = LOWER(TRIM($1))
-       OR LOWER(COALESCE(person_label, '')) = LOWER(TRIM($1))`,
-    [personName]
-  );
-  const wantedFold = foldVietnameseText(personName);
-  const matches = rows.filter((row) =>
-    foldVietnameseText(row.person_name).includes(wantedFold)
-    || foldVietnameseText(row.person_label || "").includes(wantedFold)
-  );
-  if (cycleTag) return matches.find((row) => String(row.debt_cycle_tag) === String(cycleTag)) || null;
-  return matches.length ? matches : null;
-}
-
-async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}) {
-  if (!txnId) {
-    const resolved = await resolveTransactionForMutation(env, args);
-    if (resolved.status !== "resolved") {
-      return {
-        status: resolved.status === "multiple" ? "multiple_matches" : "not_found",
-        applied_filters: args,
-        candidates: resolved.candidates,
-        message: resolved.status === "multiple"
-          ? "Tìm thấy nhiều giao dịch; bổ sung ngày/số tiền/tài khoản/ghi chú hoặc dùng txn_id."
-          : "Không tìm thấy giao dịch phù hợp; bổ sung person_name/notes/amount/account_name/occurred_at.",
-      };
-    }
-    txnId = resolved.txn_id;
-  }
-  const found = await queryNeon(
-    env,
-    `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.notes,
-            t.cashback_share_percent, t.cashback_share_fixed,
-            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            a.name AS account_name, p.name AS person_name, s.name AS shop_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-    [String(txnId).trim()]
-  );
-  if (!found.length) {
-    return { status: "not_found", txn_id: txnId };
-  }
-  const backup = found[0];
-  await assertTransactionsUnlocked(env, [backup.id], args.override_lock);
-  const cascadeCandidates = await queryNeon(
-    env,
-    `SELECT id
-     FROM public.transactions
-     WHERE id <> $1::uuid
-       AND amount = $2::numeric
-       AND ABS(EXTRACT(EPOCH FROM (occurred_at - $3::timestamptz))) <= 2
-       AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%')`,
-    [backup.id, backup.amount, backup.occurred_at]
-  );
-  await assertTransactionsUnlocked(env, cascadeCandidates.map((row) => row.id), args.override_lock);
-  if (!confirm) {
-    return {
-      status: "confirmation_required",
-      message: "Chưa xoá! Hãy hiển thị bản backup này cho người dùng xác nhận trước khi gọi lại với confirm=true.",
-      backup,
-    };
-  }
-  const candidateIds = [backup.id, ...cascadeCandidates.map((row) => String(row.id))];
-  const deleteRefs = candidateIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-  const lockPredicate = args.override_lock === true
-    ? "1=1"
-    : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-  const deleted = await executeSqlTransaction(env, [{
-    sql: `DELETE FROM public.transactions
-          WHERE id IN (${deleteRefs})
-            AND ${lockPredicate}
-            AND (
-              SELECT COUNT(*)
-              FROM public.transactions
-              WHERE id IN (${deleteRefs})
-                AND ${lockPredicate}
-            ) = ${candidateIds.length}
-          RETURNING id`,
-    params: candidateIds,
-  }]);
-  const deletedRows = deleted?.[0]?.rows || deleted?.[0]?.results || [];
-  if (deletedRows.length !== candidateIds.length) {
-    throw new BridgeError("LOCKED_RECONCILED_TXN", "A selected or cascade transaction became locked before delete; no transaction was deleted.");
-  }
-  const cascadeRows = deletedRows.filter((row) => String(row.id) !== String(backup.id));
-  let sheetSync = null;
-  if (backup.person_name && Boolean(backup.is_sync_sheet)) {
-    const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
-    sheetSync = await syncPersonSheetFromWorker(env, backup.person_name, cycleTag).catch((e) => ({
-      status: "error",
-      error: e.message,
-    }));
-  }
-  const updatedAccount = await getAccountCardSummary(env, backup.account_name, true);
-  return {
-    status: "deleted",
-    deleted_backup: backup,
-    cascade_deleted_count: cascadeRows.length,
-    sheet_sync: sheetSync,
-    updated_account: updatedAccount,
-  };
-}
-
-function validateTxnIds(txnIds) {
-  if (!Array.isArray(txnIds) || !txnIds.length) {
-    throw new BridgeError("VALIDATION_ERROR", "txn_ids must be a non-empty UUID array");
-  }
-  if (txnIds.length > 100) {
-    throw new BridgeError("VALIDATION_ERROR", "txn_ids accepts at most 100 transaction IDs");
-  }
-  const unique = [...new Set(txnIds.map((id) => String(id || "").trim()))];
-  if (unique.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))) {
-    throw new BridgeError("VALIDATION_ERROR", "txn_ids must contain only full UUIDs");
-  }
-  return unique;
-}
-
-async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null) {
-  const started = performance.now();
-  const txnIds = validateTxnIds(args.txn_ids);
-  const refs = txnIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-  const backups = await queryPrimary(
-    env,
-    `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
-            t.cashback_share_percent, t.cashback_share_fixed,
-            t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            a.name AS account_name, p.name AS person_name, s.name AS shop_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.id IN (${refs})`,
-    txnIds
-  );
-  const foundIds = new Set(backups.map((row) => String(row.id)));
-  const missingIds = txnIds.filter((id) => !foundIds.has(id));
-  const cascadeParams = [];
-  const cascadePredicates = backups.map((row) => {
-    const markerRef = `$${txnIds.length + cascadeParams.push(`%[txn:${row.id}]%`)}`;
-    return `(notes LIKE ${markerRef}
-      AND (notes LIKE 'Rút % -> %' OR notes LIKE 'Từ % chuyển sang%'))`;
-  });
-  const cascadeBackups = cascadePredicates.length
-    ? await queryPrimary(
-        env,
-        `SELECT t.id, t.occurred_at, t.type, t.subtype, t.amount, t.final_price, t.notes,
-                t.cashback_share_percent, t.cashback_share_fixed,
-                t.debt_cycle_tag, t.persisted_cycle_tag, t.shop_source,
-                COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-                COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-                t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-                a.name AS account_name, p.name AS person_name, s.name AS shop_name
-         FROM public.transactions t
-         LEFT JOIN public.accounts a ON a.id = t.account_id
-         LEFT JOIN public.people p ON p.id = t.person_id
-         LEFT JOIN public.shops s ON s.id = t.shop_id
-         WHERE t.id NOT IN (${refs})
-           AND (${cascadePredicates.join(" OR ")})`,
-        [...txnIds, ...cascadeParams]
-      )
-    : [];
-  await assertTransactionsUnlocked(
-    env,
-    [...cascadeBackups, ...backups].map((row) => row.id),
-    args.override_lock
-  );
-  if (args.confirm !== true) {
-    return {
-      status: "confirmation_required",
-      txn_ids: txnIds,
-      backup: backups,
-      cascade_backup: cascadeBackups,
-      deleted_preview_ids: [...cascadeBackups.map((row) => row.id), ...backups.map((row) => row.id)],
-      missing_ids: missingIds,
-      message: "Chưa xoá. Hãy xem backup/missing_ids, sau đó gọi lại cùng txn_ids với confirm=true.",
-      duration_ms: Math.round(performance.now() - started),
-    };
-  }
-  if (missingIds.length) {
-    return {
-      status: "not_found",
-      txn_ids: txnIds,
-      missing_ids: missingIds,
-      backup: backups,
-      message: "Một hoặc nhiều transaction không tồn tại; không có bản ghi nào bị xoá.",
-      duration_ms: Math.round(performance.now() - started),
-    };
-  }
-
-  const accountNames = new Set(
-    [...backups, ...cascadeBackups].map((row) => row.account_name).filter(Boolean)
-  );
-  const debtTargets = new Set(backups
-    .filter((row) => row.person_name)
-    .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
-  const sheetTargets = new Set(backups
-    .filter((row) => row.person_name && Boolean(row.is_sync_sheet))
-    .map((row) => `${row.person_name}|||${row.debt_cycle_tag || row.persisted_cycle_tag || ""}`));
-
-  return await runSubmissionPipeline({
-    commit: async () => {
-      const allDeleteIds = [...cascadeBackups.map((row) => String(row.id)), ...txnIds];
-      const allRefs = allDeleteIds.map((_, index) => `$${index + 1}::uuid`).join(", ");
-      const lockPredicate = args.override_lock === true
-        ? "1=1"
-        : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-      const deleteGuard = `(SELECT COUNT(*) FROM public.transactions WHERE id IN (${allRefs}) AND ${lockPredicate}) = ${allDeleteIds.length}`;
-      const transactionResults = await executeSqlTransaction(env, [
-        {
-          sql: `DELETE FROM public.transactions
-                WHERE ${deleteGuard}
-                  AND id IN (${allRefs})
-                  AND ${lockPredicate}
-                RETURNING id`,
-          params: allDeleteIds,
-        },
-      ]);
-      const deleted = (transactionResults?.[0]?.rows || transactionResults?.[0]?.results || [])
-        .map((row) => String(row.id));
-      if (deleted.length !== allDeleteIds.length) {
-        throw new BridgeError("LOCKED_RECONCILED_TXN", "A requested or cascade transaction changed lock state before commit; no partial delete was applied.");
-      }
-      const requestedSet = new Set(txnIds.map(String));
-      const exactDeleted = deleted.filter((id) => requestedSet.has(id));
-      const cascadeDeleted = deleted.filter((id) => !requestedSet.has(id));
-      return {
-        status: "deleted",
-        requested_ids: txnIds,
-        deleted_ids: [...cascadeDeleted, ...exactDeleted],
-        cascade_deleted_ids: cascadeDeleted,
-        deleted_backups: [...cascadeBackups, ...backups],
-      };
-    },
-    readCommitted: async () => {
-      const [updatedAccounts, updatedDebts] = await Promise.all([
-        Promise.all([...accountNames].map((name) => getAccountCardSummary(env, name, true))),
-        Promise.all([...debtTargets].map(async (key) => {
-          const [personName, cycleTag] = key.split("|||");
-          return {
-            person_name: personName,
-            cycle_tag: cycleTag || null,
-            debt: await getPersonDebtSummary(env, personName, cycleTag || null, true),
-          };
-        })),
-      ]);
-      return {
-        updated_accounts: updatedAccounts.filter(Boolean),
-        updated_debts: updatedDebts,
-      };
-    },
-    syncSheet: async (_committed, signal) => await Promise.all([...sheetTargets].map(async (key) => {
-      const [person, cycle] = key.split("|||");
-      return {
-        person,
-        cycle,
-        result: await syncPersonSheetFromWorker(env, person, cycle || null, signal),
-      };
-    })),
-    sheetEnabled: sheetTargets.size > 0,
-    sheetTimeoutMs: gasSyncTimeoutMs(env),
-    sheetResponseKey: "sheet_syncs",
-    onCommitted,
-  });
-}
-
-async function updateTxnInNeon(env, args = {}) {
-  const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
-    ? args.changes
-    : {};
-  const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field)
-    ? changes[field]
-    : args[field];
-  let txnId = String(args.txn_id || "").trim();
-  if (!txnId) {
-    const resolved = await resolveTransactionForMutation(env, args);
-    if (resolved.status !== "resolved") {
-      return {
-        status: resolved.status === "multiple" ? "multiple_matches" : "not_found",
-        applied_filters: args,
-        candidates: resolved.candidates,
-        message: resolved.status === "multiple"
-          ? "Tìm thấy nhiều giao dịch; bổ sung ngày/số tiền/tài khoản/ghi chú hoặc dùng txn_id."
-          : "Không tìm thấy giao dịch phù hợp; bổ sung person_name/notes/amount/account_name/occurred_at.",
-      };
-    }
-    txnId = resolved.txn_id;
-  }
-  const fieldUpdate = (field) => (
-    Object.prototype.hasOwnProperty.call(args, "txn_id") || Object.prototype.hasOwnProperty.call(changes, field)
-  ) ? changeValue(field) : undefined;
-  const found = await queryNeon(
-    env,
-    `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-            t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
-            fa.name AS target_account_name,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            t.debt_cycle_tag, t.persisted_cycle_tag,
-            a.name AS account_name, a.type AS account_type, a.billing_day,
-            p.name AS person_name, c.name AS category_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.categories c ON c.id = t.category_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-    [txnId]
-  );
-  if (!found.length) return { status: "not_found", txn_id: txnId };
-  const before = found[0];
-  await assertTransactionsUnlocked(env, [txnId], args.override_lock);
-
-  let categoryId = null;
-  const categoryNameUpdate = fieldUpdate("category_name");
-  let categoryNameAfter = before.category_name || null;
-  if (categoryNameUpdate !== undefined) {
-    const cRows = await queryNeon(
-      env,
-      `SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code,'')) = LOWER(TRIM($1)) LIMIT 1`,
-      [String(categoryNameUpdate)]
-    );
-    if (!cRows.length) return { status: "error", message: `Category not found: ${categoryNameUpdate}` };
-    categoryId = cRows[0].id;
-    categoryNameAfter = cRows[0].name || String(categoryNameUpdate);
-  }
-
-  let resolvedPersonId = undefined;
-  let resolvedPersonName = before.person_name || null;
-  const personNameUpdate = fieldUpdate("person_name");
-  if (personNameUpdate !== undefined) {
-    if (personNameUpdate === null || String(personNameUpdate).trim() === "") {
-      resolvedPersonId = null;
-      resolvedPersonName = null;
-    } else {
-      const people = await queryNeon(
-        env,
-        "SELECT id, name, label FROM public.people WHERE is_active = true"
-      );
-      const wanted = foldVietnameseText(personNameUpdate);
-      const match = people.find((person) =>
-        foldVietnameseText(person.name).includes(wanted)
-        || foldVietnameseText(person.label || "").includes(wanted)
-      );
-      if (!match) return { status: "error", message: `Person not found: ${personNameUpdate}` };
-      resolvedPersonId = match.id;
-      resolvedPersonName = match.name;
-    }
-  }
-
-  let resolvedTargetId = undefined;
-  let resolvedTargetName = before.target_account_name || null;
-  const directTargetId = fieldUpdate("to_account_id") !== undefined
-    ? fieldUpdate("to_account_id")
-    : fieldUpdate("linked_account_id");
-  const targetAccountNameUpdate = fieldUpdate("target_account_name");
-  if (targetAccountNameUpdate !== undefined) {
-    if (targetAccountNameUpdate === null || String(targetAccountNameUpdate).trim() === "") {
-      resolvedTargetId = null;
-      resolvedTargetName = null;
-    } else {
-      const aRows = await queryNeon(
-        env,
-        `SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
-        [String(targetAccountNameUpdate)]
-      );
-      if (!aRows.length) return { status: "error", message: `Target account not found: ${targetAccountNameUpdate}` };
-      resolvedTargetId = aRows[0].id;
-      resolvedTargetName = aRows[0].name;
-    }
-  } else if (directTargetId !== undefined) {
-    if (directTargetId === null || String(directTargetId).trim() === "") {
-      resolvedTargetId = null;
-      resolvedTargetName = null;
-    } else {
-      const aRows = await queryNeon(
-        env,
-        `SELECT id, name FROM public.accounts WHERE id = $1::uuid LIMIT 1`,
-        [String(directTargetId).trim()]
-      );
-      if (!aRows.length) return { status: "error", message: `Target account UUID not found: ${directTargetId}` };
-      resolvedTargetId = aRows[0].id;
-      resolvedTargetName = aRows[0].name;
-    }
-  }
-
-  let resolvedAccountId = undefined;
-  let resolvedAccountName = before.account_name || null;
-  const accountNameUpdate = fieldUpdate("account_name");
-  const accountIdUpdate = fieldUpdate("account_id");
-  if (accountIdUpdate !== undefined) {
-    if (accountIdUpdate === null || String(accountIdUpdate).trim() === "") {
-      return { status: "error", message: "account_id cannot be null" };
-    }
-    const aRows = await queryNeon(
-      env,
-      `SELECT id, name FROM public.accounts WHERE id = $1::uuid LIMIT 1`,
-      [String(accountIdUpdate).trim()]
-    );
-    if (!aRows.length) return { status: "error", message: `Account UUID not found: ${accountIdUpdate}` };
-    resolvedAccountId = aRows[0].id;
-    resolvedAccountName = aRows[0].name;
-  } else if (accountNameUpdate !== undefined) {
-    if (accountNameUpdate === null || String(accountNameUpdate).trim() === "") {
-      return { status: "error", message: "account_name cannot be null" };
-    }
-    const aRows = await queryNeon(
-      env,
-      `SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1`,
-      [String(accountNameUpdate)]
-    );
-    if (!aRows.length) return { status: "error", message: `Account not found: ${accountNameUpdate}` };
-    resolvedAccountId = aRows[0].id;
-    resolvedAccountName = aRows[0].name;
-  }
-
-  const sets = [];
-  const params = [];
-  const pushParam = (val) => { params.push(val); return `$${params.length}`; };
-  const typeUpdate = fieldUpdate("type");
-  if (typeUpdate !== undefined) {
-    const tVal = String(typeUpdate).trim().toLowerCase();
-    if (!["expense", "income", "transfer"].includes(tVal)) {
-      return { status: "error", message: `Invalid type: ${typeUpdate}` };
-    }
-    sets.push(`type = ${pushParam(tVal)}`);
-  }
-  const subtypeUpdate = fieldUpdate("subtype");
-  if (subtypeUpdate !== undefined) {
-    const stVal = subtypeUpdate === null || String(subtypeUpdate).trim() === "" ? null : String(subtypeUpdate).trim().toLowerCase();
-    sets.push(`subtype = ${pushParam(stVal)}`);
-  }
-  const occurredAtUpdate = fieldUpdate("occurred_at");
-  if (occurredAtUpdate !== undefined) {
-    const normalized = normalizeOccurredAt(occurredAtUpdate);
-    sets.push(`occurred_at = ${pushParam(normalized)}::timestamptz`);
-  }
-  const persistedCycleUpdate = fieldUpdate("persisted_cycle_tag");
-  if (persistedCycleUpdate !== undefined) {
-    const cycle = persistedCycleUpdate === null || String(persistedCycleUpdate).trim() === ""
-      ? null
-      : String(persistedCycleUpdate).trim();
-    sets.push(`persisted_cycle_tag = ${pushParam(cycle)}`);
-  }
-  const debtCycleUpdate = fieldUpdate("debt_cycle_tag");
-  if (debtCycleUpdate !== undefined) {
-    const debtCycle = debtCycleUpdate === null || String(debtCycleUpdate).trim() === ""
-      ? null
-      : String(debtCycleUpdate).trim();
-    sets.push(`debt_cycle_tag = ${pushParam(debtCycle)}`);
-  }
-  if (resolvedPersonId !== undefined) {
-    sets.push(`person_id = ${pushParam(resolvedPersonId)}::uuid`);
-  }
-  const cashbackPercentUpdate = fieldUpdate("cashback_share_percent");
-  if (cashbackPercentUpdate !== undefined) {
-    sets.push(`cashback_share_percent = ${pushParam(Number(cashbackPercentUpdate))}`);
-  }
-  const cashbackFixedUpdate = fieldUpdate("cashback_share_fixed");
-  if (cashbackFixedUpdate !== undefined) {
-    sets.push(`cashback_share_fixed = ${pushParam(Number(cashbackFixedUpdate))}`);
-  }
-  if (resolvedTargetId !== undefined) {
-    sets.push(`from_account_id = ${pushParam(resolvedTargetId)}::uuid`);
-  }
-  if (resolvedAccountId !== undefined) {
-    sets.push(`account_id = ${pushParam(resolvedAccountId)}::uuid`);
-  }
-  const notesUpdate = fieldUpdate("notes");
-  if (notesUpdate !== undefined) sets.push(`notes = ${pushParam(notesUpdate === null ? null : String(notesUpdate))}`);
-  const shopSourceUpdate = fieldUpdate("shop_source");
-  if (shopSourceUpdate !== undefined) {
-    sets.push(`shop_source = ${pushParam(shopSourceUpdate === null ? null : String(shopSourceUpdate))}`);
-  }
-  const amountUpdate = fieldUpdate("amount");
-  if (amountUpdate !== undefined) {
-    const pAmt = pushParam(Number(amountUpdate));
-    sets.push(`amount = ${pAmt}`);
-  }
-  const finalPriceUpdate = fieldUpdate("final_price");
-  if (finalPriceUpdate !== undefined) {
-    const finalPrice = finalPriceUpdate === null ? null : Number(finalPriceUpdate);
-    if (finalPrice !== null && (!Number.isFinite(finalPrice) || finalPrice < 0)) {
-      return { status: "error", message: "final_price must be zero or a positive number" };
-    }
-    sets.push(`final_price = ${pushParam(finalPrice)}`);
-  }
-  const isSyncSheetUpdate = fieldUpdate("is_sync_sheet");
-  if (isSyncSheetUpdate !== undefined) {
-    sets.push(`is_sync_sheet = ${pushParam(Boolean(isSyncSheetUpdate))}`);
-  }
-  if (categoryId) sets.push(`category_id = ${pushParam(categoryId)}::uuid`);
-  if (args.override_lock === true && before.recon_status === "locked") {
-    sets.push("recon_status = 'unreconciled'");
-    sets.push("reconciled_at = NULL");
-    sets.push("reconciled_by = NULL");
-    sets.push("recon_checkpoint_id = NULL");
-  }
-
-  if (!sets.length) {
-    return { status: "no_changes", before };
-  }
-  const changedFields = [];
-  const afterPreview = { ...before };
-  const setPreviewField = (field, value) => {
-    if (!changedFields.includes(field)) changedFields.push(field);
-    afterPreview[field] = value;
-  };
-  if (typeUpdate !== undefined) setPreviewField("type", String(typeUpdate).trim().toLowerCase());
-  if (subtypeUpdate !== undefined) setPreviewField("subtype", subtypeUpdate);
-  if (occurredAtUpdate !== undefined) setPreviewField("occurred_at", normalizeOccurredAt(occurredAtUpdate));
-  if (persistedCycleUpdate !== undefined) setPreviewField("persisted_cycle_tag", persistedCycleUpdate);
-  if (debtCycleUpdate !== undefined) setPreviewField("debt_cycle_tag", debtCycleUpdate);
-  if (resolvedPersonId !== undefined) setPreviewField("person_name", resolvedPersonName);
-  if (cashbackPercentUpdate !== undefined) setPreviewField("cashback_share_percent", Number(cashbackPercentUpdate));
-  if (cashbackFixedUpdate !== undefined) setPreviewField("cashback_share_fixed", Number(cashbackFixedUpdate));
-  if (resolvedTargetId !== undefined) setPreviewField("target_account_name", resolvedTargetName);
-  if (resolvedAccountId !== undefined) {
-    setPreviewField("account_name", resolvedAccountName);
-    setPreviewField("account_id", resolvedAccountId);
-  }
-  if (notesUpdate !== undefined) setPreviewField("notes", notesUpdate);
-  if (shopSourceUpdate !== undefined) setPreviewField("shop_source", shopSourceUpdate);
-  if (amountUpdate !== undefined) setPreviewField("amount", Number(amountUpdate));
-  if (finalPriceUpdate !== undefined) setPreviewField("final_price", finalPriceUpdate === null ? null : Number(finalPriceUpdate));
-  if (isSyncSheetUpdate !== undefined) setPreviewField("is_sync_sheet", Boolean(isSyncSheetUpdate));
-  if (categoryId) setPreviewField("category_name", categoryNameAfter);
-  if (args.override_lock === true && before.recon_status === "locked") {
-    setPreviewField("recon_status", "unreconciled");
-    setPreviewField("reconciled_at", null);
-    setPreviewField("reconciled_by", null);
-    setPreviewField("recon_checkpoint_id", null);
-  }
-
-  if (args.confirm !== true) {
-    return {
-      status: "confirmation_required",
-      txn_id: txnId,
-      changed_fields: changedFields,
-      before,
-      after_preview: afterPreview,
-      warning: "No data changed. Review before/after_preview, then call again with confirm=true.",
-    };
-  }
-  const idRef = pushParam(txnId);
-  const lockCondition = args.override_lock === true
-    ? "1=1"
-    : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
-  const updated = await queryNeon(
-    env,
-    `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
-       AND ${lockCondition}
-     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
-    params
-  );
-  if (!updated.length && before.recon_status === "locked" && args.override_lock !== true) {
-    throw new BridgeError("LOCKED_RECONCILED_TXN", `Transaction ${txnId} was locked after preview; update was not applied.`);
-  }
-
-  let sheetSync = null;
-  const sheetTargets = new Map();
-  if (before.person_name && isSyncSheetUpdate !== false
-      && (Boolean(before.is_sync_sheet) || isSyncSheetUpdate !== undefined)) {
-    sheetTargets.set(before.person_name, before.debt_cycle_tag || before.persisted_cycle_tag);
-  }
-  if (resolvedPersonName && isSyncSheetUpdate !== false) {
-    const afterCycle = debtCycleUpdate || persistedCycleUpdate
-      || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
-      || before.debt_cycle_tag || before.persisted_cycle_tag;
-    sheetTargets.set(resolvedPersonName, afterCycle);
-  }
-  if (sheetTargets.size) {
-    sheetSync = await Promise.all([...sheetTargets.entries()].map(async ([personName, cycleTag]) => ({
-        person: personName,
-        cycle: cycleTag,
-        ...(await syncPersonSheetFromWorker(env, personName, cycleTag).catch((e) => ({
-          status: "error",
-          error: e.message,
-        }))),
-      })));
-  }
-  const [updatedAccount, updatedTargetAccount] = await Promise.all([
-    getAccountCardSummary(env, resolvedAccountName || before.account_name, true),
-    resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true) : Promise.resolve(null),
-  ]);
-  const debtPersonName = resolvedPersonName || before.person_name;
-  const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
-    || before.debt_cycle_tag || before.persisted_cycle_tag;
-  const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true);
-  const afterRows = updated[0] ? await queryPrimary(
-    env,
-    `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-            t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
-            COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-            COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-            t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            t.debt_cycle_tag, t.persisted_cycle_tag,
-            a.name AS account_name, fa.name AS target_account_name,
-            p.name AS person_name, c.name AS category_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
-     LEFT JOIN public.people p ON p.id = t.person_id
-     LEFT JOIN public.categories c ON c.id = t.category_id
-     WHERE t.id = $1::uuid
-     LIMIT 1`,
-    [txnId]
-  ) : [];
-  return {
-    status: "updated",
-    txn_id: txnId,
-    changed_fields: changedFields,
-    before,
-    after: afterRows[0] || (updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null),
-    sheet_sync: sheetSync,
-    updated_account: updatedAccount,
-    updated_target_account: updatedTargetAccount,
-    updated_debt: updatedDebt,
-    warnings: updated[0]?.occurred_at && String(updated[0].occurred_at).slice(0, 10) > isoDateTodayVietnam()
-      ? ["future_occurred_at"]
-      : [],
-  };
 }
 
 function clampLimit(value, defaultValue, maxValue) {
@@ -2015,30 +557,6 @@ async function getReconciliationBalanceAt(env, account, scope, checkpointAt) {
     utilized_debt: null,
     own_balance: ownBalance,
   };
-}
-
-async function assertTransactionsUnlocked(env, txnIds, overrideLock = false) {
-  const ids = [...new Set((txnIds || []).filter(Boolean).map(String))];
-  if (!ids.length || overrideLock === true) return;
-  const refs = ids.map((_, index) => `$${index + 1}::uuid`).join(", ");
-  const locked = await queryNeon(
-    env,
-    `SELECT t.id, t.recon_status, t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-            a.name AS account_name
-     FROM public.transactions t
-     LEFT JOIN public.accounts a ON a.id = t.account_id
-     WHERE t.id IN (${refs})
-       AND COALESCE(t.recon_status, 'unreconciled') = 'locked'`,
-    ids
-  );
-  if (locked.length) {
-    const error = new BridgeError(
-      "LOCKED_RECONCILED_TXN",
-      `Cannot mutate locked reconciliation transaction(s): ${locked.map((row) => row.id).join(", ")}. Repeat with override_lock=true only after explicit review.`
-    );
-    error.data = { locked_transactions: locked };
-    throw error;
-  }
 }
 
 function signedBalanceDelta(row) {
@@ -2504,7 +1022,7 @@ async function setAccountOpeningBalance(env, args = {}) {
       params: [auditId, txnId, JSON.stringify(before), JSON.stringify(after), args.reason],
     },
   ]);
-  const updatedAccount = await getAccountCardSummary(env, account.name, true);
+  const updatedAccount = await LEDGER.getAccountCardSummary(env, account.name, true);
   return {
     status: "created",
     id: txnId,
@@ -2530,7 +1048,7 @@ async function sealAccountReconciliation(env, args = {}) {
     throw new BridgeError("VALIDATION_ERROR", "verified_available_balance is required and must be finite");
   }
   const requestedSummary = await getReconciliationBalanceAt(env, account, scope, checkpointAt);
-  const liveSummary = await getAccountCardSummary(env, account.name, true);
+  const liveSummary = await LEDGER.getAccountCardSummary(env, account.name, true);
   const currentAvailable = Number(requestedSummary.available_balance || 0);
   const currentDebt = requestedSummary.utilized_debt == null ? null : Number(requestedSummary.utilized_debt);
   const currentOwn = Number(requestedSummary.own_balance || 0);
@@ -2697,7 +1215,7 @@ async function sealAccountReconciliation(env, args = {}) {
     },
   ]);
   const lockRows = results?.[1]?.rows || results?.[1]?.results || [];
-  const updatedAccount = await getAccountCardSummary(env, account.name, true);
+  const updatedAccount = await LEDGER.getAccountCardSummary(env, account.name, true);
   return {
     status: "sealed",
     id: checkpointId,
@@ -3522,12 +2040,25 @@ const BRIDGE_TOOLS = [
   },
 ];
 
+const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
+  syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal, personId);
+
+const LEDGER = createLedgerService({
+  queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
+  runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
+  uuid: () => crypto.randomUUID(), clock: { now: () => performance.now(), todayVietnam: isoDateTodayVietnam },
+});
+
 const CREATE_FINANCE = createFinanceCreateTools({
   queryPrimary,
   executeSqlTransaction,
   assertPrimaryWritable: async (env) => {
     await queryPrimary(env, "SELECT 1 AS ok");
   },
+});
+const TG_APPROVAL = createTelegramApprovals({
+  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt,
+  validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
 });
 BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
 
@@ -3537,7 +2068,14 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
   assertPrimaryWritable: async (env) => {
     await queryPrimary(env, "SELECT 1 AS ok");
   },
-  submitRepayLeg: (env, payload) => submitParsedTxnToNeon(env, payload),
+  previewPayment: async (env, chatId, msgId, cycleId) => {
+    const payment = await readAutopayPayment(queryPrimary, env, cycleId);
+    const transactions = autopayTransactions(payment);
+    if (!transactions.length) return editTgText(env, chatId, msgId, "✅ Không còn khoản Auto-Pay cần ghi.");
+    const lines = transactions.map((txn) => `• ${txn.account_name}: ${txn.type === "expense" ? "−" : "+"}${fmtVnd(txn.amount)}`);
+    return showPaymentDecision(env, chatId, msgId, `Auto-Pay ${payment.cycle.cycle_month}\n${lines.join("\n")}`,
+      { type: "submit_batch", args: { transactions, sync_sheet: false }, payment });
+  },
   sendTgText,
   editTgText,
 });
@@ -3546,7 +2084,10 @@ BRIDGE_TOOLS.push(...AUTOPAY_CYCLE.tools);
 const SYSTEM_AUTO = createSystemAutomation({
   queryPrimary,
   executeSqlTransaction,
-  submitTxn: (env, payload) => submitParsedTxnToNeon(env, payload),
+  submitTxn: (env, payload) => LEDGER.submit(env, { ...payload, confirm: true }),
+  previewPayment: (env, chatId, msgId, draft, reminderKey) => showPaymentDecision(env, chatId, msgId,
+    `${draft.notes} • ${draft.account_name} • ${fmtVnd(draft.amount)} (${draft.type})`,
+    { type: "submit_draft", draft, reminderKey }),
   sendTgText,
   editTgText,
 });
@@ -3562,102 +2103,23 @@ const FULL_POWER = createFullPowerTools({
 BRIDGE_TOOLS.push(...FULL_POWER.tools);
 const MCP_REGISTRY = assertMcpToolRegistry(BRIDGE_TOOLS);
 
-const IDEMPOTENT_WRITE_TOOLS = new Set([
-  "submit_finance_transaction",
-  "submit_finance_transactions_batch",
-  "update_finance_transaction",
-  "delete_finance_transaction",
-  "seal_account_reconciliation",
-]);
-
-function sanitizeLedgerPreview(result) {
-  const { id: _id, paired_transaction_id: _pairedId, ...preview } = result || {};
-  return preview;
-}
-
-async function previewLedgerSubmit(env, toolName, args) {
-  if (toolName === "submit_finance_transaction") {
-    const prepared = await prepareParsedTxnToSqlite(env, args);
-    return {
-      status: "confirmation_required",
-      preview_only: true,
-      operation: toolName,
-      transaction: sanitizeLedgerPreview(prepared.result),
-      ledger_insert_count: prepared.statements.length,
-      duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
-      confirmation_hint: "Call again with confirm=true to write; use the same idempotency_key for retries.",
-    };
-  }
-  const items = Array.isArray(args.transactions) ? args.transactions : [];
-  const [accounts, people, categories, shops] = await Promise.all([
-    queryNeon(env, "SELECT id, name, type, parent_id, billing_day FROM public.accounts"),
-    queryNeon(env, "SELECT id, name, label FROM public.people"),
-    queryNeon(env, "SELECT id, name, code FROM public.categories"),
-    queryNeon(env, "SELECT id, name FROM public.shops"),
-  ]);
-  const lookup = {
-    accountsByName: new Map(accounts.map((row) => [String(row.name).trim().toLowerCase(), row])),
-    accountsById: new Map(accounts.map((row) => [String(row.id), row])),
-    people,
-    categoriesByName: new Map(categories.map((row) => [String(row.name).trim().toLowerCase(), row])),
-    categoriesByCode: new Map(categories.filter((row) => row.code).map((row) => [String(row.code).trim().toLowerCase(), row])),
-    shopsByName: new Map(shops.map((row) => [String(row.name).trim().toLowerCase(), row])),
-  };
-  const prepared = await Promise.all(items.map((item) => prepareParsedTxnToSqlite(env, item, lookup)));
-  return {
-    status: "confirmation_required",
-    preview_only: true,
-    operation: toolName,
-    count: prepared.length,
-    ledger_insert_count: prepared.reduce((sum, entry) => sum + entry.statements.length, 0),
-    transactions: prepared.map((entry, index) => ({ index, transaction: sanitizeLedgerPreview(entry.result) })),
-    duplicate_policy: args.allow_duplicate === true ? "allow_duplicate" : "strict_fingerprint_guard",
-    sync_sheet: args.sync_sheet !== false,
-    confirmation_hint: "Call again with confirm=true to write the whole batch atomically.",
-  };
-}
-
 async function executeBridgeTool(env, toolName, args = {}) {
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
   if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
-  if (IDEMPOTENT_WRITE_TOOLS.has(toolName)) {
+  if (LEDGER.handles(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
-    if (["submit_finance_transaction", "submit_finance_transactions_batch"].includes(toolName) && args.confirm !== true) {
-      return await previewLedgerSubmit(env, toolName, args);
+    return await LEDGER.executeOperation(env, toolName, args);
+  }
+  if (toolName === "seal_account_reconciliation") {
+    await validateWriteArgs(queryNeon, env, toolName, args);
+    if (args.confirm === true && args.idempotency_key) {
+      const { idempotency_key, ...writeArgs } = args;
+      return await runIdempotent(queryNeon, env, toolName, args, () => sealAccountReconciliation(env, writeArgs));
     }
-    const isDryRunWrite = args.confirm !== true && [
-      "delete_finance_transaction",
-      "update_finance_transaction",
-      "seal_account_reconciliation",
-    ].includes(toolName);
-    if (!isDryRunWrite && args.idempotency_key) {
-      const { idempotency_key: _key, ...writeArgs } = args;
-      const ledgerArgs = toolName === "submit_finance_transaction"
-        ? { ...writeArgs, idempotency_key: args.idempotency_key }
-        : writeArgs;
-      return await runIdempotent(
-        queryNeon,
-        env,
-        toolName,
-        args,
-        (onCommitted) => executeLedgerWrite(env, toolName, ledgerArgs, onCommitted)
-      );
-    }
-    return await executeLedgerWrite(env, toolName, args);
+    return await sealAccountReconciliation(env, args);
   }
   return await executeLegacyTool(env, toolName, args);
-}
-
-async function executeLedgerWrite(env, toolName, args, onCommitted = null) {
-  if (toolName === "submit_finance_transaction") return await submitParsedTxnToNeon(env, args, onCommitted);
-  if (toolName === "submit_finance_transactions_batch") return await submitBatchTxnsToNeon(env, args, onCommitted);
-  if (toolName === "update_finance_transaction") return await updateTxnInNeon(env, args);
-  if (toolName === "seal_account_reconciliation") return await sealAccountReconciliation(env, args);
-  if (toolName === "delete_finance_transaction" && Array.isArray(args.txn_ids)) {
-    return await deleteTxnsBatchFromNeon(env, args, onCommitted);
-  }
-  return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
 }
 
 async function executeLegacyTool(env, toolName, args = {}) {
@@ -3720,18 +2182,6 @@ async function executeLegacyTool(env, toolName, args = {}) {
   }
   if (toolName === "get_finance_transactions") {
     return await getFinanceTransactions(env, args);
-  }
-  if (toolName === "submit_finance_transaction") {
-    return await submitParsedTxnToNeon(env, args);
-  }
-  if (toolName === "submit_finance_transactions_batch") {
-    return await submitBatchTxnsToNeon(env, args);
-  }
-  if (toolName === "update_finance_transaction") {
-    return await updateTxnInNeon(env, args);
-  }
-  if (toolName === "delete_finance_transaction") {
-    return await deleteTxnFromNeon(env, args.txn_id, Boolean(args.confirm), args);
   }
   if (toolName === "sync_person_sheet") {
     return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
@@ -4090,7 +2540,9 @@ async function saveTgSession(env, chatId, history, pendingAction) {
          updated_at = now()`,
       [String(chatId), JSON.stringify(trimmed), pendingAction ? JSON.stringify(pendingAction) : null]
     );
-  } catch (e) {}
+  } catch (error) {
+    if (pendingAction?.fingerprint) throw error;
+  }
 }
 
 function needsToolGrounding(text) {
@@ -4397,7 +2849,7 @@ function userTextMentionsDate(text = "") {
   return /\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b|\b20\d{2}-\d{1,2}-\d{1,2}\b|hôm\s*qua|hôm\s*kia|yesterday|ngày\s+\d{1,2}/i.test(s);
 }
 
-function buildAccountPickerKeyboard(candidates = [], prefix = "draft_acc:") {
+function buildAccountPickerKeyboard(candidates, id) {
   const rows = [];
   for (let i = 0; i < candidates.length; i += 2) {
     const row = [];
@@ -4405,11 +2857,11 @@ function buildAccountPickerKeyboard(candidates = [], prefix = "draft_acc:") {
       const c = candidates[i + offset];
       if (!c) break;
       const icon = c.type === "credit_card" ? "💳" : "🏦";
-      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `${prefix}${i + offset}` });
+      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `draft_acc:${id}:${i + offset}` });
     }
     if (row.length) rows.push(row);
   }
-  rows.push([{ text: "❌ Huỷ", callback_data: "draft_cancel" }]);
+  rows.push([{ text: "❌ Huỷ", callback_data: `draft_cancel:${id}` }]);
   return { inline_keyboard: rows };
 }
 
@@ -4467,7 +2919,7 @@ function sanitizeTelegramTxnDraft(rawArgs = {}, { userText = "", hasImage = fals
   return { draft, chosenAcc, needsAccountChoice, suspiciousCash, candidates };
 }
 
-function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer }) {
+function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer, id = crypto.randomUUID() }) {
   const amt = fmtVnd(draft.amount || 0);
   const typeLabel = draft.type || "expense";
   const catLabel = draft.category_name || "Uncategorized";
@@ -4475,7 +2927,7 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
   const personLine = draft.person_name ? `\n• Người: *${draft.person_name}*` : "";
   const noteLine = draft.notes ? `\n• Ghi chú: ${draft.notes}` : "";
 
-  if (needsAccountChoice && candidates.length > 0) {
+  if (needsAccountChoice) {
     const text = [
       `❓ *Xác nhận tài khoản/thẻ cho giao dịch:*`,
       `• Số tiền: *${amt}* (${typeLabel})`,
@@ -4486,8 +2938,8 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
     ].filter(Boolean).join("\n");
     return {
       text,
-      pendingAction: { type: "submit_draft", draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
-      replyMarkup: buildAccountPickerKeyboard(candidates, "draft_acc:"),
+      pendingAction: { type: "submit_draft", id, awaitingAccountChoice: true, draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
+      replyMarkup: buildAccountPickerKeyboard(candidates, id),
     };
   }
 
@@ -4500,19 +2952,89 @@ function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer
   ].filter(Boolean).join("\n");
   return {
     text,
-    pendingAction: { type: "submit_draft", draft, candidates: [] },
+    pendingAction: { type: "submit_draft", id, awaitingAccountChoice: false, draft, candidates: [] },
     replyMarkup: {
       inline_keyboard: [
         [
-          { text: "✅ Ghi DB", callback_data: "draft_ok" },
-          { text: "🔄 Chọn TK khác", callback_data: "draft_pick_acc" },
+          { text: "✅ Ghi DB", callback_data: `draft_ok:${id}` },
+          { text: "🔄 Chọn TK khác", callback_data: `draft_pick_acc:${id}` },
         ],
         [
-          { text: "❌ Huỷ", callback_data: "draft_cancel" },
+          { text: "❌ Huỷ", callback_data: `draft_cancel:${id}` },
         ],
       ],
     },
   };
+}
+
+const approvalPrefixes = { draft: "submit_draft", upd: "update_txn", del: "delete_txn", batch: "submit_batch" };
+function reviewedTransferText(text, approval) {
+  const routes = (approval.plans ?? [approval.plan]).flatMap((plan) => plan?.result.type === "transfer"
+    ? [`${fmtVnd(plan.result.amount)}: ${plan.result.executed_account} → ${plan.result.target_account_name}`] : []);
+  const result = routes.length ? `${text}\n\nChuyển khoản sẽ ghi:\n${routes.join("\n")}` : text;
+  if (result.length > 3800) throw new Error("Bản xem trước quá dài. Hãy chia nhỏ yêu cầu.");
+  return result;
+}
+function approvalButtons(prefix, id, label) {
+  return { inline_keyboard: [[{ text: label, callback_data: `${prefix}_ok:${id}` }, { text: "❌ Huỷ", callback_data: `${prefix}_cancel:${id}` }]] };
+}
+
+async function showPaymentDecision(env, chatId, msgId, summary, action) {
+  const text = `🧾 Xem trước (chưa ghi sổ):\n${summary}\nXác nhận trong 5 phút.`;
+  if (text.length > 3800) throw new Error("Bản xem trước vượt giới hạn Telegram.");
+  const pending = await TG_APPROVAL.issue(env, chatId, action);
+  await saveTgSession(env, chatId, (await loadTgSession(env, chatId)).history, pending);
+  return editTgText(env, chatId, msgId, text, approvalButtons(action.payment ? "batch" : "draft", pending.id, "✅ Xác nhận ghi sổ"));
+}
+
+async function deleteButtons(env, chatId, reviewed, history) {
+  const pending = await TG_APPROVAL.issue(env, chatId, { type: "delete_txn", args: { txn_id: reviewed.backup.id }, reviewed });
+  await saveTgSession(env, chatId, history ?? (await loadTgSession(env, chatId)).history, pending);
+  return approvalButtons("del", pending.id, "✅ Xác nhận xoá");
+}
+
+async function applyTelegramDecision(env, chatId, msgId, data) {
+  try {
+    const [action, id, choice] = data.split(":");
+    const type = approvalPrefixes[action.split("_")[0]];
+    const pending = await TG_APPROVAL.inspect(env, chatId, id, type);
+    if (action.endsWith("_cancel")) {
+      await TG_APPROVAL.replace(env, chatId, pending);
+      return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
+    }
+    if (action === "draft_pick_acc" || action === "draft_acc") {
+      if (pending.reminderKey) throw new Error("Không thể đổi tài khoản trên thông báo thanh toán.");
+      const choosing = action === "draft_pick_acc";
+      const selected = pending.candidates?.[choice];
+      if (!choosing && (!pending.awaitingAccountChoice || !/^\d+$/.test(choice) || !selected?.name)) throw new Error("Lựa chọn tài khoản không hợp lệ.");
+      const candidates = choosing ? await queryPrimary(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16") : [];
+      if (choosing && !candidates.length) throw new Error("Không tải được danh sách tài khoản.");
+      const preview = buildDraftPreviewResult({
+        draft: choosing ? pending.draft : { ...pending.draft, account_name: selected.name },
+        needsAccountChoice: choosing, candidates, footer: "_⚡ Fast-Path (0 token)_",
+      });
+      const next = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
+      const text = reviewedTransferText(preview.text, next);
+      await TG_APPROVAL.replace(env, chatId, pending, next);
+      return await editTgText(env, chatId, msgId, text, preview.replyMarkup);
+    }
+    if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");
+    const out = await TG_APPROVAL.confirm(env, chatId, pending);
+    if (type === "delete_txn" && !pending.args.txn_ids) return await editTgText(env, chatId, msgId, formatDeleteResultMessage(out));
+    const receipts = extractWriteReceipts(approvalTools[type], pending.draft || pending.args, out);
+    const reply = receipts.length ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
+      : `Kết quả:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
+    const receipt = receipts[0]?.id;
+    return await editTgText(env, chatId, msgId, reply, receipt ? { inline_keyboard: [[
+      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipt}` }, { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipt}` },
+    ]] } : null);
+  } catch (error) {
+    await editTgText(env, chatId, msgId, `⚠️ ${error.message}`);
+  }
+}
+
+function cascadePreviewText(preview) {
+  return preview.cascade_deleted_ids?.length ? `\n• ID xoá kèm: ${preview.cascade_deleted_ids.map((id) => `\`${id}\``).join(", ")}` : "";
 }
 
 async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
@@ -4611,6 +3133,11 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
       } catch (e) {}
       let out;
       try {
+        if (!tools.some((tool) => tool.function.name === fnName)) throw new Error("Tool không có trong phiên Telegram này.");
+        if (LEDGER.handles(fnName)) {
+          fnArgs.confirm = false;
+          delete fnArgs.idempotency_key;
+        }
         if (fnName === "submit_finance_transaction" && guardrailCtx) {
           const sanitized = sanitizeTelegramTxnDraft(fnArgs, guardrailCtx);
           const footer = formatTelegramTelemetryFooter({
@@ -4657,14 +3184,7 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         const b = out.before || {};
         const a = out.after_preview || {};
         const txnId = a.id || b.id;
-        const changes = [];
-        if (b.account_name !== a.account_name) changes.push(`• TK/Thẻ: *${b.account_name || "-"}* → *${a.account_name || "-"}*`);
-        if (Number(b.amount) !== Number(a.amount)) changes.push(`• Số tiền: *${fmtVnd(b.amount)}* → *${fmtVnd(a.amount)}*`);
-        if (b.type !== a.type) changes.push(`• Loại: *${b.type}* → *${a.type}*`);
-        if (b.category_name !== a.category_name) changes.push(`• Category: *${b.category_name || "-"}* → *${a.category_name || "-"}*`);
-        if (b.person_name !== a.person_name) changes.push(`• Người: *${b.person_name || "-"}* → *${a.person_name || "-"}*`);
-        if (b.notes !== a.notes) changes.push(`• Ghi chú: ${b.notes || "-"} → ${a.notes || "-"}`);
-        if (!changes.length) changes.push(`• Cập nhật trường theo yêu cầu`);
+        const changes = out.changed_fields.map((field) => `• ${field}: ${b[field] ?? "-"} → ${a[field] ?? "-"}`);
         const footer = formatTelegramTelemetryFooter({
           providerName: provider.name,
           model: provider.model,
@@ -4674,23 +3194,14 @@ async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, 
         });
         return {
           text: `✏️ *Xác nhận cập nhật giao dịch:*\n• ID: \`${txnId}\`\n${changes.join("\n")}\n\n${footer}`,
-          pendingAction: { type: "update_txn", args: { ...fnArgs, txn_id: txnId, confirm: true } },
-          replyMarkup: {
-            inline_keyboard: [[
-              { text: "✅ Xác nhận cập nhật", callback_data: "upd_ok" },
-              { text: "❌ Huỷ", callback_data: "upd_cancel" },
-            ]],
-          },
+          pendingAction: { type: "update_txn", args: fnArgs.txn_id ? fnArgs : { txn_id: txnId, changes: fnArgs.changes, override_lock: fnArgs.override_lock }, reviewed: out },
         };
       }
-      if (fnName === "delete_finance_transaction" && out?.status === "confirmation_required" && out.backup?.id) {
-        pendingAction = { type: "delete_txn", txn_id: out.backup.id, backup: out.backup };
-        replyMarkup = {
-          inline_keyboard: [[
-            { text: "✅ Xác nhận xoá", callback_data: `del_ok:${out.backup.id}` },
-            { text: "❌ Huỷ", callback_data: `del_cancel:${out.backup.id}` },
-          ]],
-        };
+      if (out?.status === "confirmation_required" && ["delete_finance_transaction", "submit_finance_transactions_batch"].includes(fnName)) {
+        const deleting = fnName === "delete_finance_transaction";
+        const args = deleting && out.backup?.id ? { txn_id: out.backup.id, override_lock: fnArgs.override_lock } : fnArgs;
+        return { text: `🧾 Xác nhận ${deleting ? "xoá" : "ghi batch"}:\n${JSON.stringify(out.deleted_preview_ids || (out.backup ? [out.backup, ...(out.cascade_deleted_ids || [])] : fnArgs.transactions))}`,
+          pendingAction: { type: deleting ? "delete_txn" : "submit_batch", args, reviewed: out } };
       }
       messages.push({
         role: "tool",
@@ -5451,6 +3962,7 @@ function renderOpenApiSpec(origin) {
                   type: "object",
                   required: ["amount", "type", "account_name"],
                   properties: {
+                    confirm: { type: "boolean", default: false, description: "Only true commits; otherwise returns a read-only preview." },
                     amount: { type: "number", description: "Positive amount in VND" },
                     type: { type: "string", enum: ["expense", "income", "transfer"] },
                     account_name: { type: "string", description: "Account, Card, or Yield Pocket name (e.g. Vpbank Premier, Shinhan Supreme)" },
@@ -5464,7 +3976,7 @@ function renderOpenApiSpec(origin) {
               },
             },
           },
-          responses: { "200": { description: "Inserted transaction and Google Sheet sync status" } },
+          responses: { "200": { description: "Confirmation preview, or inserted transaction and Google Sheet sync status" } },
         },
       },
     },
@@ -5919,11 +4431,11 @@ export default {
       // 4. Direct JSON Transaction Submit Endpoint (for Mistral Agent Function Calling)
       if (url.pathname === "/api/submit-txn" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+        if (!env.BRIDGE_API_TOKEN?.trim() || token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
         const body = await request.json();
-        const inserted = await submitParsedTxnToNeon(env, body);
+        const inserted = await LEDGER.submit(env, body);
         return new Response(JSON.stringify({ status: "ok", result: inserted }), {
           headers: { ...cors, "Content-Type": "application/json" },
         });
@@ -6035,24 +4547,53 @@ Quy tắc chuẩn hoá:
       // 5. Samsung Modes & Routines / Mobile Shortcut Webhook
       if (url.pathname === "/webhook/samsung" && request.method === "POST") {
         const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
-        if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+        if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
         }
+        const secret = env.SAMSUNG_DRAFT_SIGNING_KEY;
+        if (typeof secret !== "string" || secret.trim().length < 32 || secret === env.BRIDGE_API_TOKEN) {
+          return jsonResponse({ error_code: "DRAFT_SIGNING_UNAVAILABLE" }, 503, cors);
+        }
         const body = await request.json();
+        if (body.confirm === true) {
+          const verified = await verifySamsungDraft(body.confirmation_token, body.parsed, secret);
+          if (verified.error_code) return jsonResponse(verified, 400, cors);
+          if (Object.keys(body).some((k) => !["confirm", "confirmation_token", "parsed"].includes(k))) {
+            return jsonResponse({ error_code: "PREVIEW_MISMATCH" }, 400, cors);
+          }
+          const parsed = verified.parsed;
+          const inserted = await LEDGER.submitBound(env, { ...parsed, confirm: true }, verified.plan);
+          return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
+        }
         const parsed = await parseWithMistral(env, {
           text: body.text || body.notification_text,
           imageBase64: body.image_base64,
           imageUrl: body.image_url,
         });
-        const inserted = await submitParsedTxnToNeon(env, parsed);
-        return new Response(JSON.stringify({ status: "ok", parsed, inserted }), {
-          headers: { ...cors, "Content-Type": "application/json" },
-        });
+        if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
+        delete parsed.confirm;
+        parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
+        parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
+        const { preview: inserted, plan } = await LEDGER.prepareBoundSubmit(env, parsed);
+        if (plan.result.type === "transfer" && (Number(parsed.cashback_share_fixed || 0) !== 0 ||
+            Number(parsed.cashback_share_percent || 0) !== 0 || plan.result.final_price !== plan.result.amount)) {
+          return jsonResponse({ error_code: "UNSUPPORTED_TRANSFER_ADJUSTMENT" }, 400, cors);
+        }
+        const signed = await signSamsungDraft(parsed, plan, secret);
+        if (signed.error_code) return jsonResponse(signed, 400, cors);
+        return jsonResponse({ status: "ok", parsed, inserted, ...signed }, 200, cors);
       }
 
       // 6. Telegram Bot Webhook
       if (url.pathname === "/webhook/telegram" && request.method === "POST") {
+        if (!env.TELEGRAM_WEBHOOK_SECRET?.trim() ||
+            request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TELEGRAM_WEBHOOK_SECRET) {
+          return new Response("Forbidden", { status: 403 });
+        }
         const update = await request.json();
+        if (!telegramChatAllowed(env, (update.callback_query ? update.callback_query.message : update.message)?.chat?.id)) {
+          return new Response("Forbidden", { status: 403 });
+        }
 
         // 6a. Inline Keyboard Callback (✅ Xác nhận xoá / ❌ Huỷ)
         if (update.callback_query) {
@@ -6083,7 +4624,7 @@ Quy tắc chuẩn hoá:
                 return;
               }
               const row = rows[0];
-              const acct = await getAccountCardSummary(env, row.account_name);
+              const acct = await LEDGER.getAccountCardSummary(env, row.account_name);
               const fullLog = JSON.stringify({ transaction: row, account_snapshot: acct }, null, 2);
               const prevText = cq.message?.text || "";
               const cleanPrev = prevText.replace(/\n*📋 \*Full Live DB Log:\*[\s\S]*$/m, "").trim();
@@ -6099,119 +4640,12 @@ Quy tắc chuẩn hoá:
             const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
-          } else if (chatId && msgId && (data === "draft_ok" || data === "draft_cancel" || data === "draft_pick_acc" || data.startsWith("draft_acc:"))) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              const pending = session.pending_action;
-              if (!pending || pending.type !== "submit_draft" || !pending.draft) {
-                await editTgText(env, chatId, msgId, "⚠️ Phiên nháp đã hết hạn hoặc đã được xử lý.");
-                return;
-              }
-              if (data === "draft_cancel") {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ giao dịch nháp." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ giao dịch nháp. DB không thay đổi.");
-                return;
-              }
-              if (data === "draft_pick_acc") {
-                const accts = await queryNeon(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16").catch(() => []);
-                if (!accts.length) {
-                  await editTgText(env, chatId, msgId, "⚠️ Không tải được danh sách tài khoản.");
-                  return;
-                }
-                const nextPending = { ...pending, candidates: accts.map((a) => ({ name: a.name, type: a.type })) };
-                await saveTgSession(env, chatId, session.history, nextPending);
-                const pickPreview = buildDraftPreviewResult({
-                  draft: pending.draft,
-                  needsAccountChoice: true,
-                  candidates: nextPending.candidates,
-                  footer: "_⚡ Fast-Path (0 token)_",
-                });
-                await editTgText(env, chatId, msgId, pickPreview.text, pickPreview.replyMarkup);
-                return;
-              }
-              if (data.startsWith("draft_acc:")) {
-                const idx = Number(data.slice("draft_acc:".length));
-                const chosen = Array.isArray(pending.candidates) ? pending.candidates[idx] : null;
-                if (!chosen) {
-                  await editTgText(env, chatId, msgId, "⚠️ Lựa chọn tài khoản không hợp lệ.");
-                  return;
-                }
-                const updatedDraft = { ...pending.draft, account_name: chosen.name };
-                const preview = buildDraftPreviewResult({
-                  draft: updatedDraft,
-                  needsAccountChoice: false,
-                  candidates: [],
-                  footer: "_⚡ Fast-Path (0 token)_",
-                });
-                await saveTgSession(env, chatId, session.history, preview.pendingAction);
-                await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
-                return;
-              }
-              if (data === "draft_ok") {
-                await editTgText(env, chatId, msgId, "⏳ Đang lưu giao dịch vào Live DB...");
-                try {
-                  const out = await executeBridgeTool(env, "submit_finance_transaction", {
-                    ...pending.draft,
-                    confirm: true,
-                    idempotency_key: pending.draft.idempotency_key || `telegram-draft:${pending.id || crypto.randomUUID()}`,
-                  });
-                  const receipts = extractWriteReceipts("submit_finance_transaction", pending.draft, out);
-                  const replyText = receipts.length
-                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                    : `✅ Đã ghi giao dịch:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                  const markup = receipts[0]?.id ? {
-                    inline_keyboard: [[
-                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                    ]],
-                  } : null;
-                  await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-                  await editTgText(env, chatId, msgId, replyText, markup);
-                } catch (err) {
-                  await editTgText(env, chatId, msgId, `⚠️ Lỗi khi ghi DB: ${err.message}`);
-                }
-              }
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
-          } else if (chatId && msgId && (data === "upd_ok" || data === "upd_cancel")) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              const pending = session.pending_action;
-              if (!pending || pending.type !== "update_txn" || !pending.args) {
-                await editTgText(env, chatId, msgId, "⚠️ Phiên cập nhật đã hết hạn hoặc đã được xử lý.");
-                return;
-              }
-              if (data === "upd_cancel") {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác cập nhật." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác cập nhật. DB không thay đổi.");
-                return;
-              }
-              await editTgText(env, chatId, msgId, "⏳ Đang cập nhật giao dịch trên Live DB...");
-              try {
-                const out = await executeBridgeTool(env, "update_finance_transaction", { ...pending.args, confirm: true });
-                const receipts = extractWriteReceipts("update_finance_transaction", pending.args, out);
-                const replyText = receipts.length
-                  ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                  : `✅ Đã cập nhật:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                const markup = receipts[0]?.id ? {
-                  inline_keyboard: [[
-                    { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                    { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                  ]],
-                } : null;
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, msgId, replyText, markup);
-              } catch (err) {
-                await editTgText(env, chatId, msgId, `⚠️ Lỗi khi cập nhật DB: ${err.message}`);
-              }
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
+          } else if (chatId && msgId && /^(?:draft|upd|del|batch)_/.test(data)) {
+            await applyTelegramDecision(env, chatId, msgId, data);
           } else if (chatId && msgId && data.startsWith("undo_ask:")) {
             const work = (async () => {
               const txnId = data.slice("undo_ask:".length).trim();
-              const res = await deleteTxnFromNeon(env, txnId, false).catch(() => null);
+              const res = await LEDGER.delete(env, { txn_id: txnId, confirm: false }).catch(() => null);
               if (!res || res.status === "not_found") {
                 await sendTgText(env, chatId, `⚠️ Không tìm thấy giao dịch \`${txnId}\` để hoàn tác.`);
                 return;
@@ -6219,38 +4653,11 @@ Quy tắc chuẩn hoá:
               const b = res.backup || {};
               const confirmText = [
                 `↩️ *Xác nhận hoàn tác (xoá) giao dịch vừa nhập?*`,
-                `• ID: \`${b.id}\``,
+                `• ID: \`${b.id}\`${cascadePreviewText(res)}`,
                 `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""})`,
                 `• Thẻ/TK: *${b.account_name || "-"}* • Ghi chú: ${b.notes || "-"}`,
               ].join("\n");
-              await sendTgText(env, chatId, confirmText, {
-                inline_keyboard: [[
-                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
-                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
-                ]],
-              });
-            })();
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
-            else await work;
-          } else if (chatId && msgId && (data.startsWith("del_ok:") || data.startsWith("del_cancel:"))) {
-            const work = (async () => {
-              const session = await loadTgSession(env, chatId);
-              if (data.startsWith("del_cancel:")) {
-                await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: "❎ Đã huỷ thao tác xoá giao dịch." }], null);
-                await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác xoá giao dịch.");
-                return;
-              }
-              const txnId = data.slice("del_ok:".length).trim();
-              await editTgText(env, chatId, msgId, "⏳ Đang xoá giao dịch trên Live DB và đồng bộ Google Sheet...");
-              let replyText;
-              try {
-                const delRes = await deleteTxnFromNeon(env, txnId, true);
-                replyText = formatDeleteResultMessage(delRes);
-              } catch (err) {
-                replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
-              }
-              await saveTgSession(env, chatId, [...session.history, { role: "assistant", content: replyText }], null);
-              await editTgText(env, chatId, msgId, replyText);
+              await sendTgText(env, chatId, confirmText, await deleteButtons(env, chatId, res));
             })();
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
             else await work;
@@ -6365,9 +4772,7 @@ Quy tắc chuẩn hoá:
               if (cmd === "undo") {
                 const rows = await queryNeon(
                   env,
-                  `SELECT t.id, t.type, t.amount, t.notes, a.name AS account_name
-                   FROM public.transactions t
-                   LEFT JOIN public.accounts a ON a.id = t.account_id
+                  `SELECT t.id, t.notes, t.idempotency_key FROM public.transactions t
                    WHERE t.status = 'posted'
                    ORDER BY t.created_at DESC LIMIT 1`,
                 );
@@ -6375,13 +4780,10 @@ Quy tắc chuẩn hoá:
                   await sendTgText(env, chatId, "⚠️ Không có giao dịch nào để hoàn tác.");
                   return;
                 }
-                const r = rows[0];
-                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, {
-                  inline_keyboard: [[
-                    { text: "✅ Xác nhận xoá", callback_data: `del_ok:${r.id}` },
-                    { text: "❌ Huỷ", callback_data: `del_cancel:${r.id}` },
-                  ]],
-                });
+                const preview = await LEDGER.previewUndo(env, rows[0]);
+                const r = preview.backup;
+                if (!r) throw new Error("Giao dịch không còn tồn tại.");
+                await sendTgText(env, chatId, `↩️ *Hoàn tác giao dịch gần nhất?*\n• ID: \`${r.id}\`${cascadePreviewText(preview)}\n• TK: *${r.account_name || "-"}* • *${fmtVnd(r.amount)}* (${r.type})\n• Ghi chú: ${r.notes || "-"}`, await deleteButtons(env, chatId, preview));
               }
             } catch (err) {
               await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${err.message}`);
@@ -6434,6 +4836,16 @@ Quy tắc chuẩn hoá:
             const session = await loadTgSession(env, chatId);
             const pending = session.pending_action;
             const norm = text.toLowerCase();
+            if (!imageUrl && /^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|confirm(?:\s*=?\s*true)?|xoá đi|xoa di|xoá|xoa|không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)
+                && (!pending || Object.hasOwn(approvalTools, pending.type))) {
+              // A standalone “ok” cannot identify the reviewed version. Reply to that preview or tap its button.
+              const cancel = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
+              const decision = msg.reply_to_message?.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)
+                .find((d) => new RegExp(`^(draft|upd|del|batch)_${cancel ? "cancel" : "ok"}:`).test(d));
+              if (decision) await applyTelegramDecision(env, chatId, placeholderMsgId, decision);
+              else await editTgText(env, chatId, placeholderMsgId, "Hãy dùng nút xác nhận hoặc trả lời trực tiếp bản xem trước.");
+              return;
+            }
 
             // Continuous Batch Input Wizard & Salary Input fast-path (0 AI tokens, never breaks chat flow)
             if (pending && pending.type === "salary_input" && !imageUrl) {
@@ -6465,7 +4877,7 @@ Quy tắc chuẩn hoá:
             const delMatch = !imageUrl && text.match(/^(?:xo[aá]|delete)\s+(?:txn\s+|giao\s*d[iị]ch\s+)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
             if (delMatch) {
               const txnId = delMatch[1];
-              const res = await deleteTxnFromNeon(env, txnId, false);
+              const res = await LEDGER.delete(env, { txn_id: txnId, confirm: false });
               if (res.status === "not_found") {
                 const replyText = `⚠️ Không tìm thấy giao dịch \`${txnId}\`.`;
                 await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
@@ -6475,78 +4887,16 @@ Quy tắc chuẩn hoá:
               const b = res.backup || {};
               const replyText = [
                 `🧾 *Xác nhận xoá giao dịch*`,
-                `• ID: \`${b.id}\``,
+                `• ID: \`${b.id}\`${cascadePreviewText(res)}`,
                 `• Số tiền: *${fmtVnd(b.amount)}* (${b.type || ""}${b.subtype ? " / " + b.subtype : ""})`,
                 `• Thẻ/TK: *${b.account_name || "-"}*${b.person_name ? " • Người: *" + b.person_name + "*" : ""}${b.debt_cycle_tag ? " • Kỳ: `" + b.debt_cycle_tag + "`" : ""}`,
                 `• Nguồn: ${b.shop_name || b.shop_source || "-"} • Ghi chú: ${b.notes || "-"}`,
                 ``,
                 `⚠️ Thao tác này sẽ xoá vĩnh viễn trên Live DB và sync lại Google Sheet.`,
               ].join("\n");
-              const markup = {
-                inline_keyboard: [[
-                  { text: "✅ Xác nhận xoá", callback_data: `del_ok:${b.id}` },
-                  { text: "❌ Huỷ", callback_data: `del_cancel:${b.id}` },
-                ]],
-              };
-              await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], { type: "delete_txn", txn_id: b.id, backup: b });
+              const markup = await deleteButtons(env, chatId, res, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }]);
               await editTgText(env, chatId, placeholderMsgId, replyText, markup);
               return;
-            }
-
-            // Deterministic handling for pending update_txn / submit_draft via text ("confirm=true", "ok", "có", "huỷ"...)
-            if (pending && (pending.type === "update_txn" || pending.type === "submit_draft") && !imageUrl) {
-              const isConfirmText = /^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|confirm\s*=?\s*true|confirm)$/i.test(norm);
-              const isCancelText = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
-              if (isCancelText) {
-                const replyText = "❎ Đã huỷ thao tác đang chờ.";
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
-              if (isConfirmText && (pending.type === "update_txn" || (pending.type === "submit_draft" && pending.draft?.account_name))) {
-                const toolName = pending.type === "update_txn" ? "update_finance_transaction" : "submit_finance_transaction";
-                const toolArgs = pending.type === "update_txn" ? { ...pending.args, confirm: true } : pending.draft;
-                try {
-                  const out = await executeBridgeTool(env, toolName, toolArgs);
-                  const receipts = extractWriteReceipts(toolName, toolArgs, out);
-                  const replyText = receipts.length
-                    ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
-                    : `✅ Đã thực thi:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;
-                  const markup = receipts[0]?.id ? {
-                    inline_keyboard: [[
-                      { text: "📋 Xem thêm logs", callback_data: `show_log:${receipts[0].id}` },
-                      { text: "↩️ Hoàn tác", callback_data: `undo_ask:${receipts[0].id}` },
-                    ]],
-                  } : null;
-                  await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                  await editTgText(env, chatId, placeholderMsgId, replyText, markup);
-                } catch (err) {
-                  await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi khi thực thi: ${err.message}`);
-                }
-                return;
-              }
-            }
-
-            // Deterministic handling for pending delete confirmation via text ("có", "ok", "huỷ"...)
-            if (pending && pending.type === "delete_txn" && pending.txn_id && !imageUrl) {
-              if (/^(có|co|ok|oke|okay|yes|y|xác nhận|xac nhan|đồng ý|dong y|xoá đi|xoa di|xoá|xoa)$/i.test(norm)) {
-                let replyText;
-                try {
-                  const delRes = await deleteTxnFromNeon(env, pending.txn_id, true);
-                  replyText = formatDeleteResultMessage(delRes);
-                } catch (err) {
-                  replyText = `⚠️ Lỗi khi xoá giao dịch: ${err.message}`;
-                }
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
-              if (/^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm)) {
-                const replyText = "❎ Đã huỷ thao tác xoá giao dịch.";
-                await saveTgSession(env, chatId, [...session.history, { role: "user", content: text }, { role: "assistant", content: replyText }], null);
-                await editTgText(env, chatId, placeholderMsgId, replyText);
-                return;
-              }
             }
 
             let agentOut = { text: "", pendingAction: null, replyMarkup: null };
@@ -6593,7 +4943,16 @@ Quy tắc chuẩn hoá:
               { role: "user", content: text || (imageUrl ? "[Đã gửi ảnh bill]" : "") },
               { role: "assistant", content: agentOut.text },
             ];
-            await saveTgSession(env, chatId, nextHistory, agentOut.pendingAction || null);
+            let approval;
+            if (agentOut.pendingAction) {
+              approval = await TG_APPROVAL.issue(env, chatId, agentOut.pendingAction);
+              agentOut.text = reviewedTransferText(agentOut.text, approval);
+              if (approval.type !== "submit_draft") {
+                const prefix = Object.keys(approvalPrefixes).find((k) => approvalPrefixes[k] === approval.type);
+                agentOut.replyMarkup = approvalButtons(prefix, approval.id, "✅ Xác nhận");
+              }
+            }
+            await saveTgSession(env, chatId, nextHistory, approval || null);
             await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
           } catch (fatalErr) {
             await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi hệ thống: ${fatalErr?.message || String(fatalErr)}`).catch(() => {});

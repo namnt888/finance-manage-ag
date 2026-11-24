@@ -9,6 +9,7 @@
  */
 import { translatePgToSqlite } from "../../sql_compat.mjs";
 import { withTimeout } from "../../core/timeout.mjs";
+import { dispatch } from "./dispatch.mjs";
 
 /**
  * Runs one statement on D1.
@@ -20,18 +21,17 @@ import { withTimeout } from "../../core/timeout.mjs";
  * @throws {Error} "D1 fallback binding is unavailable" when env.DB is missing.
  * Side effects: DML statements write to D1. Timeout: rejects with "Database query timed out after <ms>ms".
  */
-export async function executeD1(env, sql, params = [], timeoutMs = 10000) {
+export async function executeD1(env, sql, params = [], timeoutMs = 10000, write = false) {
   if (!env.DB) throw new Error("D1 fallback binding is unavailable");
   const { sql: sSql, params: sParams } = translatePgToSqlite(sql, params);
   const stmt = env.DB.prepare(sSql).bind(...sParams);
   const returnsRows = /\bRETURNING\b/i.test(sSql);
   const isWrite = /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sSql);
-  if (isWrite && !returnsRows) {
-    await withTimeout(stmt.run(), timeoutMs);
-    return [];
-  }
-  const res = await withTimeout(stmt.all(), timeoutMs);
-  return res.results || [];
+  return dispatch(write || isWrite, async () => {
+    const res = await withTimeout(isWrite && !returnsRows ? stmt.run() : stmt.all(), timeoutMs);
+    if (!res?.success || (returnsRows && !Array.isArray(res.results))) throw new Error("Incomplete D1 statement acknowledgement");
+    return res.results || [];
+  });
 }
 
 /**
@@ -44,11 +44,15 @@ export async function executeD1(env, sql, params = [], timeoutMs = 10000) {
  * Timeout: rejects with "Database query timed out after <ms>ms"; no retry.
  */
 export async function batchD1(env, statements, timeoutMs = 10000) {
-  return await withTimeout(
-    env.DB.batch(statements.map(({ sql, params = [] }) => {
-      const translated = translatePgToSqlite(sql, params);
-      return env.DB.prepare(translated.sql).bind(...translated.params);
-    })),
-    timeoutMs,
-  );
+  const bound = statements.map(({ sql, params = [] }) => {
+    const translated = translatePgToSqlite(sql, params);
+    return env.DB.prepare(translated.sql).bind(...translated.params);
+  });
+  return dispatch(true, async () => {
+    const results = await withTimeout(env.DB.batch(bound), timeoutMs);
+    if (results?.length !== bound.length || results.some((r) => !r?.success || !Array.isArray(r.results))) {
+      throw new Error("Incomplete D1 batch acknowledgement");
+    }
+    return results;
+  });
 }

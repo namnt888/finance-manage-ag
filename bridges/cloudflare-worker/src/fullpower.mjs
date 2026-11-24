@@ -1,6 +1,7 @@
 // Read-only research/analytics MCP tools plus write-safety helpers (idempotency, validation).
 // Every query goes through the injected `queryNeon` adapter (Turso primary, D1 read fallback).
 import { BridgeError } from "./core/errors.mjs";
+import { stableStringify } from "./core/canonical_json.mjs";
 import { MIGRATION_VERSION, SCHEMA_VERSION } from "./core/version.mjs";
 
 // Single definitions live in core/; re-exported so existing `./fullpower.mjs` imports keep working.
@@ -1176,14 +1177,6 @@ async function sha256Hex(text) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function stableStringify(value) {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
-}
-
 export async function runIdempotent(queryNeon, env, operation, args, execute) {
   const rawKey = args.idempotency_key;
   if (rawKey === undefined || rawKey === null || rawKey === "") return await execute();
@@ -1230,7 +1223,9 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
     throw new BridgeError("IDEMPOTENCY_IN_PROGRESS", "could not claim idempotency_key");
   }
 
+  let committedReceipt;
   const persistCompleted = async (completedResponse) => {
+    committedReceipt = completedResponse;
     const transactionId = completedResponse?.id
       || completedResponse?.transaction?.id
       || completedResponse?.results?.[0]?.transaction?.id
@@ -1251,12 +1246,18 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
   try {
     response = await execute(persistCompleted);
   } catch (error) {
-    await queryNeon(
-      env,
-      "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 AND state = 'processing'",
-      [operation, key]
-    ).catch(() => {});
-    throw error;
+    if (!committedReceipt) {
+      if (error?.writeOutcomeUnknown) {
+        throw new BridgeError("WRITE_OUTCOME_UNKNOWN", "Database acknowledgement unavailable. The idempotency claim was retained; reconcile this key before any further write.");
+      }
+      await queryNeon(
+        env,
+        "DELETE FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 AND state = 'processing'",
+        [operation, key]
+      ).catch(() => {});
+      throw error;
+    }
+    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), `post_commit_failed: ${error.message}`] };
   }
   try {
     await persistCompleted(response);

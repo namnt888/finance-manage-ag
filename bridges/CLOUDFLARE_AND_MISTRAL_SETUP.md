@@ -13,6 +13,8 @@ Cloudflare Worker đóng vai trò **Zero-VPS Online Bridge** miễn phí (100,00
 4. **`GET /openapi.json`**: OpenAPI 3.1 Schema để import trực tiếp vào Mistral Agent / Custom GPT.
 5. **`POST /webhook/telegram`** & **`POST /webhook/samsung`**: Nhận tin nhắn / ảnh chụp màn hình ngân hàng tự động.
 
+**Samsung:** Worker cần secret riêng `SAMSUNG_DRAFT_SIGNING_KEY` (ngẫu nhiên, ít nhất 32 ký tự); không dùng `BRIDGE_API_TOKEN` để ký và không đưa khóa ký vào shortcut. Gửi thông báo để nhận preview. Sau khi người dùng duyệt, gửi `{"confirm":true,"confirmation_token":"<token từ preview>"}` trong 5 phút. Không ghi log token vì token có chứa dữ liệu giao dịch.
+
 ### Bước 1: Đăng nhập & Deploy lên Cloudflare (Chỉ 2 phút trên Mac)
 Mở Terminal tại thư mục dự án và chạy:
 ```bash
@@ -89,6 +91,21 @@ Trên **[Mistral Le Chat](https://chat.mistral.ai/)**:
 ---
 
 ## 💬 Telegram Bot Webhook (`/webhook/telegram`)
+
+Trước khi bật webhook, đặt `TELEGRAM_WEBHOOK_SECRET` độc lập với bot token và đăng ký
+`setWebhook` với `secret_token` trùng khớp. Đặt `TELEGRAM_CHAT_ID` hoặc danh sách ID chat
+được phép trong `TELEGRAM_ALLOWED_CHAT_IDS` (phân cách bởi dấu phẩy). Thiếu/sai secret
+hoặc chat không được phép: Worker trả `403` trước khi đọc DB hay trả lời qua Telegram.
+Chỉ cho phép chat riêng/tin cậy: quyền xác nhận áp dụng cho **cả chat**, không phải từng thành viên.
+
+Nút ghi/sửa/xoá chỉ dùng một lần, trong 5 phút. Khi thay nháp hoặc chọn lại tài khoản,
+dùng nút mới nhất. Có thể reply trực tiếp tin nhắn preview bằng `ok`; gửi `ok` riêng
+không ghi sổ. Nút cũ từ trước lần nâng cấp cần tạo preview lại.
+
+Tin nhắc lương, dịch vụ và Auto-Pay 17:00 không tự ghi giao dịch. Bấm nút nhắc
+(hoặc nhập số lương khác) để mở bản xem trước mới, rồi đối chiếu số tiền và tài
+khoản trước khi xác nhận. Nếu sao kê Auto-Pay thay đổi, mở lại bản xem trước;
+các vế ghi sổ và việc đánh dấu kỳ đã trả phải thành công cùng nhau.
 
 1. **Multi-Provider AI Fallback (18s timeout/provider):** Hỗ trợ `AI_PROVIDERS_JSON`, `GITHUB_TOKEN`, `OPENROUTER_API_KEY` (mặc định `openrouter/free` + model dự phòng), `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`.
 2. **Instant Feedback & Background Execution:** Gửi ngay `"⏳ Chờ chút nhé, đang xử lý..."` rồi chạy AI/DB qua `ctx.waitUntil(...)` và `editMessageText` kết quả vào đúng tin nhắn đó.
