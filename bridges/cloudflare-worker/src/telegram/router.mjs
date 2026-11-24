@@ -5,12 +5,13 @@
  * Invariants: No direct financial SQL; provider failure cannot authorize a write or expose raw provider errors.
  */
 import { approvalTools } from "./approvals.mjs";
+import { publicTelegramError } from "../core/errors.mjs";
 import { fmtVnd } from "./formatters.mjs";
 import { approvalButtons, approvalPrefixes, cascadePreviewText, reviewedTransferText } from "./drafts.mjs";
 
 export function createTelegramRouter({ handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi }) {
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi, config, observer }) {
   /** Receives an authenticated, authorized update; may schedule session, provider and reviewed ledger work. */
   return async function handleTelegramUpdate(env, update, ctx) {
     if (update.callback_query) return handleTelegramCallback(env, update, ctx);
@@ -47,6 +48,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
 
         // Send immediate typing + waiting placeholder so user gets instant feedback
     if (!msg.photo?.length) {
+      const startedAt = performance.now();
       try {
         const balanceReply = await handleTelegramBalanceFastPath(env, text);
         if (balanceReply?.handled) {
@@ -60,10 +62,11 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
           return new Response("OK");
         }
       } catch (balanceErr) {
+        observer.failure({ route: "telegram", operation: "telegram_fast_path", phase: "fast_path", error: balanceErr, startedAt });
         await sendTgText(
           env,
           chatId,
-          `⚠️ Live DB chưa phản hồi kịp (${String(balanceErr?.message || balanceErr).slice(0, 160)}).\nBạn nhắn lại câu hỏi số dư sau vài giây nhé; bot chưa gọi AI để tránh trả sai.`,
+          `⚠️ Live DB chưa phản hồi kịp (${publicTelegramError(balanceErr, config.sensitiveValues(env))}).\nBạn nhắn lại câu hỏi số dư sau vài giây nhé; bot chưa gọi AI để tránh trả sai.`,
         );
         return new Response("OK");
       }
@@ -72,15 +75,17 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
     await tgApi(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     const placeholderMsgId = await sendTgText(env, chatId, "⏳ Chờ chút nhé, đang xử lý...");
 
+    const processStartedAt = performance.now();
     const processWork = (async () => {
       try {
         let imageUrl = null;
         if (msg.photo && msg.photo.length > 0) {
           const fileId = msg.photo[msg.photo.length - 1].file_id;
-          const fRes = await fetchApi(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${fileId}`);
+          const botToken = config.telegramBotToken(env);
+          const fRes = await fetchApi(`https://api.telegram.org/bot${botToken}/getFile?file_id=${fileId}`);
           const fData = await fRes.json();
           if (fData.ok) {
-            imageUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${fData.result.file_path}`;
+            imageUrl = `https://api.telegram.org/file/bot${botToken}/${fData.result.file_path}`;
           }
         }
 
@@ -152,6 +157,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
 
         let agentOut = { text: "", pendingAction: null, replyMarkup: null };
         const tgStartedAt = Date.now();
+        const agentStartedAt = performance.now();
         let currentProvider = null;
         let currentStage = "Đang khởi tạo AI...";
         const renderProgress = () => {
@@ -175,6 +181,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
             },
           });
         } catch (agentErr) {
+          observer.failure({ route: "telegram", operation: "telegram_agent", phase: "agent", error: agentErr, startedAt: agentStartedAt });
           agentOut = {
             text: [
               "⚠️ *AI Agent đang tạm quá tải.*",
@@ -206,7 +213,8 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         await saveTgSession(env, chatId, nextHistory, approval || null);
         await editTgText(env, chatId, placeholderMsgId, agentOut.text, agentOut.replyMarkup || null);
       } catch (fatalErr) {
-        await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi hệ thống: ${fatalErr?.message || String(fatalErr)}`).catch(() => {});
+        observer.failure({ route: "telegram", operation: "telegram_process", phase: "process", error: fatalErr, startedAt: processStartedAt });
+        await editTgText(env, chatId, placeholderMsgId, `⚠️ Lỗi hệ thống: ${publicTelegramError(fatalErr, config.sensitiveValues(env))}`);
       }
     })();
 

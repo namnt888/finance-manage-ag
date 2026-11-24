@@ -8,7 +8,7 @@ export async function finishMutation(receipt, onCommitted, enrich) {
   const warnings = [];
   if (onCommitted) {
     try { await onCommitted(receipt); }
-    catch (error) { warnings.push(`idempotency_checkpoint_failed: ${error.message}`); }
+    catch { warnings.push("idempotency_checkpoint_failed"); }
   }
   let result = { ...receipt };
   try {
@@ -16,7 +16,7 @@ export async function finishMutation(receipt, onCommitted, enrich) {
     const syncs = [result.sheet_sync, result.sheet_syncs].flat().filter(Boolean);
     if (syncs.some((s) => ["error", "timeout"].includes((s.result ?? s).status))) warnings.push("post_commit_sheet_failed");
   } catch (error) {
-    warnings.push(`post_commit_enrichment_failed: ${error.message}`);
+    warnings.push("post_commit_enrichment_failed");
   }
   if (warnings.length) result.post_commit_warnings = [...(result.post_commit_warnings || []), ...warnings];
   return result;

@@ -4,11 +4,12 @@
  * Dependencies: Injected finance catalog, provider discovery and fetch.
  * Invariants: No financial SQL or ledger writes; provider attempts retain their existing time budgets.
  */
-export function createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi }) {
+export function createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config }) {
   /** Enforces the configured token when present and nonempty text; reads data and gives each AI attempt 10s. */
   return async function handlePromptParser(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
     }
     const body = await request.json();

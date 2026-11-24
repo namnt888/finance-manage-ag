@@ -1,3 +1,6 @@
+/** Purpose: Build and synchronize Obsidian resource notes; Owns: GitHub note create/delete outcomes.
+ * Dependencies: Injected credentials and fetch; Invariants: no ledger SQL or raw upstream error bodies.
+ */
 const DEFAULT_GITHUB_REPO = "namnt888/finance-manage-ag";
 const DEFAULT_GITHUB_BRANCH = "main";
 
@@ -173,14 +176,14 @@ export function buildObsidianNote({ resource, record, parentAccountName = null, 
   return null;
 }
 
-export async function syncObsidianNoteToGitHub(env, note, { fetchImpl = fetch } = {}) {
+export async function syncObsidianNoteToGitHub(settings, note, { fetchImpl = fetch } = {}) {
   if (!note) return { status: "skipped", reason: "not_applicable" };
-  const token = env?.FINANCE_GITHUB_TOKEN || env?.GITHUB_REPO_TOKEN || env?.GITHUB_TOKEN;
+  const token = settings?.token;
   if (!token) {
     return { status: "skipped", path: note.path, reason: "FINANCE_GITHUB_TOKEN not configured" };
   }
-  const repo = env?.GITHUB_REPO || DEFAULT_GITHUB_REPO;
-  const branch = env?.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH;
+  const repo = settings?.repo || DEFAULT_GITHUB_REPO;
+  const branch = settings?.branch || DEFAULT_GITHUB_BRANCH;
   const apiUrl = `https://api.github.com/repos/${repo}/contents/${note.path}`;
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -208,8 +211,7 @@ export async function syncObsidianNoteToGitHub(env, note, { fetchImpl = fetch } 
       }
       existingSha = existing?.sha;
     } else if (getResp.status !== 404) {
-      const errText = await getResp.text();
-      return { status: "error", path: note.path, error: `GitHub GET ${getResp.status}: ${errText}` };
+      return { status: "error", path: note.path, error: `GitHub GET ${getResp.status}` };
     }
 
     const putBody = {
@@ -225,8 +227,7 @@ export async function syncObsidianNoteToGitHub(env, note, { fetchImpl = fetch } 
       signal: AbortSignal.timeout(10000),
     });
     if (!putResp.ok) {
-      const errText = await putResp.text();
-      return { status: "error", path: note.path, error: `GitHub PUT ${putResp.status}: ${errText}` };
+      return { status: "error", path: note.path, error: `GitHub PUT ${putResp.status}` };
     }
     const created = await putResp.json();
     return {
@@ -240,19 +241,19 @@ export async function syncObsidianNoteToGitHub(env, note, { fetchImpl = fetch } 
     return {
       status: "error",
       path: note.path,
-      error: String(error?.message || error),
+      error: error?.name === "TimeoutError" || error?.name === "AbortError" ? "GitHub request timed out" : "GitHub request failed",
     };
   }
 }
 
-export async function deleteObsidianNoteFromGitHub(env, path, { fetchImpl = fetch } = {}) {
+export async function deleteObsidianNoteFromGitHub(settings, path, { fetchImpl = fetch } = {}) {
   if (!path) return { status: "skipped", reason: "not_applicable" };
-  const token = env?.FINANCE_GITHUB_TOKEN || env?.GITHUB_REPO_TOKEN || env?.GITHUB_TOKEN;
+  const token = settings?.token;
   if (!token) {
     return { status: "skipped", path, reason: "FINANCE_GITHUB_TOKEN not configured" };
   }
-  const repo = env?.GITHUB_REPO || DEFAULT_GITHUB_REPO;
-  const branch = env?.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH;
+  const repo = settings?.repo || DEFAULT_GITHUB_REPO;
+  const branch = settings?.branch || DEFAULT_GITHUB_BRANCH;
   const apiUrl = `https://api.github.com/repos/${repo}/contents/${path}`;
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -271,8 +272,7 @@ export async function deleteObsidianNoteFromGitHub(env, path, { fetchImpl = fetc
       return { status: "skipped", path, reason: "file_not_found" };
     }
     if (!getResp.ok) {
-      const errText = await getResp.text();
-      return { status: "error", path, error: `GitHub GET ${getResp.status}: ${errText}` };
+      return { status: "error", path, error: `GitHub GET ${getResp.status}` };
     }
     const existing = await getResp.json();
     const delResp = await fetchImpl(apiUrl, {
@@ -286,8 +286,7 @@ export async function deleteObsidianNoteFromGitHub(env, path, { fetchImpl = fetc
       signal: AbortSignal.timeout(10000),
     });
     if (!delResp.ok) {
-      const errText = await delResp.text();
-      return { status: "error", path, error: `GitHub DELETE ${delResp.status}: ${errText}` };
+      return { status: "error", path, error: `GitHub DELETE ${delResp.status}` };
     }
     const deleted = await delResp.json();
     return {
@@ -300,7 +299,7 @@ export async function deleteObsidianNoteFromGitHub(env, path, { fetchImpl = fetc
     return {
       status: "error",
       path,
-      error: String(error?.message || error),
+      error: error?.name === "TimeoutError" || error?.name === "AbortError" ? "GitHub request timed out" : "GitHub request failed",
     };
   }
 }

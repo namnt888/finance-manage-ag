@@ -15,6 +15,7 @@
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../core/version.mjs";
 import { base64UrlEncode, base64UrlDecode } from "../core/base64url.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
+// Compatibility: Phase 1/downstream callers; Finance Bridge owns removal in Phase 5 after a release and caller audit.
 export { base64UrlEncode, base64UrlDecode };
 
 /**

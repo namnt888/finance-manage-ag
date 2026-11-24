@@ -1,5 +1,9 @@
+/** Purpose: Handle allowlisted finance resource creation; Owns: preview, validation and audit.
+ * Dependencies: Injected primary database/configuration and note sync; Invariants: mutation requires explicit confirmation.
+ */
 import { z } from "zod";
 import { buildObsidianNote, deleteObsidianNoteFromGitHub, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
+import { PublicError } from "./core/errors.mjs";
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);
@@ -263,16 +267,16 @@ async function resolveOne(query, table, value, field) {
     ? "id = $1"
     : "LOWER(name) = LOWER(TRIM($1))";
   const rows = await query(table, selector, value);
-  if (!rows.length) throw new Error(`${field} was not found in ${table}`);
-  if (rows.length > 1) throw new Error(`${field} is ambiguous in ${table}`);
+  if (!rows.length) throw new PublicError(`${field} was not found in ${table}`);
+  if (rows.length > 1) throw new PublicError(`${field} is ambiguous in ${table}`);
   return rows[0];
 }
 
-export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, assertPrimaryWritable }) {
+export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, assertPrimaryWritable, config }) {
   const parse = (resource, input) => {
     const parsed = createSchemas[resource].safeParse(input || {});
     if (!parsed.success) {
-      const error = new Error(`VALIDATION_ERROR: ${zodMessage(parsed.error)}`);
+      const error = new PublicError(`VALIDATION_ERROR: ${zodMessage(parsed.error)}`);
       error.code = "VALIDATION_ERROR";
       throw error;
     }
@@ -340,7 +344,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       );
     }
     if (duplicate.length) {
-      const error = new Error(`DUPLICATE_RESOURCE: ${resource} already exists (${duplicate[0].name || duplicate[0].id})`);
+      const error = new PublicError(`DUPLICATE_RESOURCE: ${resource} already exists (${duplicate[0].name || duplicate[0].id})`);
       error.code = "DUPLICATE_RESOURCE";
       throw error;
     }
@@ -350,8 +354,8 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
   async function execute(env, resource, raw) {
     const started = performance.now();
     const { input, payload, parentAccountName, repayAccountName } = await prepare(env, resource, raw);
-    const config = resourceConfig[resource];
-    const columnsToInsert = config.columns.filter((column) => payload[column] !== undefined);
+    const resourceSettings = resourceConfig[resource];
+    const columnsToInsert = resourceSettings.columns.filter((column) => payload[column] !== undefined);
     const values = columnsToInsert.map((column) => serialize(payload[column]));
     if (input.confirm !== true) {
       const previewNote = buildObsidianNote({
@@ -397,10 +401,10 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     try {
       const results = await executeSqlTransaction(env, [
         {
-          sql: `INSERT INTO public.${config.table} (${columns.join(", ")})
+          sql: `INSERT INTO public.${resourceSettings.table} (${columns.join(", ")})
                 SELECT ${refs.join(", ")}
                 WHERE NOT EXISTS (
-                  SELECT 1 FROM public.${config.table} WHERE ${duplicateWhere}
+                  SELECT 1 FROM public.${resourceSettings.table} WHERE ${duplicateWhere}
                 )
                 RETURNING *`,
           params,
@@ -409,7 +413,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
           sql: `INSERT INTO public.admin_audit_log
                   (id, resource, record_id, action, before_json, after_json, reason, actor)
                 SELECT $1, $2, $3, 'create', '{}', $4, $5, 'finance-mcp'
-                WHERE EXISTS (SELECT 1 FROM public.${config.table} WHERE id = $3)`,
+                WHERE EXISTS (SELECT 1 FROM public.${resourceSettings.table} WHERE id = $3)`,
           params: [
             auditId,
             resource,
@@ -422,7 +426,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       const inserted = results?.[0];
       const changes = inserted?.rowsAffected ?? inserted?.meta?.changes ?? 1;
       if (Number(changes) === 0) {
-        const duplicate = new Error(`DUPLICATE_RESOURCE: ${resource} already exists`);
+        const duplicate = new PublicError(`DUPLICATE_RESOURCE: ${resource} already exists`);
         duplicate.code = "DUPLICATE_RESOURCE";
         throw duplicate;
       }
@@ -432,7 +436,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       }
     } catch (error) {
       if (/unique constraint|unique violation|already exists|duplicate/i.test(String(error?.message || error))) {
-        const duplicate = new Error(`DUPLICATE_RESOURCE: ${resource} already exists`);
+        const duplicate = new PublicError(`DUPLICATE_RESOURCE: ${resource} already exists`);
         duplicate.code = "DUPLICATE_RESOURCE";
         throw duplicate;
       }
@@ -440,7 +444,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     }
     const record = { id: recordId, ...payload };
     const note = buildObsidianNote({ resource, record, parentAccountName, repayAccountName });
-    const obsidian_sync = note ? await syncObsidianNoteToGitHub(env, note) : undefined;
+    const obsidian_sync = note ? await syncObsidianNoteToGitHub(config.github(env), note) : undefined;
     return {
       status: "created",
       resource,
@@ -467,7 +471,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     });
     const parsed = deleteSchema.safeParse(raw || {});
     if (!parsed.success) {
-      const error = new Error(`VALIDATION_ERROR: ${zodMessage(parsed.error)}`);
+      const error = new PublicError(`VALIDATION_ERROR: ${zodMessage(parsed.error)}`);
       error.code = "VALIDATION_ERROR";
       throw error;
     }
@@ -485,7 +489,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     const childCount = Number(childRows?.[0]?.cnt || 0);
     const repayCount = Number(repayRows?.[0]?.cnt || 0);
     if (txnCount > 0 || childCount > 0 || repayCount > 0) {
-      const error = new Error(`HAS_DEPENDENCIES: Cannot hard-delete "${account.name}" (txns=${txnCount}, children=${childCount}, repay_people=${repayCount}). Use update_finance_account(is_active=false) instead.`);
+      const error = new PublicError(`HAS_DEPENDENCIES: Cannot hard-delete "${account.name}" (txns=${txnCount}, children=${childCount}, repay_people=${repayCount}). Use update_finance_account(is_active=false) instead.`);
       error.code = "HAS_DEPENDENCIES";
       throw error;
     }
@@ -516,7 +520,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       },
     ]);
 
-    const obsidian_sync = note ? await deleteObsidianNoteFromGitHub(env, note.path) : undefined;
+    const obsidian_sync = note ? await deleteObsidianNoteFromGitHub(config.github(env), note.path) : undefined;
     return {
       status: "deleted",
       resource: "account",

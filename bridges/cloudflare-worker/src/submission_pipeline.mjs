@@ -1,3 +1,6 @@
+/** Purpose: Assemble ledger submission receipts; Owns: post-commit summaries, checkpoint and sheet timeout.
+ * Dependencies: Injected commit/read/sync callbacks; Invariants: one commit, no retry after sheet failure.
+ */
 function durationMs(started) {
   return Math.round(performance.now() - started);
 }
@@ -9,10 +12,10 @@ function asSheetError(error, timeoutMs) {
   return {
     status: timedOut ? "timeout" : "error",
     timeout_ms: timeoutMs,
-    error: String(error?.message || error),
+    error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_SYNC_FAILED",
     message: timedOut
       ? `GAS không phản hồi trong ${timeoutMs}ms. Giao dịch DB đã được lưu; không tự gọi lại.`
-      : `GAS sync thất bại: ${String(error?.message || error)}. Giao dịch DB đã được lưu.`,
+      : "GAS sync thất bại. Giao dịch DB đã được lưu.",
   };
 }
 
@@ -58,7 +61,7 @@ export async function runSubmissionPipeline({
   const earlyWarnings = [];
   if (checkpointBeforeReads && onCommitted) {
     try { await onCommitted({ ...committed, [sheetResponseKey]: sheetEnabled ? { status: "pending" } : null }); }
-    catch (error) { earlyWarnings.push(`idempotency_checkpoint_failed: ${error.message}`); }
+    catch { earlyWarnings.push("idempotency_checkpoint_failed"); }
   }
   let committedState = {};
   try {
@@ -67,7 +70,7 @@ export async function runSubmissionPipeline({
     committedState = {
       updated_account: null,
       updated_debt: null,
-      post_commit_warnings: [`post_commit_summary_failed: ${String(error?.message || error)}`],
+      post_commit_warnings: ["post_commit_summary_failed"],
     };
   }
   const dbMs = durationMs(dbStarted);
@@ -87,7 +90,7 @@ export async function runSubmissionPipeline({
     } catch (error) {
       result.post_commit_warnings = [
         ...(result.post_commit_warnings || []),
-        `idempotency_checkpoint_failed: ${String(error?.message || error)}`,
+        "idempotency_checkpoint_failed",
       ];
     }
   }

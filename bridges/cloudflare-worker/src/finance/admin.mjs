@@ -5,6 +5,7 @@
  * Invariants: No transport dependency; existing confirm and audit behavior remains unchanged.
  */
 import { parseJsonObject } from "../core/text.mjs";
+import { PublicError } from "../core/errors.mjs";
 
 export function createFinanceAdmin({ queryNeon, clampLimit }) {
   const ADMIN_RESOURCE_CONFIG = {
@@ -111,7 +112,7 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
     }
     if (definition.type === "text" || definition.type === "nullableText") {
       const value = String(rawValue ?? "").trim();
-      if (definition.type === "text" && !value) throw new Error(`${field} cannot be empty`);
+      if (definition.type === "text" && !value) throw new PublicError(`${field} cannot be empty`);
       if (definition.type === "nullableText" && rawValue == null) return null;
       return value;
     }
@@ -119,42 +120,42 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
       const value = String(rawValue ?? "").trim();
       if (!value) {
         if (definition.type === "nullableId") return null;
-        throw new Error(`${field} is required`);
+        throw new PublicError(`${field} is required`);
       }
       return value;
     }
     if (definition.type === "boolean") {
-      if (typeof rawValue !== "boolean") throw new Error(`${field} must be a boolean`);
+      if (typeof rawValue !== "boolean") throw new PublicError(`${field} must be a boolean`);
       return rawValue;
     }
     if (["nonnegative", "nullableNonnegative"].includes(definition.type)) {
       const value = Number(rawValue);
-      if (!Number.isFinite(value) || value < 0) throw new Error(`${field} must be a non-negative number`);
+      if (!Number.isFinite(value) || value < 0) throw new PublicError(`${field} must be a non-negative number`);
       return value;
     }
     if (definition.type === "day") {
       const value = Number(rawValue);
-      if (!Number.isInteger(value) || value < 1 || value > 31) throw new Error(`${field} must be an integer from 1 to 31`);
+      if (!Number.isInteger(value) || value < 1 || value > 31) throw new PublicError(`${field} must be an integer from 1 to 31`);
       return value;
     }
     if (definition.type === "nullableUrl") {
       const value = String(rawValue ?? "").trim();
       if (!value) return null;
       let parsed;
-      try { parsed = new URL(value); } catch { throw new Error(`${field} must be a valid URL`); }
-      if (parsed.protocol !== "https:") throw new Error(`${field} must use https`);
+      try { parsed = new URL(value); } catch { throw new PublicError(`${field} must be a valid URL`); }
+      if (parsed.protocol !== "https:") throw new PublicError(`${field} must use https`);
       return value;
     }
     if (definition.type === "json" || definition.type === "jsonArray") {
       const parsed = typeof rawValue === "string" ? JSON.parse(rawValue) : rawValue;
-      if (definition.type === "jsonArray" && !Array.isArray(parsed)) throw new Error(`${field} must be a JSON array`);
+      if (definition.type === "jsonArray" && !Array.isArray(parsed)) throw new PublicError(`${field} must be a JSON array`);
       if (definition.type === "json" && (parsed === null || typeof parsed !== "object")) {
         if (parsed === null && rawValue === null) return null;
-        throw new Error(`${field} must be a JSON object or array`);
+        throw new PublicError(`${field} must be a JSON object or array`);
       }
       return JSON.stringify(parsed);
     }
-    throw new Error(`Unsupported admin field type for ${field}`);
+    throw new PublicError(`Unsupported admin field type for ${field}`);
   }
 
   function adminSelectFields(resource) {
@@ -179,20 +180,20 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
       predicates.push("LOWER(t.name) = LOWER(TRIM($1))");
     } else if (resource === "cashback_rule") {
       if (!args.account_name || !args.category_name) {
-        throw new Error("cashback rule lookup requires rule_id, or both account_name and category_name");
+        throw new PublicError("cashback rule lookup requires rule_id, or both account_name and category_name");
       }
       params.push(String(args.account_name).trim(), String(args.category_name).trim());
       predicates.push("LOWER(a.name) = LOWER(TRIM($1))");
       predicates.push("LOWER(c.name) = LOWER(TRIM($2))");
     } else if (resource === "deploy_config") {
       if (!args.person_name || !args.type) {
-        throw new Error("deploy config lookup requires config_id, or both person_name and type");
+        throw new PublicError("deploy config lookup requires config_id, or both person_name and type");
       }
       params.push(String(args.person_name).trim(), String(args.type).trim());
       predicates.push("LOWER(p.name) = LOWER(TRIM($1))");
       predicates.push("LOWER(t.type) = LOWER(TRIM($2))");
     } else {
-      throw new Error(`${config.idArg} or ${config.nameArg || "exact lookup fields"} is required`);
+      throw new PublicError(`${config.idArg} or ${config.nameArg || "exact lookup fields"} is required`);
     }
 
     const joins = resource === "cashback_rule"
@@ -206,8 +207,8 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
      WHERE ${predicates.join(" AND ")}`,
       params
     );
-    if (rows.length === 0) throw new Error(`${resource} not found`);
-    if (rows.length > 1) throw new Error(`${resource} lookup is ambiguous; use ${config.idArg}`);
+    if (rows.length === 0) throw new PublicError(`${resource} not found`);
+    if (rows.length > 1) throw new PublicError(`${resource} lookup is ambiguous; use ${config.idArg}`);
     return rows[0];
   }
 
@@ -257,7 +258,7 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
     for (const [field, definition, value] of updates) {
       if (!definition.referenceTable || value === null) continue;
       const rows = await queryNeon(env, `SELECT id FROM public.${definition.referenceTable} WHERE id = $1 LIMIT 1`, [value]);
-      if (!rows.length) throw new Error(`${field} references a missing record in ${definition.referenceTable}`);
+      if (!rows.length) throw new PublicError(`${field} references a missing record in ${definition.referenceTable}`);
     }
   }
 
@@ -299,15 +300,15 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
     const config = ADMIN_RESOURCE_CONFIG[resource];
     const supplied = args.changes;
     if (!supplied || typeof supplied !== "object" || Array.isArray(supplied)) {
-      throw new Error("changes must be a non-empty object");
+      throw new PublicError("changes must be a non-empty object");
     }
     const updates = [];
     for (const [field, rawValue] of Object.entries(supplied)) {
       const definition = config.fields[field];
-      if (!definition) throw new Error(`Field is not writable for ${resource}: ${field}`);
+      if (!definition) throw new PublicError(`Field is not writable for ${resource}: ${field}`);
       updates.push([field, definition, normalizeAdminValue(field, definition, rawValue)]);
     }
-    if (!updates.length) throw new Error("changes must contain at least one writable field");
+    if (!updates.length) throw new PublicError("changes must contain at least one writable field");
 
     const before = await findAdminRecord(env, resource, args);
     const preview = {};
@@ -324,7 +325,7 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
     }
 
     if (!String(args.reason || "").trim()) {
-      throw new Error("reason is required when confirm=true so the change can be audited");
+      throw new PublicError("reason is required when confirm=true so the change can be audited");
     }
     await validateAdminReferences(env, updates);
     const params = [];

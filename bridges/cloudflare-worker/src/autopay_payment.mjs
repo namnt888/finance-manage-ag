@@ -5,6 +5,7 @@
  * Dependencies: Injected primary query; SQLite/libSQL expressions.
  * Invariants: A changed statement, missing leg or concurrent payment aborts the whole batch.
  */
+import { PublicError } from "./core/errors.mjs";
 const cycleSelect = `SELECT c.id,c.cycle_month,c.cluster_name,c.source_bank_id,c.status,c.due_date,a.name AS bank_name
   FROM public.card_autopay_cycles c JOIN public.accounts a ON a.id=c.source_bank_id WHERE c.id=$1`;
 // Match discoverCardClusters' posted card-income coverage, including manually recorded repayments.
@@ -18,16 +19,16 @@ const alreadyCovered = i => i.statement_amount <= 0 || i.bank_out_txn_id || i.st
 
 export async function readAutopayPayment(queryPrimary, env, cycleId) {
   const [cycles, items] = await Promise.all([queryPrimary(env, cycleSelect, [cycleId]), queryPrimary(env, itemSelect, [cycleId])]);
-  if (!cycles.length) throw new Error("Không tìm thấy kỳ Auto-Pay hoặc tài khoản nguồn.");
+  if (!cycles.length) throw new PublicError("Không tìm thấy kỳ Auto-Pay hoặc tài khoản nguồn.");
   return { cycle: cycles[0], items };
 }
 
 export function autopayTransactions({ cycle, items }) {
   if (["completed", "skipped_zero"].includes(cycle.status)) return [];
   return items.flatMap((i) => {
-    if (Boolean(i.bank_out_txn_id) !== Boolean(i.card_in_txn_id)) throw new Error("Auto-Pay thiếu một vế. Hãy đối soát trước khi tiếp tục.");
+    if (Boolean(i.bank_out_txn_id) !== Boolean(i.card_in_txn_id)) throw new PublicError("Auto-Pay thiếu một vế. Hãy đối soát trước khi tiếp tục.");
     if (alreadyCovered(i)) return [];
-    if (i.paid_in_month > 0) throw new Error("Thẻ đã được thanh toán một phần. Hãy đối soát sao kê trước khi ghi Auto-Pay.");
+    if (i.paid_in_month > 0) throw new PublicError("Thẻ đã được thanh toán một phần. Hãy đối soát sao kê trước khi ghi Auto-Pay.");
     const common = { amount: i.statement_amount, category_name: "Internal Transfer" };
     return [
       { ...common, type: "expense", account_name: cycle.bank_name, notes: `Auto-pay thanh toán thẻ ${i.card_name} kỳ ${cycle.cycle_month}`, idempotency_key: `autopay:${i.id}:out` },
@@ -58,12 +59,12 @@ export function autopayCommitFence({ cycle, items }, plans) {
     const [debit, credit] = plans.slice(offset, offset + 2);
     offset += 2;
     if (debit?.summary_targets.account !== cycle.source_bank_id || credit?.summary_targets.account !== item.card_account_id
-        || debit.legs.length !== 1 || credit.legs.length !== 1) throw new Error("Liên kết tài khoản Auto-Pay đã thay đổi.");
+        || debit.legs.length !== 1 || credit.legs.length !== 1) throw new PublicError("Liên kết tài khoản Auto-Pay đã thay đổi.");
     const ids = [debit.result.id, credit.result.id];
     after.push(requireRow("2=(SELECT COUNT(*) FROM public.transactions WHERE id IN ($1,$2))", ids));
     after.push({ sql: `UPDATE public.card_autopay_items SET status='paid', bank_out_txn_id=$1, card_in_txn_id=$2 WHERE id=$3`, params: [...ids, item.id] });
   }
-  if (!offset || plans.length !== offset) throw new Error("Danh sách thẻ Auto-Pay đã thay đổi.");
+  if (!offset || plans.length !== offset) throw new PublicError("Danh sách thẻ Auto-Pay đã thay đổi.");
   // Manual coverage may later be corrected. Only persist completion when every
   // positive statement has durable receipt links; otherwise discovery derives it.
   after.push({ sql: `UPDATE public.card_autopay_cycles SET status='completed', completed_at=datetime('now'), updated_at=datetime('now')

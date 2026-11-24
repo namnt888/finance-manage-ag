@@ -1,18 +1,18 @@
+/** Purpose: Manage card Auto-Pay cycles; Owns: cycle previews, reminders and scheduling.
+ * Dependencies: Injected finance services, configuration and Zod; Invariants: reviewed payments reach ledger via injection.
+ */
 import { z } from "zod";
-
+import { PublicError } from "./core/errors.mjs";
 const ZERO_DEBT_NOTE = "Không có dư nợ kỳ này (💡 nhớ vô app check lại)";
-
 function fmtVnd(amount) {
   return `${Math.round(Number(amount || 0)).toLocaleString("vi-VN")} ₫`;
 }
-
 export function roundUpTopup(exactShortfall) {
   const val = Number(exactShortfall || 0);
   if (!Number.isFinite(val) || val <= 0) return 0;
   if (val < 100000) return Math.ceil(val / 10000) * 10000;
   return Math.ceil(val / 100000) * 100000;
 }
-
 export function getVnDateParts(now = new Date()) {
   const vn = new Date(now.getTime() + 7 * 3600 * 1000);
   const year = vn.getUTCFullYear();
@@ -200,6 +200,7 @@ const toolDefinitions = [
 ];
 
 export function createAutopayCycleTools({
+  config,
   queryPrimary,
   executeSqlTransaction,
   assertPrimaryWritable,
@@ -516,7 +517,7 @@ export function createAutopayCycleTools({
 
   async function handleGetCycles(env, rawArgs) {
     const parsed = getCyclesSchema.safeParse(rawArgs || {});
-    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
+    if (!parsed.success) throw new PublicError(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
     const fromDueDate = parsed.data.from_due_date || (!parsed.data.cycle_month && !parsed.data.due_date ? getVnDateParts().isoDate : null);
     const cycleMonth = parsed.data.due_date?.slice(0, 7) || parsed.data.cycle_month || null;
     let clusters = cycleMonth
@@ -544,7 +545,7 @@ export function createAutopayCycleTools({
 
   async function handleUpsertBatch(env, rawArgs) {
     const parsed = upsertBatchSchema.safeParse(rawArgs || {});
-    if (!parsed.success) throw new Error(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
+    if (!parsed.success) throw new PublicError(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
     const input = parsed.data;
     const cycleMonth = input.due_date?.slice(0, 7) || input.cycle_month || getVnDateParts().cycleMonth;
     const clusters = await discoverCardClusters(env, cycleMonth);
@@ -560,10 +561,10 @@ export function createAutopayCycleTools({
       });
     }
     if (!rawItems.length && (input.cluster_key || rootCardName || rootCardId)) {
-      throw new Error("VALIDATION_ERROR: statement_amount: Required for single-card root shorthand; or provide items/entries/cards");
+      throw new PublicError("VALIDATION_ERROR: statement_amount: Required for single-card root shorthand; or provide items/entries/cards");
     }
     if (!rawItems.length) {
-      throw new Error("VALIDATION_ERROR: items: Required (or entries/cards); alternative root fields: account_name/card_account_id + statement_amount");
+      throw new PublicError("VALIDATION_ERROR: items: Required (or entries/cards); alternative root fields: account_name/card_account_id + statement_amount");
     }
 
     const resolvedItems = [];
@@ -571,14 +572,14 @@ export function createAutopayCycleTools({
       ? clusters.find((cluster) => cluster.cluster_key === input.cluster_key) || null
       : null;
     if (input.cluster_key && !matchedCluster) {
-      throw new Error(`Cluster not found for cycle ${cycleMonth}: ${input.cluster_key}`);
+      throw new PublicError(`Cluster not found for cycle ${cycleMonth}: ${input.cluster_key}`);
     }
     for (const item of rawItems) {
       const wantedName = normText(item.card_name || item.account_name);
       const wantedId = String(item.card_account_id || "").trim();
       const amount = item.statement_amount ?? item.amount;
       if ((!wantedName && !wantedId) || amount === undefined) {
-        throw new Error("VALIDATION_ERROR: each item requires card_name/account_name/card_account_id and amount/statement_amount");
+        throw new PublicError("VALIDATION_ERROR: each item requires card_name/account_name/card_account_id and amount/statement_amount");
       }
       let foundCard = null;
       let foundCluster = null;
@@ -596,16 +597,16 @@ export function createAutopayCycleTools({
         }
       }
       if (!foundCard || !foundCluster) {
-        throw new Error(`Card not found or missing payment_due_day: ${item.card_name || item.account_name || item.card_account_id}`);
+        throw new PublicError(`Card not found or missing payment_due_day: ${item.card_name || item.account_name || item.card_account_id}`);
       }
       if (!matchedCluster) matchedCluster = foundCluster;
       else if (matchedCluster.cluster_key !== foundCluster.cluster_key) {
-        throw new Error(`Cards belong to different clusters (${matchedCluster.cluster_name} vs ${foundCluster.cluster_name}). Submit one cluster per batch.`);
+        throw new PublicError(`Cards belong to different clusters (${matchedCluster.cluster_name} vs ${foundCluster.cluster_name}). Submit one cluster per batch.`);
       }
       resolvedItems.push({ card_account_id: foundCard.card_account_id, card_name: foundCard.card_name, amount: Number(amount) });
     }
     if (input.due_date && matchedCluster.due_date !== input.due_date) {
-      throw new Error(`DUE_DATE_MISMATCH: ${matchedCluster.cluster_name} resolves to ${matchedCluster.due_date}, not ${input.due_date}`);
+      throw new PublicError(`DUE_DATE_MISMATCH: ${matchedCluster.cluster_name} resolves to ${matchedCluster.due_date}, not ${input.due_date}`);
     }
 
     let sourceBankId = matchedCluster.source_bank_id;
@@ -621,7 +622,7 @@ export function createAutopayCycleTools({
          LIMIT 1`,
         [input.source_bank_id || "", sourceBankRef || ""],
       );
-      if (!bRows.length) throw new Error(`Source bank not found: ${input.source_bank_id || sourceBankRef}`);
+      if (!bRows.length) throw new PublicError(`Source bank not found: ${input.source_bank_id || sourceBankRef}`);
       sourceBankId = bRows[0].id;
       sourceBankName = bRows[0].name;
     }
@@ -730,7 +731,8 @@ export function createAutopayCycleTools({
   }
 
   async function resolveDefaultChatId(env) {
-    if (env?.TELEGRAM_CHAT_ID) return String(env.TELEGRAM_CHAT_ID).trim();
+    const configuredChatId = config.telegramChatId(env);
+    if (configuredChatId) return String(configuredChatId).trim();
     const rows = await queryPrimary(
       env,
       "SELECT chat_id FROM public.telegram_sessions ORDER BY updated_at DESC LIMIT 1",
@@ -739,7 +741,7 @@ export function createAutopayCycleTools({
   }
 
   async function runAutopayCron(env, { stage = "08h", now = new Date() } = {}) {
-    if (!env?.TELEGRAM_BOT_TOKEN) return { status: "skipped", reason: "TELEGRAM_BOT_TOKEN missing" };
+    if (!config.telegramBotToken(env)) return { status: "skipped", reason: "TELEGRAM_BOT_TOKEN missing" };
     const chatId = await resolveDefaultChatId(env);
     if (!chatId) return { status: "skipped", reason: "No Telegram chat_id found" };
     await assertPrimaryWritable(env);

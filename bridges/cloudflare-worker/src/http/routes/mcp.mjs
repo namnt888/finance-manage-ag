@@ -4,14 +4,14 @@
  * Dependencies: Injected registry/dispatcher and pure MCP protocol primitives.
  * Invariants: Tool names, schemas, fingerprints and confirmation gates remain unchanged; no finance SQL.
  */
-import { BridgeError } from "../../core/errors.mjs";
+import { BridgeError, publicErrorCode, publicErrorMessage, redactErrorText } from "../../core/errors.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../../core/version.mjs";
 import { isValidBridgeToken, mcpJsonResponse } from "../../mcp/protocol.mjs";
 import { MCP_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
-export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
+export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer }) {
   const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
     name === "ping"
     || name === "get_finance_health"
@@ -252,7 +252,8 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
     const token = new URL(request.url).searchParams.get("token")
       || request.headers.get("X-Bridge-Token")
       || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (env.BRIDGE_API_TOKEN && !await isValidBridgeToken(token, env.BRIDGE_API_TOKEN)) {
+    const bridgeToken = config.bridgeToken(env);
+    if (bridgeToken && !await isValidBridgeToken(token, bridgeToken)) {
       return mcpJsonResponse({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: invalid BRIDGE_API_TOKEN" }, id: null }, {
         status: 401,
         cors,
@@ -330,12 +331,15 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
     } else if (method === "tools/call") {
       const toolName = params.name;
       const args = params.arguments || {};
+      const startedAt = performance.now();
       let payload;
       try {
         payload = await executeMcpFacadeTool(env, profile, toolName, args);
       } catch (err) {
-        const message = String(err?.message || err);
-        const errorCode = err?.code || (message.match(/^([A-Z][A-Z0-9_]{2,}):/) || [])[1] || "TOOL_EXECUTION_ERROR";
+        const secrets = config.sensitiveValues(env);
+        const message = publicErrorMessage(err, secrets);
+        const errorCode = publicErrorCode(err);
+        observer.failure({ route: "mcp", operation: toolName, phase: "tool", error: err, startedAt });
         const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
         return mcpJsonResponse({
           jsonrpc: "2.0",
@@ -344,7 +348,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
             message,
             data: {
               error_code: errorCode,
-              tool: toolName,
+              tool: typeof toolName === "string" ? redactErrorText(toolName, secrets) : "",
               bridge_version: BRIDGE_VERSION,
               registry_fingerprint: registryFingerprint(profile.tools),
               reconnect_required: errorCode === "UNKNOWN_TOOL",
@@ -362,7 +366,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool }) {
     } else {
       return mcpJsonResponse({
         jsonrpc: "2.0",
-        error: { code: -32601, message: `Method not found: ${method}` },
+        error: { code: -32601, message: `Method not found: ${redactErrorText(method, config.sensitiveValues(env))}` },
         id,
       }, { cors, tools: profile.tools });
     }

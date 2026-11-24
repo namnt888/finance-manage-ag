@@ -15,6 +15,7 @@ import { installFetchRecorder } from "./helpers/network.mjs";
 import { CONTRACT_HEADERS, TEST_ORIGIN, TEST_TOKEN, callTool, httpRequest, loadWorker, mcpRequest, pickHeaders } from "./helpers/worker.mjs";
 import { createAiModelsRoute } from "../src/http/routes/ai_models.mjs";
 import { createSamsungParser } from "../src/samsung/parser.mjs";
+import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 
 const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const seedSql = fs.readFileSync(path.join(fixturesDir, "phase1-telegram-seed.sql"), "utf8");
@@ -212,12 +213,12 @@ test("Samsung parsing and AI model discovery bound provider calls and report tim
       calls.push(new URL(url).host);
       throw options.signal.reason;
     };
-    const parse = createSamsungParser({ fetch: fetchApi });
+    const parse = createSamsungParser({ fetch: fetchApi, config });
     await assert.rejects(parse({ MISTRAL_API_KEY: "fixture" }, { text: "fixture" }), {
       message: "Mistral request timed out after 10 seconds",
     });
 
-    const handleModels = createAiModelsRoute({ fetch: fetchApi });
+    const handleModels = createAiModelsRoute({ fetch: fetchApi, config });
     const url = new URL(`${TEST_ORIGIN}/api/ai-models`);
     const env = {
       BRIDGE_API_TOKEN: TEST_TOKEN, OPENROUTER_API_KEY: "fixture", GROQ_API_KEY: "fixture",
@@ -244,6 +245,7 @@ test("Samsung parsing and AI model discovery bound provider calls and report tim
 test("AI model discovery keeps the successful response shape and model filtering", async () => {
   const calls = [];
   const handleModels = createAiModelsRoute({
+    config,
     fetch: async (url, options) => {
       assert.ok(options.signal instanceof AbortSignal);
       calls.push(new URL(url).host);

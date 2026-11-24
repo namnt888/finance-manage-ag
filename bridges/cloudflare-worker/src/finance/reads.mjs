@@ -5,13 +5,13 @@
  * Invariants: No transport dependency; database fallback and output calculations are unchanged.
  */
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../core/version.mjs";
-import { BridgeError, sanitizeDatabaseError } from "../core/errors.mjs";
+import { BridgeError, PublicError, sanitizeDatabaseError } from "../core/errors.mjs";
 import { computeCycleTagJs, isoDateTodayVietnam, monthDistance, previousMonths, requireIsoDate } from "../core/dates.mjs";
 import { foldVietnameseText } from "../core/text.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
 
 export function createFinanceReads({ queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend,
-  DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS }) {
+  DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {
   function clampLimit(value, defaultValue, maxValue) {
     const parsed = Number.parseInt(String(value ?? ""), 10);
     if (!Number.isFinite(parsed)) return defaultValue;
@@ -26,7 +26,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
 
   function parseOrder(value) {
     const order = String(value || "desc").trim().toLowerCase();
-    if (order !== "asc" && order !== "desc") throw new Error("order must be asc or desc");
+    if (order !== "asc" && order !== "desc") throw new PublicError("order must be asc or desc");
     return order.toUpperCase();
   }
 
@@ -110,7 +110,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
     }
     if (args.cycle_tag) {
       const cycleTag = String(args.cycle_tag).trim();
-      if (!/^\d{4}-\d{2}$/.test(cycleTag)) throw new Error("cycle_tag must use YYYY-MM format");
+      if (!/^\d{4}-\d{2}$/.test(cycleTag)) throw new PublicError("cycle_tag must use YYYY-MM format");
       const ref = add(cycleTag);
       predicates.push(`(t.persisted_cycle_tag = ${ref} OR t.effective_debt_cycle = ${ref})`);
       appliedFilters.cycle_tag = cycleTag;
@@ -249,7 +249,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
     const includeDebts = args.include_debts === true || Boolean(personFilter);
 
     if (cycleTag && !/^\d{4}-\d{2}$/.test(cycleTag)) {
-      throw new Error("cycle_tag must use YYYY-MM format");
+      throw new PublicError("cycle_tag must use YYYY-MM format");
     }
 
     const balanceQuery = acctFilter
@@ -376,7 +376,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
   async function resolveFinanceAccount(env, args = {}) {
     const id = String(args.account_id || "").trim();
     const name = String(args.account_name || "").trim();
-    if (!id && !name) throw new Error("account_id or account_name is required");
+    if (!id && !name) throw new PublicError("account_id or account_name is required");
     const rows = await queryNeon(
       env,
       `SELECT id, name, type, parent_id, initial_balance, credit_limit, billing_day,
@@ -386,8 +386,8 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
      LIMIT 2`,
       [id || name]
     );
-    if (!rows.length) throw new Error(`Account not found: ${id || name}`);
-    if (rows.length > 1) throw new Error(`Account lookup is ambiguous: ${id || name}`);
+    if (!rows.length) throw new PublicError(`Account not found: ${id || name}`);
+    if (rows.length > 1) throw new PublicError(`Account lookup is ambiguous: ${id || name}`);
     return rows[0];
   }
 
@@ -485,8 +485,8 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       } catch (error) {
         primaryError = sanitizeDatabaseError(error);
         DATABASE_RUNTIME.lastError = { code: primaryError, at: new Date().toISOString() };
-        const allowReadFallback = String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false";
-        if (env.DB && allowReadFallback) {
+        const { hasD1, readFallbackEnabled } = config.databaseStatus(env);
+        if (hasD1 && readFallbackEnabled) {
           try {
             rows = await executeD1(env, selection, [], 1500);
             activeDatabase = "d1";
@@ -537,6 +537,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
   async function getFinanceHealth(env) {
     const probe = await probeFinanceDatabase(env, { includeCounts: true });
     const backend = probe.active_database;
+    const { hasD1, hasPostgres, hasTurso } = config.databaseStatus(env);
     return {
       status: backend === "turso" ? "ok" : backend ? "degraded" : "error",
       backend,
@@ -545,11 +546,11 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       connection_status: probe.connection_status,
       is_primary_connected: probe.is_primary_connected,
       fallback_active: probe.is_fallback_active,
-      fallback_available: Boolean(env.DB || env.NEON_DATABASE_URL),
+      fallback_available: hasD1 || hasPostgres,
       configured_backends: [
-        ...(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN ? ["turso"] : []),
-        ...(env.DB ? ["d1"] : []),
-        ...(env.NEON_DATABASE_URL ? ["postgres"] : []),
+        ...(hasTurso ? ["turso"] : []),
+        ...(hasD1 ? ["d1"] : []),
+        ...(hasPostgres ? ["postgres"] : []),
       ],
       bridge_version: BRIDGE_VERSION,
       schema_version: SCHEMA_VERSION,
@@ -569,10 +570,10 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
     const account = await resolveFinanceAccount(env, args);
     const fromDate = requireIsoDate(args.from_date, "from_date");
     const toDate = requireIsoDate(args.to_date, "to_date");
-    if (fromDate > toDate) throw new Error("from_date must be before or equal to to_date");
+    if (fromDate > toDate) throw new PublicError("from_date must be before or equal to to_date");
     const order = parseOrder(args.order || "desc");
     const groupBy = String(args.group_by || "month").trim().toLowerCase();
-    if (groupBy !== "month") throw new Error("group_by currently supports month only");
+    if (groupBy !== "month") throw new PublicError("group_by currently supports month only");
 
     const openingRows = await queryNeon(
       env,

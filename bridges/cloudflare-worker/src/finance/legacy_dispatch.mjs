@@ -4,7 +4,7 @@
  * Dependencies: Injected finance services, query adapter and sheet sync.
  * Invariants: No transport dependency; operation names and existing confirmation policies are unchanged.
  */
-import { BridgeError } from "../core/errors.mjs";
+import { BridgeError, PublicError } from "../core/errors.mjs";
 
 export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, reads, reconciliation, admin }) {
   const { getFinanceHealth, getFinanceStatement, getFinanceCreditPayCoverage, getFinanceDataQuality,
@@ -38,7 +38,7 @@ export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, r
       const alias = String(args.alias || "").trim().toLowerCase();
       const targetName = String(args.target_name || "").trim();
       const targetType = String(args.target_type || "account").trim().toLowerCase();
-      if (!alias || !targetName) throw new Error("alias and target_name are required");
+      if (!alias || !targetName) throw new PublicError("alias and target_name are required");
       await queryNeon(
         env,
         `INSERT INTO public.agent_aliases (alias, target_type, target_name, notes, updated_at)

@@ -8,12 +8,16 @@ on:
     paths:
       - "bridges/cloudflare-worker/**"
       - ".github/workflows/deploy-finance-bridge.yml"
+  pull_request:
+    paths:
+      - "bridges/cloudflare-worker/**"
+      - ".github/workflows/deploy-finance-bridge.yml"
 
 permissions:
   contents: read
 
 jobs:
-  test-and-deploy:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -34,6 +38,35 @@ jobs:
 
       - name: Run Bridge integration tests
         run: pnpm --dir bridges/cloudflare-worker test
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: bridges/cloudflare-worker/pnpm-lock.yaml
+
+      - name: Install Worker dependencies
+        run: pnpm --dir bridges/cloudflare-worker install --frozen-lockfile
+
+      - name: Verify primary Turso schema prerequisites
+        working-directory: bridges/cloudflare-worker
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: node scripts/schema_gate.mjs
 
       - name: Deploy Worker
         working-directory: bridges/cloudflare-worker

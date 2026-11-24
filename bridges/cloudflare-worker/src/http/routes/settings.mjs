@@ -4,11 +4,12 @@
  * Dependencies: Injected settings service, Telegram session reader and client.
  * Invariants: A configured bridge token is required before reads, writes or notifications.
  */
-export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText }) {
+export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, config }) {
   /** Requires the bridge token; GET reads and POST updates settings, with DB timeouts delegated to the service. */
   async function handleSettings(request, env, url, cors) {
     const token = request.headers.get("X-Bridge-Token") || url.searchParams.get("token") || "";
-    if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (!bridgeToken || token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
     }
     if (request.method === "GET") {
@@ -26,7 +27,8 @@ export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgTex
   /** Requires token and nonempty message; may send one Telegram notification after a DB-timeout-bounded lookup. */
   async function handleNotifyTelegram(request, env, url, cors) {
     const token = request.headers.get("X-Bridge-Token") || "";
-    if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+    const bridgeToken = config.bridgeToken(env);
+    if (!bridgeToken || token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
     }
     const body = await request.json();
@@ -35,8 +37,8 @@ export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgTex
       return new Response(JSON.stringify({ error: "Missing text" }), { status: 400, headers: { ...cors, "Content-Type": "application/json" } });
     }
     const rows = await getRecentChatRows(env).catch(() => []);
-    const chatId = env.TELEGRAM_CHAT_ID || rows?.[0]?.chat_id;
-    if (!chatId || !env.TELEGRAM_BOT_TOKEN) {
+    const chatId = config.telegramChatId(env) || rows?.[0]?.chat_id;
+    if (!chatId || !config.telegramBotToken(env)) {
       return new Response(JSON.stringify({ status: "skipped", reason: "Telegram chat_id or bot token missing" }), {
         headers: { ...cors, "Content-Type": "application/json" },
       });

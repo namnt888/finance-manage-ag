@@ -1,3 +1,6 @@
+/** Purpose: Translate supported legacy SQL to SQLite; Owns: SQL and positional-parameter conversion.
+ * Dependencies: None; Invariants: no SQL execution or database access.
+ */
 export function translatePgToSqlite(sql, params = []) {
   const outParams = [];
   let outSql = String(sql || "")

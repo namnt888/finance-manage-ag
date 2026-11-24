@@ -4,7 +4,7 @@
  * Dependencies: Injected reads, ledger summaries and database adapters; core date/error helpers.
  * Invariants: No transport dependency; existing confirmation, atomicity and receipt behavior remain unchanged.
  */
-import { BridgeError } from "../core/errors.mjs";
+import { BridgeError, PublicError } from "../core/errors.mjs";
 import { computeCycleTagJs, normalizeOccurredAt, requireIsoDate } from "../core/dates.mjs";
 
 export function createFinanceReconciliation({ queryNeon, executeSqlTransaction, LEDGER, reads }) {
@@ -15,11 +15,11 @@ export function createFinanceReconciliation({ queryNeon, executeSqlTransaction, 
     const openingDate = requireIsoDate(args.opening_date, "opening_date");
     const occurredAt = String(args.occurred_at || `${openingDate}T00:00:00+07:00`).trim();
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(occurredAt) || Number.isNaN(new Date(occurredAt).getTime())) {
-      throw new Error("occurred_at must be a valid ISO timestamp");
+      throw new PublicError("occurred_at must be a valid ISO timestamp");
     }
-    if (occurredAt.slice(0, 10) !== openingDate) throw new Error("occurred_at must use the opening_date");
+    if (occurredAt.slice(0, 10) !== openingDate) throw new PublicError("occurred_at must use the opening_date");
     const targetBalance = Number(args.target_balance);
-    if (!Number.isFinite(targetBalance)) throw new Error("target_balance must be a finite number");
+    if (!Number.isFinite(targetBalance)) throw new PublicError("target_balance must be a finite number");
     const priorRows = await queryNeon(
       env,
       `SELECT
@@ -46,7 +46,7 @@ export function createFinanceReconciliation({ queryNeon, executeSqlTransaction, 
       "SELECT id, name, code FROM public.categories WHERE LOWER(name) = 'balance adjustment' LIMIT 1"
     );
     if (!categoryRows.length) {
-      throw new Error("Balance Adjustment category is missing; run migration 04_add_balance_adjustment_category.sql first");
+      throw new PublicError("Balance Adjustment category is missing; run migration 04_add_balance_adjustment_category.sql first");
     }
     const before = {
       account_id: account.id,
@@ -80,7 +80,7 @@ export function createFinanceReconciliation({ queryNeon, executeSqlTransaction, 
       };
     }
     if (!String(args.reason || "").trim()) {
-      throw new Error("reason is required when confirm=true so the balance adjustment can be audited");
+      throw new PublicError("reason is required when confirm=true so the balance adjustment can be audited");
     }
     const txnId = crypto.randomUUID();
     const persistedCycle = computeCycleTagJs(proposedTransaction.occurred_at, account.billing_day || null);

@@ -2,37 +2,33 @@
 
 ## Compatibility
 
-- [ ] aliases/re-exports inventoried
-- [ ] active callers proven
-- [ ] dead shim removal tested
-- [ ] docs/examples updated
+- [x] Inventory re-exports, active callers and unused exports.
+- [x] Move OAuth base64 caller to core; retain protocol/fullpower re-exports for the Phase 5 compatibility window.
+- [x] Make unused `CURRENCY` and `DEFAULT_EXCLUDED_CATEGORY_CODES` exports private; verify local callers/tests.
+- [x] Update release/rollback instructions and 46-tool count.
 
 ## Architecture
 
-- [ ] import graph has no cycles
-- [ ] transport cannot import ledger/infrastructure internals
-- [ ] financial SQL ownership enforced
-- [ ] composition root/file-size gates pass
-- [ ] every module has required header
+- [x] Static guards cover cycles, dependency direction, financial SQL ownership and direct Worker bindings.
+- [x] All source modules have Purpose/Owns/Dependencies/Invariants headers.
+- [x] `index.js` remains under 300 lines; legacy oversized files have non-growing budgets.
+- [x] Route/finance public-entry guards pass. These are static source checks, not a complete JavaScript parser.
 
-## Telegram/HTTP
+## Telegram and HTTP
 
-- [ ] complete fixture corpus
-- [ ] deterministic routes never call AI
-- [ ] auth/approval checked before side effects
-- [ ] provider failure output sanitized
-- [ ] Samsung/MCP/OAuth/REST contracts preserved
+- [x] Table-driven simulator covers deterministic commands, approvals, replay, auth, provider failures and Auto-Pay cron.
+- [x] Callback database failures are reported explicitly rather than as missing transactions.
+- [x] Samsung/MCP/OAuth/REST contract tests pass.
+- [x] Provider/driver failure bodies are not returned; expected domain errors remain recognizable.
+- [x] A GAS logical error or malformed response is surfaced as failure, not a successful sync.
 
-## Operations
+## Operations and safety
 
-- [ ] schema prerequisite checked before deploy
-- [ ] rollback commands documented
-- [ ] smoke sequence passed
-- [ ] error/version/timing metadata complete
-- [ ] no secrets/provider bodies exposed
-
-## Safety
-
-- [ ] simulator makes zero DB/GAS/Telegram/provider calls
-- [ ] live Turso writes = 0 during verification
-- [ ] no snapshot or `.env.local` committed
+- [x] PR tests and main-only deploy are separated; a read-only Turso schema gate precedes deploy.
+- [x] Rollback commands and read-only smoke chain documented; no rollback executed.
+- [x] Structured error events include version, migration, fingerprint, route/operation/phase and elapsed time.
+- [x] Simulator uses SQLite and fake network services only; live Turso writes = **0**.
+- [x] Local read-only smoke passed; isolated Wrangler state removed.
+- [ ] Live schema prerequisite: `account_relationships` is missing. Migration/backfill requires separate approval.
+- [ ] Independent review and post-deploy production smoke are pending; no deployment authorized.
+- [x] Pre-existing snapshot and `.env.local` are excluded from Phase 4 changes.

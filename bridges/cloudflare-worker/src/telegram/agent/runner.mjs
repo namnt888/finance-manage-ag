@@ -5,13 +5,14 @@
  * Invariants: Ledger calls are unconfirmed previews; provider failure is rendered by the caller without raw payloads.
  */
 import { foldVietnameseText } from "../../core/text.mjs";
+import { publicErrorMessage } from "../../core/errors.mjs";
 import { compactToolOutputForTelegram, extractRateLimitRemaining, formatTelegramTelemetryFooter,
   extractWriteReceipts, formatCompactWriteSummary } from "../formatters.mjs";
 import { sanitizeTelegramTxnDraft, buildDraftPreviewResult } from "../drafts.mjs";
 import { createTelegramToolSelection, needsToolGrounding } from "./tool_selection.mjs";
 import { requestTelegramProvider } from "./provider_client.mjs";
 
-export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads, fetch: fetchApi }) {
+export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads, fetch: fetchApi, config }) {
   const selectTelegramTools = createTelegramToolSelection({ BRIDGE_TOOLS });
   async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
     const messages = baseMessages.map((m) => ({ ...m }));
@@ -30,15 +31,21 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
         throw new Error(`${provider.name} (${provider.model}): Hết thời gian xử lý (22s budget)`);
       }
       if (onStage) onStage(provider, round === 0 ? "Đang phân tích..." : `Đang tổng hợp (vòng ${round + 1})...`);
-      const res = await requestTelegramProvider({ fetch: fetchApi }, provider, messages, tools, remainingMs);
+      let res;
+      try {
+        res = await requestTelegramProvider({ fetch: fetchApi }, provider, messages, tools, remainingMs);
+      } catch (error) {
+        throw new Error(error?.name === "TimeoutError" || error?.name === "AbortError"
+          ? "Provider request timed out" : "Provider request failed");
+      }
       lastRateLimit = extractRateLimitRemaining(res.headers);
-      if (!res.ok) throw new Error(`${provider.name} (${provider.model}) HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
+      if (!res.ok) throw new Error(`Provider HTTP ${res.status}`);
       const rawBody = await res.text();
       let data;
       try {
         data = JSON.parse(rawBody);
-      } catch (e) {
-        throw new Error(`${provider.name} (${provider.model}) non-JSON: ${rawBody.slice(0, 120)}`);
+      } catch {
+        throw new Error("Provider returned invalid JSON");
       }
       if (data.usage) {
         usage.prompt_tokens += Number(data.usage.prompt_tokens || 0);
@@ -145,7 +152,7 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
             out = await executeBridgeTool(env, fnName, fnArgs);
           }
         } catch (err) {
-          out = { error: err.message };
+          out = { error: publicErrorMessage(err, config.sensitiveValues(env)) };
         }
         writeReceipts.push(...extractWriteReceipts(fnName, fnArgs, out));
         if (fnName === "update_finance_transaction" && out?.status === "confirmation_required" && (out.before?.id || out.after_preview?.id)) {
@@ -249,19 +256,17 @@ Quy tắc:
     const guardrailCtx = { userText: text, hasImage: Boolean(imageUrl), accounts, people, aliases };
 
     const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
-    const errors = [];
     for (const provider of providers) {
       if (deadline - Date.now() < 2000) {
-        errors.push(`• ${provider.name}: Bỏ qua do sắp chạm ngưỡng timeout 22s`);
         break;
       }
       try {
         return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool, { deadline, onStage, guardrailCtx });
-      } catch (err) {
-        errors.push(`• ${provider.name}: ${err.message}`);
+      } catch {
+        // Continue to the next configured provider without exposing upstream error details.
       }
     }
-    throw new Error(`Tất cả ${providers.length} AI provider đều lỗi:\n${errors.join("\n")}`);
+    throw new Error(`Tất cả ${providers.length} AI provider đều lỗi.`);
   }
   return { runTelegramAgent };
 }

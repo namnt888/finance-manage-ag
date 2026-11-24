@@ -4,7 +4,7 @@
  * Dependencies: Injected fetch and the configured Mistral key.
  * Invariants: The parsed payload is not authorization; signed ledger preview remains mandatory; AI calls time out.
  */
-export function createSamsungParser({ fetch: fetchApi }) {
+export function createSamsungParser({ fetch: fetchApi, config }) {
   /** Sends input to Mistral with a 10-second limit; callers must authenticate and validate the resulting draft. */
   return async function parseWithMistral(env, { text, imageBase64, imageUrl }) {
     const systemPrompt = `Bạn là trợ lý tài chính cho hệ thống finance-manage-ag.
@@ -38,7 +38,7 @@ Chỉ trả về JSON hợp lệ.`;
         signal: AbortSignal.timeout(10000),
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${env.MISTRAL_API_KEY}`,
+          Authorization: `Bearer ${config.mistralApiKey(env)}`,
         },
         body: JSON.stringify({
           model,

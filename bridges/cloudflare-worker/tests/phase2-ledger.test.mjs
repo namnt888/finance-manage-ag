@@ -312,7 +312,7 @@ test("yield receipt has all three legs; injected late failures roll back transfe
   for (const item of [yieldItem, transfer]) {
     const fail = { ...item, notes: "abort primary" };
     for (const [operation, args] of [[single, fail], [batch, { transactions: [{ ...sample, notes: "batch first" }, fail] }]]) {
-      await assert.rejects(tool(operation, { ...args, confirm: true }), /fixture rollback/);
+      await assert.rejects(tool(operation, { ...args, confirm: true }), /DATABASE_CONSTRAINT_VIOLATION/);
       assert.equal(stateFingerprint(db), before);
     }
   }
@@ -388,7 +388,7 @@ test("pre-existing derived key cannot silently drop a transfer or yield leg", as
     [":yield-in", { ...sample, account_name: "Fixture pocket" }]]) {
     db.prepare("UPDATE transactions SET idempotency_key=? WHERE id=?").run(`fixture-key${suffix}`, txnId);
     const before = stateFingerprint(db);
-    await assert.rejects(tool(single, { ...args, confirm: true, idempotency_key: "fixture-key" }), /UNIQUE/i);
+    await assert.rejects(tool(single, { ...args, confirm: true, idempotency_key: "fixture-key" }), /DATABASE_CONSTRAINT_VIOLATION/);
     assert.equal(stateFingerprint(db), before);
   }
 });

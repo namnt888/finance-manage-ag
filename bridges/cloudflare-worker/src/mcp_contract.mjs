@@ -1,3 +1,6 @@
+/** Purpose: Define the MCP registry contract; Owns: tool-count validation and name fingerprint.
+ * Dependencies: None; Invariants: deterministic metadata, no I/O or provider calls.
+ */
 export const MCP_CONTRACT = Object.freeze({
   toolCount: 46,
   protocolVersion: "2024-11-05",

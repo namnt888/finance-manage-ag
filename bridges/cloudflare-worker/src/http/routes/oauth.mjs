@@ -4,14 +4,16 @@
  * Dependencies: Pure MCP protocol crypto and canonical resource URLs.
  * Invariants: PKCE, token verification, redirects and response shapes remain unchanged; no finance SQL.
  */
-import { base64UrlEncode, htmlEscape, jsonResponse, oauthIssueTokens, oauthSignCode,
+import { base64UrlEncode } from "../../core/base64url.mjs";
+import { htmlEscape, jsonResponse, oauthIssueTokens, oauthSignCode,
   oauthVerifyCode, oauthVerifySignedToken, pkceS256 } from "../../mcp/protocol.mjs";
 import { MCP_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 
 /** Validates OAuth requests and secrets; signs tokens only, with no DB/network calls or timeout to apply. */
-export async function handleOauthRoutes(request, env, url, cors) {
+export async function handleOauthRoutes(request, env, url, cors, config) {
   const origin = url.origin;
+  const bridgeToken = config.bridgeToken(env);
 
   if (request.method === "GET" && (
     url.pathname === "/.well-known/oauth-protected-resource"
@@ -118,7 +120,7 @@ export async function handleOauthRoutes(request, env, url, cors) {
       const postedState = String(form.get("state") || "");
       const postedChallenge = String(form.get("code_challenge") || "");
       const postedToken = String(form.get("bridge_api_token") || "");
-      if (!env.BRIDGE_API_TOKEN || postedToken !== env.BRIDGE_API_TOKEN) {
+      if (!bridgeToken || postedToken !== bridgeToken) {
         return jsonResponse({ error: "access_denied", error_description: "Invalid BRIDGE_API_TOKEN" }, 403, cors);
       }
       if (!postedRedirectUri || !postedChallenge) {
@@ -138,7 +140,7 @@ export async function handleOauthRoutes(request, env, url, cors) {
         challenge: postedChallenge,
         client_id: String(form.get("client_id") || ""),
         exp: Date.now() + 5 * 60 * 1000,
-      }, env.BRIDGE_API_TOKEN);
+      }, bridgeToken);
       const redirect = new URL(postedRedirectUri);
       redirect.searchParams.set("code", code);
       if (postedState) redirect.searchParams.set("state", postedState);
@@ -158,12 +160,12 @@ export async function handleOauthRoutes(request, env, url, cors) {
     if (body.grant_type !== "authorization_code" && body.grant_type !== "refresh_token") {
       return jsonResponse({ error: "unsupported_grant_type" }, 400, cors);
     }
-    if (!env.BRIDGE_API_TOKEN) {
+    if (!bridgeToken) {
       return jsonResponse({ error: "server_error" }, 500, cors);
     }
     let clientId = String(body.client_id || "");
     if (body.grant_type === "authorization_code") {
-      const data = await oauthVerifyCode(body.code, env.BRIDGE_API_TOKEN);
+      const data = await oauthVerifyCode(body.code, bridgeToken);
       if (!data) return jsonResponse({ error: "invalid_grant" }, 400, cors);
       if (body.redirect_uri && body.redirect_uri !== data.redirect_uri) {
         return jsonResponse({ error: "invalid_grant" }, 400, cors);
@@ -176,7 +178,7 @@ export async function handleOauthRoutes(request, env, url, cors) {
       }
       clientId = data.client_id || clientId;
     } else {
-      const data = await oauthVerifySignedToken(body.refresh_token, env.BRIDGE_API_TOKEN);
+      const data = await oauthVerifySignedToken(body.refresh_token, bridgeToken);
       if (!data || data.kind !== "refresh_token") {
         return jsonResponse({ error: "invalid_grant" }, 400, cors);
       }
@@ -185,7 +187,7 @@ export async function handleOauthRoutes(request, env, url, cors) {
       }
       clientId = data.client_id || clientId;
     }
-    const issued = await oauthIssueTokens(clientId, env.BRIDGE_API_TOKEN);
+    const issued = await oauthIssueTokens(clientId, bridgeToken);
     return jsonResponse({
       ...issued,
       token_type: "Bearer",

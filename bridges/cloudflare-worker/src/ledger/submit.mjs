@@ -5,6 +5,7 @@
  * Invariants: Called only after confirmation; all legs share one batch, rollback on DB failure, no retry after GAS.
  */
 import { guardPreparedTransaction, submittedReceipt } from "./duplicate_guard.mjs";
+import { PublicError } from "../core/errors.mjs";
 
 export function createSubmissions({
   executeSqlTransaction, prepareParsedTxnToSqlite, loadBatchLookup, clock, normalizeOccurredAt,
@@ -57,9 +58,9 @@ export function createSubmissions({
   // commitFence is built by a trusted server caller. Never accept SQL from args or a signed plan.
   async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null, commitFence = null) {
     const items = Array.isArray(args.transactions) ? args.transactions : [];
-    if (!items.length) throw new Error("transactions array is required and must be non-empty");
+    if (!items.length) throw new PublicError("transactions array is required and must be non-empty");
     const doSyncSheet = args.sync_sheet !== false;
-    if (commitFence && !frozen) throw new Error("A commit fence requires a frozen batch");
+    if (commitFence && !frozen) throw new PublicError("A commit fence requires a frozen batch");
     const syncTargets = new Map();
     const debtKey = (id, cycle) => JSON.stringify([id, cycle]);
     let prepared;

@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 import { createAutopayCycleTools } from "../src/autopay_cycle.mjs";
+import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 import { MCP_CONTRACT, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
 import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation, isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "../src/telegram_balance.mjs";
 
@@ -1242,7 +1243,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
 
   const calls = [];
   const committed = await syncObsidianNoteToGitHub(
-    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
     bankNote,
     {
       fetchImpl: async (url, init) => {
@@ -1258,7 +1259,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
   assert.match(Buffer.from(calls[1].body.content, "base64").toString("utf8"), /# 🏦 ACB Test/);
 
   const skippedExisting = await syncObsidianNoteToGitHub(
-    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
     bankNote,
     {
       fetchImpl: async () => new Response(JSON.stringify({ sha: "oldsha", size: 512, html_url: "https://github.com/example/acb-test.md" }), { status: 200 }),
@@ -1269,7 +1270,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
 
   const { deleteObsidianNoteFromGitHub } = await import("../src/obsidian_sync.mjs");
   const deletedNote = await deleteObsidianNoteFromGitHub(
-    { FINANCE_GITHUB_TOKEN: "ghp_test_token" },
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
     "accounts/banks/acb-test.md",
     {
       fetchImpl: async (_url, init) => {
@@ -1341,6 +1342,7 @@ test("card autopay cycle tools preview, upsert batch, keep 0-debt cards visible,
       return [];
     };
     const cycleTools = createAutopayCycleTools({
+      config,
       queryPrimary: queries,
       executeSqlTransaction: async () => { writeCalls += 1; return []; },
       assertPrimaryWritable: async () => { primaryChecks += 1; },
@@ -1430,6 +1432,7 @@ test("autopay aliases share upcoming due-date semantics for MCP and Telegram", a
     return [];
   };
   const cycleTools = createAutopayCycleTools({
+    config,
     queryPrimary,
     executeSqlTransaction: async () => [],
     assertPrimaryWritable: async () => {},
