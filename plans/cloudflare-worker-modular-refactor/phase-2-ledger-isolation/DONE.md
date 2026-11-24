@@ -85,7 +85,7 @@ Status at that review: **BLOCKED — not merge ready**. See current disposition 
 
 Final follow-up `22c275f` makes all update/delete summaries and GAS targets use frozen account/person IDs, and forces a FULL_SYNC of the previous person/cycle when `is_sync_sheet` is disabled. Full suite **177/177 pass**; Wrangler dry-run **835.01 KiB / 180.60 KiB gzip**; independent final review **APPROVE**.
 
-**Release status:** ready to merge PR #12. No production deployment performed by Phase 2.
+**Release status:** `DONE — REVIEW APPROVED — MERGED` in PR #12, merge `fa00523`. No production deployment performed by Phase 2.
 
 ### Verification and independent decision at `15f0ffb`
 

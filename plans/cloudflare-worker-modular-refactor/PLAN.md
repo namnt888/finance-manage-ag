@@ -1,6 +1,6 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `ACTIVE — Phase 2 ready`
+> Status: `ACTIVE — Phase 3 ready`
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
