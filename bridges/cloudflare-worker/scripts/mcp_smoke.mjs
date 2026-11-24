@@ -8,6 +8,11 @@ const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
 const expectedBuildId = String(process.env.EXPECTED_BUILD_ID || "").trim();
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
 const expectedFingerprint = "fnv1a-6655eb31";
+const configuredRolloutWindowMs = Number(process.env.MCP_ROLLOUT_WINDOW_MS || "20000");
+const rolloutWindowMs = Number.isFinite(configuredRolloutWindowMs) && configuredRolloutWindowMs >= 0
+  ? Math.min(configuredRolloutWindowMs, 60000)
+  : 20000;
+const rolloutRetryMs = 1500;
 
 if (!token) throw new Error("BRIDGE_API_TOKEN is required for authenticated MCP smoke verification");
 let endpointUrl;
@@ -31,37 +36,74 @@ async function safeFetch(target, options) {
 
 function assertBuild(headers) {
   if (expectedBuildId && headers.get("x-finance-build-id") !== expectedBuildId) {
-    throw new Error("MCP response build identity does not match the release");
+    const error = new Error("MCP response build identity does not match the release");
+    error.code = "BUILD_IDENTITY_PENDING";
+    throw error;
   }
 }
 
+function isRolloutRetryable(method, params) {
+  if (!expectedBuildId) return false;
+  if (method === "initialize" || method === "tools/list") return true;
+  if (method !== "tools/call") return false;
+  return new Set([
+    "ping",
+    "get_finance_database_status",
+    "get_finance_health",
+    "finance_simulate",
+    "get_card_autopay_cycles",
+    "finance_read",
+  ]).has(String(params?.name || ""));
+}
+
 async function rpc(method, params = {}, target = endpoint) {
-  const started = performance.now();
-  const response = await safeFetch(target, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Bridge-Token": token,
-      Accept: "application/json, text/event-stream",
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: `smoke-${++requestId}`, method, params }),
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
-  assertBuild(response.headers);
-  const contentType = response.headers.get("content-type") || "";
-  if (!contentType.startsWith("application/json")) {
-    throw new Error(`${method} returned a non-JSON response`);
+  const rolloutStarted = performance.now();
+  const deadline = rolloutStarted + Math.max(0, rolloutWindowMs);
+  let response;
+  let parsedBody;
+  let requestStarted;
+  for (;;) {
+    requestStarted = performance.now();
+    response = await safeFetch(target, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Bridge-Token": token,
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: `smoke-${++requestId}`, method, params }),
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.startsWith("application/json")) {
+      throw new Error(`${method} returned a non-JSON response`);
+    }
+    try { parsedBody = await response.json(); }
+    catch { throw new Error(`${method} returned invalid JSON`); }
+    let pendingBuild = false;
+    try { assertBuild(response.headers); }
+    catch (error) {
+      if (error.code !== "BUILD_IDENTITY_PENDING") throw error;
+      pendingBuild = true;
+    }
+    if (!pendingBuild) {
+      break;
+    }
+    if (!isRolloutRetryable(method, params) || !response.ok || parsedBody.error || performance.now() >= deadline) {
+      throw new Error("MCP response build identity does not match the release");
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(rolloutRetryMs, Math.max(0, deadline - performance.now()))));
+    if (performance.now() >= deadline) {
+      throw new Error("MCP response build identity does not match the release");
+    }
   }
-  let body;
-  try { body = await response.json(); }
-  catch { throw new Error(`${method} returned invalid JSON`); }
-  if (!response.ok || body.error) {
+  if (!response.ok || parsedBody.error) {
     throw new Error(`${method} failed with HTTP ${response.status} or a JSON-RPC error`);
   }
   if (response.headers.get("cache-control") !== "no-store") {
     throw new Error(`${method} is missing Cache-Control: no-store`);
   }
-  return { result: body.result, duration_ms: Math.round(performance.now() - started), headers: response.headers };
+  return { result: parsedBody.result, duration_ms: Math.round(performance.now() - requestStarted), headers: response.headers };
 }
 
 async function callTool(name, args = {}, target = endpoint) {
@@ -116,35 +158,19 @@ const autopayPreview = await callTool("upsert_card_autopay_batch", {
 });
 
 const facadeEndpoint = endpoint.replace(/\/mcp$/, "/mcp/read");
-const readFacadeResponse = await safeFetch(facadeEndpoint, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
-  body: JSON.stringify({
-    jsonrpc: "2.0",
-    id: "facade-read-smoke",
-    method: "tools/call",
-    params: {
-      name: "finance_read",
-      arguments: {
-        operations: [
-          { name: "get_finance_database_status", arguments: {} },
-          { name: "get_finance_health", arguments: {} },
-        ],
-      },
-    },
-  }),
-  signal: AbortSignal.timeout(requestTimeoutMs),
-});
-assertBuild(readFacadeResponse.headers);
-let readFacadeBody;
-try { readFacadeBody = await readFacadeResponse.json(); }
-catch { throw new Error("Read MCP facade returned invalid JSON"); }
-if (!readFacadeResponse.ok || readFacadeBody.error) {
-  throw new Error(`Read MCP facade failed with HTTP ${readFacadeResponse.status} or a JSON-RPC error`);
-}
+const readFacadeResponse = await rpc("tools/call", {
+  name: "finance_read",
+  arguments: {
+    operations: [
+      { name: "get_finance_database_status", arguments: {} },
+      { name: "get_finance_health", arguments: {} },
+    ],
+  },
+}, facadeEndpoint);
 let readFacade;
-try { readFacade = JSON.parse(readFacadeBody.result.content[0].text); }
-catch { throw new Error("Read MCP facade returned invalid tool content"); }
+try {
+  readFacade = JSON.parse(readFacadeResponse.result.content[0].text);
+} catch { throw new Error("Read MCP facade returned invalid tool content"); }
 
 const listedNames = listed.result.tools.map((tool) => tool.name);
 assertVersion(initialized.result.serverInfo.version);
