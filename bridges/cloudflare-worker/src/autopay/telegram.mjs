@@ -542,8 +542,7 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
     return true;
   }
 
-  /** /autopay and /batch fast path: overview card (or a single cluster detail when the filter matches one). Read-only. */
-  async function formatAutopayOverviewCard(env, cycleMonth = null, options = {}) {
+  async function resolveAutopayOverview(env, cycleMonth = null, options = {}) {
     const { clusterFilter = "", fromDueDate = null } = options || {};
     const discovered = await resolver.discoverUpcomingClusters(env, cycleMonth || null, new Date(), fromDueDate);
     const f = normText(clusterFilter);
@@ -553,7 +552,15 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
           || normText(cluster.source_bank_name || "").includes(f)
           || cluster.cards.some((card) => normText(card.card_name).includes(f)))
       : discovered.clusters;
+    return { clusters, discovered, filter: f, cycleMonth, clusterFilter };
+  }
+
+  /** /autopay and /batch fast path: overview card (or a single cluster detail when the filter matches one). Read-only. */
+  async function formatAutopayOverviewCard(env, cycleMonth = null, options = {}) {
+    const { rejectUnknown = false } = options || {};
+    const { clusters, discovered, filter: f, clusterFilter } = await resolveAutopayOverview(env, cycleMonth, options);
     if (!clusters.length) {
+      if (rejectUnknown) return false;
       return {
         text: `⚠️ Không tìm thấy cụm Auto-Pay cho \`${clusterFilter || discovered.displayLabel}\`.`,
         replyMarkup: null,

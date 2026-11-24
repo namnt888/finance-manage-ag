@@ -16,9 +16,12 @@ export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgT
   const undoFastPath = createUndoFastPath({ reads, LEDGER, sendTgText, deleteButtons });
   return async function handleTelegramFastPaths(env, chatId, text, ctx) {
     const naturalRecent = /^(?:cho\s+(?:tui|tôi|mình)\s+)?(?:xem\s+)?(?:các\s+)?(?:txn|giao\s*d[iị]ch)\s+(?:vừa\s+(?:submit|nhập|tạo|lưu|ghi)|gần\s+(?:nhất|đây)|mới\s+nhất)\s*[?!.]*$/i.test(text);
+    const naturalAutopayBatch = text.match(/^(?:lưu|nhập|upsert)\s+batch\s+(.+?)\s+kỳ\s+(\d{4}-\d{2})\s*[.!]*$/i);
     const slashMatch = naturalRecent
       ? ["/today", "today", ""]
-      : text.match(/^\/(balance|sodu|trace|debts|no|today|recent|undo|autopay|batch)(?:\s+(.+))?$/i);
+      : (naturalAutopayBatch
+        ? ["/batch", "batch", `${naturalAutopayBatch[1]}${naturalAutopayBatch[2] ? ` ${naturalAutopayBatch[2]}` : ""}`]
+        : text.match(/^\/(balance|sodu|trace|debts|no|today|recent|undo|autopay|batch)(?:\s+(.+))?$/i));
 
     if (!slashMatch) return false;
     const cmd = slashMatch[1].toLowerCase();
@@ -27,7 +30,13 @@ export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgT
       const t0 = Date.now();
       const startedAt = performance.now();
       try {
-        if (cmd === "autopay" || cmd === "batch") return await autopayFastPath(env, chatId, cmd, arg, t0);
+        if (cmd === "autopay" || cmd === "batch") {
+          const handled = await autopayFastPath(env, chatId, cmd, arg, t0, {
+            requireClusterMatch: Boolean(naturalAutopayBatch),
+          });
+          if (handled === false && naturalAutopayBatch) return false;
+          return;
+        }
         if (cmd === "balance" || cmd === "sodu" || cmd === "trace") {
           const query = cmd === "trace" ? `trace ${arg}` : (arg ? `số dư ${arg}` : "số dư");
           const balanceReply = await handleTelegramBalanceFastPath(
@@ -51,7 +60,10 @@ export function createTelegramFastPaths({ AUTOPAY_CYCLE, getVnDateParts, sendTgT
         await sendTgText(env, chatId, `⚠️ Lỗi Fast-Path: ${publicTelegramError(err, config.sensitiveValues(env))}`);
       }
     })();
-    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(fastWork);
+    if (naturalAutopayBatch) {
+      const handled = await fastWork;
+      if (handled === false) return false;
+    } else if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(fastWork);
     else await fastWork;
     return true;
   };

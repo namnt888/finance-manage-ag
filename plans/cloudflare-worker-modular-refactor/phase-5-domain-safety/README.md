@@ -1,13 +1,13 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A MERGED (#19, 30b7cba); 5B APPROVED (#20) — AWAITING USER MERGE; 5C NOT STARTED`
+> Status: `5A MERGED (#19); 5B MERGED (#20); 5C APPROVED (#21, merge pending)`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
-Phase 5A merged in PR #19 (`30b7cba`). Phase 5B and 5C start from the resulting `main`; they are behavior-preserving extraction only.
+Phase 5A and 5B are merged. Phase 5C is approved on `refactor/phase-5c-analytics-split` (PR #21) and awaits merge.
 
 ## Objective
 
@@ -89,6 +89,8 @@ analytics/
   validation.mjs
 ```
 
+Implemented layout also adds `common.mjs` (shared helpers, `completeness`), `catalog.mjs` (categories/shops/aliases) and `index.mjs` (tool registry wiring and compatibility exports); `statistics.mjs` owns `ping` and `databaseStatus`.
+
 Keep all 46 MCP operations, schemas and response shapes stable.
 
 ## PR rule
@@ -109,5 +111,5 @@ Keep the current Read/Write/Simulate connectors. No Phase 5 connector is needed.
 - The occurrence timestamp is pinned to the scheduled Vietnam hour, so a retry later in the same hour has the same payload. Changing the configured amount/accounts/schedule after a completed attempt fails with the existing key-conflict guard rather than creating another transfer.
 - Legacy monthly note matches without this key remain skipped, not repaired automatically. Their prior state requires manual reconciliation.
 - Transfer notifications reuse the primary summaries in the committed receipt. Replays do not repeat transfer notifications; missing summaries surface an error rather than displaying zero balances. A lost commit acknowledgement retains the key and requires reconciliation, not an automatic retry.
-- Verification and release state are recorded in [DONE.md](DONE.md). Core P1–P4 remain 100% complete; Phase 5 remains 0/3 merged subphases until 5A is approved and merged.
+- Verification and release state are recorded in [DONE.md](DONE.md). Core P1–P4 remain 100% complete; Phase 5 is 3/3 approved with 5A and 5B merged and 5C awaiting merge.
 - The current deployment workflow deploys on a `main` merge. A merge is held while production deployment is not authorized; this PR does not change or bypass that workflow.

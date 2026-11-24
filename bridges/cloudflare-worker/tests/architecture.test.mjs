@@ -111,8 +111,8 @@ test("mcp/protocol.mjs depends only on core/* and the pure registry contract", (
 });
 
 test("dependency-injected feature modules never import infrastructure directly", () => {
-  const injected = ["fullpower.mjs", "finance_create.mjs", "system_automation.mjs", "submission_pipeline.mjs", "telegram_balance.mjs",
-    ...[...graph.keys()].filter((file) => inDir(file, "autopay"))];
+  const injected = ["finance_create.mjs", "system_automation.mjs", "submission_pipeline.mjs", "telegram_balance.mjs",
+    ...[...graph.keys()].filter((file) => inDir(file, "autopay") || inDir(file, "analytics"))];
   for (const file of injected) {
     for (const edge of graph.get(file) ?? []) assert.ok(!inDir(edge, "infrastructure"), `${file} must receive database access by injection, not import ${edge}`);
   }
@@ -136,6 +136,21 @@ test("Auto-Pay modules depend only on core primitives, zod and Auto-Pay siblings
     assert.deepEqual(external.get(file), file === "autopay/schemas.mjs" ? ["zod"] : [], `${file} packages`);
   }
   assert.ok(!fs.existsSync(path.join(srcDir, "autopay_cycle.mjs")) && !fs.existsSync(path.join(srcDir, "autopay_payment.mjs")));
+});
+
+test("analytics modules depend only on core primitives and analytics siblings, and read handlers never write", () => {
+  const modules = [...graph.keys()].filter((file) => inDir(file, "analytics"));
+  assert.deepEqual(modules.sort(), ["accounts", "audit", "cashback", "catalog", "categories", "common", "debts", "idempotency", "index",
+    "monthly", "reconciliation", "statistics", "trends", "validation"].map((name) => `analytics/${name}.mjs`));
+  for (const file of modules) {
+    for (const edge of graph.get(file)) assert.ok(inDir(edge, "core") || inDir(edge, "analytics"), `${file} -> ${edge}`);
+    assert.deepEqual(external.get(file), [], `${file} packages`);
+    if (file === "analytics/idempotency.mjs") continue;
+    const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
+    assert.ok(!/\b(?:insert\s+(?:or\s+\w+\s+)?into|update\s+\S+\s+set|delete\s+from|replace\s+into|create\s+table|drop\s+table)\b/i.test(source),
+      `${file} must stay read-only`);
+  }
+  assert.ok(!fs.existsSync(path.join(srcDir, "fullpower.mjs")));
 });
 
 test("transport and protocol modules do not own finance SQL", () => {
@@ -203,9 +218,8 @@ test("route and finance modules expose one public entry point", () => {
 });
 
 test("module line budgets prevent new or growing oversized files", () => {
-  // Finance Bridge owns these legacy exceptions: split analytics and finance reads respectively.
+  // Finance Bridge owns this legacy exception: split finance reads.
   const legacyBudgets = new Map([
-    ["fullpower.mjs", 1280],
     ["finance/reads.mjs", 827],
   ]);
   for (const file of files.map(rel)) {

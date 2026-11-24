@@ -9,7 +9,7 @@ Updated: 2026-11-24
 | Planned phases completed | 4 / 4 | 4 / 4 | 100% |
 | `index.js` lines | 290 | <= 300 | Achieved |
 | `index.js` reduction | 6,710 / 7,000 | composition-only | 95.9% reduced |
-| Full Worker tests | 260 / 260 | 100% | Pass |
+| Full Worker tests | 293 / 293 | 100% | Pass |
 | MCP tools | 46 | preserve contract | Stable |
 | Registry fingerprint | `fnv1a-6655eb31` | preserve unless approved | Stable |
 | Production deploy after P3 | success | smoke pass | Pass |
@@ -17,7 +17,7 @@ Updated: 2026-11-24
 
 **Core refactor: 100% complete (4 / 4).**
 
-An optional Phase 5 extension is now planned: 0 / 3 subphases complete.
+Phase 5 extension progress: 3 / 3 approved; PR #21 merge pending.
 
 This percentage counts completed planned phases, not line count. The implementation has exceeded the line-reduction target, but production-hardening work is still required.
 
@@ -29,13 +29,13 @@ This percentage counts completed planned phases, not line count. The implementat
 | Phase 2 — Ledger isolation | Done, merged | Ledger service, reviewed writes, idempotency/approval binding, 177/177 at close |
 | Phase 3 — Telegram/HTTP split | Done, merged + deployed | `index.js` reduced to 290 lines; transport/finance/MCP routing extracted; 191/191 |
 | Phase 4 — Production hardening | Done, merged + deployed | Schema/release gates, observability, Telegram simulator, rollback and compatibility hardening |
-| Phase 5 — Follow-up domain safety | Ready | 5A scheduler safety; 5B Auto-Pay split; 5C analytics/fullpower split |
+| Phase 5 — Follow-up domain safety | Approved | 5A + 5B merged; 5C analytics split approved (PR #21), awaiting merge |
 
 ## Current module inventory
 
 - `index.js`: 298 lines.
-- `src/*.mjs` files: 76 modules.
-- Total source lines: approximately 12,910.
+- Worker source files: 97.
+- Total source lines: approximately 13,717.
 
 Total lines grew after extraction because explicit modules, contracts, comments and safety tests were added. Maintainability is now determined by module boundaries and ownership, not by minimizing total lines.
 
@@ -43,8 +43,6 @@ Total lines grew after extraction because explicit modules, contracts, comments 
 
 | Module | Lines | Assessment |
 |---|---:|---|
-| `src/autopay_cycle.mjs` | 1,305 | Too large; future split into schemas, cluster resolver, service, Telegram and cron modules |
-| `src/fullpower.mjs` | 1,279 | Too large; split read analytics by domain while preserving MCP tool names |
 | `src/finance/reads.mjs` | 826 | Slightly above the 800-line domain soft limit; split only if Phase 4 tests identify drift risk |
 | `src/finance_create.mjs` | 549 | Near route/domain limit but still coherent |
 | `src/mcp/registry.mjs` | 463 | Acceptable; schema registry is intentionally centralized |
@@ -52,7 +50,7 @@ Total lines grew after extraction because explicit modules, contracts, comments 
 | `src/ledger/update.mjs` | 378 | Acceptable but security-sensitive; keep focused tests |
 | `src/index.js` | 290 | Achieved composition-root target |
 
-Phase 4 should address the two clear outliers first: `autopay_cycle.mjs` and `fullpower.mjs`. `finance/reads.mjs` is a lower-priority review item.
+Auto-Pay is now split into six modules, all under the 800-line limit. Phase 5C split `fullpower.mjs` into 14 `analytics/*` modules (largest 212 lines).
 
 ## Gemini MCP recommendation
 
@@ -95,7 +93,7 @@ Only consider a separate connector if a future security boundary genuinely requi
 ## Remaining follow-ups outside the completed refactor
 
 - Scheduled settings read errors currently fall back to defaults that can enable automatic transfer; pre-existing from `62e1bea`, assigned to Phase 5A.
-- Scheduled service transfer expense/income legs commit separately; pre-existing from `62e1bea`, assigned to Phase 5A.
-- `autopay_cycle.mjs` remains 1,305 lines; assigned to Phase 5B.
-- `fullpower.mjs` remains 1,279 lines; assigned to Phase 5C.
+- Scheduled service transfer expense/income legs commit separately; fixed in Phase 5A.
+- Phase 5B Auto-Pay split: merged PR #20 / `def4b7b`; 286/286, independent review APPROVE.
+- Phase 5C analytics split: `fullpower.mjs` (1,280) → 14 `analytics/*` modules; 293/293, golden parity; PR #21 review APPROVE, merge pending.
 - These require separately approved financial-behavior changes; they do not block the refactor phases or Phase 4 deploy.

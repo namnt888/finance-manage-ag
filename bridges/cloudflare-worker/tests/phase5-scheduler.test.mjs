@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSystemAutomation, DEFAULT_SYSTEM_SETTINGS } from "../src/system_automation.mjs";
 import { createLedgerService } from "../src/ledger/service.mjs";
-import { runIdempotent } from "../src/fullpower.mjs";
+import { runIdempotent } from "../src/analytics/index.mjs";
 import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 import { normalizeOccurredAt, isoDateTodayVietnam } from "../src/core/dates.mjs";
 import { foldVietnameseText } from "../src/core/text.mjs";

@@ -5,7 +5,7 @@
  * Invariants:
  *  - Backend choice is derived only from `env.DB_BACKEND` (and the presence of the D1 binding when unset); Turso is the
  *    configured primary, D1 and legacy Postgres are fallbacks.
- *  - DATABASE_RUNTIME is a single mutable object per isolate. Health/status tools and the fullpower module keep a
+ *  - DATABASE_RUNTIME is a single mutable object per isolate. Health/status tools and the analytics modules keep a
  *    reference to it, so it must be mutated in place and never replaced.
  */
 

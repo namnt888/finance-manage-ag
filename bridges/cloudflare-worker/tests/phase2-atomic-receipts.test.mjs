@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
 import { installFetchRecorder } from "./helpers/network.mjs";
 import { createLedgerService } from "../src/ledger/service.mjs";
-import { runIdempotent } from "../src/fullpower.mjs";
+import { runIdempotent } from "../src/analytics/index.mjs";
 import { syncPersonSheet } from "../src/infrastructure/gas.mjs";
 import { executeSqlTransaction, queryNeon, queryPrimary } from "../src/infrastructure/database/repository.mjs";
 import { getTursoClient, resetTursoClient } from "../src/infrastructure/database/turso.mjs";

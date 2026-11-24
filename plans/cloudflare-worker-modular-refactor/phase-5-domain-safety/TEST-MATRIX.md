@@ -84,6 +84,16 @@ All writes ran against in-memory SQLite/D1. Live Turso writes = **0**; no real T
 - validation/idempotency behavior unchanged,
 - D1/Turso fallback behavior unchanged.
 
+| Command | Result |
+|---|---|
+| `node --test --test-force-exit tests/*.test.mjs` | **290/290** |
+| Focused: `phase5-analytics`, `phase1-contract`, `reviewed-mutations`, `phase2-atomic-receipts`, `phase5-scheduler`, `phase4-observability`, `phase4-simulator`, `phase1-database`, `phase1-outage`, `architecture`, `phase1-core` | **181/181** |
+| Golden parity (`phase5-analytics`, captured pre-split in `e85052f`, not regenerated) | PASS, 131 steps |
+| `pnpm exec wrangler deploy --dry-run` | PASS, 881.71 KiB / gzip 190.40 KiB |
+| Local Wrangler MCP smoke + 12 analytics reads against Live Turso | PASS; Turso connected, fallback false, all reads 200 |
+
+All writes ran against in-memory SQLite/D1. Live Turso writes = **0**.
+
 ## Shared gates
 
 ```bash

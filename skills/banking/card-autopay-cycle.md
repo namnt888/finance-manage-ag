@@ -119,6 +119,8 @@ sequenceDiagram
 3. **Telegram Fast-Path Không Dựa AI:**
    - `/batch <tên thẻ/cụm>` và `/autopay` phải trả từ Turso trực tiếp, không gọi 9-provider fallback.
    - Khi AI provider lỗi ở chat tự nhiên, chỉ báo ngắn “AI đang quá tải, DB không đổi” và đề nghị slash command; tuyệt đối không paste danh sách stack/JSON provider.
+   - Câu cluster-only `Lưu/Nhập batch <tên cụm/thẻ> kỳ YYYY-MM` mở đúng cụm qua `/autopay` fast-path.
+   - Nếu câu có số tiền (`8.608.133 đ`, `500k`, `1,5 tr`), phải đi qua provider/tool preview và approval; không được bị nhầm thành tìm cluster read-only.
 4. **Zero Mental Arithmetic:**
    - Số tiền thiếu (`exact_shortfall`) và số làm tròn (`rounded_shortfall`) luôn được tính từ `total_amount` trong DB trừ đi `own_balance` từ view `public.v_account_available_balance`.
 5. **Idempotent Repay Ledger:**
