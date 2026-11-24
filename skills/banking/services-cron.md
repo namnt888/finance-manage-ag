@@ -27,6 +27,10 @@ Toàn bộ vòng đời 3 bước của dịch vụ dùng chung (**Google One**,
 > - `services_autopay.py` kiểm tra `notes + YYYY-MM` trong DB trước khi ghi nên chạy hàng ngày không bao giờ ghi trùng.
 > - `run-services-cron` chỉ xử lý slot có `next_due <= today` và sau khi ghi sẽ cộng `next_due + 1 month` ngay, nên chạy lại cũng không bị trùng.
 
+### Worker hourly scheduler — Phase 5A
+
+Luồng Worker đọc System Settings riêng với các GitHub Actions/CLI ở trên. Chỉ khi không có record mới dùng defaults; lỗi đọc, JSON hoặc kiểu cấu hình làm dừng automation với mã lỗi an toàn. Auto-transfer theo lịch dùng **một** `type=transfer` qua ledger, key `system:services-transfer:YYYY-MM`, hai vế commit/rollback cùng nhau. Retry cùng kỳ trả receipt gốc, không tạo thêm giao dịch hay gửi lại thông báo chuyển tiền. Thông báo chỉ dùng UUID và số dư primary từ receipt sau commit; thiếu summary hoặc mất acknowledgement phải đối soát key, không tự retry/repair. Giao dịch legacy khớp note trong tháng vẫn được bỏ qua để tránh ghi trùng; không tự vá vế còn thiếu.
+
 ---
 
 ## 2. Chạy Thủ Công / Kiểm Tra Khi Cần (CLI)

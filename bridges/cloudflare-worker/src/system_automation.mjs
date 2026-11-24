@@ -1,9 +1,34 @@
 /** Purpose: Coordinate scheduled system automation; Owns: salary and service reminders and callbacks.
- * Dependencies: Injected database, ledger and Telegram services; Invariants: payment decisions use delegated safeguards.
+ * Dependencies: Injected database, ledger and Telegram services.
+ * Invariants: Unreadable settings stop automation; monthly service transfers are atomic, keyed ledger operations.
  */
 import { getVnDateParts, roundUpTopup } from "./autopay_cycle.mjs";
+import { BridgeError } from "./core/errors.mjs";
+import { z } from "zod";
 
 const SETTINGS_CONFIG_ID = "system_settings_v1";
+const hour = z.number().int().min(0).max(23);
+const day = z.number().int().min(1).max(31);
+const amount = z.number().finite().nonnegative();
+const accountName = z.string().trim().min(1);
+const settingsSchema = z.object({
+  autopay: z.object({
+    morning_hour_vn: hour.optional(), evening_hour_vn: hour.optional(),
+  }).passthrough().optional(),
+  salary: z.object({
+    enabled: z.boolean().optional(), day_of_month: day.optional(), hour_vn: hour.optional(),
+    account_name: accountName.optional(), default_amount: amount.optional(),
+  }).passthrough().optional(),
+  services_digi: z.object({
+    source_account: accountName.optional(), target_account: accountName.optional(),
+    auto_transfer_enabled: z.boolean().optional(), auto_transfer_day: day.optional(),
+    pre_check_enabled: z.boolean().optional(),
+    items: z.array(z.object({
+      key: z.string().optional(), name: z.string().optional(), amount: amount.optional(),
+      pay_day: day.optional(), enabled: z.boolean().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
+}).passthrough();
 
 export const DEFAULT_SYSTEM_SETTINGS = {
   autopay: {
@@ -99,19 +124,25 @@ export function createSystemAutomation({
   editTgText,
 }) {
   async function getSystemSettings(env) {
+    let rows;
     try {
-      const rows = await queryPrimary(
+      rows = await queryPrimary(
         env,
         "SELECT config_json FROM public.deploy_configs WHERE id = $1 OR type = 'system_settings' ORDER BY updated_at DESC LIMIT 1",
         [SETTINGS_CONFIG_ID],
       );
-      if (!rows.length || !rows[0].config_json) return mergeSettings(null);
+    } catch {
+      throw new BridgeError("SYSTEM_SETTINGS_READ_FAILED", "System settings could not be read; automation stopped.");
+    }
+    if (!rows.length) return mergeSettings(null);
+    try {
       const parsed = typeof rows[0].config_json === "string"
         ? JSON.parse(rows[0].config_json)
         : rows[0].config_json;
+      settingsSchema.parse(parsed);
       return mergeSettings(parsed);
     } catch {
-      return mergeSettings(null);
+      throw new BridgeError("SYSTEM_SETTINGS_INVALID", "System settings are invalid; automation stopped.");
     }
   }
 
@@ -138,15 +169,16 @@ export function createSystemAutomation({
     return rows?.[0]?.chat_id ? String(rows[0].chat_id) : null;
   }
 
-  async function alreadyPostedNoteInMonth(env, noteLike, cycleMonth) {
+  async function alreadyPostedNoteInMonth(env, noteLike, cycleMonth, atomicKey = null) {
     const rows = await queryPrimary(
       env,
       `SELECT COUNT(*) AS cnt FROM public.transactions
        WHERE status = 'posted'
          AND LOWER(COALESCE(notes, '')) LIKE LOWER($1)
-         AND substr(occurred_at, 1, 7) = $2`,
-      [`%${noteLike}%`, cycleMonth],
-    ).catch(() => []);
+         AND substr(occurred_at, 1, 7) = $2
+         ${atomicKey ? "AND COALESCE(idempotency_key, '') NOT IN ($3, $3 || ':paired')" : ""}`,
+      [`%${noteLike}%`, cycleMonth, ...(atomicKey ? [atomicKey] : [])],
+    );
     return Number(rows?.[0]?.cnt || 0) > 0;
   }
 
@@ -178,6 +210,8 @@ export function createSystemAutomation({
     };
   }
 
+  /** Scheduled settings authorize the transfer. One cycle key replays both UUIDs; ledger rolls back all legs
+   * on failure and never retries unknown outcomes. Receipt summaries and Telegram follow commit; no GAS. */
   async function runMorningServicesTasks(env, settings, vn, chatId) {
     const svcCfg = settings.services_digi;
     const enabledItems = (svcCfg.items || []).filter((it) => it.enabled);
@@ -187,38 +221,42 @@ export function createSystemAutomation({
     // 1. Day 1 (auto_transfer_day): Auto transfer Vcb Salad -> Vcb Digi (NO prompt, direct execution + notify)
     if (svcCfg.auto_transfer_enabled && totalEnabled > 0 && vn.day === Number(svcCfg.auto_transfer_day || 1)) {
       const transferTag = `Auto-pay Services (${vn.cycleMonth})`;
-      const exists = await alreadyPostedNoteInMonth(env, transferTag, vn.cycleMonth);
+      const idempotencyKey = `system:services-transfer:${vn.cycleMonth}`;
+      // Old unkeyed/partial transfers need manual reconciliation, never an automatic repair.
+      const exists = await alreadyPostedNoteInMonth(env, transferTag, vn.cycleMonth, idempotencyKey);
       if (!exists) {
         const namesList = enabledItems.map((i) => i.name).join(" + ");
-        const outLeg = await submitTxn(env, {
+        const transfer = await submitTxn(env, {
           account_name: svcCfg.source_account,
-          type: "expense",
+          target_account_name: svcCfg.target_account,
+          type: "transfer",
           amount: totalEnabled,
           category_name: "Internal Transfer",
           notes: `${transferTag}: ${namesList}`,
+          occurred_at: `${vn.isoDate}T${String(vn.hour).padStart(2, "0")}:00:00+07:00`,
+          idempotency_key: idempotencyKey,
         });
-        const inLeg = await submitTxn(env, {
-          account_name: svcCfg.target_account,
-          type: "income",
-          amount: totalEnabled,
-          category_name: "Internal Transfer",
-          notes: `Từ ${svcCfg.source_account} chuyển sang (${transferTag})`,
-        });
-        const digiBal = await getAccountOwnBalance(env, svcCfg.target_account);
-        const saladBal = await getAccountOwnBalance(env, svcCfg.source_account);
-        if (chatId) {
+        if (!transfer.id || !transfer.paired_transaction_id) {
+          throw new BridgeError("SERVICE_TRANSFER_RECEIPT_UNAVAILABLE", "Service transfer receipt is incomplete; reconcile the cycle key before retrying.");
+        }
+        const digiBal = transfer.updated_target_account;
+        const saladBal = transfer.updated_account;
+        if (!transfer.idempotent_replay && chatId) {
+          if (!digiBal || !saladBal) {
+            throw new BridgeError("SERVICE_TRANSFER_RECEIPT_UNAVAILABLE", "Service transfer committed but balance summaries are unavailable; reconcile the cycle key.");
+          }
           const msg = [
             `🔁 *[Auto-Transfer Ngày ${String(vn.day).padStart(2, "0")}] Đã tự động chuyển tiền dịch vụ (\`${vn.cycleMonth}\`)*`,
             `• Nguồn: *${svcCfg.source_account}* → Đích: *${svcCfg.target_account}*`,
             `• Số tiền: *${fmtVnd(totalEnabled)}* (${namesList})`,
-            `• Out UUID: \`${outLeg.id}\``,
-            `• In UUID: \`${inLeg.id}\``,
+            `• Out UUID: \`${transfer.id}\``,
+            `• In UUID: \`${transfer.paired_transaction_id}\``,
             `──────────────`,
-            `🏦 *${svcCfg.source_account}:* ${fmtVnd(saladBal.available)} | *${svcCfg.target_account}:* *${fmtVnd(digiBal.available)}*`,
+            `🏦 *${svcCfg.source_account}:* ${fmtVnd(saladBal.available_balance)} | *${svcCfg.target_account}:* *${fmtVnd(digiBal.available_balance)}*`,
           ].join("\n");
           await sendTgText(env, chatId, msg);
         }
-        results.push({ task: "auto_transfer", total: totalEnabled, out_id: outLeg.id, in_id: inLeg.id });
+        results.push({ task: "auto_transfer", total: totalEnabled, out_id: transfer.id, in_id: transfer.paired_transaction_id });
       }
     }
 

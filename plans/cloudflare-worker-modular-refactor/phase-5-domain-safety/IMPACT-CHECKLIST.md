@@ -2,12 +2,16 @@
 
 ## 5A Scheduler
 
-- [ ] missing config and config failure are distinct
-- [ ] financial automation fails closed on unreadable config
-- [ ] one logical transfer creates both legs atomically
-- [ ] stable cycle idempotency key
-- [ ] no duplicate/partial leg after retry
-- [ ] Telegram notification is post-commit only
+- [x] missing config and config failure are distinct
+- [x] financial automation fails closed on unreadable config
+- [x] one logical transfer creates both legs atomically
+- [x] stable cycle idempotency key
+- [x] no duplicate/partial leg after retry
+- [x] Telegram notification is post-commit only
+- [x] notifications reuse committed primary account summaries; errors never become zero balances
+- [x] legacy unkeyed rows are not repaired; lost acknowledgements keep their cycle claim
+- [x] valid enabled settings, amounts and schedule preserved; invalid types stop automation
+- [x] no Auto-Pay extraction, analytics extraction or new MCP connector
 
 ## 5B Auto-Pay
 
@@ -25,9 +29,10 @@
 
 ## Safety for every subphase
 
-- [ ] no live Turso writes in test
-- [ ] no real GAS/Telegram/provider call
-- [ ] full tests and dry-run pass
-- [ ] production smoke read-only
+- [x] no live Turso writes in 5A tests
+- [x] no real GAS/Telegram/provider call in 5A tests
+- [x] full tests and dry-run pass for 5A
+- [x] live-primary MCP smoke is read-only through local Wrangler; no production deploy
 - [ ] independent review approve
-- [ ] no migration unless separately approved
+- [x] no migration
+- [ ] merge after approval without violating the no-production-deploy requirement (main merge currently triggers deployment)

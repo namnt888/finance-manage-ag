@@ -1,6 +1,6 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `READY FOR SUBPHASE 5A`
+> Status: `5A IMPLEMENTED — REVIEW / MERGE PENDING; 5B–5C NOT STARTED`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
@@ -80,3 +80,13 @@ Keep all 46 MCP operations, schemas and response shapes stable.
 ## MCP connector decision
 
 Keep the current Read/Write/Simulate connectors. No Phase 5 connector is needed. The analytics split is internal and must preserve the existing `finance_read` facade.
+
+## 5A implementation contract
+
+- Only an absent settings record uses defaults. Database errors, malformed JSON and invalid settings shapes/types stop automation with safe `SYSTEM_SETTINGS_READ_FAILED` / `SYSTEM_SETTINGS_INVALID` errors.
+- The monthly service transfer uses the existing ledger dispatcher with `type=transfer`, `confirm=true`, and `system:services-transfer:YYYY-MM`. Both legs commit or roll back together; the paired row key ends in `:paired`.
+- The occurrence timestamp is pinned to the scheduled Vietnam hour, so a retry later in the same hour has the same payload. Changing the configured amount/accounts/schedule after a completed attempt fails with the existing key-conflict guard rather than creating another transfer.
+- Legacy monthly note matches without this key remain skipped, not repaired automatically. Their prior state requires manual reconciliation.
+- Transfer notifications reuse the primary summaries in the committed receipt. Replays do not repeat transfer notifications; missing summaries surface an error rather than displaying zero balances. A lost commit acknowledgement retains the key and requires reconciliation, not an automatic retry.
+- Verification and release state are recorded in [DONE.md](DONE.md). Core P1–P4 remain 100% complete; Phase 5 remains 0/3 merged subphases until 5A is approved and merged.
+- The current deployment workflow deploys on a `main` merge. A merge is held while production deployment is not authorized; this PR does not change or bypass that workflow.
