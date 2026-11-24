@@ -29,7 +29,7 @@ This percentage counts completed planned phases, not line count. The implementat
 | Phase 2 — Ledger isolation | Done, merged | Ledger service, reviewed writes, idempotency/approval binding, 177/177 at close |
 | Phase 3 — Telegram/HTTP split | Done, merged + deployed | `index.js` reduced to 290 lines; transport/finance/MCP routing extracted; 191/191 |
 | Phase 4 — Production hardening | Done, merged + deployed | Schema/release gates, observability, Telegram simulator, rollback and compatibility hardening |
-| Phase 5 — Follow-up domain safety | In progress | 5A + 5B merged; 5C analytics split implemented, awaiting review/merge |
+| Phase 5 — Follow-up domain safety | In progress | 5A + 5B merged; 5C analytics split approved (PR #21), awaiting merge |
 
 ## Current module inventory
 
@@ -95,5 +95,5 @@ Only consider a separate connector if a future security boundary genuinely requi
 - Scheduled settings read errors currently fall back to defaults that can enable automatic transfer; pre-existing from `62e1bea`, assigned to Phase 5A.
 - Scheduled service transfer expense/income legs commit separately; fixed in Phase 5A.
 - Phase 5B Auto-Pay split: merged PR #20 / `def4b7b`; 286/286, independent review APPROVE.
-- Phase 5C analytics split: `fullpower.mjs` (1,280) → 14 `analytics/*` modules; 290/290, golden parity; review/merge pending.
+- Phase 5C analytics split: `fullpower.mjs` (1,280) → 14 `analytics/*` modules; 290/290, golden parity; PR #21 review APPROVE, merge pending.
 - These require separately approved financial-behavior changes; they do not block the refactor phases or Phase 4 deploy.

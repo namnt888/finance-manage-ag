@@ -1,13 +1,13 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A MERGED (#19); 5B MERGED (#20); 5C IMPLEMENTED (review pending)`
+> Status: `5A MERGED (#19); 5B MERGED (#20); 5C APPROVED (#21, merge pending)`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
-Phase 5A and 5B are merged. Phase 5C is implemented on `refactor/phase-5c-analytics-split` and awaits review/merge.
+Phase 5A and 5B are merged. Phase 5C is approved on `refactor/phase-5c-analytics-split` (PR #21) and awaits merge.
 
 ## Objective
 

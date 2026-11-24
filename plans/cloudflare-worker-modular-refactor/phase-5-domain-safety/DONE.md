@@ -33,8 +33,8 @@
 
 - Branch: `refactor/phase-5c-analytics-split`
 - Characterization: `e85052f` captured a 131-step golden (`tests/fixtures/phase5-analytics-golden.json`) from the pre-split `fullpower.mjs`: raw SQL, params, write flags and results/errors for all 14 handlers, `validateWriteArgs` branches and every `runIdempotent` path. The split reproduces it byte-for-byte without regeneration.
-- PR: _pending_
-- Review: _pending_
+- PR: #21
+- Review: independent read-only code review **APPROVE** — no P0/P1/P2; line-by-line parity vs `def4b7b:fullpower.mjs`, golden unchanged since `e85052f`.
 - Tests: full **290/290**, focused **181/181**; dry-run passed (881.71 KiB / gzip 190.40 KiB); local read-only Live Turso smoke passed (46 tools, `fnv1a-6655eb31`, Turso connected, fallback false) plus 12 live analytics reads returning 200.
 - Line delta: `fullpower.mjs` 1,280 lines → 14 `analytics/*` modules of 49–212 lines (1,545 total including headers and handler contracts). The 1,280-line legacy budget was removed; only `finance/reads.mjs` (827) remains a legacy exception.
 - Deviation from the plan layout: added `common.mjs` (shared period/filter/number helpers and `completeness`) and `catalog.mjs` (categories/shops/aliases); `statistics.mjs` also owns `ping` and `databaseStatus`; `index.mjs` keeps the compatibility exports `BridgeError`, `MIGRATION_VERSION`, `SCHEMA_VERSION`.
@@ -43,6 +43,6 @@
 
 ## Final
 
-- Total Phase 5 status: **2/3 merged** (5A + 5B); 5C implemented, awaiting review/merge. Core P1–P4 remain **100%**.
+- Total Phase 5 status: **2/3 merged** (5A + 5B); 5C approved (PR #21), awaiting user-authorized merge. Core P1–P4 remain **100%**.
 - Production deployment by this agent: not performed.
 - MCP connector count: 3
