@@ -1,6 +1,6 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `ACTIVE — Phase 3 ready`
+> Status: `ACTIVE — Phase 4 ready`
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
@@ -359,6 +359,14 @@ Do not enforce limits with a hard failure until the first extraction wave proves
 2. Extract provider agent fallback.
 3. Extract REST routes and OpenAPI.
 4. Goal: deterministic `/batch` cannot regress into AI fallback during provider changes.
+
+### Sprint 4 — Production hardening and cleanup
+
+1. Remove temporary compatibility bridges and dead exports after caller migration.
+2. Enforce module/file-size/dependency budgets in CI.
+3. Add end-to-end Telegram simulator corpus and production-safe rollout checks.
+4. Standardize observability, structured errors, version metadata and rollback.
+5. Goal: prove the modular Worker is safer to operate, not merely smaller.
 
 ## 11. Definition of done for the whole refactor
 
