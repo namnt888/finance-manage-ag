@@ -1,0 +1,3493 @@
+[
+  {
+    "step": "tool definitions",
+    "result": [
+      {
+        "name": "get_card_autopay_cycles",
+        "description": "List credit card auto-pay clusters using the next due date. Use from_due_date for the same upcoming-cycle view as Telegram /autopay, or an explicit cycle_month/due_date.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "cycle_month": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Payment-due YYYY-MM. Null is treated as omitted when resolving upcoming due dates."
+            },
+            "due_date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Explicit payment due date YYYY-MM-DD; takes precedence over cycle_month; null means omitted"
+            },
+            "from_due_date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Resolve clusters whose due date is on/after this YYYY-MM-DD, matching Telegram /autopay; null means today"
+            },
+            "cluster_filter": {
+              "type": "string",
+              "description": "Keyword filter matched against cluster, source bank, and card names"
+            }
+          }
+        }
+      },
+      {
+        "name": "upsert_card_autopay_batch",
+        "description": "Preview/save an auto-pay batch shared by MCP and Telegram. Resolve by cluster_key or account/card name; accept items/entries with amount/statement_amount and root-level single-card shorthand. confirm=false never writes.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "cycle_month": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Payment-due YYYY-MM; null is omitted and inferred from due_date"
+            },
+            "due_date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Exact payment due date YYYY-MM-DD; drives cycle_month; null means omitted"
+            },
+            "cluster_key": {
+              "type": "string",
+              "description": "Existing/discovered cluster key; alternative to account/card name"
+            },
+            "account_name": {
+              "type": "string",
+              "description": "Friendly account/card name used to resolve its cluster"
+            },
+            "card_name": {
+              "type": "string",
+              "description": "Alias of account_name"
+            },
+            "card_account_id": {
+              "type": "string",
+              "description": "Single-card shorthand UUID; alternative to account_name/card_name"
+            },
+            "source_bank_name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional source bank; also accepts source_account_name"
+            },
+            "source_account_name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Alias of source_bank_name"
+            },
+            "source_account": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Alias of source_bank_name/source_account_name"
+            },
+            "source_bank_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional source bank UUID"
+            },
+            "statement_amount": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Single-card shorthand amount"
+            },
+            "amount": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Alias of single-card statement_amount"
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "card_name": {
+                    "type": "string"
+                  },
+                  "account_name": {
+                    "type": "string"
+                  },
+                  "card_account_id": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "statement_amount": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "entries": {
+              "type": "array",
+              "description": "Alias of items with the same item shape"
+            },
+            "cards": {
+              "type": "array",
+              "description": "Alias of items/entries with the same item shape"
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confirm": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      }
+    ],
+    "exports": [
+      "discoverCardClusters",
+      "formatAutopayOverviewCard",
+      "formatAutopayOverviewText",
+      "handleAutopayCallback",
+      "handleAutopayTextInput",
+      "handlers",
+      "runAutopayCron",
+      "tools"
+    ]
+  },
+  {
+    "step": "pure helpers",
+    "result": {
+      "vn": {
+        "year": 2026,
+        "month": 12,
+        "day": 1,
+        "cycleMonth": "2026-12",
+        "isoDate": "2026-12-01"
+      },
+      "topups": [
+        0,
+        0,
+        10000,
+        100000,
+        100000,
+        200000,
+        2400000,
+        0
+      ]
+    }
+  },
+  {
+    "step": "get default upcoming",
+    "result": {
+      "cycle_month": null,
+      "due_date": null,
+      "from_due_date": "2026-11-23",
+      "cluster_count": 4,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "source_bank_name": "Techcombank - Mom",
+          "payment_due_day": 25,
+          "due_date": "2026-11-25",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 100000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 100000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-tcb-mom-card",
+              "card_name": "TCB Mom Visa",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+          "cluster_name": "HSBC Live Plus",
+          "source_bank_id": null,
+          "source_bank_name": null,
+          "payment_due_day": 31,
+          "due_date": "2026-11-30",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 0,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 0,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-hsbc",
+              "card_name": "HSBC Live Plus",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 600000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "source_bank_name": "VIB",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 5000000,
+          "bank_yield_balance": 700000,
+          "bank_available_balance": 5700000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vib-online",
+              "card_name": "VIB Online 2in1",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 4000000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-super",
+              "card_name": "VIB Super Card",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 1500000,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-child",
+              "card_name": "VIB Super Card Supplement",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get from_due_date 2026-11-23",
+    "result": {
+      "cycle_month": null,
+      "due_date": null,
+      "from_due_date": "2026-11-23",
+      "cluster_count": 4,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "source_bank_name": "Techcombank - Mom",
+          "payment_due_day": 25,
+          "due_date": "2026-11-25",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 100000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 100000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-tcb-mom-card",
+              "card_name": "TCB Mom Visa",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+          "cluster_name": "HSBC Live Plus",
+          "source_bank_id": null,
+          "source_bank_name": null,
+          "payment_due_day": 31,
+          "due_date": "2026-11-30",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 0,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 0,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-hsbc",
+              "card_name": "HSBC Live Plus",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 600000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "source_bank_name": "VIB",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 5000000,
+          "bank_yield_balance": 700000,
+          "bank_available_balance": 5700000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vib-online",
+              "card_name": "VIB Online 2in1",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 4000000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-super",
+              "card_name": "VIB Super Card",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 1500000,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-child",
+              "card_name": "VIB Super Card Supplement",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get null aliases",
+    "result": {
+      "cycle_month": null,
+      "due_date": null,
+      "from_due_date": "2026-11-23",
+      "cluster_count": 4,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "source_bank_name": "Techcombank - Mom",
+          "payment_due_day": 25,
+          "due_date": "2026-11-25",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 100000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 100000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-tcb-mom-card",
+              "card_name": "TCB Mom Visa",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-11",
+          "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+          "cluster_name": "HSBC Live Plus",
+          "source_bank_id": null,
+          "source_bank_name": null,
+          "payment_due_day": 31,
+          "due_date": "2026-11-30",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 0,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 0,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-hsbc",
+              "card_name": "HSBC Live Plus",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 600000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "source_bank_name": "VIB",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 5000000,
+          "bank_yield_balance": 700000,
+          "bank_available_balance": 5700000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vib-online",
+              "card_name": "VIB Online 2in1",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 4000000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-super",
+              "card_name": "VIB Super Card",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 1500000,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-child",
+              "card_name": "VIB Super Card Supplement",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get cycle_month 2026-12",
+    "result": {
+      "cycle_month": "2026-12",
+      "due_date": null,
+      "from_due_date": null,
+      "cluster_count": 4,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "source_bank_name": "VIB",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 5000000,
+          "bank_yield_balance": 700000,
+          "bank_available_balance": 5700000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vib-online",
+              "card_name": "VIB Online 2in1",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 4000000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-super",
+              "card_name": "VIB Super Card",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 1500000,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            },
+            {
+              "card_account_id": "acc-vib-child",
+              "card_name": "VIB Super Card Supplement",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "source_bank_name": "Techcombank - Mom",
+          "payment_due_day": 25,
+          "due_date": "2026-12-25",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 100000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 100000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-tcb-mom-card",
+              "card_name": "TCB Mom Visa",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        },
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+          "cluster_name": "HSBC Live Plus",
+          "source_bank_id": null,
+          "source_bank_name": null,
+          "payment_due_day": 31,
+          "due_date": "2026-12-31",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 0,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 0,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-hsbc",
+              "card_name": "HSBC Live Plus",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 600000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get due_date VCB 2026-12-15",
+    "result": {
+      "cycle_month": "2026-12",
+      "due_date": "2026-12-15",
+      "from_due_date": null,
+      "cluster_count": 1,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get cluster_filter vcb visa",
+    "result": {
+      "cycle_month": null,
+      "due_date": null,
+      "from_due_date": "2026-11-23",
+      "cluster_count": 1,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "source_bank_name": "Vcb Salad",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 20000000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 20000000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vcb-sig",
+              "card_name": "VCB Visa Signature",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 2500000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get cluster_filter bank name",
+    "result": {
+      "cycle_month": "2026-12",
+      "due_date": null,
+      "from_due_date": null,
+      "cluster_count": 1,
+      "clusters": [
+        {
+          "cycle_id": null,
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "source_bank_name": "Techcombank - Mom",
+          "payment_due_day": 25,
+          "due_date": "2026-12-25",
+          "status": "missing_batch",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 0,
+          "total_amount": 0,
+          "bank_own_balance": 100000,
+          "bank_yield_balance": 0,
+          "bank_available_balance": 100000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-tcb-mom-card",
+              "card_name": "TCB Mom Visa",
+              "statement_amount": 0,
+              "has_statement": false,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get invalid month",
+    "error": "VALIDATION_ERROR: cycle_month: cycle_month must be YYYY-MM",
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview items",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "VIB",
+      "total_amount": 4000000,
+      "bank_own_balance": 5000000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 4000000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview entries statement_amount",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "VIB",
+      "total_amount": 4000000,
+      "bank_own_balance": 5000000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 4000000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview cards card_account_id",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "VIB",
+      "total_amount": 3000000,
+      "bank_own_balance": 5000000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 3000000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview root account_name amount",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vcb_DUE15",
+      "cluster_name": "VCB Visa Signature",
+      "due_date": "2026-12-15",
+      "source_bank_name": "Vcb Salad",
+      "total_amount": 2500000,
+      "bank_own_balance": 20000000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-vcb-sig",
+          "card_name": "VCB Visa Signature",
+          "statement_amount": 2500000,
+          "zero_debt_reminder": null
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview root card_name statement_amount",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vcb_DUE15",
+      "cluster_name": "VCB Visa Signature",
+      "due_date": "2026-12-15",
+      "source_bank_name": "Vcb Salad",
+      "total_amount": 2500000,
+      "bank_own_balance": 20000000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-vcb-sig",
+          "card_name": "VCB Visa Signature",
+          "statement_amount": 2500000,
+          "zero_debt_reminder": null
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview root card_account_id",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+      "cluster_name": "HSBC Live Plus",
+      "due_date": "2026-12-31",
+      "source_bank_name": null,
+      "total_amount": 600000,
+      "bank_own_balance": 0,
+      "exact_shortfall": 600000,
+      "rounded_shortfall": 600000,
+      "items": [
+        {
+          "card_account_id": "acc-hsbc",
+          "card_name": "HSBC Live Plus",
+          "statement_amount": 600000,
+          "zero_debt_reminder": null
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview cluster_key + source alias",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "Vcb Salad",
+      "total_amount": 5500000,
+      "bank_own_balance": 5000000,
+      "exact_shortfall": 500000,
+      "rounded_shortfall": 500000,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 4000000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 1500000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 7,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview source_bank_id",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-tcb-mom_DUE25",
+      "cluster_name": "TCB Mom Visa",
+      "due_date": "2026-12-25",
+      "source_bank_name": "Techcombank - Mom",
+      "total_amount": 1,
+      "bank_own_balance": 100000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-tcb-mom-card",
+          "card_name": "TCB Mom Visa",
+          "statement_amount": 1,
+          "zero_debt_reminder": null
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 7,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "preview default month null aliases",
+    "result": {
+      "status": "confirmation_required",
+      "cycle_month": "2026-11",
+      "cluster_key": "acc-tcb-mom_DUE25",
+      "cluster_name": "TCB Mom Visa",
+      "due_date": "2026-11-25",
+      "source_bank_name": "Techcombank - Mom",
+      "total_amount": 0,
+      "bank_own_balance": 100000,
+      "exact_shortfall": 0,
+      "rounded_shortfall": 0,
+      "items": [
+        {
+          "card_account_id": "acc-tcb-mom-card",
+          "card_name": "TCB Mom Visa",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ],
+      "warning": "No data changed. Review items (all cluster cards included), then repeat with confirm=true."
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error root shorthand without amount",
+    "error": "VALIDATION_ERROR: statement_amount: Required for single-card root shorthand; or provide items/entries/cards",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error no items",
+    "error": "VALIDATION_ERROR: items: Required (or entries/cards); alternative root fields: account_name/card_account_id + statement_amount",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error item missing amount",
+    "error": "VALIDATION_ERROR: each item requires card_name/account_name/card_account_id and amount/statement_amount",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error unknown cluster",
+    "error": "Cluster not found for cycle 2026-12: nope",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error unknown card",
+    "error": "Card not found or missing payment_due_day: No Such Card",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error cross-cluster",
+    "error": "Card not found or missing payment_due_day: VCB Visa Signature",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error due mismatch",
+    "error": "DUE_DATE_MISMATCH: Cụm 3 thẻ VIB resolves to 2026-12-05, not 2026-12-06",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error source bank missing",
+    "error": "Source bank not found: Nope",
+    "reads": 7,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "error schema type",
+    "error": "VALIDATION_ERROR: items.0.amount: Number must be greater than or equal to 0",
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "confirm VIB batch",
+    "result": {
+      "status": "saved",
+      "cycle_id": "<uuid:1>",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "VIB",
+      "total_amount": 5500000,
+      "exact_shortfall": 500000,
+      "rounded_shortfall": 500000,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 4000000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 1500000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ]
+    },
+    "reads": 8,
+    "writes": [
+      {
+        "sql": "CREATE TABLE IF NOT EXISTS card_autopay_cycles ( id TEXT PRIMARY KEY, cycle_month TEXT NOT NULL, cluster_key TEXT NOT NULL, cluster_name TEXT NOT NULL, source_bank_id TEXT, payment_due_day INTEGER NOT NULL, due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'missing_batch', total_amount REAL DEFAULT 0, funded_confirmed_at TEXT, completed_at TEXT, last_notified_stage TEXT, notes TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), UNIQUE(cycle_month, cluster_key) )",
+        "params": []
+      },
+      {
+        "sql": "CREATE TABLE IF NOT EXISTS card_autopay_items ( id TEXT PRIMARY KEY, cycle_id TEXT NOT NULL, card_account_id TEXT NOT NULL, statement_amount REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', bank_out_txn_id TEXT, card_in_txn_id TEXT, created_at TEXT DEFAULT (datetime('now')), UNIQUE(cycle_id, card_account_id) )",
+        "params": []
+      },
+      {
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "params": [
+          "<uuid:1>",
+          "2026-12",
+          "acc-vib_DUE05",
+          "Cụm 3 thẻ VIB",
+          "acc-vib",
+          5,
+          "2026-12-05",
+          5500000,
+          "fixture vib"
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:2>",
+          "<uuid:1>",
+          "acc-vib-online",
+          4000000,
+          "pending"
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:3>",
+          "<uuid:1>",
+          "acc-vib-super",
+          1500000,
+          "pending"
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:4>",
+          "<uuid:1>",
+          "acc-vib-child",
+          0,
+          "skipped"
+        ]
+      }
+    ],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "confirm VIB batch again (upsert)",
+    "result": {
+      "status": "saved",
+      "cycle_id": "<uuid:1>",
+      "cycle_month": "2026-12",
+      "cluster_key": "acc-vib_DUE05",
+      "cluster_name": "Cụm 3 thẻ VIB",
+      "due_date": "2026-12-05",
+      "source_bank_name": "VIB",
+      "total_amount": 5700000,
+      "exact_shortfall": 700000,
+      "rounded_shortfall": 700000,
+      "items": [
+        {
+          "card_account_id": "acc-vib-online",
+          "card_name": "VIB Online 2in1",
+          "statement_amount": 4200000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-super",
+          "card_name": "VIB Super Card",
+          "statement_amount": 1500000,
+          "zero_debt_reminder": null
+        },
+        {
+          "card_account_id": "acc-vib-child",
+          "card_name": "VIB Super Card Supplement",
+          "statement_amount": 0,
+          "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+        }
+      ]
+    },
+    "reads": 8,
+    "writes": [
+      {
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "params": [
+          "<uuid:1>",
+          "2026-12",
+          "acc-vib_DUE05",
+          "Cụm 3 thẻ VIB",
+          "acc-vib",
+          5,
+          "2026-12-05",
+          5700000,
+          null
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:5>",
+          "<uuid:1>",
+          "acc-vib-online",
+          4200000,
+          "pending"
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:6>",
+          "<uuid:1>",
+          "acc-vib-super",
+          1500000,
+          "pending"
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:7>",
+          "<uuid:1>",
+          "acc-vib-child",
+          0,
+          "skipped"
+        ]
+      }
+    ],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "get after VIB save",
+    "result": {
+      "cycle_month": "2026-12",
+      "due_date": "2026-12-05",
+      "from_due_date": null,
+      "cluster_count": 1,
+      "clusters": [
+        {
+          "cycle_id": "<uuid:1>",
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "source_bank_name": "VIB",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "batch_ready",
+          "all_direct_paid": false,
+          "remaining_unpaid_amount": 4200000,
+          "total_amount": 5700000,
+          "bank_own_balance": 5000000,
+          "bank_yield_balance": 700000,
+          "bank_available_balance": 5700000,
+          "exact_shortfall": 0,
+          "rounded_shortfall": 0,
+          "funded_confirmed_at": null,
+          "completed_at": null,
+          "last_notified_stage": null,
+          "cards": [
+            {
+              "card_account_id": "acc-vib-online",
+              "card_name": "VIB Online 2in1",
+              "statement_amount": 4200000,
+              "has_statement": true,
+              "utilized_debt_db": 4000000,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "pending",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": null
+            },
+            {
+              "card_account_id": "acc-vib-super",
+              "card_name": "VIB Super Card",
+              "statement_amount": 1500000,
+              "has_statement": true,
+              "utilized_debt_db": 0,
+              "paid_in_month": 1500000,
+              "auto_paid_detected": true,
+              "item_status": "paid",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": null
+            },
+            {
+              "card_account_id": "acc-vib-child",
+              "card_name": "VIB Super Card Supplement",
+              "statement_amount": 0,
+              "has_statement": true,
+              "utilized_debt_db": 0,
+              "paid_in_month": 0,
+              "auto_paid_detected": false,
+              "item_status": "skipped",
+              "bank_out_txn_id": null,
+              "card_in_txn_id": null,
+              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+            }
+          ]
+        }
+      ]
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "cron 08h 2026-11-25 (T-0 TCB Mom)",
+    "result": {
+      "status": "ok",
+      "stage": "08h",
+      "today": "2026-11-25",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-0_08H",
+          "cluster": "TCB Mom Visa",
+          "due_date": "2026-11-25"
+        }
+      ]
+    },
+    "reads": 14,
+    "writes": [
+      {
+        "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
+        "params": [
+          "<uuid:8>",
+          "2026-11",
+          "acc-tcb-mom_DUE25",
+          "TCB Mom Visa",
+          "acc-tcb-mom",
+          25,
+          "2026-11-25"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "T-0_08H",
+          "<uuid:8>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "🚨 *[HÔM NAY ĐẾN HẠN - 2026-11-25] TCB Mom Visa*\n⚠️ _Chưa nhập Batch sao kê kỳ `2026-11` (đang hiển thị dư nợ DB để đối chiếu)._\n• *TCB Mom Visa*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *0 ₫*\n🏦 *Số dư riêng `Techcombank - Mom` (DB):* *100.000 ₫*\nℹ️ _Tổng Batch hiện là `0 ₫` — nếu kỳ này không phát sinh nợ hãy bấm nút bên dưới để 17:00 không nhắc lại._",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã đủ tiền ở TK thanh toán",
+                "callback_data": "autopay_funded:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              },
+              {
+                "text": "🔄 Check lại số dư",
+                "callback_data": "autopay_refresh:<uuid:8>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron 08h 2026-11-25 again",
+    "result": {
+      "status": "ok",
+      "stage": "08h",
+      "today": "2026-11-25",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-0_08H",
+          "cluster": "TCB Mom Visa",
+          "due_date": "2026-11-25"
+        }
+      ]
+    },
+    "reads": 13,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "T-0_08H",
+          "<uuid:8>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "🚨 *[HÔM NAY ĐẾN HẠN - 2026-11-25] TCB Mom Visa*\n⚠️ _Chưa nhập Batch sao kê kỳ `2026-11` (đang hiển thị dư nợ DB để đối chiếu)._\n• *TCB Mom Visa*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *0 ₫*\n🏦 *Số dư riêng `Techcombank - Mom` (DB):* *100.000 ₫*\nℹ️ _Tổng Batch hiện là `0 ₫` — nếu kỳ này không phát sinh nợ hãy bấm nút bên dưới để 17:00 không nhắc lại._",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã đủ tiền ở TK thanh toán",
+                "callback_data": "autopay_funded:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              },
+              {
+                "text": "🔄 Check lại số dư",
+                "callback_data": "autopay_refresh:<uuid:8>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron 08h 2026-12-04 (T-1 VIB)",
+    "result": {
+      "status": "ok",
+      "stage": "08h",
+      "today": "2026-12-04",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-1_08H",
+          "cluster": "Cụm 3 thẻ VIB",
+          "due_date": "2026-12-05"
+        }
+      ]
+    },
+    "reads": 7,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "T-1_08H",
+          "<uuid:1>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã đủ tiền ở TK thanh toán",
+                "callback_data": "autopay_funded:<uuid:1>"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:1>"
+              },
+              {
+                "text": "🔄 Check lại số dư",
+                "callback_data": "autopay_refresh:<uuid:1>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback funded VIB",
+    "result": null,
+    "reads": 1,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'funded_ready', funded_confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:1>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "✅ *Đã đánh dấu đủ tiền ở TK thanh toán:* *Cụm 3 thẻ VIB* (`2026-12`)\n⏳ Tạm lưu trạng thái chờ đến *17:00 chiều ngày 2026-12-05* để xác nhận Auto-Pay và tạo luồng Txn Repay.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback funded VIB double click",
+    "result": null,
+    "reads": 1,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'funded_ready', funded_confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:1>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "✅ *Đã đánh dấu đủ tiền ở TK thanh toán:* *Cụm 3 thẻ VIB* (`2026-12`)\n⏳ Tạm lưu trạng thái chờ đến *17:00 chiều ngày 2026-12-05* để xác nhận Auto-Pay và tạo luồng Txn Repay.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron 08h 2026-12-05 (T-10 VCB, VIB funded)",
+    "result": {
+      "status": "ok",
+      "stage": "08h",
+      "today": "2026-12-05",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-10",
+          "cluster": "VCB Visa Signature",
+          "due_date": "2026-12-15"
+        }
+      ]
+    },
+    "reads": 8,
+    "writes": [
+      {
+        "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
+        "params": [
+          "<uuid:9>",
+          "2026-12",
+          "acc-vcb_DUE15",
+          "VCB Visa Signature",
+          "acc-vcb",
+          15,
+          "2026-12-15"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = 'T-10', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:9>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "📣 *[Pre-Condition T-10] Sắp đến hạn thanh toán (2026-12-15): VCB Visa Signature*\n🏦 Bank nguồn dự kiến: *Vcb Salad*\n\nDanh sách đầy đủ các thẻ trong cụm (kỳ `2026-12`):\n• *VCB Visa Signature*: *2.500.000 ₫* _(dư nợ DB tạm tính)_\n\n👉 Bạn hãy nhắn Gemini Agent nhập Batch sao kê cho cụm này (ví dụ: *\"Lưu batch VCB Visa Signature kỳ 2026-12...\"*) để hệ thống tự động đối chiếu số dư vào ngày 2026-12-14.",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:9>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron 17h 2026-12-05 (VIB confirm)",
+    "result": {
+      "status": "ok",
+      "stage": "17h",
+      "today": "2026-12-05",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-0_17H",
+          "cluster": "Cụm 3 thẻ VIB",
+          "due_date": "2026-12-05"
+        }
+      ]
+    },
+    "reads": 7,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = 'T-0_17H', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:1>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "🕔 *[17:00 - Kiểm tra Auto-Pay] Cụm 3 thẻ VIB (2026-12)*\nNgân hàng đã quét auto-debit xong tất cả các thẻ chưa?\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n💸 Tổng trích từ *VIB*: *5.700.000 ₫*\n\nBấm xác nhận bên dưới để tự động tạo các luồng giao dịch Repay (Bank → Thẻ) trong Turso DB:",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã trả xong — Tạo luồng Txn Repay",
+                "callback_data": "autopay_exec:<uuid:1>"
+              }
+            ],
+            [
+              {
+                "text": "⏳ Chưa quét xong (Để sau)",
+                "callback_data": "autopay_snooze:<uuid:1>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron 17h 2026-12-15 (VCB missing → none)",
+    "result": {
+      "status": "ok",
+      "stage": "17h",
+      "today": "2026-12-15",
+      "sent_count": 0,
+      "sent": []
+    },
+    "reads": 7,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "cron 08h 2026-12-30 (HSBC clamped 31)",
+    "result": {
+      "status": "ok",
+      "stage": "08h",
+      "today": "2026-12-30",
+      "sent_count": 1,
+      "sent": [
+        {
+          "stage": "T-1_08H",
+          "cluster": "HSBC Live Plus",
+          "due_date": "2026-12-31"
+        }
+      ]
+    },
+    "reads": 14,
+    "writes": [
+      {
+        "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
+        "params": [
+          "<uuid:10>",
+          "2026-12",
+          "STANDALONE_acc-hsbc_DUE31",
+          "HSBC Live Plus",
+          null,
+          31,
+          "2026-12-31"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "T-1_08H",
+          "<uuid:10>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-31] HSBC Live Plus*\n⚠️ _Chưa nhập Batch sao kê kỳ `2026-12` (đang hiển thị dư nợ DB để đối chiếu)._\n• *HSBC Live Plus*: *600.000 ₫* _(dư nợ DB tạm tính)_\n──────────────\n∑ *Tổng Batch cần trả:* *0 ₫*\n🏦 *Số dư riêng `Chưa gắn Bank nguồn` (DB):* *0 ₫*\nℹ️ _Tổng Batch hiện là `0 ₫` — nếu kỳ này không phát sinh nợ hãy bấm nút bên dưới để 17:00 không nhắc lại._",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã đủ tiền ở TK thanh toán",
+                "callback_data": "autopay_funded:<uuid:10>"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:10>"
+              },
+              {
+                "text": "🔄 Check lại số dư",
+                "callback_data": "autopay_refresh:<uuid:10>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "cron unknown stage",
+    "result": {
+      "status": "ok",
+      "stage": "noon",
+      "today": "2026-12-05",
+      "sent_count": 0,
+      "sent": []
+    },
+    "reads": 7,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "callback home upcoming",
+    "result": null,
+    "reads": 12,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "📝 25/11•TCB Mom Visa",
+                "callback_data": "autopay_view:UPCOMING:0"
+              },
+              {
+                "text": "📝 30/11•HSBC Live Plus",
+                "callback_data": "autopay_view:UPCOMING:1"
+              }
+            ],
+            [
+              {
+                "text": "✅ 05/12•VIB",
+                "callback_data": "autopay_view:UPCOMING:2"
+              },
+              {
+                "text": "📝 15/12•VCB Visa Signa",
+                "callback_data": "autopay_view:UPCOMING:3"
+              }
+            ],
+            [
+              {
+                "text": "➕ Nhập Batch nhanh (3 cụm chưa nhập)",
+                "callback_data": "autopay_wiz_next:UPCOMING"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback home month",
+    "result": null,
+    "reads": 6,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "💳 *Auto-Pay Dashboard — 2026-12*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ 05/12•VIB",
+                "callback_data": "autopay_view:2026-12:0"
+              },
+              {
+                "text": "📝 15/12•VCB Visa Signa",
+                "callback_data": "autopay_view:2026-12:1"
+              }
+            ],
+            [
+              {
+                "text": "📝 25/12•TCB Mom Visa",
+                "callback_data": "autopay_view:2026-12:2"
+              },
+              {
+                "text": "📝 31/12•HSBC Live Plus",
+                "callback_data": "autopay_view:2026-12:3"
+              }
+            ],
+            [
+              {
+                "text": "➕ Nhập Batch nhanh (3 cụm chưa nhập)",
+                "callback_data": "autopay_wiz_next:2026-12"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback view upcoming 0",
+    "result": null,
+    "reads": 12,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "💳 *TCB Mom Visa*\n📅 Hạn TT: *2026-11-25* • Trạng thái: *📝 Chưa nhập Batch*\n────────────────────\n• *TCB Mom Visa*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Techcombank - Mom`:* *100.000 ₫*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✏️ Nhập / Sửa Batch cho cụm này",
+                "callback_data": "autopay_input:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Đủ tiền TK",
+                "callback_data": "autopay_funded:<uuid:8>"
+              },
+              {
+                "text": "⚪ Không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "🔄 Check số dư",
+                "callback_data": "autopay_refresh:<uuid:8>"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-11"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback view month 1",
+    "result": null,
+    "reads": 6,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *📝 Chưa nhập Batch*\n────────────────────\n• *VCB Visa Signature*: *2.500.000 ₫* _(dư nợ DB tạm tính)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✏️ Nhập / Sửa Batch cho cụm này",
+                "callback_data": "autopay_input:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Đủ tiền TK",
+                "callback_data": "autopay_funded:<uuid:9>"
+              },
+              {
+                "text": "⚪ Không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "🔄 Check số dư",
+                "callback_data": "autopay_refresh:<uuid:9>"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-12"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback view missing index",
+    "result": null,
+    "reads": 6,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "⚠️ Không tìm thấy cụm thẻ này.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback refresh VIB",
+    "result": null,
+    "reads": 7,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*\n\n_🔄 Đã cập nhật số dư lúc 10:00 VN_",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã đủ tiền ở TK thanh toán",
+                "callback_data": "autopay_funded:<uuid:1>"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Kỳ này không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:1>"
+              },
+              {
+                "text": "🔄 Check lại số dư",
+                "callback_data": "autopay_refresh:<uuid:1>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback snooze VIB",
+    "result": null,
+    "reads": 1,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "⏳ *Đã tạm hoãn hạch toán:* *Cụm 3 thẻ VIB* (`2026-12`)\nKhi nào ngân hàng quét xong bạn bấm nút bên dưới hoặc gõ `/autopay`.",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✅ Đã trả xong — Tạo luồng Txn Repay",
+                "callback_data": "autopay_exec:<uuid:1>"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback exec VIB",
+    "result": "preview",
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": [
+      {
+        "chatId": "424242",
+        "msgId": 900,
+        "cycleId": "<uuid:1>"
+      }
+    ]
+  },
+  {
+    "step": "callback exec VIB double click",
+    "result": "preview",
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": [
+      {
+        "chatId": "424242",
+        "msgId": 900,
+        "cycleId": "<uuid:1>"
+      }
+    ]
+  },
+  {
+    "step": "callback unknown cycle",
+    "result": null,
+    "reads": 1,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "⚠️ Không tìm thấy chu kỳ thanh toán này trong DB.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback no cycle id",
+    "result": null,
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "callback unknown action",
+    "result": null,
+    "reads": 1,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "callback wizard zero without session",
+    "result": null,
+    "reads": 0,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 900,
+        "text": "⚠️ Phiên nhập Batch đã hết hạn. Gõ `/autopay` để mở lại.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback input VCB wizard",
+    "result": null,
+    "reads": 7,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 901,
+        "text": "✏️ *Nhập Batch — VCB Visa Signature* (`2026-12`)\n📌 Đang nhập thẻ *1/1*: *VCB Visa Signature*\n\n📊 Dư nợ DB tạm tính: *2.500.000 ₫*\n👉 *Nhắn số tiền cần trả* (VD: `3000000`, `3tr`, `500k`, hoặc `0`), hoặc bấm nút bên dưới:",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "⚪ Dư nợ = 0 ₫",
+                "callback_data": "autopay_wiz_zero"
+              },
+              {
+                "text": "📋 Lấy DB (2.500.000 ₫)",
+                "callback_data": "autopay_wiz_db"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Cả cụm không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:9>"
+              },
+              {
+                "text": "❌ Dừng nhập",
+                "callback_data": "autopay_wiz_cancel"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "text invalid amount",
+    "result": true,
+    "reads": 0,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "send",
+        "chatId": "424242",
+        "text": "⚠️ Chưa nhận diện được số tiền `abc`. Hãy nhập số (VD: `3000000`, `3tr`, `500k`, `0`) hoặc bấm nút bên trên.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "text 2tr5",
+    "result": true,
+    "reads": 14,
+    "writes": [
+      {
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "params": [
+          "<uuid:9>",
+          "2026-12",
+          "acc-vcb_DUE15",
+          "VCB Visa Signature",
+          "acc-vcb",
+          15,
+          "2026-12-15",
+          2500000,
+          null
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:11>",
+          "<uuid:9>",
+          "acc-vcb-sig",
+          2500000,
+          "pending"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 901,
+        "text": "✅ *Đã lưu Batch thành công!*\n\n💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *📦 Đã nhập Batch*\n────────────────────\n• *VCB Visa Signature*: *2.500.000 ₫*\n────────────────────\n∑ *Tổng Batch:* *2.500.000 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n✅ *Số dư `Vcb Salad` đã đủ!*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✏️ Nhập / Sửa Batch cho cụm này",
+                "callback_data": "autopay_input:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Đủ tiền TK",
+                "callback_data": "autopay_funded:<uuid:9>"
+              },
+              {
+                "text": "⚪ Không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "💳 Đã trả xong — Tạo luồng Txn Repay",
+                "callback_data": "autopay_exec:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "🔄 Check số dư",
+                "callback_data": "autopay_refresh:<uuid:9>"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-12"
+              }
+            ],
+            [
+              {
+                "text": "➡️ Nhập cụm 0đ tiếp theo (còn 2)",
+                "callback_data": "autopay_wiz_next:2026-12"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "session after VCB wizard",
+    "result": {
+      "history": [],
+      "pending_action": null
+    },
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "callback wizard next",
+    "result": null,
+    "reads": 7,
+    "writes": [
+      {
+        "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
+        "params": [
+          "<uuid:12>",
+          "2026-12",
+          "acc-tcb-mom_DUE25",
+          "TCB Mom Visa",
+          "acc-tcb-mom",
+          25,
+          "2026-12-25"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 902,
+        "text": "✏️ *Nhập Batch — TCB Mom Visa* (`2026-12`)\n📌 Đang nhập thẻ *1/1*: *TCB Mom Visa*\n\n📊 Dư nợ DB tạm tính: *0 ₫*\n👉 *Nhắn số tiền cần trả* (VD: `3000000`, `3tr`, `500k`, hoặc `0`), hoặc bấm nút bên dưới:",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "⚪ Dư nợ = 0 ₫",
+                "callback_data": "autopay_wiz_zero"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Cả cụm không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:12>"
+              },
+              {
+                "text": "❌ Dừng nhập",
+                "callback_data": "autopay_wiz_cancel"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback wizard db",
+    "result": null,
+    "reads": 14,
+    "writes": [
+      {
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "params": [
+          "<uuid:12>",
+          "2026-12",
+          "acc-tcb-mom_DUE25",
+          "TCB Mom Visa",
+          "acc-tcb-mom",
+          25,
+          "2026-12-25",
+          0,
+          null
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:13>",
+          "<uuid:12>",
+          "acc-tcb-mom-card",
+          0,
+          "skipped"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:12>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 902,
+        "text": "✅ *Đã lưu Batch thành công!*\n\n💳 *TCB Mom Visa*\n📅 Hạn TT: *2026-12-25* • Trạng thái: *⚪ Kỳ này không nợ (0đ)*\n────────────────────\n• *TCB Mom Visa*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Techcombank - Mom`:* *100.000 ₫*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✏️ Nhập / Sửa Batch cho cụm này",
+                "callback_data": "autopay_input:<uuid:12>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Đủ tiền TK",
+                "callback_data": "autopay_funded:<uuid:12>"
+              },
+              {
+                "text": "⚪ Không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:12>"
+              }
+            ],
+            [
+              {
+                "text": "🔄 Check số dư",
+                "callback_data": "autopay_refresh:<uuid:12>"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-12"
+              }
+            ],
+            [
+              {
+                "text": "➡️ Nhập cụm 0đ tiếp theo (còn 1)",
+                "callback_data": "autopay_wiz_next:2026-12"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback wizard zero",
+    "result": null,
+    "reads": 0,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 902,
+        "text": "⚠️ Phiên nhập Batch đã hết hạn. Gõ `/autopay` để mở lại.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "text cancel",
+    "result": false,
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "text without wizard",
+    "result": false,
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "callback wizard next again",
+    "result": null,
+    "reads": 12,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 903,
+        "text": "✏️ *Nhập Batch — TCB Mom Visa* (`2026-11`)\n📌 Đang nhập thẻ *1/1*: *TCB Mom Visa*\n\n📊 Dư nợ DB tạm tính: *0 ₫*\n👉 *Nhắn số tiền cần trả* (VD: `3000000`, `3tr`, `500k`, hoặc `0`), hoặc bấm nút bên dưới:",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "⚪ Dư nợ = 0 ₫",
+                "callback_data": "autopay_wiz_zero"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Cả cụm không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              },
+              {
+                "text": "❌ Dừng nhập",
+                "callback_data": "autopay_wiz_cancel"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback skip clears wizard",
+    "result": {
+      "cleared": null
+    },
+    "reads": 1,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:8>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 903,
+        "text": "⚪ *Đã đánh dấu kỳ này không nợ (0đ):* *TCB Mom Visa* (`2026-11`)\n🔕 Tin nhắn nhắc lúc 17:00 chiều sẽ không hiển thị cho cụm này.",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "➡️ Cụm 0đ tiếp theo",
+                "callback_data": "autopay_wiz_next:2026-11"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-11"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback skip double click",
+    "result": null,
+    "reads": 1,
+    "writes": [
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:9>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 903,
+        "text": "⚪ *Đã đánh dấu kỳ này không nợ (0đ):* *VCB Visa Signature* (`2026-12`)\n🔕 Tin nhắn nhắc lúc 17:00 chiều sẽ không hiển thị cho cụm này.",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "➡️ Cụm 0đ tiếp theo",
+                "callback_data": "autopay_wiz_next:2026-12"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-12"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback wizard cancel",
+    "result": null,
+    "reads": 0,
+    "writes": [],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 904,
+        "text": "❎ Đã dừng phiên nhập Batch.",
+        "replyMarkup": null
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "callback zero-total wizard",
+    "result": {
+      "history": [],
+      "pending_action": null
+    },
+    "reads": 21,
+    "writes": [
+      {
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "params": [
+          "<uuid:8>",
+          "2026-11",
+          "acc-tcb-mom_DUE25",
+          "TCB Mom Visa",
+          "acc-tcb-mom",
+          25,
+          "2026-11-25",
+          0,
+          null
+        ]
+      },
+      {
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "params": [
+          "<uuid:14>",
+          "<uuid:8>",
+          "acc-tcb-mom-card",
+          0,
+          "skipped"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:8>"
+        ]
+      }
+    ],
+    "telegram": [
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 905,
+        "text": "✏️ *Nhập Batch — TCB Mom Visa* (`2026-11`)\n📌 Đang nhập thẻ *1/1*: *TCB Mom Visa*\n\n📊 Dư nợ DB tạm tính: *0 ₫*\n👉 *Nhắn số tiền cần trả* (VD: `3000000`, `3tr`, `500k`, hoặc `0`), hoặc bấm nút bên dưới:",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "⚪ Dư nợ = 0 ₫",
+                "callback_data": "autopay_wiz_zero"
+              }
+            ],
+            [
+              {
+                "text": "⚪ Cả cụm không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              },
+              {
+                "text": "❌ Dừng nhập",
+                "callback_data": "autopay_wiz_cancel"
+              }
+            ]
+          ]
+        }
+      },
+      {
+        "method": "edit",
+        "chatId": "424242",
+        "msgId": 905,
+        "text": "✅ *Đã lưu Batch thành công!*\n\n💳 *TCB Mom Visa*\n📅 Hạn TT: *2026-11-25* • Trạng thái: *⚪ Kỳ này không nợ (0đ)*\n────────────────────\n• *TCB Mom Visa*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Techcombank - Mom`:* *100.000 ₫*",
+        "replyMarkup": {
+          "inline_keyboard": [
+            [
+              {
+                "text": "✏️ Nhập / Sửa Batch cho cụm này",
+                "callback_data": "autopay_input:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Đủ tiền TK",
+                "callback_data": "autopay_funded:<uuid:8>"
+              },
+              {
+                "text": "⚪ Không nợ (0đ)",
+                "callback_data": "autopay_skip:<uuid:8>"
+              }
+            ],
+            [
+              {
+                "text": "🔄 Check số dư",
+                "callback_data": "autopay_refresh:<uuid:8>"
+              },
+              {
+                "text": "⬅️ Tất cả cụm",
+                "callback_data": "autopay_home:2026-11"
+              }
+            ],
+            [
+              {
+                "text": "➡️ Nhập cụm 0đ tiếp theo (còn 3)",
+                "callback_data": "autopay_wiz_next:2026-11"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "previews": []
+  },
+  {
+    "step": "overview default",
+    "result": {
+      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *1* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *2* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+      "replyMarkup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "⚪ 25/11•TCB Mom Visa",
+              "callback_data": "autopay_view:UPCOMING:0"
+            },
+            {
+              "text": "📝 30/11•HSBC Live Plus",
+              "callback_data": "autopay_view:UPCOMING:1"
+            }
+          ],
+          [
+            {
+              "text": "✅ 05/12•VIB",
+              "callback_data": "autopay_view:UPCOMING:2"
+            },
+            {
+              "text": "⚪ 15/12•VCB Visa Signa",
+              "callback_data": "autopay_view:UPCOMING:3"
+            }
+          ],
+          [
+            {
+              "text": "➕ Nhập Batch nhanh (1 cụm chưa nhập)",
+              "callback_data": "autopay_wiz_next:UPCOMING"
+            }
+          ]
+        ]
+      }
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "overview filter single",
+    "result": {
+      "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *⚪ Kỳ này không nợ (0đ)*\n────────────────────\n• *VCB Visa Signature*: *2.500.000 ₫*\n────────────────────\n∑ *Tổng Batch:* *2.500.000 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n✅ *Số dư `Vcb Salad` đã đủ!*",
+      "replyMarkup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "✏️ Nhập / Sửa Batch cho cụm này",
+              "callback_data": "autopay_input:<uuid:9>"
+            }
+          ],
+          [
+            {
+              "text": "✅ Đủ tiền TK",
+              "callback_data": "autopay_funded:<uuid:9>"
+            },
+            {
+              "text": "⚪ Không nợ (0đ)",
+              "callback_data": "autopay_skip:<uuid:9>"
+            }
+          ],
+          [
+            {
+              "text": "💳 Đã trả xong — Tạo luồng Txn Repay",
+              "callback_data": "autopay_exec:<uuid:9>"
+            }
+          ],
+          [
+            {
+              "text": "🔄 Check số dư",
+              "callback_data": "autopay_refresh:<uuid:9>"
+            },
+            {
+              "text": "⬅️ Tất cả cụm",
+              "callback_data": "autopay_home:2026-12"
+            }
+          ]
+        ]
+      }
+    },
+    "reads": 12,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "overview filter none",
+    "result": {
+      "text": "⚠️ Không tìm thấy cụm Auto-Pay cho `nothing`.",
+      "replyMarkup": null
+    },
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "overview text",
+    "result": "💳 *Auto-Pay Dashboard — 2026-11*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *0* | ⚪ Không nợ: *1* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "discover clusters 2027-02",
+    "result": [
+      {
+        "cycle_id": null,
+        "cycle_month": "2027-02",
+        "cluster_key": "acc-vib_DUE05",
+        "cluster_name": "Cụm 3 thẻ VIB",
+        "source_bank_id": "acc-vib",
+        "source_bank_name": "VIB",
+        "payment_due_day": 5,
+        "due_date": "2027-02-05",
+        "status": "missing_batch",
+        "all_direct_paid": false,
+        "remaining_unpaid_amount": 0,
+        "total_amount": 0,
+        "bank_own_balance": 5000000,
+        "bank_yield_balance": 700000,
+        "bank_available_balance": 5700000,
+        "exact_shortfall": 0,
+        "rounded_shortfall": 0,
+        "funded_confirmed_at": null,
+        "completed_at": null,
+        "last_notified_stage": null,
+        "cards": [
+          {
+            "card_account_id": "acc-vib-online",
+            "card_name": "VIB Online 2in1",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 4000000,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          },
+          {
+            "card_account_id": "acc-vib-super",
+            "card_name": "VIB Super Card",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 0,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          },
+          {
+            "card_account_id": "acc-vib-child",
+            "card_name": "VIB Super Card Supplement",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 0,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          }
+        ]
+      },
+      {
+        "cycle_id": null,
+        "cycle_month": "2027-02",
+        "cluster_key": "acc-vcb_DUE15",
+        "cluster_name": "VCB Visa Signature",
+        "source_bank_id": "acc-vcb",
+        "source_bank_name": "Vcb Salad",
+        "payment_due_day": 15,
+        "due_date": "2027-02-15",
+        "status": "missing_batch",
+        "all_direct_paid": false,
+        "remaining_unpaid_amount": 0,
+        "total_amount": 0,
+        "bank_own_balance": 20000000,
+        "bank_yield_balance": 0,
+        "bank_available_balance": 20000000,
+        "exact_shortfall": 0,
+        "rounded_shortfall": 0,
+        "funded_confirmed_at": null,
+        "completed_at": null,
+        "last_notified_stage": null,
+        "cards": [
+          {
+            "card_account_id": "acc-vcb-sig",
+            "card_name": "VCB Visa Signature",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 2500000,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          }
+        ]
+      },
+      {
+        "cycle_id": null,
+        "cycle_month": "2027-02",
+        "cluster_key": "acc-tcb-mom_DUE25",
+        "cluster_name": "TCB Mom Visa",
+        "source_bank_id": "acc-tcb-mom",
+        "source_bank_name": "Techcombank - Mom",
+        "payment_due_day": 25,
+        "due_date": "2027-02-25",
+        "status": "missing_batch",
+        "all_direct_paid": false,
+        "remaining_unpaid_amount": 0,
+        "total_amount": 0,
+        "bank_own_balance": 100000,
+        "bank_yield_balance": 0,
+        "bank_available_balance": 100000,
+        "exact_shortfall": 0,
+        "rounded_shortfall": 0,
+        "funded_confirmed_at": null,
+        "completed_at": null,
+        "last_notified_stage": null,
+        "cards": [
+          {
+            "card_account_id": "acc-tcb-mom-card",
+            "card_name": "TCB Mom Visa",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 0,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          }
+        ]
+      },
+      {
+        "cycle_id": null,
+        "cycle_month": "2027-02",
+        "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+        "cluster_name": "HSBC Live Plus",
+        "source_bank_id": null,
+        "source_bank_name": null,
+        "payment_due_day": 31,
+        "due_date": "2027-02-28",
+        "status": "missing_batch",
+        "all_direct_paid": false,
+        "remaining_unpaid_amount": 0,
+        "total_amount": 0,
+        "bank_own_balance": 0,
+        "bank_yield_balance": 0,
+        "bank_available_balance": 0,
+        "exact_shortfall": 0,
+        "rounded_shortfall": 0,
+        "funded_confirmed_at": null,
+        "completed_at": null,
+        "last_notified_stage": null,
+        "cards": [
+          {
+            "card_account_id": "acc-hsbc",
+            "card_name": "HSBC Live Plus",
+            "statement_amount": 0,
+            "has_statement": false,
+            "utilized_debt_db": 600000,
+            "paid_in_month": 0,
+            "auto_paid_detected": false,
+            "item_status": "pending",
+            "bank_out_txn_id": null,
+            "card_in_txn_id": null,
+            "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+          }
+        ]
+      }
+    ],
+    "reads": 6,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "cron without bot token",
+    "result": {
+      "status": "skipped",
+      "reason": "TELEGRAM_BOT_TOKEN missing"
+    },
+    "reads": 0,
+    "writes": [],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "cron chat fallback from sessions",
+    "result": {
+      "status": "ok",
+      "stage": "17h",
+      "today": "2026-12-04",
+      "sent_count": 0,
+      "sent": []
+    },
+    "reads": 8,
+    "writes": [
+      {
+        "sql": "CREATE TABLE IF NOT EXISTS card_autopay_cycles ( id TEXT PRIMARY KEY, cycle_month TEXT NOT NULL, cluster_key TEXT NOT NULL, cluster_name TEXT NOT NULL, source_bank_id TEXT, payment_due_day INTEGER NOT NULL, due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'missing_batch', total_amount REAL DEFAULT 0, funded_confirmed_at TEXT, completed_at TEXT, last_notified_stage TEXT, notes TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), UNIQUE(cycle_month, cluster_key) )",
+        "params": []
+      },
+      {
+        "sql": "CREATE TABLE IF NOT EXISTS card_autopay_items ( id TEXT PRIMARY KEY, cycle_id TEXT NOT NULL, card_account_id TEXT NOT NULL, statement_amount REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', bank_out_txn_id TEXT, card_in_txn_id TEXT, created_at TEXT DEFAULT (datetime('now')), UNIQUE(cycle_id, card_account_id) )",
+        "params": []
+      }
+    ],
+    "telegram": [],
+    "previews": []
+  },
+  {
+    "step": "final state",
+    "result": {
+      "cycles": [
+        {
+          "cycle_month": "2026-11",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "payment_due_day": 25,
+          "due_date": "2026-11-25",
+          "status": "skipped_zero",
+          "total_amount": 0,
+          "notes": null,
+          "last_notified_stage": "T-0_08H",
+          "funded": 0,
+          "completed": 0
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "STANDALONE_acc-hsbc_DUE31",
+          "cluster_name": "HSBC Live Plus",
+          "source_bank_id": null,
+          "payment_due_day": 31,
+          "due_date": "2026-12-31",
+          "status": "missing_batch",
+          "total_amount": 0,
+          "notes": null,
+          "last_notified_stage": "T-1_08H",
+          "funded": 0,
+          "completed": 0
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "cluster_name": "TCB Mom Visa",
+          "source_bank_id": "acc-tcb-mom",
+          "payment_due_day": 25,
+          "due_date": "2026-12-25",
+          "status": "skipped_zero",
+          "total_amount": 0,
+          "notes": null,
+          "last_notified_stage": null,
+          "funded": 0,
+          "completed": 0
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "cluster_name": "VCB Visa Signature",
+          "source_bank_id": "acc-vcb",
+          "payment_due_day": 15,
+          "due_date": "2026-12-15",
+          "status": "skipped_zero",
+          "total_amount": 2500000,
+          "notes": null,
+          "last_notified_stage": "T-10",
+          "funded": 0,
+          "completed": 0
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "cluster_name": "Cụm 3 thẻ VIB",
+          "source_bank_id": "acc-vib",
+          "payment_due_day": 5,
+          "due_date": "2026-12-05",
+          "status": "funded_ready",
+          "total_amount": 5700000,
+          "notes": "fixture vib",
+          "last_notified_stage": "T-0_17H",
+          "funded": 1,
+          "completed": 0
+        }
+      ],
+      "items": [
+        {
+          "cycle_month": "2026-11",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "card_account_id": "acc-tcb-mom-card",
+          "statement_amount": 0,
+          "status": "skipped",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-tcb-mom_DUE25",
+          "card_account_id": "acc-tcb-mom-card",
+          "statement_amount": 0,
+          "status": "skipped",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vcb_DUE15",
+          "card_account_id": "acc-vcb-sig",
+          "statement_amount": 2500000,
+          "status": "pending",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "card_account_id": "acc-vib-child",
+          "statement_amount": 0,
+          "status": "skipped",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "card_account_id": "acc-vib-online",
+          "statement_amount": 4200000,
+          "status": "pending",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        },
+        {
+          "cycle_month": "2026-12",
+          "cluster_key": "acc-vib_DUE05",
+          "card_account_id": "acc-vib-super",
+          "statement_amount": 1500000,
+          "status": "pending",
+          "bank_out_txn_id": null,
+          "card_in_txn_id": null
+        }
+      ]
+    }
+  }
+]
