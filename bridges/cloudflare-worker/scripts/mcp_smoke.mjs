@@ -1,9 +1,11 @@
 import { MCP_CONTRACT, registryFingerprint, validateMcpToolRegistry } from "../src/mcp_contract.mjs";
+import { MIGRATION_VERSION, SCHEMA_VERSION } from "../src/core/version.mjs";
 
 const endpoint = process.env.MCP_ENDPOINT
   || "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const token = process.env.BRIDGE_API_TOKEN;
 const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
+const expectedBuildId = String(process.env.EXPECTED_BUILD_ID || "").trim();
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
 const expectedFingerprint = "fnv1a-6655eb31";
 
@@ -15,12 +17,22 @@ if (!["http:", "https:"].includes(endpointUrl.protocol) || endpointUrl.pathname 
     || endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
   throw new Error("MCP_ENDPOINT must be an HTTP(S) /mcp URL without credentials or query parameters");
 }
+if (!["localhost", "127.0.0.1", "[::1]"].includes(endpointUrl.hostname.toLowerCase())
+    && !/^[0-9a-f]{40}$/i.test(expectedBuildId)) {
+  throw new Error("EXPECTED_BUILD_ID must be the full 40-character release SHA for a non-loopback MCP smoke");
+}
 
 let requestId = 0;
 
 async function safeFetch(target, options) {
   try { return await fetch(target, options); }
   catch { throw new Error("MCP request failed or timed out"); }
+}
+
+function assertBuild(headers) {
+  if (expectedBuildId && headers.get("x-finance-build-id") !== expectedBuildId) {
+    throw new Error("MCP response build identity does not match the release");
+  }
 }
 
 async function rpc(method, params = {}, target = endpoint) {
@@ -35,6 +47,7 @@ async function rpc(method, params = {}, target = endpoint) {
     body: JSON.stringify({ jsonrpc: "2.0", id: `smoke-${++requestId}`, method, params }),
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
+  assertBuild(response.headers);
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.startsWith("application/json")) {
     throw new Error(`${method} returned a non-JSON response`);
@@ -78,6 +91,7 @@ function summarizeHeaders(headers) {
     schema_version: headers.get("x-finance-schema-version"),
     tool_count: Number(headers.get("x-finance-tool-count")),
     registry_fingerprint: headers.get("x-finance-registry-fingerprint"),
+    build_id: headers.get("x-finance-build-id"),
   };
 }
 
@@ -121,6 +135,7 @@ const readFacadeResponse = await safeFetch(facadeEndpoint, {
   }),
   signal: AbortSignal.timeout(requestTimeoutMs),
 });
+assertBuild(readFacadeResponse.headers);
 let readFacadeBody;
 try { readFacadeBody = await readFacadeResponse.json(); }
 catch { throw new Error("Read MCP facade returned invalid JSON"); }
@@ -134,6 +149,24 @@ catch { throw new Error("Read MCP facade returned invalid tool content"); }
 const listedNames = listed.result.tools.map((tool) => tool.name);
 assertVersion(initialized.result.serverInfo.version);
 assertVersion(ping.bridge_version);
+const bridgeVersion = initialized.result.serverInfo.version;
+if ([initialized.result._meta?.bridge_version, listed.result._meta?.bridge_version,
+  initialized.headers.get("x-finance-bridge-version"), listed.headers.get("x-finance-bridge-version"),
+  ping.bridge_version, status.bridge_version, health.bridge_version,
+  readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result?.bridge_version,
+  readFacade.results?.find((item) => item.name === "get_finance_health")?.result?.bridge_version]
+  .some((value) => value !== bridgeVersion)) {
+  throw new Error("MCP bridge version metadata is inconsistent");
+}
+if ([initialized.result._meta?.schema_version, listed.result._meta?.schema_version,
+  initialized.headers.get("x-finance-schema-version"), listed.headers.get("x-finance-schema-version"),
+  status.schema_version, health.schema_version,
+  readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result?.schema_version,
+  readFacade.results?.find((item) => item.name === "get_finance_health")?.result?.schema_version]
+  .some((value) => value !== SCHEMA_VERSION)
+    || status.migration_target !== MIGRATION_VERSION || status.migration_version !== MIGRATION_VERSION) {
+  throw new Error("MCP schema or migration metadata does not match the release");
+}
 if (listedNames.length !== MCP_CONTRACT.toolCount) {
   throw new Error(`tools/list returned ${listedNames.length}, expected ${MCP_CONTRACT.toolCount}`);
 }

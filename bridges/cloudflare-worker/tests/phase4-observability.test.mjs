@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { BridgeError, PublicError, publicErrorCode, publicErrorMessage } from "../src/core/errors.mjs";
 import { createBridgeObserver } from "../src/core/observability.mjs";
 import { VERSION_INFO } from "../src/core/version.mjs";
+import { runIdempotent } from "../src/fullpower.mjs";
 import { createMcpRoute } from "../src/http/routes/mcp.mjs";
 import { createTelegramWebhook } from "../src/http/routes/telegram_webhook.mjs";
 import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
@@ -49,6 +50,13 @@ test("structured failure metadata allowlists labels and never serializes errors 
   const secrets = config.sensitiveValues({ BRIDGE_API_TOKEN: secret, AI_PROVIDERS_JSON: JSON.stringify([{ key: body }]) });
   assert.equal(publicErrorMessage(new PublicError(`Bad ${secret} ${body} https://example.test/a?token=x`), secrets),
     "Bad [redacted] [redacted] [redacted-url]");
+  const primaryFailure = new Error("DATABASE_TIMEOUT: Turso is unavailable; stale fallback reads are disabled for post-commit sync");
+  assert.equal(publicErrorCode(primaryFailure), "DATABASE_TIMEOUT");
+  assert.equal(publicErrorMessage(primaryFailure), primaryFailure.message);
+  const unknown = Object.assign(new Error(`${body} ${secret}`), { writeOutcomeUnknown: true });
+  assert.equal(publicErrorCode(unknown), "WRITE_OUTCOME_UNKNOWN");
+  assert.match(publicErrorMessage(unknown), /may have committed.*primary database.*before retrying/i);
+  assert.ok(!publicErrorMessage(unknown).includes(secret) && !publicErrorMessage(unknown).includes(body));
 });
 
 test("MCP preserves domain errors but redacts secrets and suppresses arbitrary upstream errors", async () => {
@@ -164,6 +172,30 @@ test("post-commit failures keep receipts and safe warnings without retrying", as
   assert.deepEqual([commits, syncs], [1, 1]);
   assert.ok(!JSON.stringify([result, mutation]).includes(body));
   assert.ok(!JSON.stringify([result, mutation]).includes(secret));
+});
+
+test("idempotency checkpoint failures retain the receipt without exposing driver text", async () => {
+  let executions = 0, attempts = 0;
+  const query = async (_env, sql) => {
+    if (/^\s*SELECT\b/i.test(sql)) return [];
+    if (/^\s*INSERT\b/i.test(sql)) return [{ operation: "fixture" }];
+    if (/^\s*UPDATE\b/i.test(sql)) {
+      attempts++;
+      throw new Error(`${body} ${secret}`);
+    }
+    throw new Error("Unexpected fixture SQL");
+  };
+  const result = await runIdempotent(query, {}, "fixture", { idempotency_key: "fixture-key" }, async (checkpoint) => {
+    executions++;
+    await checkpoint({ id: "fixture-receipt" });
+    return { id: "fixture-receipt" };
+  });
+  assert.equal(result.id, "fixture-receipt");
+  assert.equal(result.idempotency_persisted, false);
+  assert.deepEqual(result.post_commit_warnings, ["post_commit_failed"]);
+  assert.match(result.warning, /reconcile the original key/i);
+  assert.deepEqual([executions, attempts], [1, 3]);
+  assert.ok(!JSON.stringify(result).includes(body) && !JSON.stringify(result).includes(secret));
 });
 
 test("GitHub synchronization failures expose status, not response bodies", async () => {

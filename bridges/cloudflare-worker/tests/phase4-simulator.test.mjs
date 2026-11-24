@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { createD1Binding, createSchemaDatabase, ledgerWrites, stateFingerprint } from "./helpers/d1.mjs";
 import { installFetchRecorder, isProviderCall, isTelegramCall, telegramRoute } from "./helpers/network.mjs";
-import { callTool, loadWorker, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
+import { callTool, loadWorker, mcpRequest, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
 
 const seed = fs.readFileSync(new URL("./fixtures/phase1-telegram-seed.sql", import.meta.url), "utf8");
 const chat = 424242;
@@ -28,7 +28,7 @@ async function fixture(t, routes = []) {
   const db = createSchemaDatabase([seed,
     "INSERT INTO categories (id, name, code) VALUES ('phase4-internal', 'Internal Transfer', 'internal_transfer');"]);
   const DB = createD1Binding(db);
-  const network = installFetchRecorder([telegramRoute(), ...routes]);
+  const network = installFetchRecorder([...routes, telegramRoute()]);
   t.after(() => { network.restore(); db.close(); });
   const worker = await loadWorker();
   const env = {
@@ -53,7 +53,7 @@ async function fixture(t, routes = []) {
   return { db, DB, env, network, worker, post, tool: (name, args) => callTool(worker, env, name, args) };
 }
 
-const telegramPayloads = (network) => network.calls.filter(isTelegramCall).map((call) => ({
+const telegramPayloads = (network) => network.calls.filter((call) => isTelegramCall(call) && call.body).map((call) => ({
   method: new URL(call.url).pathname.split("/").pop(),
   ...JSON.parse(call.body),
 }));
@@ -130,6 +130,100 @@ function providerTool(name, args) {
     }] } }] }),
   };
 }
+
+for (const [mime, signature] of [
+  ["jpeg", [0xff, 0xd8, 0xff, 0xe0]],
+  ["png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+  ["webp", [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]],
+]) test(`simulator: Telegram ${mime} photos reach the provider as bounded token-free data`, async (t) => {
+  const bytes = Uint8Array.from([...signature, 1, 2, 3, 4, 5, 6, 7]);
+  const routes = [
+    { match: (call) => isTelegramCall(call) && call.url.includes("/getFile?"),
+      respond: () => Response.json({ ok: true, result: { file_path: "photos/file_0.jpg", file_size: bytes.length } }) },
+    { match: (call) => isTelegramCall(call) && call.url.includes("/file/bot"),
+      respond: () => new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(bytes.slice(0, 2));
+        controller.enqueue(bytes.slice(2, 7));
+        controller.enqueue(bytes.slice(7));
+        controller.close();
+      } })) },
+    providerTool("submit_finance_transaction", sample),
+  ];
+  const { db, DB, env, network, post } = await fixture(t, routes);
+  const before = db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  await post("/webhook/telegram", { message: { message_id: 78, chat: { id: chat }, caption: "Hóa đơn",
+    photo: [{ file_id: "fixture-photo", file_size: bytes.length }] } });
+  const providerCalls = network.calls.filter(isProviderCall);
+  assert.equal(providerCalls.length, 1);
+  const message = JSON.parse(providerCalls[0].body).messages.at(-1);
+  const image = message.content.find((part) => part.type === "image_url").image_url.url;
+  assert.ok(image.startsWith(`data:image/${mime};base64,`));
+  assert.deepEqual(Buffer.from(image.split(",")[1], "base64"), Buffer.from(bytes));
+  assert.ok(!providerCalls[0].body.includes(env.TELEGRAM_BOT_TOKEN));
+  assert.ok(!providerCalls[0].body.includes("photos/file_0.jpg"));
+  assert.ok(network.calls.filter((call) => isTelegramCall(call) && !call.body).every((call) => call.redirect === "error"));
+  assert.deepEqual(nonSessionWrites(DB), []);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
+});
+
+for (const mode of ["metadata", "unsafe_path", "too_large", "oversized_header", "oversized_stream", "invalid_image", "network"]) {
+  test(`simulator: photo ${mode} fails visibly without calling a provider or writing the ledger`, async (t) => {
+    const privateText = "PRIVATE_TELEGRAM_RESPONSE";
+    const max = 20 * 1024 * 1024;
+    let cancelled = false;
+    const routes = [
+      { match: (call) => isTelegramCall(call) && call.url.includes("/getFile?"),
+        respond: () => {
+          if (mode === "network") throw new Error(privateText);
+          if (mode === "metadata") return Response.json({ ok: false, description: privateText });
+          return Response.json({ ok: true, result: {
+            file_path: mode === "unsafe_path" ? "../escape.jpg" : "photos/file_0.jpg",
+            file_size: mode === "too_large" ? max + 1 : 8,
+          } });
+        } },
+      { match: (call) => isTelegramCall(call) && call.url.includes("/file/bot"),
+        respond: () => mode === "oversized_header"
+          ? new Response(new ReadableStream({ cancel() { cancelled = true; } }), { headers: { "content-length": String(max + 1) } })
+          : new Response(mode === "oversized_stream" ? new Uint8Array(max + 1) : new Uint8Array([0, 1, 2])) },
+    ];
+    const { db, DB, env, network, post } = await fixture(t, routes);
+    const before = stateFingerprint(db);
+    await post("/webhook/telegram", { message: { message_id: 78, chat: { id: chat }, caption: "Hóa đơn",
+      photo: [{ file_id: "fixture-photo", file_size: 8 }] } });
+    const replies = telegramPayloads(network);
+    assert.ok(replies.some((item) => /ảnh Telegram/i.test(item.text || "")));
+    assert.ok(!JSON.stringify(replies).includes(privateText) && !JSON.stringify(replies).includes(env.TELEGRAM_BOT_TOKEN));
+    assert.equal(network.calls.filter(isProviderCall).length, 0);
+    if (mode === "oversized_header") assert.equal(cancelled, true);
+    assert.deepEqual(nonSessionWrites(DB), []);
+    assert.equal(stateFingerprint(db), before);
+  });
+}
+
+test("MCP reports an unkeyed lost write acknowledgement as unknown after one fixture commit", async (t) => {
+  const { db, DB, env, worker, network } = await fixture(t);
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  const before = count();
+  const batch = DB.batch.bind(DB);
+  let lost = 0;
+  DB.batch = async (statements) => {
+    const result = await batch(statements);
+    if (statements.some((statement) => /\bINSERT\s+INTO\s+transactions\b/i.test(statement.sql))) {
+      lost++;
+      throw new Error("PRIVATE_DRIVER_ERROR");
+    }
+    return result;
+  };
+  const response = await mcpRequest(worker, env, { method: "tools/call", params: {
+    name: "submit_finance_transaction", arguments: { ...sample, confirm: true },
+  } });
+  assert.equal(response.body.error.data.error_code, "WRITE_OUTCOME_UNKNOWN");
+  assert.match(response.body.error.message, /may have committed.*before retrying/i);
+  assert.ok(!JSON.stringify(response.body).includes("PRIVATE_DRIVER_ERROR"));
+  assert.equal(count(), before + 1);
+  assert.equal(lost, 1);
+  assert.equal(network.calls.length, 0);
+});
 
 for (const scenario of [
   { name: "submit", command: "chi 123 VIB", tool: "submit_finance_transaction", args: sample, prefix: "draft",

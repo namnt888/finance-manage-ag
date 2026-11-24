@@ -27,6 +27,26 @@ for (const [name, change, expected] of [
   ["missing audit trigger", "DROP TRIGGER audit_transactions_delete", "trigger:audit_transactions_delete"],
   ["missing duplicate guard", "DROP INDEX idx_transactions_duplicate_guard", "transactions:duplicate_guard_index"],
   ["missing idempotency table", "DROP TABLE finance_idempotency", "table:finance_idempotency"],
+  ["missing sheet configuration table", "DROP TABLE deploy_configs", "table:deploy_configs"],
+  ["missing sheet receipt field", "ALTER TABLE people DROP COLUMN sheet_receipt_info", "people.sheet_receipt_info"],
+  ["missing sheet destination field", "ALTER TABLE deploy_configs DROP COLUMN spreadsheet_url", "deploy_configs.spreadsheet_url"],
+  ["missing sheet transaction field", "DROP TABLE transactions; CREATE TABLE transactions (id TEXT)", "transactions.cashback_share_percent"],
+  ["missing enriched transaction view field", "DROP VIEW v_transactions_enriched; CREATE VIEW v_transactions_enriched AS SELECT id FROM transactions",
+    "v_transactions_enriched.account_id"],
+  ["missing card cashback view field", "DROP VIEW v_card_cycle_cashback; CREATE VIEW v_card_cycle_cashback AS SELECT id AS account_id FROM accounts",
+    "v_card_cycle_cashback.est_cashback"],
+  ["missing active account balance view field",
+    "DROP VIEW v_account_available_balance; CREATE VIEW v_account_available_balance AS SELECT id AS account_id, name AS account_name, type FROM accounts",
+    "v_account_available_balance.is_active"],
+  ["missing person debt sheet link",
+    `DROP VIEW v_person_cycle_debt;
+     CREATE VIEW v_person_cycle_debt AS
+       SELECT id AS person_id, name AS person_name, label AS person_label, '' AS debt_cycle_tag,
+         0 AS total_original, 0 AS total_cashback, 0 AS total_final_price, 0 AS total_repaid,
+         0 AS net_debt, 0 AS txn_count FROM people`,
+    "v_person_cycle_debt.sheet_url"],
+  ["missing receipt balance field", "DROP VIEW v_account_available_balance; CREATE VIEW v_account_available_balance AS SELECT id AS account_id FROM accounts",
+    "v_account_available_balance.available_balance"],
 ]) {
   test(`schema gate blocks ${name}`, async (t) => {
     const { db, execute } = fixture(t);

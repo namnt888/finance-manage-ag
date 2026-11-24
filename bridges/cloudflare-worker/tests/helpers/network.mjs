@@ -11,7 +11,7 @@ export function installFetchRecorder(routes = []) {
     const url = String(request ? request.url : input);
     const method = String(init.method || request?.method || "GET").toUpperCase();
     const body = typeof init.body === "string" ? init.body : request ? await request.clone().text() : undefined;
-    const call = { url, method, body, host: new URL(url).host };
+    const call = { url, method, body, host: new URL(url).host, redirect: init.redirect };
     calls.push(call);
     for (const route of routes) {
       if (route.match(call)) return await route.respond(call, calls.length);

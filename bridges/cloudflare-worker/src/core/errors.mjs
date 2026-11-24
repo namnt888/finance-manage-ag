@@ -38,10 +38,11 @@ const safeTelegramMessages = new Set([
   "Không tải được danh sách tài khoản.", "Lựa chọn không hợp lệ.",
 ]);
 const safeMistralMessage = /^(?:Mistral HTTP [1-5]\d\d|Mistral request timed out after 10 seconds|Mistral request failed|Mistral returned invalid JSON|Mistral returned an invalid draft)$/;
-const safeDatabaseMessage = /^(?:(?:DATABASE_AUTHENTICATION_FAILED|DATABASE_QUERY_ERROR|DATABASE_QUOTA_BLOCKED|DATABASE_TIMEOUT|DATABASE_UNAVAILABLE): Turso is unavailable; writes are not sent to D1 fallback|PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request)$/;
+const safeDatabaseMessage = /^(?:(?:DATABASE_AUTHENTICATION_FAILED|DATABASE_QUERY_ERROR|DATABASE_QUOTA_BLOCKED|DATABASE_TIMEOUT|DATABASE_UNAVAILABLE): Turso is unavailable; (?:writes are not sent to D1 fallback|stale fallback reads are disabled for post-commit sync)|PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request)$/;
 
 /** Classifies only known application codes; arbitrary driver/provider error codes are never emitted. */
 export function publicErrorCode(error) {
+  if (error?.writeOutcomeUnknown === true) return "WRITE_OUTCOME_UNKNOWN";
   const message = typeof error?.message === "string" ? error.message : "";
   const trusted = error instanceof BridgeError || error instanceof PublicError || safeDatabaseMessage.test(message);
   const code = trusted && (typeof error?.code === "string" ? error.code : /^([A-Z][A-Z0-9_]+):/.exec(message)?.[1]);
@@ -68,6 +69,9 @@ export function redactErrorText(value, secrets = []) {
 /** Preserve expected validation/approval messages while suppressing untrusted driver and provider text. */
 export function publicErrorMessage(error, secrets = []) {
   const message = typeof error?.message === "string" ? error.message : "";
+  if (error?.writeOutcomeUnknown === true) {
+    return "WRITE_OUTCOME_UNKNOWN: The write may have committed. Verify the primary database and reconcile the original idempotency key, if present, before retrying.";
+  }
   if (publicErrorCode(error) === "DATABASE_CONSTRAINT_VIOLATION") {
     return "DATABASE_CONSTRAINT_VIOLATION: Database constraint rejected the operation";
   }

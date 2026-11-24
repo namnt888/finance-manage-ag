@@ -54,7 +54,8 @@ test("Turso outage: reads fall back to D1, writes fail closed and D1 never recei
     },
   });
   assert.ok(write.body.error, "write must fail while Turso is down");
-  assert.ok(String(write.body.error.message).length > 0);
+  assert.equal(write.body.error.data.error_code, "WRITE_OUTCOME_UNKNOWN");
+  assert.match(write.body.error.message, /may have committed.*before retrying/i);
   assert.equal(binding.log.filter((entry) => entry.write).length, 0, "D1 must never receive a write while Turso is primary");
 
   const health = await callTool(worker, env, "get_finance_health");

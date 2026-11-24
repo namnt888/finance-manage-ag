@@ -152,6 +152,7 @@ test("mcpJsonResponse computes contract headers from the active tool list", asyn
   assert.equal(response.headers.get("x-finance-schema-version"), SCHEMA_VERSION);
   assert.equal(response.headers.get("x-finance-tool-count"), "3");
   assert.equal(response.headers.get("x-finance-registry-fingerprint"), registryFingerprint(tools));
+  assert.equal(response.headers.get("x-finance-build-id"), "local");
   assert.deepEqual(await response.json(), { jsonrpc: "2.0", id: 1, result: {} });
 });
 
@@ -159,7 +160,7 @@ test("mcpJsonResponse header precedence: contract headers > explicit headers > c
   const response = mcpJsonResponse({ id: null }, {
     status: 401,
     cors: { "Access-Control-Allow-Origin": "*", "X-Finance-Tool-Count": "99", "Cache-Control": "public" },
-    headers: { "WWW-Authenticate": "Bearer x", "Content-Type": "text/plain" },
+    headers: { "WWW-Authenticate": "Bearer x", "Content-Type": "text/plain", "X-Finance-Build-Id": "forged" },
     tools: [{ name: "only" }],
   });
   assert.equal(response.status, 401);
@@ -168,6 +169,7 @@ test("mcpJsonResponse header precedence: contract headers > explicit headers > c
   assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal(response.headers.get("x-finance-tool-count"), "1");
+  assert.equal(response.headers.get("x-finance-build-id"), "local");
 });
 
 test("mcpJsonResponse requires the active tool list (no hidden registry default)", () => {

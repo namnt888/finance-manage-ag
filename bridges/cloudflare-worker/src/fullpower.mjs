@@ -1258,15 +1258,15 @@ export async function runIdempotent(queryNeon, env, operation, args, execute) {
       ).catch(() => {});
       throw error;
     }
-    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), `post_commit_failed: ${error.message}`] };
+    response = { ...committedReceipt, post_commit_warnings: [...(committedReceipt.post_commit_warnings || []), "post_commit_failed"] };
   }
   try {
     await persistCompleted(response);
   } catch (error) {
     try {
       await persistCompleted(response);
-    } catch (retryError) {
-      const warning = `Idempotency completion could not be persisted after the database write: ${String(retryError?.message || retryError)}`;
+    } catch {
+      const warning = "Idempotency completion could not be persisted after the database write; reconcile the original key before retrying.";
       return {
         ...(response && typeof response === "object" ? response : { result: response }),
         idempotent_replay: false,

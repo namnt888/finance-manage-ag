@@ -1,7 +1,7 @@
 # Phase 4 — Production Hardening and Cleanup
 
 > Branch: `refactor/phase-4-production-hardening`
-> Status: `IMPLEMENTED — REVIEW PENDING; RELEASE BLOCKED BY LIVE SCHEMA`
+> Status: `REVIEW REQUESTED CHANGES — RELEASE BLOCKED BY SCHEDULER P1s AND LIVE SCHEMA`
 > Prerequisite: Phase 3 merged in PR #14 (`7e441d9`) and production deploy smoke passed
 
 ## Objective

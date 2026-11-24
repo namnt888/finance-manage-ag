@@ -9,14 +9,16 @@
  *    signature first, then JSON/`exp` checks, and never throws (returns null).
  *  - The raw BRIDGE_API_TOKEN is itself a valid bearer; signed access tokens are accepted only when kind === "access_token"
  *    (refresh tokens and authorization codes must be rejected as bearers).
- *  - MCP responses always carry Cache-Control: no-store and the four X-Finance-* contract headers, computed from the
- *    tool list of the profile being served (full registry or a one-tool facade).
+ *  - MCP responses carry Cache-Control: no-store, the existing contract headers and a diagnostic release build ID;
+ *    the registry headers are computed from the tool list of the profile being served.
  */
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../core/version.mjs";
 import { base64UrlEncode, base64UrlDecode } from "../core/base64url.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
 // Compatibility: Phase 1/downstream callers; Finance Bridge owns removal in Phase 5 after a release and caller audit.
 export { base64UrlEncode, base64UrlDecode };
+
+const releaseBuildId = typeof __FINANCE_BUILD_ID__ === "string" ? __FINANCE_BUILD_ID__ : "local";
 
 /**
  * Escapes text for safe interpolation into HTML text or double-quoted attributes.
@@ -175,6 +177,7 @@ export function mcpJsonResponse(payload, { status = 200, headers = {}, cors = {}
       "X-Finance-Schema-Version": SCHEMA_VERSION,
       "X-Finance-Tool-Count": String(tools.length),
       "X-Finance-Registry-Fingerprint": registryFingerprint(tools),
+      "X-Finance-Build-Id": releaseBuildId,
     },
   });
 }

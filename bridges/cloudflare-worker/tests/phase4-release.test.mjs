@@ -15,9 +15,19 @@ test("workflow requires tests and the read-only schema gate before a main-only d
   assert.match(workflow, /deploy:\s*\n\s+needs:\s*test\s*\n\s+if:\s*github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /run:\s*pnpm --dir bridges\/cloudflare-worker test/);
   const gate = workflow.indexOf("run: node scripts/schema_gate.mjs");
-  const deploy = workflow.indexOf("run: pnpm exec wrangler deploy");
+  const deploy = workflow.indexOf("pnpm exec wrangler deploy --secrets-file /dev/stdin");
   const smoke = workflow.indexOf("node scripts/mcp_smoke.mjs");
   assert.ok(gate > 0 && gate < deploy && deploy < smoke);
+  const gateStep = workflow.slice(workflow.indexOf("- name: Verify primary Turso"), workflow.indexOf("- name: Deploy Worker"));
+  const deployStep = workflow.slice(workflow.indexOf("- name: Deploy Worker"), workflow.indexOf("- name: Verify production"));
+  for (const name of ["TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"]) {
+    const binding = `${name}: \${{ secrets.${name} }}`;
+    assert.ok(gateStep.includes(binding) && deployStep.includes(binding), `${name} must be the same gated deployment secret`);
+  }
+  assert.match(deployStep, /set -o pipefail/);
+  assert.match(deployStep, /--define "__FINANCE_BUILD_ID__/);
+  assert.match(workflow, /EXPECTED_BUILD_ID: \$\{\{ github\.sha \}\}/);
+  assert.doesNotMatch(workflow, /wrangler secret put/);
   assert.doesNotMatch(workflow, /continue-on-error:\s*true/);
 });
 
@@ -31,6 +41,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   let scenario = "ok";
   const requests = [];
   const privateBody = "PRIVATE_MCP_ERROR_BODY";
+  const expectedBuild = "a".repeat(40);
   const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -39,10 +50,14 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     const version = scenario === "old_version" ? "2026.11.23.3" : "2026.11.23.10";
     const meta = { bridge_version: version, schema_version: VERSION_INFO.schema_version, registry_fingerprint: fingerprint };
     const status = { active_database: "turso", connection_status: "connected", is_fallback_active: scenario === "fallback",
-      is_primary_connected: scenario !== "primary_disconnected" };
+      is_primary_connected: scenario !== "primary_disconnected",
+      bridge_version: scenario === "bad_status_version" ? "2026.11.23.9" : version,
+      schema_version: scenario === "bad_status_schema" ? "old-schema" : VERSION_INFO.schema_version,
+      migration_target: VERSION_INFO.migration_version,
+      migration_version: scenario === "bad_migration" ? "old-migration" : VERSION_INFO.migration_version };
     if (scenario === "missing_fallback_flag") delete status.is_fallback_active;
     const health = { backend: "turso", status: scenario === "degraded_health" ? "degraded" : "ok",
-      connection_status: "connected", fallback_active: false };
+      connection_status: "connected", fallback_active: false, bridge_version: version, schema_version: VERSION_INFO.schema_version };
     let result;
     if (rpc.method === "initialize") {
       result = { serverInfo: { version }, _meta: { ...meta, registry_fingerprint: scenario === "bad_fingerprint" ? "fnv1a-00000000" : fingerprint } };
@@ -55,7 +70,8 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       else if (name === "get_finance_database_status") payload = status;
       else if (name === "get_finance_health") payload = health;
       else if (name === "finance_read") payload = { status: "ok", operation_count: 2, results: [
-        { name: "get_finance_database_status", result: status }, { name: "get_finance_health", result: health },
+        { name: "get_finance_database_status", result: status },
+        { name: "get_finance_health", result: scenario === "bad_facade_schema" ? { ...health, schema_version: "old-schema" } : health },
       ] };
       else if (name === "finance_simulate") {
         const autopay = { simulated: true, preview_only: true, database_touched: scenario === "unsafe_simulator" };
@@ -70,11 +86,17 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       }
       result = { content: [{ type: "text", text: JSON.stringify(payload) }] };
     }
-    res.writeHead(200, {
+    const headers = {
       "content-type": "application/json", "cache-control": "no-store",
-      "x-finance-bridge-version": version, "x-finance-schema-version": VERSION_INFO.schema_version,
+      "x-finance-bridge-version": version,
+      "x-finance-schema-version": scenario === "bad_header_schema" ? "old-schema" : VERSION_INFO.schema_version,
       "x-finance-tool-count": String(tools.length), "x-finance-registry-fingerprint": fingerprint,
-    });
+    };
+    if (scenario !== "missing_build") {
+      headers["x-finance-build-id"] = scenario === "bad_build" || (scenario === "bad_facade_build" && req.url === "/mcp/read")
+        ? "b".repeat(40) : expectedBuild;
+    }
+    res.writeHead(200, headers);
     if (scenario === "malformed" && rpc.params?.name === "get_finance_health") res.end(`${privateBody} ${TEST_TOKEN}`);
     else res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
   });
@@ -82,10 +104,10 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   await once(server, "listening");
   t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
   const endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
-  const runSmoke = () => new Promise((resolve, reject) => {
+  const runSmoke = (overrides = {}) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["scripts/mcp_smoke.mjs"], {
       cwd: new URL("..", import.meta.url),
-      env: { MCP_ENDPOINT: endpoint, BRIDGE_API_TOKEN: TEST_TOKEN },
+      env: { MCP_ENDPOINT: endpoint, BRIDGE_API_TOKEN: TEST_TOKEN, EXPECTED_BUILD_ID: expectedBuild, ...overrides },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "", stderr = "";
@@ -96,7 +118,8 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   });
 
   for (const variant of ["ok", "old_version", "bad_fingerprint", "fallback", "primary_disconnected", "missing_fallback_flag",
-    "degraded_health", "unsafe_simulator", "bad_preview", "malformed"]) {
+    "degraded_health", "unsafe_simulator", "bad_preview", "malformed", "bad_build", "missing_build", "bad_facade_build",
+    "bad_status_version", "bad_status_schema", "bad_header_schema", "bad_facade_schema", "bad_migration"]) {
     scenario = variant;
     requests.length = 0;
     const result = await runSmoke();
@@ -109,5 +132,11 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       assert.equal(requests.filter((request) => request.name === "upsert_card_autopay_batch").length, 1);
       assert.equal(requests.find((request) => request.name === "upsert_card_autopay_batch").args.confirm, false);
     }
+  }
+  for (const id of ["", "local"]) {
+    const invalidExpected = await runSmoke({ MCP_ENDPOINT: "https://fixture.invalid/mcp", EXPECTED_BUILD_ID: id });
+    assert.equal(invalidExpected.code, 1);
+    assert.match(invalidExpected.stderr, /EXPECTED_BUILD_ID must be the full 40-character release SHA/);
+    assert.ok(!invalidExpected.stderr.includes(TEST_TOKEN));
   }
 });

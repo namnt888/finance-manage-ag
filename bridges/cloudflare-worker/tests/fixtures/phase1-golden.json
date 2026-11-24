@@ -1586,7 +1586,7 @@
     },
     "write_error": {
       "code": -32000,
-      "error_code": "TOOL_EXECUTION_ERROR"
+      "error_code": "WRITE_OUTCOME_UNKNOWN"
     },
     "health": {
       "status": "degraded",

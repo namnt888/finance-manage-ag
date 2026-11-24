@@ -5,9 +5,73 @@
  * Invariants: No direct financial SQL; provider failure cannot authorize a write or expose raw provider errors.
  */
 import { approvalTools } from "./approvals.mjs";
-import { publicTelegramError } from "../core/errors.mjs";
+import { PublicError, publicTelegramError } from "../core/errors.mjs";
 import { fmtVnd } from "./formatters.mjs";
 import { approvalButtons, approvalPrefixes, cascadePreviewText, reviewedTransferText } from "./drafts.mjs";
+
+const MAX_TELEGRAM_PHOTO_BYTES = 20 * 1024 * 1024;
+const PHOTO_DOWNLOAD_ERROR = "Không tải được ảnh Telegram. Vui lòng gửi lại ảnh.";
+const PHOTO_TOO_LARGE = "Ảnh Telegram vượt giới hạn 20 MiB; hãy gửi ảnh nhỏ hơn.";
+
+async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
+  try {
+    if (!botToken || typeof photo?.file_id !== "string" || !photo.file_id) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    if (Number(photo.file_size) > MAX_TELEGRAM_PHOTO_BYTES) throw new PublicError(PHOTO_TOO_LARGE);
+    const options = { redirect: "error", signal: AbortSignal.timeout(10000) };
+    const metadata = await fetchApi(`https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(photo.file_id)}`, options);
+    if (!metadata.ok) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    const data = await metadata.json();
+    const file = data?.result;
+    const path = file?.file_path;
+    if (!data?.ok || typeof path !== "string" || !/^[A-Za-z0-9_./-]+$/.test(path)
+        || path.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    }
+    if (Number(file.file_size) > MAX_TELEGRAM_PHOTO_BYTES) throw new PublicError(PHOTO_TOO_LARGE);
+    const image = await fetchApi(`https://api.telegram.org/file/bot${botToken}/${path}`, {
+      redirect: "error", signal: AbortSignal.timeout(10000),
+    });
+    if (!image.ok || !image.body) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    if (Number(image.headers.get("content-length")) > MAX_TELEGRAM_PHOTO_BYTES) {
+      await image.body.cancel();
+      throw new PublicError(PHOTO_TOO_LARGE);
+    }
+
+    const reader = image.body.getReader();
+    const encoded = [];
+    const signature = [];
+    let tail = new Uint8Array(0);
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_TELEGRAM_PHOTO_BYTES) {
+        await reader.cancel();
+        throw new PublicError(PHOTO_TOO_LARGE);
+      }
+      for (let i = 0; i < value.length && signature.length < 12; i++) signature.push(value[i]);
+      const bytes = new Uint8Array(tail.length + value.length);
+      bytes.set(tail);
+      bytes.set(value, tail.length);
+      const complete = bytes.length - bytes.length % 3;
+      for (let i = 0; i < complete; i += 32766) {
+        encoded.push(btoa(String.fromCharCode(...bytes.subarray(i, Math.min(i + 32766, complete)))));
+      }
+      tail = bytes.slice(complete);
+    }
+    if (tail.length) encoded.push(btoa(String.fromCharCode(...tail)));
+    const jpeg = signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => signature[i] === v);
+    const webp = [0x52, 0x49, 0x46, 0x46].every((v, i) => signature[i] === v)
+      && [0x57, 0x45, 0x42, 0x50].every((v, i) => signature[i + 8] === v);
+    if (!jpeg && !png && !webp) throw new PublicError("Ảnh Telegram không hợp lệ hoặc không hỗ trợ.");
+    return `data:image/${jpeg ? "jpeg" : png ? "png" : "webp"};base64,${encoded.join("")}`;
+  } catch (error) {
+    if (error instanceof PublicError) throw error;
+    throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+  }
+}
 
 export function createTelegramRouter({ handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
@@ -80,13 +144,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
       try {
         let imageUrl = null;
         if (msg.photo && msg.photo.length > 0) {
-          const fileId = msg.photo[msg.photo.length - 1].file_id;
-          const botToken = config.telegramBotToken(env);
-          const fRes = await fetchApi(`https://api.telegram.org/bot${botToken}/getFile?file_id=${fileId}`);
-          const fData = await fRes.json();
-          if (fData.ok) {
-            imageUrl = `https://api.telegram.org/file/bot${botToken}/${fData.result.file_path}`;
-          }
+          imageUrl = await telegramPhotoDataUrl(fetchApi, config.telegramBotToken(env), msg.photo[msg.photo.length - 1]);
         }
 
         const session = await loadTgSession(env, chatId);
