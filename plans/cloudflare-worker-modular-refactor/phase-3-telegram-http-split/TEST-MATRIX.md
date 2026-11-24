@@ -14,7 +14,7 @@
 | P3-ARCH-1 | Dependencies | `architecture.test.mjs`: no transport imports of ledger/infrastructure internals, no transport-owned financial SQL, no import cycles, required module headers. |
 | P3-SIM-1 | Simulator | `phase1-contract` tests all seven scenarios, including `all` and `autopay_batch`, with 0 DB and outbound calls. |
 | P3-SAFETY-1 | Data safety | Live Turso writes `0`; local/in-memory D1 fixtures and mock providers only. Read-only schema inspection found missing `transactions.idempotency_key`. |
-| P3-BUILD-1 | Build | Full suite and Wrangler `deploy --dry-run` pass; final post-review rerun pending. |
+| P3-BUILD-1 | Build | Post-review full suite, focused suite and Wrangler `deploy --dry-run` pass. |
 
 ## Commands and results
 
@@ -27,11 +27,12 @@ CI=1 WRANGLER_SEND_METRICS=false npx --no-install wrangler deploy --dry-run
 MCP_ENDPOINT=http://127.0.0.1:18881/mcp node --env-file=../../.env.local "$(command -v npm)" run smoke:mcp
 ```
 
-- Focused suite: **101/101 passed** before review.
-- Full suite: **191/191 passed** before review.
+- Focused suite: **101/101 passed** after review.
+- Full suite: **191/191 passed** after review.
 - Database fallback/ledger reliability subset: **53/53 passed**.
 - Real abort-signal timing against mock providers: Samsung/model discovery aborted after **10,024 ms**.
 - Differential: **22** read/preview fixture cases match `main`, with 0 SQL writes and 0 outbound calls.
-- Local smoke: Turso connected, fallback false, health `ok`, Auto-Pay `confirmation_required`; no live transaction written.
-- Wrangler dry-run: passed, no deployment.
+- Post-review local smoke: Turso connected, fallback false, health `ok`, Auto-Pay `confirmation_required`; no live transaction written.
+- Post-review Wrangler dry-run: passed, no deployment.
+- Independent full-diff review of `87e61ac`: **APPROVE / no significant issues**.
 - An earlier full run had one timing-sensitive Turso timeout test fail; it passed in isolation and in subsequent full runs.
