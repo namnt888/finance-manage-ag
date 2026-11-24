@@ -27,10 +27,11 @@
 - Line delta: `autopay_cycle.mjs` 1,307 lines → 6 modules of 50–574 lines (1,455 total including headers and handler contracts); `autopay_payment.mjs` moved to `autopay/payment_service.mjs` unchanged. The 1,307-line legacy budget was removed; every Auto-Pay module is under the 800-line default. `index.js` stays at 298 lines.
 - Compatibility: same tool names, schemas, aliases, response shapes, Telegram texts/keyboards, DML order and state machine. No migration or fourth connector.
 - Live writes: **0**.
-- Merge: held for user (merge to `main` auto-deploys production).
+- Merge: PR #20 / `def4b7b`.
 
 ## 5C Analytics split
 
+- Branch: `refactor/phase-5c-analytics-split`
 - PR:
 - Review:
 - Tests:
@@ -39,6 +40,6 @@
 
 ## Final
 
-- Total Phase 5 status: **1/3 merged** (5A); 5B approved (#20), awaiting user merge; 5C not started. Core P1–P4 remain **100%**.
+- Total Phase 5 status: **2/3 merged** (5A + 5B); 5C active. Core P1–P4 remain **100%**.
 - Production deployment by this agent: not performed.
 - MCP connector count: 3

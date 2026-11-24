@@ -17,7 +17,7 @@ Updated: 2026-11-24
 
 **Core refactor: 100% complete (4 / 4).**
 
-An optional Phase 5 extension is now planned: 0 / 3 subphases complete.
+Phase 5 extension progress: 2 / 3 subphases merged.
 
 This percentage counts completed planned phases, not line count. The implementation has exceeded the line-reduction target, but production-hardening work is still required.
 
@@ -29,7 +29,7 @@ This percentage counts completed planned phases, not line count. The implementat
 | Phase 2 — Ledger isolation | Done, merged | Ledger service, reviewed writes, idempotency/approval binding, 177/177 at close |
 | Phase 3 — Telegram/HTTP split | Done, merged + deployed | `index.js` reduced to 290 lines; transport/finance/MCP routing extracted; 191/191 |
 | Phase 4 — Production hardening | Done, merged + deployed | Schema/release gates, observability, Telegram simulator, rollback and compatibility hardening |
-| Phase 5 — Follow-up domain safety | Ready | 5A scheduler safety; 5B Auto-Pay split; 5C analytics/fullpower split |
+| Phase 5 — Follow-up domain safety | In progress | 5A + 5B merged; 5C analytics/fullpower active |
 
 ## Current module inventory
 
@@ -43,7 +43,6 @@ Total lines grew after extraction because explicit modules, contracts, comments 
 
 | Module | Lines | Assessment |
 |---|---:|---|
-| `src/autopay_cycle.mjs` | 1,305 | Too large; future split into schemas, cluster resolver, service, Telegram and cron modules |
 | `src/fullpower.mjs` | 1,279 | Too large; split read analytics by domain while preserving MCP tool names |
 | `src/finance/reads.mjs` | 826 | Slightly above the 800-line domain soft limit; split only if Phase 4 tests identify drift risk |
 | `src/finance_create.mjs` | 549 | Near route/domain limit but still coherent |
@@ -52,7 +51,7 @@ Total lines grew after extraction because explicit modules, contracts, comments 
 | `src/ledger/update.mjs` | 378 | Acceptable but security-sensitive; keep focused tests |
 | `src/index.js` | 290 | Achieved composition-root target |
 
-Phase 4 should address the two clear outliers first: `autopay_cycle.mjs` and `fullpower.mjs`. `finance/reads.mjs` is a lower-priority review item.
+Auto-Pay is now split into six modules, all under the 800-line limit. Phase 5C addresses the remaining clear outlier: `fullpower.mjs`.
 
 ## Gemini MCP recommendation
 
@@ -95,7 +94,7 @@ Only consider a separate connector if a future security boundary genuinely requi
 ## Remaining follow-ups outside the completed refactor
 
 - Scheduled settings read errors currently fall back to defaults that can enable automatic transfer; pre-existing from `62e1bea`, assigned to Phase 5A.
-- Scheduled service transfer expense/income legs commit separately; pre-existing from `62e1bea`, assigned to Phase 5A.
-- `autopay_cycle.mjs` remains 1,305 lines; assigned to Phase 5B.
+- Scheduled service transfer expense/income legs commit separately; fixed in Phase 5A.
+- Phase 5B Auto-Pay split: merged PR #20 / `def4b7b`; 286/286, independent review APPROVE.
 - `fullpower.mjs` remains 1,279 lines; assigned to Phase 5C.
 - These require separately approved financial-behavior changes; they do not block the refactor phases or Phase 4 deploy.

@@ -4,7 +4,7 @@
 Bạn là Senior Read-Model / MCP Analytics Refactoring Engineer.
 
 Tiền đề:
-- PR #19 / Phase 5A đã merge vào main.
+- PR #19 / Phase 5A và PR #20 / Phase 5B đã merge vào main.
 - Tạo branch mới từ main: refactor/phase-5c-analytics-split.
 - Phase 5C là behavior-preserving extraction.
 
@@ -39,12 +39,14 @@ Comments required:
 - public operation handler ghi filter semantics, pagination, aggregation owner và side effects.
 
 Tests:
+- trước khi move, capture characterization/golden cho every fullpower operation;
 - contract/golden for every operation;
 - totals, date boundaries, pagination, sort, exact_match;
 - Turso + D1 fallback;
 - validation and idempotency regression;
 - 46 tools/fingerprints;
 - simulator zero side effect.
+- auto-check public exports and callers of fullpower before removing any old export.
 
 Verification:
 - full Worker suite,
@@ -61,4 +63,6 @@ Review/merge:
 - merge only on APPROVE/no significant issues;
 - update DONE/test/impact;
 - no production deploy unless explicitly requested.
+- Live Turso writes = 0.
+- Không commit snapshot `.json` local hoặc secrets.
 ```

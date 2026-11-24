@@ -1,13 +1,13 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A MERGED (#19, 30b7cba); 5B APPROVED (#20) — AWAITING USER MERGE; 5C NOT STARTED`
+> Status: `5A MERGED (#19); 5B MERGED (#20); 5C ACTIVE`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
-Phase 5A merged in PR #19 (`30b7cba`). Phase 5B and 5C start from the resulting `main`; they are behavior-preserving extraction only.
+Phase 5A and 5B are merged. Phase 5C is active on `refactor/phase-5c-analytics-split`.
 
 ## Objective
 
