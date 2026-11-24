@@ -32,7 +32,7 @@
 - [x] Structured error events include version, migration, fingerprint, route/operation/phase and elapsed time.
 - [x] Simulator uses SQLite and fake network services only; live Turso writes = **0**.
 - [x] Local read-only smoke passed; isolated Wrangler state removed.
-- [ ] Live schema prerequisite: `account_relationships` is missing. Migration/backfill requires separate approval; later view-column checks have not run against live.
-- [ ] Independent review returned REQUEST CHANGES: two pre-existing scheduled-transfer P1s require a separately approved financial-behavior fix.
-- [ ] Review approval and post-deploy production smoke are pending; no deployment authorized.
+- [x] Live schema prerequisite: migration 07 applied and validated; live gate passes required relationship and runtime-view columns.
+- [x] Independent review: APPROVE. Two pre-existing scheduled-transfer P1s are tracked separately and are outside Phase 4 scope.
+- [x] Review approval and release prerequisites are satisfied; deployment is automatic on merge.
 - [x] Pre-existing snapshot and `.env.local` are excluded from Phase 4 changes.
