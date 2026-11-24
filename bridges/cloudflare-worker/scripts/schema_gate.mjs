@@ -17,6 +17,7 @@ const REQUIRED_OBJECTS = {
 };
 const REQUIRED_COLUMNS = {
   accounts: ["id", "name", "parent_id", "is_active"],
+  account_relationships: ["id", "account_id", "related_account_id", "relation_type", "label", "created_at"],
   categories: ["id", "name"],
   deploy_configs: ["id", "type", "person_id", "sheet_url", "spreadsheet_url", "config_json", "updated_at"],
   people: ["id", "name", "label", "sheet_url", "sheet_receipt_info", "sheet_show_bank_account", "sheet_show_qr_image"],

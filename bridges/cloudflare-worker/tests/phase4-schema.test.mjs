@@ -27,6 +27,8 @@ for (const [name, change, expected] of [
   ["missing audit trigger", "DROP TRIGGER audit_transactions_delete", "trigger:audit_transactions_delete"],
   ["missing duplicate guard", "DROP INDEX idx_transactions_duplicate_guard", "transactions:duplicate_guard_index"],
   ["missing idempotency table", "DROP TABLE finance_idempotency", "table:finance_idempotency"],
+  ["missing relationship field", "DROP TABLE account_relationships; CREATE TABLE account_relationships (id TEXT)",
+    "account_relationships.account_id"],
   ["missing sheet configuration table", "DROP TABLE deploy_configs", "table:deploy_configs"],
   ["missing sheet receipt field", "ALTER TABLE people DROP COLUMN sheet_receipt_info", "people.sheet_receipt_info"],
   ["missing sheet destination field", "ALTER TABLE deploy_configs DROP COLUMN spreadsheet_url", "deploy_configs.spreadsheet_url"],
