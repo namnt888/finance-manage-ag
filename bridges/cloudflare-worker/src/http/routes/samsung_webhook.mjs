@@ -1,0 +1,51 @@
+/**
+ * Purpose: Serve signed Samsung transaction preview and confirmation.
+ * Owns: Webhook authentication, request validation and signed-draft transport.
+ * Dependencies: Injected parser and ledger service; draft signature and date primitives.
+ * Invariants: Only a server-signed frozen plan and explicit confirmation can reach a ledger commit.
+ */
+import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "../../samsung/draft.mjs";
+import { normalizeOccurredAt } from "../../core/dates.mjs";
+import { jsonResponse } from "../../mcp/protocol.mjs";
+
+export function createSamsungWebhook({ LEDGER, parseWithMistral }) {
+  /** Requires a matching bridge token; preview calls AI with a 10s timeout, and confirmed signed plans delegate to ledger. */
+  return async function handleSamsungWebhook(request, env, url, cors) {
+    const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
+    if (!env.BRIDGE_API_TOKEN || token !== env.BRIDGE_API_TOKEN) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+    }
+    const secret = env.SAMSUNG_DRAFT_SIGNING_KEY;
+    if (typeof secret !== "string" || secret.trim().length < 32 || secret === env.BRIDGE_API_TOKEN) {
+      return jsonResponse({ error_code: "DRAFT_SIGNING_UNAVAILABLE" }, 503, cors);
+    }
+    const body = await request.json();
+    if (body.confirm === true) {
+      const verified = await verifySamsungDraft(body.confirmation_token, body.parsed, secret);
+      if (verified.error_code) return jsonResponse(verified, 400, cors);
+      if (Object.keys(body).some((k) => !["confirm", "confirmation_token", "parsed"].includes(k))) {
+        return jsonResponse({ error_code: "PREVIEW_MISMATCH" }, 400, cors);
+      }
+      const parsed = verified.parsed;
+      const inserted = await LEDGER.submitBound(env, { ...parsed, confirm: true }, verified.plan);
+      return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
+    }
+    const parsed = await parseWithMistral(env, {
+      text: body.text || body.notification_text,
+      imageBase64: body.image_base64,
+      imageUrl: body.image_url,
+    });
+    if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
+    delete parsed.confirm;
+    parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
+    parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
+    const { preview: inserted, plan } = await LEDGER.prepareBoundSubmit(env, parsed);
+    if (plan.result.type === "transfer" && (Number(parsed.cashback_share_fixed || 0) !== 0 ||
+        Number(parsed.cashback_share_percent || 0) !== 0 || plan.result.final_price !== plan.result.amount)) {
+      return jsonResponse({ error_code: "UNSUPPORTED_TRANSFER_ADJUSTMENT" }, 400, cors);
+    }
+    const signed = await signSamsungDraft(parsed, plan, secret);
+    if (signed.error_code) return jsonResponse(signed, 400, cors);
+    return jsonResponse({ status: "ok", parsed, inserted, ...signed }, 200, cors);
+  };
+}

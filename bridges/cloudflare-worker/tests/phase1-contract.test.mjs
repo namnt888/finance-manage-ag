@@ -13,6 +13,8 @@ import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
 import { expectGolden, scrubVolatile } from "./helpers/golden.mjs";
 import { installFetchRecorder } from "./helpers/network.mjs";
 import { CONTRACT_HEADERS, TEST_ORIGIN, TEST_TOKEN, callTool, httpRequest, loadWorker, mcpRequest, pickHeaders } from "./helpers/worker.mjs";
+import { createAiModelsRoute } from "../src/http/routes/ai_models.mjs";
+import { createSamsungParser } from "../src/samsung/parser.mjs";
 
 const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const seedSql = fs.readFileSync(path.join(fixturesDir, "phase1-telegram-seed.sql"), "utf8");
@@ -165,6 +167,161 @@ test("finance_simulate scenarios never touch the database, network or providers"
   assert.equal(snapshot.autopay_batch.result.result.due_date, "2026-12-15");
   assert.equal(snapshot.autopay_batch.result.preview_only, true);
   expectGolden("contract.simulate", snapshot);
+});
+
+test("snapshot and transaction HTTP routes retain auth, shape and cache policy", async () => {
+  const { env, binding } = createFixtureEnv();
+  for (const route of ["/api/snapshot", "/api/transactions"]) {
+    const denied = await httpRequest(worker, env, route);
+    assert.equal(denied.status, 401);
+  }
+  const snapshot = await httpRequest(worker, env, "/api/snapshot", { headers: { "X-Bridge-Token": TEST_TOKEN } });
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.headers.get("content-type"), "application/json");
+  assert.equal(snapshot.headers.get("cache-control"), null);
+  const data = JSON.parse(snapshot.text);
+  assert.deepEqual(Object.keys(data), ["balances", "cashback", "debts"]);
+  assert.ok(data.balances.some((account) => account.account_name === "VIB"));
+  const transactions = await httpRequest(worker, env, "/api/transactions?account_name=VIB&limit=1", { headers: { "X-Bridge-Token": TEST_TOKEN } });
+  assert.equal(transactions.status, 200);
+  assert.equal(transactions.headers.get("cache-control"), "no-store");
+  assert.equal(JSON.parse(transactions.text).transactions.length, 1);
+  assert.ok(!binding.log.some((entry) => entry.write));
+  assert.equal(network.calls.length, 0);
+});
+
+test("OpenAPI response remains byte-identical to the pre-Phase 3 contract", async () => {
+  const response = await httpRequest(worker, createFixtureEnv().env, "/openapi.json");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/json");
+  assert.equal(crypto.createHash("sha256").update(response.text).digest("hex"), "2d57f04ef6ce602c081917b506029ac85d02e780fc2ad5ec139b730d358f081b");
+  assert.equal(network.calls.length, 0);
+});
+
+test("Samsung parsing and AI model discovery bound provider calls and report timeouts", async () => {
+  const originalTimeout = AbortSignal.timeout;
+  const limits = [];
+  AbortSignal.timeout = (ms) => {
+    limits.push(ms);
+    return AbortSignal.abort(new DOMException("fixture timeout", "TimeoutError"));
+  };
+  try {
+    const calls = [];
+    const fetchApi = async (url, options) => {
+      assert.ok(options.signal.aborted);
+      calls.push(new URL(url).host);
+      throw options.signal.reason;
+    };
+    const parse = createSamsungParser({ fetch: fetchApi });
+    await assert.rejects(parse({ MISTRAL_API_KEY: "fixture" }, { text: "fixture" }), {
+      message: "Mistral request timed out after 10 seconds",
+    });
+
+    const handleModels = createAiModelsRoute({ fetch: fetchApi });
+    const url = new URL(`${TEST_ORIGIN}/api/ai-models`);
+    const env = {
+      BRIDGE_API_TOKEN: TEST_TOKEN, OPENROUTER_API_KEY: "fixture", GROQ_API_KEY: "fixture",
+      MISTRAL_API_KEY: "fixture", GEMINI_API_KEY: "fixture", NVIDIA_API_KEY: "fixture",
+    };
+    const denied = await handleModels(new Request(url), env, url, {});
+    assert.equal(denied.status, 401);
+    assert.equal(calls.length, 1, "an unauthorized request must not contact a provider");
+    const response = await handleModels(new Request(url, { headers: { "X-Bridge-Token": TEST_TOKEN } }), env, url, {});
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(limits, [10000, 10000, 10000, 10000, 10000, 10000]);
+    assert.equal(calls.length, 6);
+    for (const name of ["openrouter", "groq", "mistral", "gemini", "nvidia"]) {
+      assert.equal(body[`${name}_error`], "Provider request timed out after 10 seconds");
+    }
+    assert.ok(!JSON.stringify(body).includes("fixture timeout"));
+    assert.equal(network.calls.length, 0);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
+test("AI model discovery keeps the successful response shape and model filtering", async () => {
+  const calls = [];
+  const handleModels = createAiModelsRoute({
+    fetch: async (url, options) => {
+      assert.ok(options.signal instanceof AbortSignal);
+      calls.push(new URL(url).host);
+      return Response.json({
+        data: [{ id: "fixture:free", supported_parameters: ["tools"] }, { id: "paid", supported_parameters: [] }],
+        models: [{ name: "fixture-model" }],
+      });
+    },
+  });
+  const url = new URL(`${TEST_ORIGIN}/api/ai-models`);
+  const env = {
+    BRIDGE_API_TOKEN: TEST_TOKEN, OPENROUTER_API_KEY: "fixture", GROQ_API_KEY: "fixture",
+    MISTRAL_API_KEY: "fixture", GEMINI_API_KEY: "fixture", NVIDIA_API_KEY: "fixture",
+  };
+  const response = await handleModels(new Request(url, { headers: { "X-Bridge-Token": TEST_TOKEN } }), env, url, {});
+  assert.deepEqual(await response.json(), {
+    openrouter_free_with_tools: ["fixture:free"],
+    groq: ["fixture:free", "paid"],
+    mistral: ["fixture:free", "paid"],
+    gemini: ["fixture-model"],
+    nvidia: ["fixture:free", "paid"],
+  });
+  assert.equal(calls.length, 5);
+  assert.equal(network.calls.length, 0);
+});
+
+test("prompt parser awaits provider discovery and returns the structured provider result", async () => {
+  network.restore();
+  network = installFetchRecorder([{
+    match: ({ host }) => host === "api.mistral.ai",
+    respond: () => Response.json({ choices: [{ message: { content: "Converted fixture" } }] }),
+  }]);
+  const { env, binding } = createFixtureEnv({ MISTRAL_API_KEY: "fixture" });
+  const body = JSON.stringify({ raw_text: "fixture", accounts: [], people: [], categories: [] });
+  const denied = await httpRequest(worker, env, "/api/parse-prompt", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body,
+  });
+  assert.equal(denied.status, 401);
+  assert.equal(network.calls.length, 0);
+  const response = await httpRequest(worker, env, "/api/parse-prompt", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN }, body,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.text), {
+    ok: true, parsed_prompt: "Converted fixture", provider: "mistral (mistral-small-latest)",
+  });
+  assert.equal(network.calls.length, 1);
+  assert.ok(!binding.log.some((entry) => entry.write));
+});
+
+test("prompt parser falls back without exposing provider bodies or network errors", async () => {
+  const sentinel = "PRIVATE_PROVIDER_ERROR_FIXTURE";
+  network.restore();
+  network = installFetchRecorder([{
+    match: ({ host }) => ["api.groq.com", "api.mistral.ai", "generativelanguage.googleapis.com"].includes(host),
+    respond: ({ host }) => {
+      if (host === "generativelanguage.googleapis.com") throw new DOMException(sentinel, "TimeoutError");
+      if (host === "api.mistral.ai") return new Response(sentinel, { status: 200 });
+      return new Response(sentinel, { status: 429 });
+    },
+  }]);
+  const { env, binding } = createFixtureEnv({
+    GROQ_API_KEY: "fixture", GROQ_MODEL: "fixture-model", MISTRAL_API_KEY: "fixture",
+    GEMINI_API_KEY: "fixture", GEMINI_MODEL: "fixture-model",
+  });
+  const response = await httpRequest(worker, env, "/api/parse-prompt", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+    body: JSON.stringify({ raw_text: "c 1tr", target: "telegram", accounts: [], people: [], categories: [] }),
+  });
+  const result = JSON.parse(response.text);
+  assert.equal(response.status, 200);
+  assert.match(result.parsed_prompt, /chuyển 1,000,000/);
+  assert.match(result.provider, /groq: HTTP 429/);
+  assert.match(result.provider, /mistral: request failed/);
+  assert.match(result.provider, /gemini: timeout/);
+  assert.ok(!response.text.includes(sentinel));
+  assert.equal(network.calls.length, 3);
+  assert.ok(!binding.log.some((entry) => entry.write));
 });
 
 test("OAuth discovery metadata and dynamic registration are unchanged", async () => {

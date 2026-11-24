@@ -117,8 +117,28 @@ test("dependency-injected feature modules never import infrastructure directly",
   }
 });
 
+test("transport modules use injected services, not ledger or infrastructure internals", () => {
+  for (const [file, edges] of graph) {
+    if (!inDir(file, "telegram") && !inDir(file, "http/routes")) continue;
+    for (const edge of edges) {
+      assert.ok(!inDir(edge, "ledger") && !inDir(edge, "infrastructure"), `${file} -> ${edge} must be injected`);
+    }
+  }
+});
+
+test("transport modules do not own finance SQL", () => {
+  const financeSql = /\b(?:from|join|into|update)\s+(?:public\.)?(?:transactions|accounts|people|categories|shops|cashback_entries|cashback_rules|batch_items|batches|v_(?:account|person|card|transactions)_[a-z_]*)\b/i;
+  for (const file of files.map(rel)) {
+    if (!inDir(file, "telegram") && !inDir(file, "http/routes")) continue;
+    const source = stripComments(fs.readFileSync(path.join(srcDir, file), "utf8"));
+    assert.ok(!financeSql.test(source), `${file} contains financial SQL`);
+  }
+});
+
 test("extracted modules carry the Purpose/Owns/Dependencies/Invariants header", () => {
-  const extracted = files.map(rel).filter((file) => inDir(file, "ledger") || inDir(file, "core") || inDir(file, "infrastructure") || file === "mcp/protocol.mjs");
+  const extracted = files.map(rel).filter((file) =>
+    ["ledger", "core", "infrastructure", "finance", "telegram", "http", "samsung", "ui", "mcp"].some((dir) => inDir(file, dir))
+  );
   assert.ok(extracted.length >= 10, `expected the Phase 1 modules, found ${extracted.length}`);
   for (const file of extracted) {
     const header = fs.readFileSync(path.join(srcDir, file), "utf8").slice(0, 2500);

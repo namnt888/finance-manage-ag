@@ -1,0 +1,81 @@
+/**
+ * Purpose: Dispatch the remaining legacy finance tool operations.
+ * Owns: Context/alias operations and service routing for legacy tool names.
+ * Dependencies: Injected finance services, query adapter and sheet sync.
+ * Invariants: No transport dependency; operation names and existing confirmation policies are unchanged.
+ */
+import { BridgeError } from "../core/errors.mjs";
+
+export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, reads, reconciliation, admin }) {
+  const { getFinanceHealth, getFinanceStatement, getFinanceCreditPayCoverage, getFinanceDataQuality,
+    getFinanceSnapshot, getFinanceTransactions } = reads;
+  const { setAccountOpeningBalance } = reconciliation;
+  const { getAdminAuditLog, listAdminRecords, updateAdminRecord } = admin;
+  async function executeLegacyTool(env, toolName, args = {}) {
+    if (toolName === "get_finance_context") {
+      const [accounts, people, categories, shops, learned_aliases] = await Promise.all([
+        queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
+        queryNeon(env, "SELECT name, label FROM public.people ORDER BY name"),
+        queryNeon(env, "SELECT id, name, code FROM public.categories ORDER BY name"),
+        queryNeon(env, "SELECT id, name FROM public.shops ORDER BY name"),
+        queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
+      ]);
+      return {
+        accounts,
+        people,
+        categories,
+        shops,
+        learned_aliases,
+        conventions: {
+          internal_transfer: "Use type='transfer' (or expense/income legs), category_name='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
+          yield_withdraw: "Submit expense on Yield Pocket (e.g. 'Vpbank Premier') -> RPC auto-creates 2 legs ('Rút ... -> ...' & 'Từ ... chuyển sang')",
+          card_repay: "Transfer from Bank (expense) + Income on Credit Card, category_name='Internal Transfer'",
+          category_required: "Every transaction MUST have a valid category_name (never NULL)",
+        },
+      };
+    }
+    if (toolName === "save_learned_alias") {
+      const alias = String(args.alias || "").trim().toLowerCase();
+      const targetName = String(args.target_name || "").trim();
+      const targetType = String(args.target_type || "account").trim().toLowerCase();
+      if (!alias || !targetName) throw new Error("alias and target_name are required");
+      await queryNeon(
+        env,
+        `INSERT INTO public.agent_aliases (alias, target_type, target_name, notes, updated_at)
+       VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (alias) DO UPDATE SET
+         target_type = EXCLUDED.target_type,
+         target_name = EXCLUDED.target_name,
+         notes = EXCLUDED.notes,
+         updated_at = now()`,
+        [alias, targetType, targetName, args.notes || "Learned from chat"]
+      );
+      return { status: "saved", alias, target_type: targetType, target_name: targetName };
+    }
+    if (toolName === "get_finance_health") return await getFinanceHealth(env);
+    if (toolName === "get_finance_statement") return await getFinanceStatement(env, args);
+    if (toolName === "get_finance_credit_pay_coverage") return await getFinanceCreditPayCoverage(env, args);
+    if (toolName === "get_finance_data_quality") return await getFinanceDataQuality(env, args);
+    if (toolName === "set_account_opening_balance") return await setAccountOpeningBalance(env, args);
+    if (toolName === "get_finance_admin_audit") return await getAdminAuditLog(env, args);
+    if (toolName === "get_finance_accounts") return await listAdminRecords(env, "account", args);
+    if (toolName === "update_finance_account") return await updateAdminRecord(env, "account", args);
+    if (toolName === "get_finance_cashback_rules") return await listAdminRecords(env, "cashback_rule", args);
+    if (toolName === "update_finance_cashback_rule") return await updateAdminRecord(env, "cashback_rule", args);
+    if (toolName === "get_finance_people") return await listAdminRecords(env, "person", args);
+    if (toolName === "update_finance_person") return await updateAdminRecord(env, "person", args);
+    if (toolName === "get_finance_deploy_configs") return await listAdminRecords(env, "deploy_config", args);
+    if (toolName === "update_finance_deploy_config") return await updateAdminRecord(env, "deploy_config", args);
+    if (toolName === "get_finance_snapshot") {
+      return await getFinanceSnapshot(env, args);
+    }
+    if (toolName === "get_finance_transactions") {
+      return await getFinanceTransactions(env, args);
+    }
+    if (toolName === "sync_person_sheet") {
+      return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
+    }
+    throw new BridgeError("UNKNOWN_TOOL", `Unknown tool: ${toolName}`);
+  }
+  return executeLegacyTool;
+}

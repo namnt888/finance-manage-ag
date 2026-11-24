@@ -142,6 +142,22 @@ test("/trace VIB reconciles against the DB without AI or writes", async () => {
   expectGolden("telegram.trace_vib", traffic);
 });
 
+for (const [command, expected] of [
+  ["/debts", /Không có công nợ nào đang mở/],
+  ["/today", /5 giao dịch gần nhất/],
+  ["/recent", /5 giao dịch gần nhất/],
+]) {
+  test(`${command} returns the deterministic fixture without AI`, async () => {
+    const traffic = await runDeterministicCommand(command);
+    const reply = traffic.find((entry) => entry.method === "sendMessage");
+    assert.match(reply.text, expected);
+    if (command !== "/debts") {
+      assert.match(reply.text, /e1000000-0000-4000-8000-000000000002/);
+      assert.match(reply.text, /e1000000-0000-4000-8000-000000000001/);
+    }
+  });
+}
+
 test("/undo asks for confirmation with the latest posted transaction and writes nothing", async () => {
   const traffic = await runDeterministicCommand("/undo");
   const reply = traffic.find((entry) => entry.method === "sendMessage");
@@ -183,6 +199,40 @@ test("all providers returning 429/503 degrade to a compact fallback without leak
   for (const entry of traffic) assert.ok(!String(entry.text).includes(PROVIDER_SENTINEL), "provider payload must never reach Telegram");
   assert.equal(ledgerWrites(binding).length, 0);
   expectGolden("telegram.provider_outage", { provider_hosts: providerHosts, traffic });
+});
+
+test("provider timeouts return the compact fallback without exposing error details", async () => {
+  network.restore();
+  network = installFetchRecorder([
+    telegramRoute(),
+    { match: isProviderCall, respond: () => { throw new DOMException(PROVIDER_SENTINEL, "TimeoutError"); } },
+  ]);
+  const { env, binding } = createFixtureEnv();
+  await sendUpdate(env, textUpdate("chi 50k an trua"));
+
+  assert.equal(network.calls.filter(isProviderCall).length, 3);
+  const traffic = telegramTraffic(network.calls);
+  assert.match(traffic.at(-1).text, /AI Agent đang tạm quá tải/);
+  assert.ok(traffic.every((entry) => !String(entry.text).includes(PROVIDER_SENTINEL)));
+  assert.equal(ledgerWrites(binding).length, 0);
+});
+
+test("natural-language transaction claims require a selected finance tool and cannot write without approval", async () => {
+  network.restore();
+  network = installFetchRecorder([
+    telegramRoute(),
+    { match: isProviderCall, respond: () => Response.json({ choices: [{ message: { role: "assistant", content: "Đã lưu giao dịch" } }] }) },
+  ]);
+  const { env, binding } = createFixtureEnv();
+  await sendUpdate(env, textUpdate("chi 50k an trua"));
+  const providers = network.calls.filter(isProviderCall);
+  assert.ok(providers.length >= 2, "the agent must request grounding again after a tool-free answer");
+  assert.ok(providers.every((call) =>
+    JSON.parse(call.body).tools.some((tool) => tool.function.name === "submit_finance_transaction")));
+  const traffic = telegramTraffic(network.calls);
+  assert.match(traffic.at(-1).text, /AI Agent đang tạm quá tải/);
+  assert.ok(traffic.every((entry) => !String(entry.text).includes("Đã lưu giao dịch")));
+  assert.equal(ledgerWrites(binding).length, 0);
 });
 
 test("legacy callback cannot cancel an unsigned action on either click", async () => {
