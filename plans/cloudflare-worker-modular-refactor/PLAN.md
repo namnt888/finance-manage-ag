@@ -1,6 +1,6 @@
 # Finance Bridge Modular Refactor Plan
 
-> Status: `COMPLETE — 4 / 4 phases`
+> Status: `CORE COMPLETE; PHASE 5 FOLLOW-UP READY`
 > Owner: Finance OS Bridge
 > Strategy: Strangler Fig refactor — no big-bang rewrite
 
@@ -369,6 +369,14 @@ Do not enforce limits with a hard failure until the first extraction wave proves
 3. Add end-to-end Telegram simulator corpus and production-safe rollout checks.
 4. Standardize observability, structured errors, version metadata and rollback.
 5. Goal: prove the modular Worker is safer to operate, not merely smaller.
+
+### Sprint 5 — Follow-up domain safety (extension after core completion)
+
+1. `Phase 5A — Scheduler safety`: fail closed when settings are unavailable and commit the monthly service transfer as one atomic logical transfer.
+2. `Phase 5B — Auto-Pay decomposition`: split `autopay_cycle.mjs` into schemas, resolver, cycle service, Telegram/cron and payment modules without changing behavior.
+3. `Phase 5C — Analytics decomposition`: split `fullpower.mjs` by read domain while preserving all MCP operation names and schemas.
+
+Each subphase is a separate branch and PR. Phase 5A is a reviewed financial-behavior fix; Phase 5B/5C are behavior-preserving extractions.
 
 ## 11. Definition of done for the whole refactor
 
