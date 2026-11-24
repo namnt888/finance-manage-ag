@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createAutopayCycleTools, getVnDateParts, roundUpTopup } from "../src/autopay_cycle.mjs";
+import { createAutopayCycleTools, getVnDateParts, roundUpTopup } from "../src/autopay/index.mjs";
 import { executeSqlTransaction, queryPrimary } from "../src/infrastructure/database/repository.mjs";
 import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
 

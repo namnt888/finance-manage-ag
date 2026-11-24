@@ -5,7 +5,7 @@
  * Dependencies: Injected primary query; SQLite/libSQL expressions.
  * Invariants: A changed statement, missing leg or concurrent payment aborts the whole batch.
  */
-import { PublicError } from "./core/errors.mjs";
+import { PublicError } from "../core/errors.mjs";
 const cycleSelect = `SELECT c.id,c.cycle_month,c.cluster_name,c.source_bank_id,c.status,c.due_date,a.name AS bank_name
   FROM public.card_autopay_cycles c JOIN public.accounts a ON a.id=c.source_bank_id WHERE c.id=$1`;
 // Match discoverCardClusters' posted card-income coverage, including manually recorded repayments.

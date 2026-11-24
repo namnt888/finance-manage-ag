@@ -112,7 +112,7 @@ Các tool diagnostics/admin bổ sung:
   - Bổ sung `delete_finance_account` (xoá cứng account chưa có giao dịch + xoá file Obsidian trên GitHub qua `bridges/cloudflare-worker/src/obsidian_sync.mjs`), `get_card_autopay_cycles`, `upsert_card_autopay_batch`.
   - Bổ sung `seal_account_reconciliation` để chốt số dư/cụm thẻ, lưu `reconciliation_checkpoints`, khóa transaction đã đối soát và bảo vệ update/delete bằng `LOCKED_RECONCILED_TXN`.
   - Auto-sync Obsidian notes lên GitHub khi tạo/xoá account/person (`FINANCE_GITHUB_TOKEN`).
-- **Card Auto-Pay 3-Stage Cycle & Telegram Bot (`bridges/cloudflare-worker/src/autopay_cycle.mjs`, `system_automation.mjs`):**
+- **Card Auto-Pay 3-Stage Cycle & Telegram Bot (`bridges/cloudflare-worker/src/autopay/` (index/cycle_resolver/cycle_service/telegram/cron/payment_service), `system_automation.mjs`):**
   - Bảng mới trong `database/d1/01_schema.sql`: `card_autopay_cycles`, `card_autopay_items`.
   - No-Silent-Card Rule (luôn hiện tất cả cụm thẻ kể cả dư nợ = 0), tự động chuyển kỳ tương lai (không tính ngày quá khứ), phát hiện Direct Card Pay (`auto_paid_detected`).
   - Lệnh `/autopay` trên Telegram hiển thị dạng Card UI từng cụm + Batch Input Wizard 0-token (nhập liên tục hoặc đánh dấu `= 0`).

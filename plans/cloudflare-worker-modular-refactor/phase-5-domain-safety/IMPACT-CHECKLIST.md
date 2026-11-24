@@ -15,10 +15,13 @@
 
 ## 5B Auto-Pay
 
-- [ ] tool schemas and aliases unchanged
-- [ ] Telegram and MCP cycle resolver parity
-- [ ] 08/17 cron state machine unchanged
-- [ ] payment/receipt/bookkeeping atomicity unchanged
+- [x] tool schemas and aliases unchanged (golden tool definitions, 46 tools, `fnv1a-6655eb31`)
+- [x] Telegram and MCP cycle resolver parity (single `cycle_resolver.mjs` used by both)
+- [x] 08/17 cron state machine unchanged (golden DML + messages)
+- [x] payment/receipt/bookkeeping atomicity unchanged (`payment_service.mjs` moved without code change; ledger tests)
+- [x] Telegram `/autopay`, `/batch` and callbacks call no AI provider; `autopay/telegram.mjs` owns no SQL
+- [x] callers rewired: `index.js`, `system_automation.mjs`, `telegram/approvals.mjs`, tests; old modules deleted
+- [x] no migration, no new MCP tool or connector
 
 ## 5C Analytics
 
@@ -35,4 +38,7 @@
 - [x] live-primary MCP smoke is read-only through local Wrangler; no production deploy
 - [x] independent read-only review APPROVE for 5A (`6fb2d69`); no unresolved P0/P1
 - [x] no migration
-- [ ] merge after approval without violating the no-production-deploy requirement (main merge currently triggers deployment)
+- [x] 5A merged (#19, `30b7cba`)
+- [x] no live Turso writes, real GAS/Telegram/provider call or migration in 5B tests
+- [x] 5B full tests, dry-run and local read-only smoke pass
+- [ ] 5B independent review approval and merge

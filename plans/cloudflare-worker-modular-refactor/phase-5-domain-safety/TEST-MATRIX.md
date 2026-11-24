@@ -48,6 +48,34 @@ Full logs are session-local, not repository artifacts. MCP smoke used an isolate
 - mixed-cycle completion/reversal identical,
 - simulator unchanged.
 
+### 5B results
+
+Characterization first: `tests/phase5-autopay.test.mjs` and `tests/fixtures/phase5-autopay-golden.json` were committed
+(`197ddef`) against the pre-split `autopay_cycle.mjs`, then the split had to reproduce the 76-step transcript exactly
+(tool results, every Telegram send/edit with keyboards, every DML statement and parameter, read counts, final
+cycle/item state).
+
+| Requirement | Evidence | Result |
+|---|---|---|
+| Cluster resolution (shared bank, parent-inherited due day, account-number link, Mom banks, standalone, due-day 31 clamp, inactive/no-due excluded) | `get *`, `discover clusters 2027-02` golden steps | PASS |
+| VCB Signature `from_due_date=2026-11-23` → `2026-12-15` | golden + coverage assertion; `phase1-telegram` `/batch vcb visa` | PASS |
+| Root/items/entries/cards aliases, null aliases, source aliases, validation errors; previews write nothing | 18 `preview`/`error` golden steps | PASS |
+| 08:00 T-10, T-1, T-0 and 17:00 transitions, funded skip, chat fallback, missing bot token | 10 `cron` golden steps | PASS |
+| Telegram callback idempotency (funded/skip/exec double click), wizard, overview | 33 `callback`/`text`/`session`/`overview` steps | PASS |
+| Mixed-cycle reopen, payment rollback, 17:00 replay | `phase2-ledger` Auto-Pay tests | PASS |
+| Tool schemas / fingerprint | `phase1-contract` golden; smoke `fnv1a-6655eb31`, 46 tools | PASS |
+| Simulator `all` / `autopay_batch` | `phase4-simulator`; smoke `database_touched=false` | PASS |
+| Module boundaries | `architecture.test.mjs` Auto-Pay import + no-SQL guards | PASS |
+
+| Command | Result |
+|---|---|
+| `node --test --test-force-exit tests/*.test.mjs` | **286/286** |
+| Focused: `phase5-autopay`, `phase2-ledger`, `phase1-telegram`, `phase1-contract`, `phase4-simulator`, `reviewed-mutations`, `phase5-scheduler`, `architecture` | **149/149** |
+| `pnpm exec wrangler deploy --dry-run` | PASS, 878.64 KiB / gzip 189.74 KiB |
+| Local Wrangler MCP smoke (initialize → tools/list → ping → database status → health, Auto-Pay read + `confirm=false` preview) | PASS; Turso connected, fallback false, 17 live clusters read |
+
+All writes ran against in-memory SQLite/D1. Live Turso writes = **0**; no real Telegram, GAS or provider call.
+
 ## 5C Analytics split
 
 - 46 tool count and fingerprints unchanged,

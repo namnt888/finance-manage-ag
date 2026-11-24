@@ -15,15 +15,19 @@
 - Live writes: **0**. Scheduler test data exists only in isolated, closed in-memory fixtures. No real GAS/Telegram/provider call, migration or production deployment.
 - Compatibility: no MCP schemas/names/response changes, no fourth connector, no Auto-Pay or analytics extraction.
 - Rollback: revert the 5A code commit via a separately reviewed branch; do not delete committed transfer legs or cycle claims. Reconcile any uncertain outcome using its existing key before another write.
-- Merge: pending; not performed. The current workflow deploys automatically on a `main` merge, so merge remains held without explicit production-deployment authorization.
+- Merge: merged by the user as PR #19, merge commit `30b7cba`.
 
 ## 5B Auto-Pay split
 
-- PR:
-- Review:
-- Tests:
-- Line delta:
-- Merge:
+- Branch: `refactor/phase-5b-autopay-split`, from `main` at `30b7cba`.
+- PR: pending.
+- Review: pending.
+- Characterization: `197ddef` captured a 76-step golden from the pre-split module; the split reproduces it exactly.
+- Tests: full **286/286**, focused **149/149**; dry-run passed; local read-only Live Turso smoke passed (46 tools, `fnv1a-6655eb31`, simulator isolated, Auto-Pay preview `confirmation_required`).
+- Line delta: `autopay_cycle.mjs` 1,307 lines → 6 modules of 50–574 lines (1,455 total including headers and handler contracts); `autopay_payment.mjs` moved to `autopay/payment_service.mjs` unchanged. The 1,307-line legacy budget was removed; every Auto-Pay module is under the 800-line default. `index.js` stays at 298 lines.
+- Compatibility: same tool names, schemas, aliases, response shapes, Telegram texts/keyboards, DML order and state machine. No migration or fourth connector.
+- Live writes: **0**.
+- Merge: pending review.
 
 ## 5C Analytics split
 
@@ -35,6 +39,6 @@
 
 ## Final
 
-- Total Phase 5 status: **0/3 merged**; 5A implemented and independently approved, merge held by the no-deploy requirement; 5B/5C not started. Core P1–P4 remain **100%**.
-- Production deployment: not performed or authorized.
+- Total Phase 5 status: **1/3 merged** (5A); 5B implemented and in review; 5C not started. Core P1–P4 remain **100%**.
+- Production deployment by this agent: not performed.
 - MCP connector count: 3

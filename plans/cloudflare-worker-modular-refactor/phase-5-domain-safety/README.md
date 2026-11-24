@@ -1,13 +1,13 @@
 # Phase 5 — Follow-up Domain Safety
 
-> Status: `5A IMPLEMENTED / REVIEW APPROVED — MERGE HELD (NO DEPLOY); 5B–5C NOT STARTED`
+> Status: `5A MERGED (#19, 30b7cba); 5B IMPLEMENTED — IN REVIEW; 5C NOT STARTED`
 > Core Phases 1–4: `DONE — 100%`
 > Branches:
 > - `refactor/phase-5a-scheduler-safety`
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
-Phase 5A is implemented and independently approved in PR #19. Merge it first with explicit production-deploy authorization. Phase 5B and 5C start from the resulting `main`; they are behavior-preserving extraction only.
+Phase 5A merged in PR #19 (`30b7cba`). Phase 5B and 5C start from the resulting `main`; they are behavior-preserving extraction only.
 
 ## Objective
 
@@ -50,6 +50,25 @@ autopay/
 ```
 
 Keep tool names, inputs, outputs and state machine unchanged.
+
+### 5B implemented layout
+
+The implementation prompt's layout is authoritative: cluster discovery lives in `cycle_resolver.mjs` (no separate
+`cluster_service.mjs`) and `index.mjs` is the composition root.
+
+| Module | Owns |
+|---|---|
+| `autopay/schemas.mjs` | Zod validators, the two JSON tool definitions, `VALIDATION_ERROR` formatter |
+| `autopay/cycle_resolver.mjs` | Vietnam date helpers, due-date clamping, card→bank linking, month and upcoming cluster discovery (read-only) |
+| `autopay/cycle_service.mjs` | Table guard, cycle rows, `get`/`upsert` handlers, funded/skipped/notified-stage transitions |
+| `autopay/payment_service.mjs` | Moved unchanged from `autopay_payment.mjs`: statement-bound payment legs, guards and bookkeeping |
+| `autopay/telegram.mjs` | Message/keyboard formatters, VND parsing, `autopay_*` callbacks and the batch wizard (no SQL, no AI) |
+| `autopay/cron.mjs` | Default chat resolution and the 08:00 / 17:00 stage orchestration |
+| `autopay/index.mjs` | `createAutopayCycleTools` facade with the pre-split return shape; re-exports `getVnDateParts`, `roundUpTopup` |
+
+`src/autopay_cycle.mjs` and `src/autopay_payment.mjs` were deleted after the characterization golden passed against
+the new modules. Architecture tests restrict `autopay/*` to `core/*`, `zod` and Auto-Pay siblings, and forbid finance SQL
+in `autopay/telegram.mjs` and `autopay/cron.mjs`.
 
 ## Subphase 5C — Analytics/fullpower split
 

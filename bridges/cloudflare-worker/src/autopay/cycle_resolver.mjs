@@ -1,0 +1,259 @@
+/**
+ * Purpose: Resolve which credit cards form an Auto-Pay cluster and when that cluster is due.
+ * Owns: Vietnam-time date helpers, due-date clamping, card→source-bank linking, cluster discovery for one payment-due
+ * month and the upcoming (current + next month) view shared by MCP and Telegram /autopay and /batch.
+ * Dependencies: Injected primary query only; no Telegram, ledger, MCP or infrastructure imports.
+ * Invariants: Read-only. cycle_month is the payment-due month (YYYY-MM); due_date is YYYY-MM-DD clamped to the month's
+ * last day. Saved cycle/item rows and posted card income only annotate the computed clusters; cluster keys are
+ * `<bank id | STANDALONE_<card id>>_DUE<dd>` and ordering is stable.
+ */
+export const ZERO_DEBT_NOTE = "Không có dư nợ kỳ này (💡 nhớ vô app check lại)";
+export function roundUpTopup(exactShortfall) {
+  const val = Number(exactShortfall || 0);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  if (val < 100000) return Math.ceil(val / 10000) * 10000;
+  return Math.ceil(val / 100000) * 100000;
+}
+export function getVnDateParts(now = new Date()) {
+  const vn = new Date(now.getTime() + 7 * 3600 * 1000);
+  const year = vn.getUTCFullYear();
+  const month = vn.getUTCMonth() + 1;
+  const day = vn.getUTCDate();
+  const pad = (n) => String(n).padStart(2, "0");
+  return {
+    year,
+    month,
+    day,
+    cycleMonth: `${year}-${pad(month)}`,
+    isoDate: `${year}-${pad(month)}-${pad(day)}`,
+  };
+}
+
+export function addDaysIso(isoDate, deltaDays) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+export function nextMonthTag(cycleMonth) {
+  const [y, m] = cycleMonth.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+export function clampDueDate(cycleMonth, dueDay) {
+  const [y, m] = cycleMonth.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const clamped = Math.min(Math.max(1, Number(dueDay)), lastDay);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${y}-${pad(m)}-${pad(clamped)}`;
+}
+
+export function normText(s) {
+  return String(s || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .trim();
+}
+
+export function findLinkedBankForCard(card, banks) {
+  const rootBanks = banks.filter((b) => !b.parent_id);
+  if (card.account_number) {
+    const byAccNum = rootBanks.find((b) => b.account_number && String(b.account_number).trim() === String(card.account_number).trim());
+    if (byAccNum) return byAccNum;
+  }
+  const cname = normText(card.name);
+  const isMom = /\bmom\b/.test(cname);
+  const bankPrefixes = [
+    { match: /\bvib\b/, bank: isMom ? "vib mom" : "vib" },
+    { match: /\bvpbank\b|\bvpb\b/, bank: "vpbank" },
+    { match: /\bmsb\b/, bank: isMom ? "msb mom" : "msb" },
+    { match: /\bshinhan\b/, bank: "shinhan" },
+    { match: /\btechcombank\b|\btcb\b/, bank: isMom ? "techcombank - mom" : "techcombank - nam" },
+    { match: /\bvcb\b/, bank: "vcb salad" },
+    { match: /\bacb\b/, bank: "acb" },
+    { match: /\bsacombank\b/, bank: "sacombank" },
+    { match: /\bmbb\b/, bank: "mbb bank" },
+  ];
+  for (const rule of bankPrefixes) {
+    if (rule.match.test(cname)) {
+      const found = rootBanks.find((b) => normText(b.name) === rule.bank);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds the read-only cluster resolver.
+ * discoverCardClusters(env, cycleMonth): clusters for one payment-due month (YYYY-MM).
+ * discoverUpcomingClusters(env, explicitMonth, now, fromDueDate): explicit month, or the current month with clusters
+ * already past the anchor date (fromDueDate or today in Vietnam) replaced by their next-month cycle.
+ */
+export function createCycleResolver({ queryPrimary }) {
+  async function discoverCardClusters(env, cycleMonth) {
+    const [cards, banks, balances, savedCycles, savedItems, cardIncomes] = await Promise.all([
+      queryPrimary(env, "SELECT id, name, parent_id, billing_day, payment_due_day, account_number FROM public.accounts WHERE type = 'credit_card' AND is_active = 1 ORDER BY name"),
+      queryPrimary(env, "SELECT id, name, parent_id, account_number FROM public.accounts WHERE type = 'bank' AND is_active = 1 ORDER BY name"),
+      queryPrimary(env, "SELECT account_id, account_name, type, own_balance, available_balance, effective_credit_limit FROM public.v_account_available_balance WHERE is_active = 1"),
+      queryPrimary(env, "SELECT * FROM public.card_autopay_cycles WHERE cycle_month = $1", [cycleMonth]).catch(() => []),
+      queryPrimary(
+        env,
+        `SELECT i.* FROM public.card_autopay_items i
+         JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+         WHERE c.cycle_month = $1`,
+        [cycleMonth],
+      ).catch(() => []),
+      queryPrimary(
+        env,
+        `SELECT account_id, SUM(amount) AS paid_amount
+         FROM public.transactions
+         WHERE status = 'posted' AND type = 'income' AND substr(occurred_at, 1, 7) = $1
+         GROUP BY account_id`,
+        [cycleMonth],
+      ).catch(() => []),
+    ]);
+
+    const paidByCardId = new Map(cardIncomes.map((r) => [r.account_id, Number(r.paid_amount || 0)]));
+
+    const cardById = new Map(cards.map((c) => [c.id, c]));
+    const balById = new Map(balances.map((b) => [b.account_id, b]));
+    const cycleByKey = new Map(savedCycles.map((c) => [c.cluster_key, c]));
+    const itemsByCycleId = new Map();
+    for (const item of savedItems) {
+      if (!itemsByCycleId.has(item.cycle_id)) itemsByCycleId.set(item.cycle_id, new Map());
+      itemsByCycleId.get(item.cycle_id).set(item.card_account_id, item);
+    }
+
+    const clusterMap = new Map();
+    for (const card of cards) {
+      const parentCard = card.parent_id ? cardById.get(card.parent_id) : null;
+      const dueDay = Number(card.payment_due_day || parentCard?.payment_due_day || 0);
+      if (!dueDay) continue;
+      const linkedBank = findLinkedBankForCard(card, banks);
+      const bankKey = linkedBank ? linkedBank.id : `STANDALONE_${card.id}`;
+      const clusterKey = `${bankKey}_DUE${String(dueDay).padStart(2, "0")}`;
+      if (!clusterMap.has(clusterKey)) {
+        clusterMap.set(clusterKey, {
+          cluster_key: clusterKey,
+          source_bank: linkedBank || null,
+          payment_due_day: dueDay,
+          due_date: clampDueDate(cycleMonth, dueDay),
+          cards: [],
+        });
+      }
+      clusterMap.get(clusterKey).cards.push(card);
+    }
+
+    const clusters = [];
+    for (const raw of clusterMap.values()) {
+      const saved = cycleByKey.get(raw.cluster_key) || null;
+      const savedItemMap = saved ? (itemsByCycleId.get(saved.id) || new Map()) : new Map();
+      const clusterName = saved?.cluster_name || (
+        raw.cards.length > 1
+          ? `Cụm ${raw.cards.length} thẻ ${raw.source_bank ? raw.source_bank.name : raw.cards[0].name}`
+          : raw.cards[0].name
+      );
+
+      const cardDetails = raw.cards.map((card) => {
+        const bal = balById.get(card.id);
+        const utilizedDebt = bal
+          ? Math.max(0, Math.round(Number(bal.effective_credit_limit || 0) - Number(bal.available_balance || 0)))
+          : 0;
+        const savedItem = savedItemMap.get(card.id) || null;
+        const statementAmount = savedItem ? Number(savedItem.statement_amount || 0) : 0;
+        const hasStatement = Boolean(savedItem);
+        const paidInMonth = Number(paidByCardId.get(card.id) || 0);
+        const autoPaidDetected = statementAmount > 0 && paidInMonth >= statementAmount;
+        return {
+          card_account_id: card.id,
+          card_name: card.name,
+          statement_amount: statementAmount,
+          has_statement: hasStatement,
+          utilized_debt_db: utilizedDebt,
+          paid_in_month: paidInMonth,
+          auto_paid_detected: autoPaidDetected,
+          item_status: autoPaidDetected ? "paid" : (savedItem?.status || "pending"),
+          bank_out_txn_id: savedItem?.bank_out_txn_id || null,
+          card_in_txn_id: savedItem?.card_in_txn_id || null,
+          zero_debt_reminder: statementAmount <= 0 ? ZERO_DEBT_NOTE : null,
+        };
+      });
+
+      const totalBatch = saved
+        ? cardDetails.reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
+        : 0;
+      const remainingUnpaid = saved
+        ? cardDetails.filter((c) => !c.auto_paid_detected && c.item_status !== "paid").reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
+        : 0;
+      const allDirectPaid = totalBatch > 0 && remainingUnpaid === 0;
+      const effectiveStatus = allDirectPaid ? "completed" : (saved?.status || "missing_batch");
+      const bankBal = raw.source_bank ? balById.get(raw.source_bank.id) : null;
+      const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
+      const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
+      const bankYieldBalance = Math.max(0, bankAvailableBalance - bankOwnBalance);
+      const exactShortfall = remainingUnpaid > 0 ? Math.max(0, Math.round(remainingUnpaid - bankOwnBalance)) : 0;
+      const roundedShortfall = roundUpTopup(exactShortfall);
+
+      clusters.push({
+        cycle_id: saved?.id || null,
+        cycle_month: cycleMonth,
+        cluster_key: raw.cluster_key,
+        cluster_name: clusterName,
+        source_bank_id: raw.source_bank?.id || null,
+        source_bank_name: raw.source_bank?.name || null,
+        payment_due_day: raw.payment_due_day,
+        due_date: raw.due_date,
+        status: effectiveStatus,
+        all_direct_paid: allDirectPaid,
+        remaining_unpaid_amount: remainingUnpaid,
+        total_amount: totalBatch,
+        bank_own_balance: bankOwnBalance,
+        bank_yield_balance: bankYieldBalance,
+        bank_available_balance: bankAvailableBalance,
+        exact_shortfall: exactShortfall,
+        rounded_shortfall: roundedShortfall,
+        funded_confirmed_at: saved?.funded_confirmed_at || null,
+        completed_at: saved?.completed_at || null,
+        last_notified_stage: saved?.last_notified_stage || null,
+        cards: cardDetails,
+      });
+    }
+
+    clusters.sort((a, b) => a.payment_due_day - b.payment_due_day || a.cluster_name.localeCompare(b.cluster_name));
+    return clusters;
+  }
+
+  async function discoverUpcomingClusters(env, explicitMonth = null, now = new Date(), fromDueDate = null) {
+    const nowVn = getVnDateParts(now);
+    const anchorIsoDate = fromDueDate || nowVn.isoDate;
+    const curMonth = anchorIsoDate.slice(0, 7);
+    const vn = { ...nowVn, isoDate: anchorIsoDate, cycleMonth: curMonth };
+    if (explicitMonth) {
+      return {
+        displayLabel: explicitMonth,
+        clusters: await discoverCardClusters(env, explicitMonth),
+      };
+    }
+    const nxtMonth = nextMonthTag(curMonth);
+    const [curClusters, nxtClusters] = await Promise.all([
+      discoverCardClusters(env, curMonth),
+      discoverCardClusters(env, nxtMonth),
+    ]);
+    const nxtByKey = new Map(nxtClusters.map((c) => [c.cluster_key, c]));
+    const merged = curClusters.map((c) => {
+      if (c.due_date < anchorIsoDate && nxtByKey.has(c.cluster_key)) {
+        return nxtByKey.get(c.cluster_key);
+      }
+      return c;
+    });
+    merged.sort((a, b) => a.due_date.localeCompare(b.due_date) || a.cluster_name.localeCompare(b.cluster_name));
+    return { displayLabel: `Từ ${anchorIsoDate}`, clusters: merged };
+  }
+
+  return { discoverCardClusters, discoverUpcomingClusters };
+}
