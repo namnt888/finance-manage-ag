@@ -131,7 +131,7 @@ const SYSTEM_AUTO = createSystemAutomation({
   config,
   queryPrimary,
   executeSqlTransaction,
-  submitTxn: (env, payload) => LEDGER.submit(env, { ...payload, confirm: true }),
+  submitTxn: (env, payload) => LEDGER.executeOperation(env, "submit_finance_transaction", { ...payload, confirm: true }),
   previewPayment: (env, chatId, msgId, draft, reminderKey) => showPaymentDecision(env, chatId, msgId,
     `${draft.notes} • ${draft.account_name} • ${fmtVnd(draft.amount)} (${draft.type})`,
     { type: "submit_draft", draft, reminderKey }),

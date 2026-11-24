@@ -2,16 +2,43 @@
 
 ## 5A Scheduler safety
 
-| Case | Expected |
+| Case | Expected | Result |
+|---|---|---|
+| No settings record | documented default behavior | PASS; defaults remain read-only until scheduled execution |
+| Settings query throws | no automatic salary/service write; structured scheduler error | PASS; `SYSTEM_SETTINGS_READ_FAILED` |
+| Settings JSON invalid | no automatic write; no silent defaults | PASS; malformed JSON, null, array, primitive and invalid nested types rejected |
+| Settings explicit auto-transfer disabled | no write | PASS; disabled/off-hour behavior unchanged |
+| Service transfer source leg fails | no income leg | PASS; fixture trigger rolls back both legs and claim |
+| Service transfer target resolution fails | atomic operation leaves no partial leg | PASS; no rows or notification |
+| Service transfer target leg fails | no source leg | PASS; fixture trigger rolls back the atomic batch |
+| Retry same cycle | idempotency replay; no duplicate UUIDs | PASS; original UUIDs, no ledger DML or duplicate transfer notice |
+| Concurrent ticks / changed payload | one pair; conflicting cycle key rejected | PASS |
+| Lost commit acknowledgement | keep claim; no blind retry | PASS; `WRITE_OUTCOME_UNKNOWN` then `IDEMPOTENCY_IN_PROGRESS` |
+| Legacy partial transfer / duplicate-check read failure | no automatic repair or unsafe write | PASS |
+| Telegram notification | only after atomic commit | PASS; both rows exist before mocked notification |
+| Balance summary failure | no fabricated balance or repeated transfer | PASS; safe receipt error and original keyed result retained |
+| Wired Worker hourly cron | dispatch through keyed ledger; observable settings error | PASS; isolated D1 and redacted structured event |
+
+### Executed 5A verification
+
+| Gate | Result |
 |---|---|
-| No settings record | documented default behavior |
-| Settings query throws | no automatic salary/service write; structured scheduler error |
-| Settings JSON invalid | no automatic write; no silent defaults |
-| Settings explicit auto-transfer disabled | no write |
-| Service transfer source leg fails | no income leg |
-| Service transfer target resolution fails | atomic operation leaves no partial leg |
-| Retry same cycle | idempotency replay; no duplicate UUIDs |
-| Telegram notification | only after atomic commit |
+| Full Worker suite | **283/283 PASS** |
+| Focused scheduler / ledger / simulator / observability / architecture | **138/138 PASS** |
+| Scheduler regressions | **23/23 PASS**; initial characterization was 2 pass / 12 fail before the fix |
+| `finance_simulate` | `all` and `autopay_batch` PASS, `database_touched=false` |
+| Local authenticated MCP smoke | PASS; 46 tools, `fnv1a-6655eb31`, healthy Turso primary, fallback false, Auto-Pay `confirm=false` |
+| Wrangler deployment dry-run | PASS; no production deployment |
+| Independent review | **APPROVE — No significant issues found**; complete branch diff at `6fb2d69`, no unresolved P0/P1 |
+
+```bash
+cd bridges/cloudflare-worker
+node --test --test-force-exit tests/phase5-scheduler.test.mjs tests/phase2-ledger.test.mjs \
+  tests/phase2-atomic-receipts.test.mjs tests/phase4-simulator.test.mjs \
+  tests/phase4-observability.test.mjs tests/architecture.test.mjs
+```
+
+Full logs are session-local, not repository artifacts. MCP smoke used an isolated local Wrangler instance with credentials loaded from the local environment file without printing them. It exercised reads and `confirm=false` only; no live cron was invoked. The helper and its local state were removed. All scheduler writes and failure injection used in-memory SQLite/D1; no real GAS, Telegram or provider request was sent. Live Turso writes = **0**.
 
 ## 5B Auto-Pay split
 
