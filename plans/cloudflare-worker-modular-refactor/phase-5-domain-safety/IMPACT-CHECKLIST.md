@@ -41,4 +41,4 @@
 - [x] 5A merged (#19, `30b7cba`)
 - [x] no live Turso writes, real GAS/Telegram/provider call or migration in 5B tests
 - [x] 5B full tests, dry-run and local read-only smoke pass
-- [ ] 5B independent review approval and merge
+- [x] 5B independent review approval (APPROVE, #20) — merge held for user (auto-deploy)

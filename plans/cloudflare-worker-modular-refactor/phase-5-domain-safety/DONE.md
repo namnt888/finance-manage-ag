@@ -20,14 +20,14 @@
 ## 5B Auto-Pay split
 
 - Branch: `refactor/phase-5b-autopay-split`, from `main` at `30b7cba`.
-- PR: pending.
-- Review: pending.
+- PR: #20 (`refactor/phase-5b-autopay-split`, commits `197ddef` characterization + `38fbef8` split); CI `test` PASS.
+- Review: independent code-review agent — **APPROVE — No significant issues found** (verified golden passes against the original `30b7cba` module and fails on a mutated copy; full suite 286/286).
 - Characterization: `197ddef` captured a 76-step golden from the pre-split module; the split reproduces it exactly.
 - Tests: full **286/286**, focused **149/149**; dry-run passed; local read-only Live Turso smoke passed (46 tools, `fnv1a-6655eb31`, simulator isolated, Auto-Pay preview `confirmation_required`).
 - Line delta: `autopay_cycle.mjs` 1,307 lines → 6 modules of 50–574 lines (1,455 total including headers and handler contracts); `autopay_payment.mjs` moved to `autopay/payment_service.mjs` unchanged. The 1,307-line legacy budget was removed; every Auto-Pay module is under the 800-line default. `index.js` stays at 298 lines.
 - Compatibility: same tool names, schemas, aliases, response shapes, Telegram texts/keyboards, DML order and state machine. No migration or fourth connector.
 - Live writes: **0**.
-- Merge: pending review.
+- Merge: held for user (merge to `main` auto-deploys production).
 
 ## 5C Analytics split
 
@@ -39,6 +39,6 @@
 
 ## Final
 
-- Total Phase 5 status: **1/3 merged** (5A); 5B implemented and in review; 5C not started. Core P1–P4 remain **100%**.
+- Total Phase 5 status: **1/3 merged** (5A); 5B approved (#20), awaiting user merge; 5C not started. Core P1–P4 remain **100%**.
 - Production deployment by this agent: not performed.
 - MCP connector count: 3
