@@ -7,6 +7,8 @@
 > - `refactor/phase-5b-autopay-split`
 > - `refactor/phase-5c-analytics-split`
 
+Phase 5A is implemented and independently approved in PR #19. Merge it first with explicit production-deploy authorization. Phase 5B and 5C start from the resulting `main`; they are behavior-preserving extraction only.
+
 ## Objective
 
 Close the remaining operational risks found after the four-phase refactor, then reduce the two largest legacy modules without mixing financial-behavior changes and structural extraction in one PR.
