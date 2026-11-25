@@ -236,6 +236,22 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
       if (args.confirm === true) operationArgs.confirm = true;
       else operationArgs.confirm = false;
+      if (operation === "sync_person_sheet" && !operationArgs.confirm) {
+        if (typeof operationArgs.person_name !== "string" || !operationArgs.person_name.trim()
+            || typeof operationArgs.cycle_tag !== "string" || !operationArgs.cycle_tag.trim()) {
+          throw new BridgeError("VALIDATION_ERROR", "sync_person_sheet requires person_name and cycle_tag");
+        }
+        return {
+          operation,
+          preview_only: true,
+          result: {
+            status: "confirmation_required",
+            person_name: operationArgs.person_name,
+            cycle_tag: operationArgs.cycle_tag,
+            message: "No Sheet sync was performed. Confirm to rebuild the Sheet from the current database.",
+          },
+        };
+      }
       return {
         operation,
         preview_only: operationArgs.confirm !== true,

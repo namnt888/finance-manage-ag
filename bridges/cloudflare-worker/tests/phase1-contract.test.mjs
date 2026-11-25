@@ -166,6 +166,30 @@ test("read facade batches status and health; write facade previews without touch
   expectGolden("contract.facades", { read: scrub(read), write_preview_status: preview.result?.status ?? null });
 });
 
+test("sheet sync facade preview never contacts the database or GAS", async () => {
+  const { env, binding } = createFixtureEnv();
+  const preview = await callTool(worker, env, "finance_write", {
+    operation: "sync_person_sheet",
+    arguments: { person_name: "Nobody", cycle_tag: "2026-11", confirm: true },
+    confirm: false,
+  }, { path: "/mcp/write" });
+  assert.equal(preview.preview_only, true);
+  assert.equal(preview.result.status, "confirmation_required");
+  assert.equal(preview.result.person_name, "Nobody");
+  assert.equal(preview.result.cycle_tag, "2026-11");
+  assert.equal(binding.log.length, 0);
+  assert.equal(network.calls.length, 0);
+
+  const confirmed = await callTool(worker, env, "finance_write", {
+    operation: "sync_person_sheet",
+    arguments: { person_name: "Nobody", cycle_tag: "2026-11" },
+    confirm: true,
+  }, { path: "/mcp/write" });
+  assert.equal(confirmed.preview_only, false);
+  assert.equal(confirmed.result.status, "skipped");
+  assert.ok(binding.log.length > 0);
+});
+
 test("finance_simulate scenarios never touch the database, network or providers", async () => {
   const { env, binding } = createFixtureEnv();
   const snapshot = {};
