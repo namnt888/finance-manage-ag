@@ -405,60 +405,18 @@ def generate_vault_snapshot():
         )
         balance["last_reconciliation"] = latest_reconciliation.get(cluster_key)
 
-    vib_names = {
-        "vib max", "vib online 2in1", "vib online 2in1 - mom",
-        "vib super card", "vib travel elite",
-    }
-    real_by_card_cycle = {
-        (str(row.get("account_name") or "").strip().lower(), str(row.get("cycle_tag") or "")):
-        round(float(row.get("real_awarded") or 0))
-        for row in cashback
-    }
-    volunteer_detail = []
-    for tx in recent_txns:
-        notes = str(tx.get("notes") or "")
-        is_installment = tx.get("subtype") == "lent" or any(
-            marker in notes.lower() for marker in ("góp", "trả góp", "installment")
-        )
-        if not is_installment:
-            continue
-        account_name = str(tx.get("account_name") or "")
-        cycle_tag = str(tx.get("debt_cycle_tag") or tx.get("persisted_cycle_tag") or "")
-        shared = round(float(tx.get("amount") or 0) * float(tx.get("cashback_share_percent") or 0) / 100.0)
-        shared += round(float(tx.get("cashback_share_fixed") or 0))
-        is_vib = account_name.strip().lower() in vib_names
-        real = real_by_card_cycle.get((account_name.strip().lower(), cycle_tag), 0) if is_vib else 0
-        cost = max(0, shared - real)
-        volunteer_detail.append({
-            "account_name": account_name,
-            "person_name": tx.get("person_name"),
-            "cycle_tag": cycle_tag,
-            "notes": notes,
-            "principal_installment": round(float(tx.get("amount") or 0)),
-            "shared_cashback": shared,
-            "real_cashback_earned": real,
-            "volunteer_cashback_cost": cost,
-            "is_volunteer_cashback": shared > real,
-            "net_volunteer_balance": real - cost,
-        })
-    savings_interest_offset = sum(
-        round(float(tx.get("amount") or 0))
-        for tx in recent_txns
-        if str(tx.get("type") or "").lower() == "income"
-        and any(marker in str(tx.get("notes") or "").lower()
-                for marker in ("lãi", "interest", "yield", "tiền lời"))
-    )
     volunteer = {
-        "total_principal_installment": sum(row["principal_installment"] for row in volunteer_detail),
-        "total_shared_cashback": sum(row["shared_cashback"] for row in volunteer_detail),
-        "total_real_cashback": sum(row["real_cashback_earned"] for row in volunteer_detail),
-        "total_volunteer_cashback_cost": sum(row["volunteer_cashback_cost"] for row in volunteer_detail),
-        "savings_interest_offset": savings_interest_offset,
-        "net_volunteer_balance": (
-            sum(row["real_cashback_earned"] - row["volunteer_cashback_cost"] for row in volunteer_detail)
-            + savings_interest_offset
-        ),
-        "detail": volunteer_detail,
+        "total_principal_installment": None,
+        "total_shared_cashback": None,
+        "total_real_cashback": None,
+        "total_volunteer_cashback_cost": None,
+        "savings_interest_offset": None,
+        "net_volunteer_balance": None,
+        "detail": [],
+        "data_completeness": "partial",
+        "limitations": [
+            "Snapshot data does not establish transaction-level real cashback or allocated savings interest."
+        ],
     }
 
     snapshot = {

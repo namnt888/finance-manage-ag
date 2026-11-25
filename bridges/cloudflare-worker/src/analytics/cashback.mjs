@@ -8,7 +8,7 @@
 import { CURRENCY, cycleTagArg, intArg, num, shiftMonth, todayVietnam } from "./common.mjs";
 import { summarizeVolunteerCashback } from "./volunteer_cashback.mjs";
 
-export function createCashbackSummary({ queryNeon, runtime }) {
+export function createCashbackSummary({ queryNeon, runtime, getDbBackend }) {
   /**
    * get_finance_cashback_summary. Filters: cycle_tag (exact) or months 1–24 (default 3, ending this VN month),
    * account_name (partial). No pagination; cycles desc then card name. Side effects: none.
@@ -42,90 +42,52 @@ export function createCashbackSummary({ queryNeon, runtime }) {
        ORDER BY cycle_tag DESC, account_name ASC`,
       params
     );
-    const volunteerParams = [...params];
+    const volunteerParams = [];
     const volunteerWhere = ["t.status='posted'", "t.cancelled_at IS NULL"];
     if (args.cycle_tag) {
-      volunteerParams.push(args.cycle_tag);
-      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) = $${volunteerParams.length}`);
+      volunteerParams.push(period.cycle_tag);
+      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) = $${volunteerParams.length}`);
     } else {
       const endMonth = todayVietnam().slice(0, 7);
       const startMonth = shiftMonth(endMonth, -(intArg(args.months, 3, 1, 24) - 1));
       volunteerParams.push(startMonth, endMonth);
-      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= $${volunteerParams.length - 1}`);
-      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= $${volunteerParams.length}`);
+      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= $${volunteerParams.length - 1}`);
+      volunteerWhere.push(`COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= $${volunteerParams.length}`);
     }
     if (args.account_name) {
       volunteerParams.push(`%${String(args.account_name).trim()}%`);
       volunteerWhere.push(`LOWER(a.name) LIKE LOWER($${volunteerParams.length})`);
     }
-    let volunteerTxns = [];
-    try {
-      volunteerTxns = await queryNeon(
-        env,
-        `SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,
+    const hasRealEntryMode = getDbBackend(env) === "postgres";
+    const volunteerTxns = await queryNeon(
+      env,
+      `SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,
                 t.cashback_share_percent,t.cashback_share_fixed,
                 a.name AS account_name,
                 ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,
-                COALESCE(entry.total_real_cashback,0) AS real_awarded
+                ${hasRealEntryMode ? "entry.total_real_cashback" : "NULL"} AS real_awarded
          FROM public.transactions t
          LEFT JOIN public.accounts a ON a.id=t.account_id
-         LEFT JOIN (
+         ${hasRealEntryMode ? `LEFT JOIN (
            SELECT transaction_id, SUM(amount) AS total_real_cashback
            FROM public.cashback_entries
            WHERE LOWER(COALESCE(mode,'virtual'))='real'
            GROUP BY transaction_id
-         ) entry ON entry.transaction_id=t.id
+         ) entry ON entry.transaction_id=t.id` : ""}
          WHERE ${volunteerWhere.join(" AND ")}
+           AND t.type='expense'
            AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')
          ORDER BY t.occurred_at DESC`,
-        volunteerParams,
-      );
-    } catch (error) {
-      if (!/no such column: mode/i.test(String(error?.message || error))) throw error;
-      volunteerTxns = await queryNeon(
-        env,
-        `SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,
-                t.cashback_share_percent,t.cashback_share_fixed,
-                a.name AS account_name,
-                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,
-                0 AS real_awarded
-         FROM public.transactions t
-         LEFT JOIN public.accounts a ON a.id=t.account_id
-         WHERE ${volunteerWhere.join(" AND ")}
-           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')
-         ORDER BY t.occurred_at DESC`,
-        volunteerParams,
-      );
-    }
-    const yieldParams = (() => {
-      if (args.cycle_tag) return [args.cycle_tag, args.cycle_tag];
-      const endMonth = todayVietnam().slice(0, 7);
-      const startMonth = shiftMonth(endMonth, -(intArg(args.months, 3, 1, 24) - 1));
-      return [startMonth, endMonth];
-    })();
-    const yieldIncome = await queryNeon(
-      env,
-      `SELECT COALESCE(SUM(t.amount),0) AS savings_interest_offset
-       FROM public.transactions t
-       WHERE t.status='posted' AND t.cancelled_at IS NULL
-         AND t.type='income'
-         AND (LOWER(COALESCE(t.notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(t.notes,'')) LIKE '%interest%' OR LOWER(COALESCE(t.notes,'')) LIKE '%yield%' OR LOWER(COALESCE(t.notes,'')) LIKE '%tiền lời%')
-         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= $1
-         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= $2`,
-      yieldParams,
+      volunteerParams,
     );
-    const savingsInterestOffset = num(yieldIncome[0]?.savings_interest_offset);
     const volunteerDetail = volunteerTxns.map((row) => ({
       ...row,
       amount: num(row.amount),
       shared_cashback: num(row.shared_cashback),
-      real_cashback_earned: num(row.real_awarded),
-      savings_interest_offset: 0,
+      real_cashback_earned: row.real_awarded == null ? null : num(row.real_awarded),
+      savings_interest_offset: null,
     }));
     const volunteer = summarizeVolunteerCashback(volunteerDetail);
-    volunteer.total_savings_interest_offset = savingsInterestOffset;
-    volunteer.savings_interest_offset = savingsInterestOffset;
-    volunteer.net_volunteer_balance = num(volunteer.net_volunteer_balance + savingsInterestOffset);
     const cycles = new Map();
     for (const row of rows) {
       if (!cycles.has(row.cycle_tag)) cycles.set(row.cycle_tag, { cycle_tag: row.cycle_tag, spent_amount: 0, est_cashback: 0, shared_cashback: 0, net_vol_profit: 0, real_awarded: 0, cards: 0, min_spend_met: 0 });
@@ -147,10 +109,10 @@ export function createCashbackSummary({ queryNeon, runtime }) {
       total_shared_cashback: num(byCycle.reduce((sum, row) => sum + row.shared_cashback, 0)),
       total_net_vol_profit: num(byCycle.reduce((sum, row) => sum + row.net_vol_profit, 0)),
       total_real_awarded: num(byCycle.reduce((sum, row) => sum + row.real_awarded, 0)),
-      real_cashback_earned: num(volunteer.total_real_cashback),
+      real_cashback_earned: volunteer.total_real_cashback,
       volunteer_cashback_cost: volunteer.total_volunteer_cashback_cost,
-      savings_interest_offset: savingsInterestOffset,
-      net_volunteer_balance: volunteer.net_volunteer_balance,
+      savings_interest_offset: null,
+      net_volunteer_balance: null,
       by_cycle: byCycle,
       breakdown: rows.map((row) => ({
         ...row,
@@ -163,10 +125,14 @@ export function createCashbackSummary({ queryNeon, runtime }) {
       })),
       volunteer_detail: volunteer.detail,
       data_completeness: {
-        status: "complete",
+        status: "partial",
         source: "v_card_cycle_cashback (cashback_cycles + posted card spend)",
         served_by: runtime.activeDatabase,
         card_cycle_rows: rows.length,
+        limitations: [
+          "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+        ],
       },
     };
   }

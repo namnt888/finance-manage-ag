@@ -44,7 +44,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
 8. **Obsidian & Volunteer Cashback:**
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
-   - Installment/lent real cashback is VIB-only for `Vib Max`, `VIB Online 2in1`, `VIB Super Card`, `VIB Travel Elite`; all other cards return `real_cashback_earned=0`.
+   - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
+   - Volunteer savings offsets and net balances are `null` until interest is explicitly allocated. Treat `data_completeness.status=partial` as a warning, not a zero balance.
    - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback=true` when shared cashback exceeds real cashback.
 
 ---

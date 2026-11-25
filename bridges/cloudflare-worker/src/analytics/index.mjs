@@ -35,7 +35,7 @@ export function createFullPowerTools(deps) {
   const categorySummary = createCategorySummary({ queryNeon, completeness });
   const accountSummary = createAccountSummary({ queryNeon, completeness });
   const personDebts = createPersonDebts({ queryNeon, runtime });
-  const cashbackSummary = createCashbackSummary({ queryNeon, runtime });
+  const cashbackSummary = createCashbackSummary({ queryNeon, runtime, getDbBackend });
   const spendingTrends = createSpendingTrends({ queryNeon, completeness });
 
   const periodProps = {
