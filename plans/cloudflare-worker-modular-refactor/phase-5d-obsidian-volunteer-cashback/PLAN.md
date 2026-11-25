@@ -8,6 +8,10 @@ Deliver three bounded capability groups without mixing financial behavior with s
 2. Transaction `shop_id` / `shop_name` / `shop_source` updates and live Turso data repair.
 3. VIB-only real cashback policy for installments, volunteer cashback analytics, and an Obsidian/UI dashboard.
 
+## Recovery status
+
+Phase 5D is not verified end-to-end. The initial implementation was merged and deployed; recovery fixes are on `fix/telegram-phase5d-recovery` and are not deployed. See [DONE.md](DONE.md) for verified results and remaining blockers. The original baseline below is historical.
+
 ## Baseline
 
 - Branch: `feat/obsidian-volunteer-cashback`
@@ -85,13 +89,15 @@ Deliver three bounded capability groups without mixing financial behavior with s
 
 1. Real cashback:
    - VIB-only cards: `Vib Max`, `VIB Online 2in1`, `VIB Online 2in1 - Mom`, `VIB Super Card`, `VIB Travel Elite`.
-   - An installment/lent transaction qualifies as real only when subtype/notes contain installment markers and account is one of these VIB cards.
-   - All other cards: real cashback `0`.
+   - VIB installments are eligible, but their real award must be supported by transaction-level evidence; otherwise it is unknown.
+   - Installments on other cards have real cashback `0`. A `lent` subtype alone does not establish an installment.
 2. Shared cashback remains independent for `lent` debt reductions.
 3. `is_volunteer_cashback` is true only when shared cashback > real cashback.
-4. `volunteer_cashback_cost = shared_cashback - real_cashback`.
-5. `savings_interest_offset` is the related yield interest income, not mentally calculated.
-6. `net_volunteer_balance = real_cashback - volunteer_cashback_cost + savings_interest_offset`.
+4. `volunteer_cashback_cost = max(0, shared_cashback - real_cashback)` when real cashback is known.
+5. `savings_interest_offset` requires explicitly allocated yield interest; otherwise it is unknown.
+6. `net_volunteer_balance = real_cashback - shared_cashback + savings_interest_offset` when both inputs are known.
+
+Stored card-cycle estimates and cap figures still need reconciliation to exclude ineligible non-VIB installment cashback. A transaction-level `0` alone does not prove that the cycle aggregate has been corrected.
 
 The names above are additive response fields; existing `net_vol_profit` semantics remain compatible.
 
