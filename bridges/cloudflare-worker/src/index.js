@@ -22,6 +22,7 @@ import { createTelegramCallbackRouter } from "./telegram/callback_router.mjs";
 import { createTelegramFastPaths } from "./telegram/fast_paths/router.mjs";
 import { createTelegramRouter } from "./telegram/router.mjs";
 import { createTelegramWebhook } from "./http/routes/telegram_webhook.mjs";
+import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mjs";
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
@@ -72,7 +73,7 @@ const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => r
 const fetchApi = (...args) => globalThis.fetch(...args);
 const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi, config });
 const { tgApi, sendTgText, editTgText } = createTelegramClient({ fetch: fetchApi, config });
-const { loadTgSession, saveTgSession, getRecentChatRows } = createTelegramSessions({ queryNeon, queryPrimary });
+const { loadTgSession, saveTgSession, getRecentChatRows } = createTelegramSessions({ queryNeon, queryPrimary }); const { claim: claimTgUpdate, complete: completeTgUpdate, release: releaseTgUpdate } = createTelegramUpdateClaims({ queryPrimary });
 const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
 const handleTelegramBalanceFastPath = createTelegramBalanceFastPath({ reads: telegramReads });
 const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
@@ -167,10 +168,10 @@ const handleTelegramUpdate = createTelegramRouter({
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
   TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi, config, observer: OBSERVE,
 });
-const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, config, observer: OBSERVE, sendTgText });
+const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
 const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
-const { handleSettings, handleNotifyTelegram } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, config });
+const { handleSettings, handleNotifyTelegram, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config });
 const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
 const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
@@ -229,8 +230,7 @@ export default {
         });
       }
 
-      if (url.pathname === "/api/ai-models") return await handleAiModels(request, env, url, cors);
-
+      if (url.pathname === "/api/ai-models") return await handleAiModels(request, env, url, cors); if (url.pathname === "/api/telegram-webhook" && ["GET", "POST"].includes(request.method)) return await handleTelegramWebhookAdmin(request, env, url, cors);
       if (url.pathname === "/api/full-snapshot") return await handleFullSnapshot(request, env, url, cors);
 
       if (url.pathname === "/api/settings" && (request.method === "GET" || request.method === "POST")) {

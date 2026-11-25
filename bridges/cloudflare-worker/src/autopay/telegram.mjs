@@ -13,6 +13,12 @@ function fmtVnd(amount) {
   return `${Math.round(Number(amount || 0)).toLocaleString("vi-VN")} ₫`;
 }
 
+function matchesClusterFilter(value, normalizedFilter) {
+  const valueTokens = normText(value).split(/\s+/).filter(Boolean);
+  return normalizedFilter.split(/\s+/).filter(Boolean)
+    .every((filterToken) => valueTokens.some((valueToken) => valueToken.startsWith(filterToken)));
+}
+
 export function formatCardLines(cards, { useDbFallback = false } = {}) {
   return cards.map((c) => {
     const amt = c.has_statement ? c.statement_amount : (useDbFallback ? c.utilized_debt_db : 0);
@@ -192,7 +198,7 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
   return { text, replyMarkup: { inline_keyboard: rows } };
 }
 
-export function formatClusterDetailCard(cluster) {
+export function formatClusterDetailCard(cluster, { missingCycleIndex = null, navScope = null } = {}) {
   const statusLabel = {
     missing_batch: "📝 Chưa nhập Batch",
     batch_ready: "📦 Đã nhập Batch",
@@ -221,6 +227,21 @@ export function formatClusterDetailCard(cluster) {
     } else {
       lines.push(`✅ *Số dư \`${bankLabel}\` đã đủ!*`);
     }
+  }
+
+  if (!cluster.cycle_id) {
+    const viewAction = missingCycleIndex === null
+      ? `autopay_home:${navScope || cluster.cycle_month}`
+      : `autopay_view:${navScope || cluster.cycle_month}:${missingCycleIndex}`;
+    return {
+      text: lines.join("\n"),
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: "✏️ Mở thao tác Batch cho cụm này", callback_data: viewAction }],
+          [{ text: "⬅️ Tất cả cụm", callback_data: `autopay_home:${navScope || cluster.cycle_month}` }],
+        ],
+      },
+    };
   }
 
   const kb = [
@@ -548,9 +569,9 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
     const f = normText(clusterFilter);
     const clusters = f
       ? discovered.clusters.filter((cluster) =>
-          normText(cluster.cluster_name).includes(f)
-          || normText(cluster.source_bank_name || "").includes(f)
-          || cluster.cards.some((card) => normText(card.card_name).includes(f)))
+          matchesClusterFilter(cluster.cluster_name, f)
+          || matchesClusterFilter(cluster.source_bank_name || "", f)
+          || cluster.cards.some((card) => matchesClusterFilter(card.card_name, f)))
       : discovered.clusters;
     return { clusters, discovered, filter: f, cycleMonth, clusterFilter };
   }
@@ -567,7 +588,9 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
       };
     }
     if (f && clusters.length === 1) {
-      return formatClusterDetailCard(clusters[0]);
+      const cluster = clusters[0];
+      const missingCycleIndex = discovered.clusters.findIndex((item) => item.cluster_key === cluster.cluster_key);
+      return formatClusterDetailCard(cluster, { missingCycleIndex, navScope: cycleMonth || "UPCOMING" });
     }
     return formatAutopayHomeCard(clusters, discovered.displayLabel, cycleMonth || "UPCOMING");
   }

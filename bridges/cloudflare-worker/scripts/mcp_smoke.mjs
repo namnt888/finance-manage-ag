@@ -220,6 +220,27 @@ if (autopayPreview.status !== "confirmation_required") {
 if (health.backend !== "turso" || health.status !== "ok" || health.fallback_active !== false || health.connection_status !== "connected") {
   throw new Error("Health does not report connected Turso");
 }
+if (health.release_ready !== true || health.integrations?.telegram?.status !== "configured") {
+  throw new Error("Health does not report a production-ready Telegram webhook configuration");
+}
+const telegramStarted = performance.now();
+const telegramAdminEndpoint = endpoint.replace(/\/mcp$/, "/api/telegram-webhook");
+const telegramAdminResponse = await safeFetch(telegramAdminEndpoint, {
+  method: "GET",
+  headers: { "X-Bridge-Token": token },
+  signal: AbortSignal.timeout(requestTimeoutMs),
+});
+let telegramAdmin;
+try { telegramAdmin = await telegramAdminResponse.json(); }
+catch { throw new Error("Telegram webhook readiness returned invalid JSON"); }
+const expectedTelegramWebhook = new URL("/webhook/telegram", endpointUrl.origin).toString();
+if (!telegramAdminResponse.ok || telegramAdmin.status !== "ok"
+    || telegramAdmin.expected_url !== expectedTelegramWebhook
+    || telegramAdmin.webhook?.url !== expectedTelegramWebhook
+    || telegramAdmin.webhook?.last_error_message) {
+  throw new Error("Telegram webhook is not registered and healthy at the expected Worker URL");
+}
+const telegramDurationMs = Math.round(performance.now() - telegramStarted);
 if (simulated.simulated !== true || simulated.scenario !== "all" || simulated.result?.health?.database_touched !== false
     || simulated.result?.autopay_batch?.preview_only !== true || simulated.result?.autopay_batch?.database_touched !== false
     || simulatedAutopay.simulated !== true || simulatedAutopay.scenario !== "autopay_batch" || simulatedAutopay.result?.preview_only !== true
@@ -280,6 +301,12 @@ console.log(JSON.stringify({
     schema_version: health.schema_version,
     tool_count: health.tool_count,
     duration_ms: health.duration_ms,
+  },
+  telegram: {
+    status: telegramAdmin.status,
+    webhook_url: telegramAdmin.webhook.url,
+    pending_update_count: telegramAdmin.webhook.pending_update_count,
+    duration_ms: telegramDurationMs,
   },
   simulator: { scenarios: [simulated.scenario, simulatedAutopay.scenario], database_touched: false },
   autopay: {

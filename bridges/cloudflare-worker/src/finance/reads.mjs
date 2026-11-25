@@ -533,16 +533,15 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       fallback_error: fallbackError,
     };
   }
-
   async function getFinanceHealth(env) {
     const probe = await probeFinanceDatabase(env, { includeCounts: true });
     const backend = probe.active_database;
     const { hasD1, hasPostgres, hasTurso } = config.databaseStatus(env);
+    const telegram = config.telegramStatus(env);
     return {
       status: backend === "turso" ? "ok" : backend ? "degraded" : "error",
       backend,
-      primary_backend: "turso",
-      active_database: backend,
+      primary_backend: "turso", active_database: backend,
       connection_status: probe.connection_status,
       is_primary_connected: probe.is_primary_connected,
       fallback_active: probe.is_fallback_active,
@@ -560,6 +559,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       counts: probe.counts,
       primary_error: probe.primary_error,
       fallback_error: probe.fallback_error,
+      integrations: { telegram }, release_ready: backend === "turso" && telegram.status === "configured",
       registry_fingerprint: registryFingerprint(BRIDGE_TOOLS),
       tool_count: BRIDGE_TOOLS.length,
       tools: BRIDGE_TOOLS.map((tool) => tool.name),
