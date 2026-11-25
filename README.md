@@ -2,6 +2,8 @@
 
 Hệ thống quản lý tài chính cá nhân, 24 thẻ tín dụng (Cashback Rules & Shared Family Limits), công nợ theo kỳ (`People Debt` + Google Sheets sync), số dư sinh lời (`VPBank Premier / Super Sinh Lời`, `MSB Saving`, `Shinhan`), đầu tư Vàng/Chứng chỉ quỹ, và **Batch Transfer tự động (`MBB`, `VIB`, và bất kỳ ngân hàng nào)** theo kiến trúc **Zero-Code / Agent-First**.
 
+> **Trạng thái 2026-11-25:** Phase 5D chưa hoàn tất: Telegram chưa được xác minh end-to-end, trạng thái Sheet sau timeout chưa rõ và Volunteer/cap còn giới hạn dữ liệu. Trước khi vận hành hoặc tiếp tục phát triển, đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-25--phase-5d-chưa-hoàn-tất) và [trạng thái recovery](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md). Kiểm tra deployment thực tế trước khi dùng contract mới.
+
 ---
 
 ## 🏗️ Kiến Trúc Tổng Thể (4 Tầng)
@@ -23,7 +25,7 @@ flowchart LR
 
   subgraph Engine["🗄️ Deterministic Math Engine"]
     C1[("Turso libSQL\nSQLite Views + Append-Only Ledger")]
-    C2["D1 Read/Write Fallback\nMigration Emergency Only"]
+    C2["D1 Read Fallback\nMigration Emergency Only"]
     C3["Cloudflare Worker Bridge\nMCP + REST + Guarded Admin Tools"]
   end
 
@@ -156,7 +158,7 @@ Quy tắc bắt buộc:
 1. KHÔNG tự ý submit/sửa giao dịch DB trừ khi được yêu cầu rõ ràng.
 2. KHÔNG hardcode tên ngân hàng, tên thẻ, tỷ lệ cashback hay danh sách người nợ trong `.js` — mọi thứ 100% dynamic theo OOP (`EntityPageView`) từ `neon_snapshot.json`.
 3. Giữ tương thích 100% macOS & iPadOS (không `node`, không `require`, không `đ` ở số tiền, label gọn không dùng `/`).
-4. Sau khi sửa JS/DataviewJS, luôn kiểm tra cú pháp bằng WebKit `jsc`, chạy `sync-snapshot` nếu đổi schema snapshot, rồi commit & push lên `main`.
+4. Sau khi sửa JS/DataviewJS, kiểm tra cú pháp bằng WebKit `jsc`; chỉ chạy `sync-snapshot` khi cần và sau khi bảo vệ snapshot local. Commit & push lên branch riêng; merge `main` chỉ sau user xác nhận.
 ```
 
 ### Prompt 2 — Finance Operator (Submit Txn / Repay / Refund / Batch / Sheet Sync)

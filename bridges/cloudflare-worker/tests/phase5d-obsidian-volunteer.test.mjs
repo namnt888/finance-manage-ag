@@ -200,7 +200,8 @@ test("cashback summary works on SQLite and does not invent VIB awards or savings
     VALUES
       ('vib-1', 'vib', 1000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-02', '2026-11', 200),
       ('vib-2', 'vib', 2000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-03', '2026-11', 400),
-      ('shin-1', 'shin', 1000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-04', '2026-11', 200);
+      ('shin-1', 'shin', 1000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-04', '2026-11', 200),
+      ('shin-2', 'shin', 500, 'expense', 'posted', 'installment', NULL, '2026-11-05', '2026-11', 50);
   `]);
   const env = { DB_BACKEND: "d1", DB: createD1Binding(db) };
   const cashbackSummary = createCashbackSummary({
@@ -210,10 +211,11 @@ test("cashback summary works on SQLite and does not invent VIB awards or savings
   });
   const summary = await cashbackSummary(env, { cycle_tag: "2026-11" });
   assert.equal(summary.data_completeness.status, "partial");
-  assert.equal(summary.volunteer_detail.length, 3);
+  assert.equal(summary.volunteer_detail.length, 4);
   const shin = summary.volunteer_detail.find((row) => row.id === "shin-1");
   assert.equal(shin.real_cashback_earned, 0);
   assert.equal(shin.volunteer_cashback_cost, 200);
+  assert.equal(summary.volunteer_detail.find((row) => row.id === "shin-2").real_cashback_earned, 0);
   for (const row of summary.volunteer_detail.filter((item) => item.account_name === "Vib Max")) {
     assert.equal(row.real_cashback_earned, null);
     assert.equal(row.volunteer_cashback_cost, null);
@@ -223,8 +225,8 @@ test("cashback summary works on SQLite and does not invent VIB awards or savings
   assert.equal(summary.savings_interest_offset, null);
   assert.equal(summary.net_volunteer_balance, null);
   const filtered = await cashbackSummary(env, { cycle_tag: "2026-11", account_name: "Shinhan" });
-  assert.deepEqual(filtered.volunteer_detail.map((row) => row.id), ["shin-1"]);
-  assert.equal(filtered.volunteer_cashback_cost, 200);
+  assert.deepEqual(filtered.volunteer_detail.map((row) => row.id), ["shin-2", "shin-1"]);
+  assert.equal(filtered.volunteer_cashback_cost, 250);
 });
 
 test("Postgres cashback uses real entries and keeps query parameters aligned", async () => {

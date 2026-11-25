@@ -1,8 +1,7 @@
 ---
 doc_type: handover_memory
 project: finance-manage-ag
-updated_at: 2026-11-21
-active_branch: main
+updated_at: 2026-11-25
 db_migration_commit: d82a8cd
 db_backend: turso
 ---
@@ -15,7 +14,8 @@ Tài liệu onboarding hiện hành cho kiến trúc Zero-Code / Agent-First Fin
 
 Đọc theo thứ tự trước khi sửa code hoặc vận hành:
 
-1. [README.md](README.md) — kiến trúc Turso/libSQL, Worker Bridge, Obsidian/Web UI và CLI.
+1. **Mục 10 bên dưới** — trạng thái Phase 5D recovery, blockers và bằng chứng mới nhất.
+2. [README.md](README.md) — kiến trúc Turso/libSQL, Worker Bridge, Obsidian/Web UI và CLI.
 2. [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md) — invariant Zero-Code, ledger, token và xác nhận admin.
 3. [ARCHITECTURE.md](ARCHITECTURE.md) — dùng phần **Current Production Architecture** ở đầu làm source of truth; các phần sau là historical RFC.
 4. [skills/SKILL.md](skills/SKILL.md) và [skills/_INDEX.md](skills/_INDEX.md) — MCP tools, workflow giao dịch, đối soát, công nợ, batch, card, wealth.
@@ -126,4 +126,23 @@ Các tool diagnostics/admin bổ sung:
   - `dashboards/_views/entity_txns.js`: Global Search tự prefill khi mở trang đích, Year↔Cycle cascade, nút Clear `×` SVG gọn đẹp, floating tooltip tức thì cho mọi cột Sort (`ASC`/`DESC`) + tô màu cột đang sort.
   - `dashboards/02-People-Debt-Matrix.md`: sort độc lập theo từng người, nút Reset, search box có nút Clear `×` SVG, floating tooltip tức thì cho cột Sort.
   - `dashboards/05-Services-Subscriptions.md`: fix `/api/full-snapshot` (bỏ cột `s.last_charged_at` không tồn tại trên Turso), thêm nút `🔄 Refresh Live DB`, hiển thị badge **`📅 Paid: Ngày XX hàng tháng`**, trạng thái Auto-pay ON/OFF và mức thực trả VCB Digi trên từng card dịch vụ.
+
+## 10. Handover 2026-11-25 — Phase 5D chưa hoàn tất
+
+**Đọc [PLAN.md](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/PLAN.md) và [DONE.md](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md) trước khi tiếp tục.** Phase 5D ban đầu đã merge/deploy qua PR #23/#24, nhưng các mục dưới đây vẫn mở; không gọi phase này là done. Recovery nằm trên `fix/telegram-phase5d-recovery`; kiểm tra trạng thái PR và workflow deploy thực tế, không suy ra production đã chạy bản mới từ việc merge.
+
+| Việc | Bằng chứng / blocker | Nơi tiếp tục |
+|---|---|---|
+| Telegram không phản hồi | Webhook configured, pending 0 và có completed claims; chưa chứng minh người dùng nhận được `sendMessage`. Slash commands là fast-path, đổi LLM không sửa transport. | `bridges/cloudflare-worker/src/http/routes/telegram_webhook.mjs`, `src/telegram/`, logs được khử dữ liệu nhạy cảm; yêu cầu tin nhắn thử thực tế. Webhook secret từng lộ, cần rotate an toàn, không in secret hoặc làm rơi pending updates. |
+| Sheet sau sửa shop | 6 giao dịch đã đúng shop và khôi phục `is_sync_sheet=1`. Sync một lần chuẩn bị 10 dòng nhưng `GAS_SYNC_TIMEOUT`; không biết Sheet thực tế đã cập nhật. | Kiểm tra Sheet độc lập, không giả định timeout = thất bại hay retry/probe GAS trong cùng lượt. `is_sync_sheet=false` là ẩn dòng, không phải bỏ qua một lần sync. |
+| Cashback | Production cũ lỗi `PRIMARY_AND_FALLBACK_UNAVAILABLE` do query cột `cashback_entries.mode` không có ở SQLite. Recovery sửa query theo backend; một case Shinhan được xác minh bằng code recovery đọc Turso, chưa phải bằng chứng API production mới. | `bridges/cloudflare-worker/src/analytics/cashback.mjs`, `volunteer_cashback.mjs`; kiểm tra build ID và `get_finance_cashback_summary` trên production sau deploy. |
+| Số Volunteer / cap | Real award transaction VIB chưa có evidence thì `null`; savings offset chưa có allocation là `null`; dashboard snapshot tạm không hiển thị aggregate không đáng tin. Cycle estimate/cap có thể vẫn chứa trả góp non-VIB. | Thiết kế attribution và allocation có bằng chứng; sửa nguồn cycle/cap, kiểm thử nhiều giao dịch/cycle và tránh double count trước khi công bố kết quả hoàn chỉnh. |
+| Vault & thẻ | Trang TPBank tồn tại; chưa đối chiếu đủ 8 rule. Upsert Obsidian cần review thêm về quyền, path, concurrent updates và preview binding. | `bridges/cloudflare-worker/src/obsidian_write.mjs`, `src/obsidian_sync.mjs`, `accounts/cards/tpbank-jcb-cashback.md`. Không tự commit vault lên `main` qua operation khi chưa được duyệt. |
+| Provider | TokenRouter quảng bá DeepSeek/OpenAI-compatible; free tier và tích hợp runtime chưa xác minh. | Không đưa dữ liệu tài chính/secrets sang provider ngoài; không kết luận đổi model sẽ khôi phục webhook. |
+
+Recovery đã kiểm thử Worker 308/308 và Wrangler dry-run ở phiên trước; chạy lại test sau mọi thay đổi. `finance_write` preview sync/alias được sửa để không có side effect; chỉ xác nhận behavior production sau khi kiểm tra deployment/build ID. Bản snapshot `dashboards/_data/neon_snapshot.json` có thay đổi local ngoài scope, không được tự ghi đè, stage hoặc commit.
+
+### Prompt cho agent phiên sau
+
+> Đọc mục 10 handover và PLAN/DONE 5D; kiểm tra branch/PR, CI, production build ID và trạng thái triển khai trước khi thao tác. Ưu tiên chẩn đoán Telegram end-to-end và rotate secret an toàn; xác minh Sheet độc lập sau timeout. Sau đó hoàn thiện cashback attribution, cap non-VIB và savings allocation có chứng cứ, review Vault/TPBank. Làm việc trên branch mới từ main, test regression và dry-run, cập nhật PLAN/DONE. Không ghi Live DB/GAS/GitHub Vault khi chưa preview và được duyệt; không retry GAS trong cùng lượt, không tiết lộ secrets, không chạm snapshot local ngoài phạm vi. Báo rõ kết quả thực tế, unknown và blockers; chỉ đề xuất merge/deploy sau review và phê duyệt.
 

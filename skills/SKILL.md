@@ -47,7 +47,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
    - Volunteer savings offsets and net balances are `null` until interest is explicitly allocated. Treat `data_completeness.status=partial` as a warning, not a zero balance.
    - Stored card-cycle estimates may include ineligible non-VIB installments; do not claim their cashback cap or estimate has been corrected until the underlying cycle is reconciled.
-   - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback=true` when shared cashback exceeds real cashback.
+   - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback` is unknown when real cashback is unknown.
+   - The recovery implementation must be verified on production before relying on these behaviors; see [Phase 5D status](../plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md).
 
 ---
 
@@ -85,7 +86,6 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
 - `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
 - `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
-- `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
 - Research/analytics/audit (read-only, see [reports/research-analytics.md](reports/research-analytics.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
 - Ledger write tools accept optional `idempotency_key` (repeat = `idempotent_replay=true`, no duplicate) and validate amount/type/account/category. Every transaction insert/update/delete is recorded by DB triggers in `transaction_audit_log`. Writes never go to the D1 fallback.
 - Submit/batch additionally persist nullable transaction-level `idempotency_key` values and reject normalized fingerprint duplicates. A retry after timeout must reuse the same key; do not generate a new key for the same logical action.

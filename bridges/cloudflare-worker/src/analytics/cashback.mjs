@@ -76,7 +76,7 @@ export function createCashbackSummary({ queryNeon, runtime, getDbBackend }) {
          ) entry ON entry.transaction_id=t.id` : ""}
          WHERE ${volunteerWhere.join(" AND ")}
            AND t.type='expense'
-           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')
+           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')
          ORDER BY t.occurred_at DESC`,
       volunteerParams,
     );

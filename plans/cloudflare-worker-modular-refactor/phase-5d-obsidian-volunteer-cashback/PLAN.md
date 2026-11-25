@@ -10,7 +10,7 @@ Deliver three bounded capability groups without mixing financial behavior with s
 
 ## Recovery status
 
-Phase 5D is not verified end-to-end. The initial implementation was merged and deployed; recovery fixes are on `fix/telegram-phase5d-recovery` and are not deployed. See [DONE.md](DONE.md) for verified results and remaining blockers. The original baseline below is historical.
+Phase 5D is not verified end-to-end. The initial implementation was merged and deployed; recovery fixes were developed on `fix/telegram-phase5d-recovery`. Check the PR and production build ID for their current merge/deploy status. See [DONE.md](DONE.md) for verified results and remaining blockers. The original baseline below is historical.
 
 ## Baseline
 
