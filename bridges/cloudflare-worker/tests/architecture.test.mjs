@@ -141,7 +141,7 @@ test("Auto-Pay modules depend only on core primitives, zod and Auto-Pay siblings
 test("analytics modules depend only on core primitives and analytics siblings, and read handlers never write", () => {
   const modules = [...graph.keys()].filter((file) => inDir(file, "analytics"));
   assert.deepEqual(modules.sort(), ["accounts", "audit", "cashback", "catalog", "categories", "common", "debts", "idempotency", "index",
-    "monthly", "reconciliation", "statistics", "trends", "validation"].map((name) => `analytics/${name}.mjs`));
+    "monthly", "reconciliation", "statistics", "trends", "validation", "volunteer_cashback"].map((name) => `analytics/${name}.mjs`));
   for (const file of modules) {
     for (const edge of graph.get(file)) assert.ok(inDir(edge, "core") || inDir(edge, "analytics"), `${file} -> ${edge}`);
     assert.deepEqual(external.get(file), [], `${file} packages`);

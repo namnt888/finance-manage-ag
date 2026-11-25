@@ -127,8 +127,8 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
   }
   if (toolName === "update_finance_transaction") {
     if (!String(args.txn_id || "").trim()) {
-      const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
-      if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");
+      const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag", "shop_name", "shop_id", "shop_source"].some((key) => args[key] !== undefined);
+      if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, shop_name, shop_id, shop_source, occurred_at, cycle_tag) is required");
     }
     const changes = args.changes && typeof args.changes === "object" ? args.changes : {};
     const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field) ? changes[field] : args[field];

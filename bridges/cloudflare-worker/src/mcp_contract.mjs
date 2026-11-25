@@ -2,7 +2,7 @@
  * Dependencies: None; Invariants: deterministic metadata, no I/O or provider calls.
  */
 export const MCP_CONTRACT = Object.freeze({
-  toolCount: 46,
+  toolCount: 47,
   protocolVersion: "2024-11-05",
   requiredToolNames: Object.freeze([
     "ping",
@@ -13,6 +13,7 @@ export const MCP_CONTRACT = Object.freeze({
     "get_card_autopay_cycles",
     "seal_account_reconciliation",
     "upsert_card_autopay_batch",
+    "upsert_obsidian_markdown_page",
     "submit_finance_transaction",
     "submit_finance_transactions_batch",
   ]),

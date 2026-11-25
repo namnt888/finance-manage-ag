@@ -93,6 +93,7 @@ test("asynchronous Telegram failure is reported without exposing exception conte
   const pending = [];
   const route = createTelegramWebhook({
     config, observer,
+    claimTgUpdate: async () => true,
     sendTgText: async (_env, _chat, text) => notifications.push(text),
     handleTelegramUpdate: async (_env, _update, ctx) => {
       ctx.waitUntil(Promise.reject(new Error(`${body} ${secret}`)));
@@ -111,6 +112,26 @@ test("asynchronous Telegram failure is reported without exposing exception conte
   assert.equal(events[0].route, "telegram");
   assert.ok(!JSON.stringify([notifications, events]).includes(secret));
   assert.ok(!JSON.stringify([notifications, events]).includes(body));
+});
+
+test("failed synchronous Telegram delivery releases its durable update claim", async () => {
+  const calls = [];
+  const route = createTelegramWebhook({
+    config,
+    observer: { failure() {} },
+    claimTgUpdate: async (_env, id) => { calls.push(["claim", id]); return true; },
+    completeTgUpdate: async () => calls.push(["complete"]),
+    releaseTgUpdate: async (_env, id) => calls.push(["release", id]),
+    sendTgText: async () => null,
+    handleTelegramUpdate: async () => { throw new Error("fixture"); },
+  });
+  const request = new Request("https://bridge.test/webhook/telegram", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret },
+    body: JSON.stringify({ update_id: 77, message: { chat: { id: 42 }, text: "fixture" } }),
+  });
+  await assert.rejects(route(request, { TELEGRAM_WEBHOOK_SECRET: secret, TELEGRAM_CHAT_ID: "42" }, { waitUntil() {} }), /fixture/);
+  assert.deepEqual(calls, [["claim", 77], ["release", 77]]);
 });
 
 for (const mode of ["http", "invalid_json", "network"]) {
@@ -200,8 +221,8 @@ test("idempotency checkpoint failures retain the receipt without exposing driver
 
 test("GitHub synchronization failures expose status, not response bodies", async () => {
   const fetchImpl = async () => new Response(`${body} ${secret}`, { status: 503 });
-  const created = await syncObsidianNoteToGitHub({ token: secret }, { path: "fixture.md", content: "fixture" }, { fetchImpl });
-  const deleted = await deleteObsidianNoteFromGitHub({ token: secret }, "fixture.md", { fetchImpl });
+  const created = await syncObsidianNoteToGitHub({ token: secret, repo: "namnt888/finance-manage-ag", branch: "main" }, { path: "fixture.md", content: "fixture" }, { fetchImpl });
+  const deleted = await deleteObsidianNoteFromGitHub({ token: secret, repo: "namnt888/finance-manage-ag", branch: "main" }, "fixture.md", { fetchImpl });
   assert.equal(created.error, "GitHub GET 503");
   assert.equal(deleted.error, "GitHub GET 503");
   assert.ok(!JSON.stringify([created, deleted]).includes(body));

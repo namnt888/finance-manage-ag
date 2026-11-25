@@ -39,6 +39,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     "create_finance_shop",
     "delete_finance_account",
     "upsert_card_autopay_batch",
+    "upsert_obsidian_markdown_page",
   ]);
 
   const MCP_READ_TOOLS = [{

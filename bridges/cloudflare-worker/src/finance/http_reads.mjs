@@ -179,8 +179,54 @@ export function createHttpReads({ queryNeon, getDbBackend }) {
       sub.is_active = Boolean(sub.is_active);
       sub.is_synced = Boolean(sub.is_synced);
     }
+    const VIB_CARDS = new Set(["vib max", "vib online 2in1", "vib online 2in1 - mom", "vib super card", "vib travel elite"]);
+    const realByCardCycle = new Map(cashback.map((row) => [`${String(row.account_name || "").toLowerCase()}|${row.cycle_tag}`, Number(row.real_awarded || 0)]));
+    const volunteerDetail = recent_txns
+      .filter((tx) => tx.subtype === "lent" || /góp|trả góp|installment/i.test(String(tx.notes || "")))
+      .map((tx) => {
+        const shared = Math.round(Number(tx.amount || 0) * Number(tx.cashback_share_percent || 0) / 100) + Number(tx.cashback_share_fixed || 0);
+        const isVib = VIB_CARDS.has(String(tx.account_name || "").trim().toLowerCase());
+        const cycle = tx.debt_cycle_tag || tx.persisted_cycle_tag;
+        const real = isVib
+          ? Number(realByCardCycle.get(`${String(tx.account_name || "").toLowerCase()}|${cycle}`) || tx.real_cashback_earned || tx.real_awarded || 0)
+          : 0;
+        const cost = Math.max(0, shared - real);
+        return {
+          account_name: tx.account_name,
+          person_name: tx.person_name,
+          cycle_tag: tx.debt_cycle_tag || tx.persisted_cycle_tag,
+          notes: tx.notes,
+          principal_installment: Number(tx.amount || 0),
+          shared_cashback: shared,
+          real_cashback_earned: real,
+          volunteer_cashback_cost: cost,
+          is_volunteer_cashback: shared > real,
+          savings_interest_offset: 0,
+          net_volunteer_balance: real - cost,
+        };
+      });
+    const volunteer = {
+      total_principal_installment: volunteerDetail.reduce((sum, row) => sum + row.principal_installment, 0),
+      total_shared_cashback: volunteerDetail.reduce((sum, row) => sum + row.shared_cashback, 0),
+      total_real_cashback: volunteerDetail.reduce((sum, row) => sum + row.real_cashback_earned, 0),
+      total_volunteer_cashback_cost: volunteerDetail.reduce((sum, row) => sum + row.volunteer_cashback_cost, 0),
+      savings_interest_offset: recent_txns
+        .filter((tx) => tx.type === "income" && /lãi|interest|yield|tiền lời/i.test(String(tx.notes || "")))
+        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0),
+      detail: volunteerDetail,
+      net_volunteer_balance: volunteerDetail.reduce((sum,row)=>sum+row.real_cashback_earned-row.volunteer_cashback_cost,0)
+        + recent_txns.filter((tx)=>tx.type==="income" && /lãi|interest|yield|tiền lời/i.test(String(tx.notes||"")))
+          .reduce((sum,tx)=>sum+Number(tx.amount||0),0),
+    };
+    for (const row of recent_txns) {
+      const shared = Math.round(Number(row.amount || 0) * Number(row.cashback_share_percent || 0) / 100) + Number(row.cashback_share_fixed || 0);
+      row.shared_cashback = shared;
+      row.real_cashback_earned = VIB_CARDS.has(String(row.account_name || "").trim().toLowerCase()) ? Number(row.real_cashback_earned || row.real_awarded || 0) : 0;
+      row.volunteer_cashback_cost = Math.max(0, shared - row.real_cashback_earned);
+      row.is_volunteer_cashback = shared > row.real_cashback_earned;
+    }
 
-    return { generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts, batches, autopay_cycles, services, subscriptions };
+    return { generated_at: new Date().toISOString(), balances, people, recent_txns, cashback, debts, volunteer, batches, autopay_cycles, services, subscriptions };
   }
   async function getSnapshot(env) {
     const [balances, cashback, debts] = await Promise.all([
@@ -189,7 +235,37 @@ export function createHttpReads({ queryNeon, getDbBackend }) {
       queryNeon(env, "SELECT person_name, debt_cycle_tag, total_original, total_cashback, total_final_price, total_repaid, net_debt FROM public.v_person_cycle_debt WHERE net_debt <> 0 ORDER BY debt_cycle_tag DESC, net_debt DESC"),
     ]);
 
-    return { balances, cashback, debts };
+    const VIB_CARDS = new Set(["vib max", "vib online 2in1", "vib online 2in1 - mom", "vib super card", "vib travel elite"]);
+    const volunteerDetail = [];
+    const recent = await queryNeon(env, `SELECT t.id,t.amount,t.subtype,t.notes,t.persisted_cycle_tag,t.debt_cycle_tag,
+      t.cashback_share_percent,t.cashback_share_fixed,a.name AS account_name
+      FROM public.transactions t LEFT JOIN public.accounts a ON a.id=t.account_id
+      WHERE t.status='posted' AND t.cancelled_at IS NULL
+      AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')`);
+    for (const tx of recent) {
+      const shared = Math.round(Number(tx.amount || 0)*Number(tx.cashback_share_percent || 0)/100)+Number(tx.cashback_share_fixed || 0);
+      const isVib = VIB_CARDS.has(String(tx.account_name || "").trim().toLowerCase());
+      const cycle = tx.debt_cycle_tag || tx.persisted_cycle_tag;
+      const real = isVib ? Number(cashback.find((row) =>
+        String(row.account_name || "").toLowerCase() === String(tx.account_name || "").toLowerCase()
+        && row.cycle_tag === cycle
+      )?.real_awarded || 0) : 0;
+      volunteerDetail.push({
+        account_name: tx.account_name, cycle_tag: cycle, principal_installment: Number(tx.amount || 0),
+        shared_cashback: shared, real_cashback_earned: real,
+        volunteer_cashback_cost: Math.max(0, shared-real), is_volunteer_cashback: shared>real,
+      });
+    }
+    const savingsInterestOffset = Number(await queryNeon(env, `SELECT COALESCE(SUM(amount),0) AS v FROM public.transactions
+      WHERE type='income' AND status='posted' AND (LOWER(COALESCE(notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(notes,'')) LIKE '%interest%' OR LOWER(COALESCE(notes,'')) LIKE '%yield%' OR LOWER(COALESCE(notes,'')) LIKE '%tiền lời%')`).then((rows) => rows[0]?.v || 0).catch(() => 0));
+    return { balances, cashback, debts, volunteer: {
+      total_principal_installment: volunteerDetail.reduce((sum,row)=>sum+row.principal_installment,0),
+      total_shared_cashback: volunteerDetail.reduce((sum,row)=>sum+row.shared_cashback,0),
+      total_real_cashback: volunteerDetail.reduce((sum,row)=>sum+row.real_cashback_earned,0),
+      total_volunteer_cashback_cost: volunteerDetail.reduce((sum,row)=>sum+row.volunteer_cashback_cost,0),
+      savings_interest_offset: savingsInterestOffset,
+      detail: volunteerDetail,
+    }};
   }
   async function exportBackup(env) {
     const tables = ["accounts", "categories", "shops", "people", "transactions", "cashback_cycles", "cashback_rules", "services", "subscriptions", "agent_aliases", "deploy_configs"];

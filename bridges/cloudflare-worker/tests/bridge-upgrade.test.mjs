@@ -17,7 +17,7 @@ const port = 8791;
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
-const EXPECTED_TOOL_COUNT = 46;
+const EXPECTED_TOOL_COUNT = 47;
 let worker;
 let fallbackWorker;
 const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "finance-ledger-d1-"));
@@ -1243,7 +1243,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
 
   const calls = [];
   const committed = await syncObsidianNoteToGitHub(
-    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token", GITHUB_REPO: "namnt888/finance-manage-ag", GITHUB_BRANCH: "main" }),
     bankNote,
     {
       fetchImpl: async (url, init) => {
@@ -1259,7 +1259,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
   assert.match(Buffer.from(calls[1].body.content, "base64").toString("utf8"), /# 🏦 ACB Test/);
 
   const skippedExisting = await syncObsidianNoteToGitHub(
-    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token", GITHUB_REPO: "namnt888/finance-manage-ag", GITHUB_BRANCH: "main" }),
     bankNote,
     {
       fetchImpl: async () => new Response(JSON.stringify({ sha: "oldsha", size: 512, html_url: "https://github.com/example/acb-test.md" }), { status: 200 }),
@@ -1270,7 +1270,7 @@ test("obsidian_sync builds dataviewjs notes and commits new or empty files via G
 
   const { deleteObsidianNoteFromGitHub } = await import("../src/obsidian_sync.mjs");
   const deletedNote = await deleteObsidianNoteFromGitHub(
-    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token" }),
+    config.github({ FINANCE_GITHUB_TOKEN: "ghp_test_token", GITHUB_REPO: "namnt888/finance-manage-ag", GITHUB_BRANCH: "main" }),
     "accounts/banks/acb-test.md",
     {
       fetchImpl: async (_url, init) => {

@@ -6,7 +6,8 @@
  */
 import { telegramChatAllowed } from "../../telegram/approvals.mjs";
 
-export function createTelegramWebhook({ handleTelegramUpdate, config, observer, sendTgText }) {
+export function createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate = async () => {},
+  releaseTgUpdate = async () => {}, config, observer, sendTgText }) {
   /** POST update: validate secret/chat before routing; service timeouts and side effects are delegated. */
   return async function handleTelegramWebhook(request, env, ctx) {
     const secret = config.telegramWebhookSecret(env);
@@ -18,6 +19,7 @@ export function createTelegramWebhook({ handleTelegramUpdate, config, observer, 
       config.telegramChatId(env), config.telegramAllowedChatIds(env))) {
       return new Response("Forbidden", { status: 403 });
     }
+    if (!await claimTgUpdate(env, update.update_id)) return new Response("OK");
     const chatId = (update.callback_query ? update.callback_query.message : update.message)?.chat?.id;
     const protectedContext = ctx && typeof ctx.waitUntil === "function" ? {
       waitUntil(promise) {
@@ -32,6 +34,19 @@ export function createTelegramWebhook({ handleTelegramUpdate, config, observer, 
         }));
       },
     } : ctx;
-    return handleTelegramUpdate(env, update, protectedContext);
+    try {
+      const response = await handleTelegramUpdate(env, update, protectedContext);
+      try { await completeTgUpdate(env, update.update_id); }
+      catch (completionError) {
+        observer.failure({ route: "telegram", operation: "telegram_update", phase: "complete", error: completionError, startedAt: performance.now() });
+      }
+      return response;
+    } catch (error) {
+      try { await releaseTgUpdate(env, update.update_id); }
+      catch (releaseError) {
+        observer.failure({ route: "telegram", operation: "telegram_update", phase: "release", error: releaseError, startedAt: performance.now() });
+      }
+      throw error;
+    }
   };
 }

@@ -36,7 +36,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   const list = await mcpRequest(worker, { BRIDGE_API_TOKEN: TEST_TOKEN }, { method: "tools/list" });
   const tools = list.body.result.tools;
   const fingerprint = registryFingerprint(tools);
-  assert.equal(fingerprint, "fnv1a-6655eb31");
+  assert.equal(fingerprint, "fnv1a-729ebfd6");
 
   let scenario = "ok";
   const requests = [];
@@ -45,6 +45,21 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   const privateBody = "PRIVATE_MCP_ERROR_BODY";
   const expectedBuild = "a".repeat(40);
   const server = http.createServer(async (req, res) => {
+    if (req.url === "/api/telegram-webhook" && req.method === "GET") {
+      requests.push({ path: req.url, method: req.method });
+      res.writeHead(scenario === "telegram_webhook_error" ? 502 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        status: scenario === "telegram_webhook_error" ? "verification_failed" : "ok",
+        expected_url: `http://127.0.0.1:${server.address().port}/webhook/telegram`,
+        webhook: {
+          url: scenario === "telegram_webhook_error" ? "https://wrong.example/webhook/telegram"
+            : `http://127.0.0.1:${server.address().port}/webhook/telegram`,
+          pending_update_count: 0,
+          last_error_message: null,
+        },
+      }));
+      return;
+    }
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const rpc = JSON.parse(raw);
@@ -59,7 +74,9 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       migration_version: scenario === "bad_migration" ? "old-migration" : VERSION_INFO.migration_version };
     if (scenario === "missing_fallback_flag") delete status.is_fallback_active;
     const health = { backend: "turso", status: scenario === "degraded_health" ? "degraded" : "ok",
-      connection_status: "connected", fallback_active: false, bridge_version: version, schema_version: VERSION_INFO.schema_version };
+      connection_status: "connected", fallback_active: false, bridge_version: version, schema_version: VERSION_INFO.schema_version,
+      release_ready: scenario !== "telegram_misconfigured",
+      integrations: { telegram: { status: scenario === "telegram_misconfigured" ? "misconfigured" : "configured" } } };
     let result;
     if (rpc.method === "initialize") {
       result = { serverInfo: { version }, _meta: { ...meta, registry_fingerprint: scenario === "bad_fingerprint" ? "fnv1a-00000000" : fingerprint } };
@@ -124,7 +141,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   });
 
   for (const variant of ["ok", "old_version", "bad_fingerprint", "fallback", "primary_disconnected", "missing_fallback_flag",
-    "degraded_health", "unsafe_simulator", "bad_preview", "malformed", "bad_build", "missing_build", "bad_facade_build",
+    "degraded_health", "telegram_misconfigured", "telegram_webhook_error", "unsafe_simulator", "bad_preview", "malformed", "bad_build", "missing_build", "bad_facade_build",
     "rollout_build", "rollout_facade_build", "build_http_failure", "write_build",
     "bad_status_version", "bad_status_schema", "bad_header_schema", "bad_facade_schema", "bad_migration"]) {
     scenario = variant;

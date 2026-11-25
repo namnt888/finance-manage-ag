@@ -122,7 +122,7 @@ export function createMutationGuard({ queryPrimary, getDbBackend }) {
     const hasAutoPay = !pg || (await queryPrimary(env, "SELECT to_regclass('public.card_autopay_items') AS name"))[0].name != null;
     const refs = ids.map((_, i) => `$${i + 1}::uuid`).join(",");
     const extras = mode === "update" ? `t.final_price,t.from_account_id,t.account_id,t.person_id,
-      a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name`
+      t.shop_id,s.name AS shop_name,a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name`
       : `t.from_account_id,t.account_id,t.person_id,${mode === "batch" ? "t.final_price," : ""}s.name AS shop_name`;
     const rows = await queryPrimary(env, `WITH ${relations(refs, pg, hasAutoPay, mode)}
       SELECT f.kind,f.a,f.b,f.c,t.id,t.type,t.subtype,t.occurred_at,t.notes,t.amount,t.shop_source,

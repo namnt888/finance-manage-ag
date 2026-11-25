@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createD1Binding, createSchemaDatabase, ledgerWrites } from "./helpers/d1.mjs";
 import { expectGolden } from "./helpers/golden.mjs";
 import { installFetchRecorder, isProviderCall, isTelegramCall, telegramRoute } from "./helpers/network.mjs";
-import { TEST_TOKEN, createContext, loadWorker, TEST_ORIGIN } from "./helpers/worker.mjs";
+import { TEST_TOKEN, createContext, httpRequest, loadWorker, TEST_ORIGIN } from "./helpers/worker.mjs";
 
 const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const seedSql = fs.readFileSync(path.join(fixturesDir, "phase1-telegram-seed.sql"), "utf8");
@@ -21,10 +21,21 @@ const FIXTURE_UUID = /^(?:f1000000|e1000000)-/;
 
 let worker;
 let network;
+let updateSequence = 0;
 
 before(async () => {
   mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-23T10:00:00+07:00") });
   worker = await loadWorker();
+});
+
+test("duplicate Telegram update_id is acknowledged without replaying the command", async () => {
+  const { env, db } = createFixtureEnv();
+  const update = textUpdate("/autopay");
+  await sendUpdate(env, update);
+  await sendUpdate(env, update);
+  assert.equal(network.calls.filter(isTelegramCall).filter((call) => call.url.endsWith("/sendMessage")).length, 1);
+  assert.equal(db.prepare("SELECT state FROM finance_idempotency WHERE operation='telegram_update' AND idempotency_key=?")
+    .get(String(update.update_id)).state, "completed");
 });
 
 after(() => {
@@ -32,6 +43,7 @@ after(() => {
 });
 
 beforeEach(() => {
+  updateSequence = 0;
   network = installFetchRecorder([telegramRoute()]);
 });
 
@@ -46,7 +58,7 @@ function createFixtureEnv(overrides = {}) {
     DB_BACKEND: "d1",
     DB: binding,
     BRIDGE_API_TOKEN: TEST_TOKEN,
-    TELEGRAM_BOT_TOKEN: "test-bot-token",
+    TELEGRAM_BOT_TOKEN: `123456789:${"a".repeat(35)}`,
     TELEGRAM_CHAT_ID: String(CHAT_ID),
     TELEGRAM_WEBHOOK_SECRET: "fixture-webhook",
     GROQ_API_KEY: "groq-test-key",
@@ -71,9 +83,9 @@ async function sendUpdate(env, update) {
   assert.equal(await response.text(), "OK");
 }
 
-const textUpdate = (text) => ({ update_id: 1, message: { message_id: 10, chat: { id: CHAT_ID }, text } });
+const textUpdate = (text) => ({ update_id: ++updateSequence, message: { message_id: 10, chat: { id: CHAT_ID }, text } });
 const callbackUpdate = (data) => ({
-  update_id: 2,
+  update_id: ++updateSequence,
   callback_query: { id: "cb-1", data, message: { message_id: 77, chat: { id: CHAT_ID }, text: "fixture card" } },
 });
 
@@ -98,12 +110,21 @@ function outboundHosts(calls) {
   return [...new Set(calls.map((call) => call.host))].sort();
 }
 
+function financialWrites(binding) {
+  return ledgerWrites(binding).filter((entry) => !/finance_idempotency/i.test(entry.sql));
+}
+
 async function runDeterministicCommand(command) {
   const { env, binding } = createFixtureEnv();
   await sendUpdate(env, textUpdate(command));
   assert.equal(network.calls.filter(isProviderCall).length, 0, `${command} must not call any AI provider`);
   assert.deepEqual(outboundHosts(network.calls), ["api.telegram.org"]);
-  assert.equal(ledgerWrites(binding).filter((entry) => !/CREATE TABLE IF NOT EXISTS/i.test(entry.sql)).length, 0, `${command} must not write ledger data`);
+  const sideEffects = ledgerWrites(binding).filter((entry) => !/CREATE TABLE IF NOT EXISTS/i.test(entry.sql));
+  assert.equal(
+    sideEffects.filter((entry) => !/finance_idempotency/i.test(entry.sql)).length,
+    0,
+    `${command} must not write ledger data`,
+  );
   const traffic = telegramTraffic(network.calls);
   assert.ok(traffic.some((entry) => entry.method === "sendMessage"), `${command} replies with sendMessage`);
   return traffic;
@@ -112,8 +133,61 @@ async function runDeterministicCommand(command) {
 test("/batch vcb signature stays on the deterministic fast path without AI", async () => {
   const traffic = await runDeterministicCommand("/batch vcb signature");
   const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /VCB Visa Signature/);
   assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
   expectGolden("telegram.batch_vcb_signature", traffic);
+});
+
+test("authenticated Telegram webhook admin registers the configured secret without exposing it", async () => {
+  network.restore();
+  network = installFetchRecorder([{
+    match: isTelegramCall,
+    respond: (call) => {
+      if (call.url.endsWith("/setWebhook")) return Response.json({ ok: true, result: true });
+      if (call.url.endsWith("/getWebhookInfo")) {
+        return Response.json({
+          ok: true,
+          result: {
+            url: `${TEST_ORIGIN}/webhook/telegram`,
+            pending_update_count: 0,
+            last_error_message: "",
+          },
+        });
+      }
+      throw new Error(`Unexpected Telegram method: ${call.url}`);
+    },
+  }]);
+  const { env } = createFixtureEnv();
+  const response = await httpRequest(worker, env, "/api/telegram-webhook", {
+    method: "POST",
+    headers: { "X-Bridge-Token": TEST_TOKEN, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(response.status, 200);
+  const payload = JSON.parse(response.text);
+  assert.equal(payload.status, "ok");
+  assert.equal(payload.telegram.status, "configured");
+  assert.equal(payload.pending_updates_dropped, true);
+  assert.equal(payload.expected_url, `${TEST_ORIGIN}/webhook/telegram`);
+  const setWebhook = network.calls.find((call) => call.url.endsWith("/setWebhook"));
+  const body = JSON.parse(setWebhook.body);
+  assert.equal(body.secret_token, env.TELEGRAM_WEBHOOK_SECRET);
+  assert.equal(body.url, `${TEST_ORIGIN}/webhook/telegram`);
+  assert.equal(body.drop_pending_updates, true);
+  assert.deepEqual(body.allowed_updates, ["message", "callback_query"]);
+  assert.equal(network.calls.some((call) => call.body?.includes(env.TELEGRAM_BOT_TOKEN)), false);
+  assert.equal(response.text.includes(env.TELEGRAM_WEBHOOK_SECRET), false);
+});
+
+test("Telegram webhook admin fails closed when production bindings are incomplete", async () => {
+  const { env } = createFixtureEnv({ TELEGRAM_WEBHOOK_SECRET: "" });
+  const response = await httpRequest(worker, env, "/api/telegram-webhook", {
+    method: "GET",
+    headers: { "X-Bridge-Token": TEST_TOKEN },
+  });
+  assert.equal(response.status, 503);
+  assert.equal(JSON.parse(response.text).telegram.status, "misconfigured");
+  assert.equal(network.calls.filter(isTelegramCall).length, 0);
 });
 
 test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Signature cycle without AI", async () => {
@@ -121,6 +195,8 @@ test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Si
   const reply = traffic.find((entry) => entry.method === "sendMessage");
   assert.match(reply.text, /VCB Visa Signature/);
   assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+  assert.ok(reply.reply_markup.inline_keyboard.some((row) => row.some((button) =>
+    String(button.callback_data).startsWith("autopay_view:UPCOMING:"))));
   assert.match(reply.text, /15\/12|2026-12-15|12-15/);
   expectGolden("telegram.batch_vcb_visa", traffic);
 });
@@ -231,7 +307,7 @@ test("all providers returning 429/503 degrade to a compact fallback without leak
   assert.equal(finalReply.method, "editMessageText");
   assert.match(finalReply.text, /AI Agent đang tạm quá tải/);
   for (const entry of traffic) assert.ok(!String(entry.text).includes(PROVIDER_SENTINEL), "provider payload must never reach Telegram");
-  assert.equal(ledgerWrites(binding).length, 0);
+  assert.equal(financialWrites(binding).length, 0);
   expectGolden("telegram.provider_outage", { provider_hosts: providerHosts, traffic });
 });
 
@@ -248,7 +324,7 @@ test("provider timeouts return the compact fallback without exposing error detai
   const traffic = telegramTraffic(network.calls);
   assert.match(traffic.at(-1).text, /AI Agent đang tạm quá tải/);
   assert.ok(traffic.every((entry) => !String(entry.text).includes(PROVIDER_SENTINEL)));
-  assert.equal(ledgerWrites(binding).length, 0);
+  assert.equal(financialWrites(binding).length, 0);
 });
 
 test("natural-language transaction claims require a selected finance tool and cannot write without approval", async () => {
@@ -266,7 +342,7 @@ test("natural-language transaction claims require a selected finance tool and ca
   const traffic = telegramTraffic(network.calls);
   assert.match(traffic.at(-1).text, /AI Agent đang tạm quá tải/);
   assert.ok(traffic.every((entry) => !String(entry.text).includes("Đã lưu giao dịch")));
-  assert.equal(ledgerWrites(binding).length, 0);
+  assert.equal(financialWrites(binding).length, 0);
 });
 
 test("legacy callback cannot cancel an unsigned action on either click", async () => {
@@ -286,6 +362,6 @@ test("legacy callback cannot cancel an unsigned action on either click", async (
   assert.ok(db.prepare("SELECT pending_action FROM telegram_sessions WHERE chat_id=?").get(String(CHAT_ID)).pending_action);
   assert.equal(traffic.filter((entry) => entry.method === "answerCallbackQuery").length, 2);
   assert.equal(network.calls.filter(isProviderCall).length, 0);
-  assert.equal(ledgerWrites(binding).length, 0);
+  assert.equal(financialWrites(binding).length, 0);
   expectGolden("telegram.callback_double_click", traffic);
 });
