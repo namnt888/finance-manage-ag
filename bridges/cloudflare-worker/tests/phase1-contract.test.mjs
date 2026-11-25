@@ -36,7 +36,15 @@ afterEach(() => {
 
 function createFixtureEnv(overrides = {}) {
   const binding = createD1Binding(createSchemaDatabase([seedSql]));
-  return { env: { BRIDGE_API_TOKEN: TEST_TOKEN, DB_BACKEND: "d1", DB: binding, ...overrides }, binding };
+  return { env: {
+    BRIDGE_API_TOKEN: TEST_TOKEN,
+    DB_BACKEND: "d1",
+    DB: binding,
+    TELEGRAM_BOT_TOKEN: `123456789:${"a".repeat(35)}`,
+    TELEGRAM_WEBHOOK_SECRET: "fixture_webhook_secret",
+    TELEGRAM_CHAT_ID: "424242",
+    ...overrides,
+  }, binding };
 }
 
 const sha256 = (value) => crypto.createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
@@ -134,6 +142,8 @@ test("handshake chain initialize → tools/list → ping → database status →
   assert.deepEqual(ping.tools, list.body.result.tools.map((tool) => tool.name));
   assert.equal(health.tool_count, 46);
   assert.equal(health.registry_fingerprint, list.body.result._meta.registry_fingerprint);
+  assert.equal(health.release_ready, false, "D1 fixtures must not be production-release ready");
+  assert.equal(health.integrations.telegram.status, "configured");
   expectGolden("contract.handshake_d1", { ping: scrub(ping), status: scrub(status), health: scrub(health) });
 });
 

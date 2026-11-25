@@ -1,10 +1,13 @@
+import { createTelegramWebhookAdmin } from "./telegram_webhook_admin.mjs";
+
 /**
  * Purpose: Serve system settings and Telegram notification endpoints.
  * Owns: Request authentication, body validation and response serialization.
  * Dependencies: Injected settings service, Telegram session reader and client.
  * Invariants: A configured bridge token is required before reads, writes or notifications.
  */
-export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, config }) {
+export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config }) {
+  const handleTelegramWebhookAdmin = createTelegramWebhookAdmin({ tgApi, config });
   /** Requires the bridge token; GET reads and POST updates settings, with DB timeouts delegated to the service. */
   async function handleSettings(request, env, url, cors) {
     const token = request.headers.get("X-Bridge-Token") || url.searchParams.get("token") || "";
@@ -48,5 +51,5 @@ export function createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgTex
       headers: { ...cors, "Content-Type": "application/json" },
     });
   }
-  return { handleSettings, handleNotifyTelegram };
+  return { handleSettings, handleNotifyTelegram, handleTelegramWebhookAdmin };
 }

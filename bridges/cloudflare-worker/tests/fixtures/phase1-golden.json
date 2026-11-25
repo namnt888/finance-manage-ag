@@ -314,6 +314,15 @@
             },
             "primary_error": null,
             "fallback_error": null,
+            "integrations": {
+              "telegram": {
+                "status": "configured",
+                "bot_token_configured": true,
+                "webhook_secret_configured": true,
+                "chat_allowlist_configured": true
+              }
+            },
+            "release_ready": false,
             "registry_fingerprint": "fnv1a-6655eb31",
             "tool_count": 46,
             "tools": [
@@ -486,6 +495,15 @@
       },
       "primary_error": null,
       "fallback_error": null,
+      "integrations": {
+        "telegram": {
+          "status": "configured",
+          "bot_token_configured": true,
+          "webhook_secret_configured": true,
+          "chat_allowlist_configured": true
+        }
+      },
+      "release_ready": false,
       "registry_fingerprint": "fnv1a-6655eb31",
       "tool_count": 46,
       "tools": [
@@ -1630,7 +1648,23 @@
   "telegram.batch_vcb_signature": [
     {
       "method": "sendMessage",
-      "text": "⚠️ Không tìm thấy cụm Auto-Pay cho `vcb signature`.\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • Nms)_"
+      "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *📝 Chưa nhập Batch*\n────────────────────\n• *VCB Visa Signature*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n────────────────────\n∑ *Tổng Batch:* *0 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • Nms)_",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "✏️ Mở thao tác Batch cho cụm này",
+              "callback_data": "autopay_view:UPCOMING:1"
+            }
+          ],
+          [
+            {
+              "text": "⬅️ Tất cả cụm",
+              "callback_data": "autopay_home:UPCOMING"
+            }
+          ]
+        ]
+      }
     }
   ],
   "telegram.batch_vcb_visa": [
@@ -1641,28 +1675,14 @@
         "inline_keyboard": [
           [
             {
-              "text": "✏️ Nhập / Sửa Batch cho cụm này",
-              "callback_data": "autopay_input:null"
+              "text": "✏️ Mở thao tác Batch cho cụm này",
+              "callback_data": "autopay_view:UPCOMING:1"
             }
           ],
           [
-            {
-              "text": "✅ Đủ tiền TK",
-              "callback_data": "autopay_funded:null"
-            },
-            {
-              "text": "⚪ Không nợ (0đ)",
-              "callback_data": "autopay_skip:null"
-            }
-          ],
-          [
-            {
-              "text": "🔄 Check số dư",
-              "callback_data": "autopay_refresh:null"
-            },
             {
               "text": "⬅️ Tất cả cụm",
-              "callback_data": "autopay_home:2026-12"
+              "callback_data": "autopay_home:UPCOMING"
             }
           ]
         ]

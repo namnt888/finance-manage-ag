@@ -21,6 +21,25 @@ function sensitiveValues(env) {
   return values;
 }
 
+function telegramStatus(env) {
+  const botToken = String(env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
+  const configuredChats = [env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS]
+    .flatMap((value) => String(value ?? "").split(","))
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const botTokenConfigured = /^\d{8,12}:[A-Za-z0-9_-]{20,100}$/.test(botToken);
+  const webhookSecretConfigured = /^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret);
+  const chatAllowlistConfigured = configuredChats.length > 0
+    && configuredChats.every((id) => /^-?\d{1,20}$/.test(id));
+  return {
+    status: botTokenConfigured && webhookSecretConfigured && chatAllowlistConfigured ? "configured" : "misconfigured",
+    bot_token_configured: botTokenConfigured,
+    webhook_secret_configured: webhookSecretConfigured,
+    chat_allowlist_configured: chatAllowlistConfigured,
+  };
+}
+
 export const runtimeConfig = Object.freeze({
   sensitiveValues,
   bridgeToken: (env) => env.BRIDGE_API_TOKEN,
@@ -29,6 +48,7 @@ export const runtimeConfig = Object.freeze({
   telegramWebhookSecret: (env) => env.TELEGRAM_WEBHOOK_SECRET,
   telegramChatId: (env) => env?.TELEGRAM_CHAT_ID,
   telegramAllowedChatIds: (env) => env.TELEGRAM_ALLOWED_CHAT_IDS,
+  telegramStatus,
   mistralApiKey: (env) => env.MISTRAL_API_KEY,
   github: (env) => ({
     token: env?.FINANCE_GITHUB_TOKEN || env?.GITHUB_REPO_TOKEN || env?.GITHUB_TOKEN,

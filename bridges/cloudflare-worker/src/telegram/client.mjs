@@ -10,6 +10,7 @@ export function createTelegramClient({ fetch: fetchApi, config }) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
     });
     return res.json().catch(() => ({ ok: false }));
   }
