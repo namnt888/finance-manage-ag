@@ -73,7 +73,7 @@ test("tools/list per profile keeps names, order, schemas, fingerprint and header
     assert.equal(snapshot[profile].headers["x-finance-tool-count"], String(tools.length));
     assert.equal(snapshot[profile].headers["x-finance-registry-fingerprint"], _meta.registry_fingerprint);
   }
-  assert.equal(snapshot.full.tool_count, 46);
+  assert.equal(snapshot.full.tool_count, 47);
   expectGolden("contract.tools_list", snapshot);
 });
 
@@ -137,10 +137,10 @@ test("handshake chain initialize → tools/list → ping → database status →
   const health = await callTool(worker, env, "get_finance_health");
 
   assert.equal(initialize.body.result.serverInfo.version, list.body.result._meta.bridge_version);
-  assert.equal(list.body.result.tools.length, 46);
-  assert.equal(ping.tool_count, 46);
+  assert.equal(list.body.result.tools.length, 47);
+  assert.equal(ping.tool_count, 47);
   assert.deepEqual(ping.tools, list.body.result.tools.map((tool) => tool.name));
-  assert.equal(health.tool_count, 46);
+  assert.equal(health.tool_count, 47);
   assert.equal(health.registry_fingerprint, list.body.result._meta.registry_fingerprint);
   assert.equal(health.release_ready, false, "D1 fixtures must not be production-release ready");
   assert.equal(health.integrations.telegram.status, "configured");
@@ -191,7 +191,7 @@ test("snapshot and transaction HTTP routes retain auth, shape and cache policy",
   assert.equal(snapshot.headers.get("content-type"), "application/json");
   assert.equal(snapshot.headers.get("cache-control"), null);
   const data = JSON.parse(snapshot.text);
-  assert.deepEqual(Object.keys(data), ["balances", "cashback", "debts"]);
+  assert.deepEqual(Object.keys(data), ["balances", "cashback", "debts", "volunteer"]);
   assert.ok(data.balances.some((account) => account.account_name === "VIB"));
   const transactions = await httpRequest(worker, env, "/api/transactions?account_name=VIB&limit=1", { headers: { "X-Bridge-Token": TEST_TOKEN } });
   assert.equal(transactions.status, 200);

@@ -221,8 +221,8 @@ test("idempotency checkpoint failures retain the receipt without exposing driver
 
 test("GitHub synchronization failures expose status, not response bodies", async () => {
   const fetchImpl = async () => new Response(`${body} ${secret}`, { status: 503 });
-  const created = await syncObsidianNoteToGitHub({ token: secret }, { path: "fixture.md", content: "fixture" }, { fetchImpl });
-  const deleted = await deleteObsidianNoteFromGitHub({ token: secret }, "fixture.md", { fetchImpl });
+  const created = await syncObsidianNoteToGitHub({ token: secret, repo: "namnt888/finance-manage-ag", branch: "main" }, { path: "fixture.md", content: "fixture" }, { fetchImpl });
+  const deleted = await deleteObsidianNoteFromGitHub({ token: secret, repo: "namnt888/finance-manage-ag", branch: "main" }, "fixture.md", { fetchImpl });
   assert.equal(created.error, "GitHub GET 503");
   assert.equal(deleted.error, "GitHub GET 503");
   assert.ok(!JSON.stringify([created, deleted]).includes(body));

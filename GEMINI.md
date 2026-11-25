@@ -13,6 +13,8 @@
 - Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
 - Auto-Pay: `get_card_autopay_cycles` dùng `from_due_date` cho kỳ sắp tới; `upsert_card_autopay_batch` nhận `cluster_key` hoặc `account_name`, `due_date` hoặc `cycle_month`, `items`/`entries` hoặc root shorthand. Luôn preview trước `confirm=true`.
 - Telegram Auto-Pay natural prompt: câu cluster-only dạng `Lưu batch <tên cụm/thẻ> kỳ YYYY-MM` chỉ mở đúng cụm Auto-Pay bằng fast-path; request chứa amount vẫn phải qua provider/tool flow và preview, không tự ghi.
+- Obsidian: `upsert_obsidian_markdown_page` chỉ cho phép preview/commit `.md` trong allowlist vault; commit chỉ khi top-level `confirm=true` sau approval.
+- Cashback trả góp: VIB-only (`Vib Max`, `VIB Online 2in1`, `VIB Super Card`, `VIB Travel Elite`) mới tính Real Cashback; thẻ khác trả góp có `real_cashback_earned=0`.
 - Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level. `submit_finance_transaction` và `submit_finance_transactions_batch` cũng mặc định dry-run khi thiếu `confirm=true`.
 - Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
 - MCP connection diagnosis:

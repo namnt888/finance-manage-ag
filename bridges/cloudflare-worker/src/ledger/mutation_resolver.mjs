@@ -45,6 +45,15 @@ export function createMutationResolver({ queryNeon, foldVietnameseText }) {
       OR LOWER(COALESCE(p.name, '')) LIKE LOWER(${ref})
       OR LOWER(COALESCE(p.label, '')) LIKE LOWER(${ref}))`);
     }
+    const shopFilter = args.shop_name || args.shop_id || args.shop_source;
+    if (args.shop_id) {
+      const ref = add(String(args.shop_id).trim());
+      predicates.push(`t.shop_id = ${ref}`);
+    } else if (shopFilter) {
+      const ref = add(`%${String(shopFilter).trim()}%`);
+      predicates.push(`(LOWER(COALESCE(s.name, '')) LIKE LOWER(${ref})
+        OR LOWER(COALESCE(t.shop_source, '')) LIKE LOWER(${ref}))`);
+    }
     if (args.occurred_at) {
       const date = String(args.occurred_at).slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {

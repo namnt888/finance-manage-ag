@@ -7,6 +7,32 @@
 export function createBaseBridgeTools() {
   return [
   {
+    name: "upsert_obsidian_markdown_page",
+    description: "Preview or commit one allowlisted Obsidian Markdown page to the GitHub vault. confirm=false returns a diff/preview and existing SHA; confirm=true creates or updates the file via GitHub Contents API.",
+    inputSchema: {
+      type: "object",
+      required: ["file_path"],
+      additionalProperties: false,
+      properties: {
+        file_path: { type: "string", description: "Relative vault path under accounts/cards, accounts/banks, accounts/yield-pockets, people, shops or dashboards" },
+        content: { type: "string", description: "Complete Markdown + YAML frontmatter + optional DataviewJS" },
+        commit_message: { type: "string", description: "Optional GitHub commit message" },
+        auto_generate_from_entity: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            entity_type: { type: "string", enum: ["account", "person", "shop"] },
+            entity_id: { type: "string" },
+          },
+        },
+        confirm: { type: "boolean", default: false },
+        preview_existing_sha: { type: ["string", "null"], description: "Existing GitHub SHA returned by preview" },
+        preview_content_sha256: { type: "string", description: "SHA-256 binding returned by preview" },
+        preview_commit_message: { type: "string", description: "Commit message binding returned by preview" },
+      },
+    },
+  },
+  {
     name: "get_finance_context",
     description: "One-shot preflight context: returns all active accounts (with billing_day & parent), people, categories (with UUID), shops, and naming conventions in a single call. Call this ONCE before submitting transactions.",
     inputSchema: { type: "object", properties: {} },
@@ -377,6 +403,8 @@ export function createBaseBridgeTools() {
         to_account_id: { type: ["string", "null"], description: "Direct target account UUID for from_account_id (optional)" },
         linked_account_id: { type: ["string", "null"], description: "Alias for to_account_id (optional)" },
         shop_source: { type: "string", description: "Merchant/shop name only (Shopee/Lazada)" },
+        shop_id: { type: ["string", "null"], description: "Exact shop UUID" },
+        shop_name: { type: ["string", "null"], description: "Exact canonical shop name" },
         category_name: { type: "string", description: "Exact category name or code from public.categories (optional)" },
         is_sync_sheet: { type: "boolean", description: "Set false to hide this txn from Person Google Sheet while keeping DB balanced, or true to show (optional)" },
         changes: {
@@ -397,6 +425,8 @@ export function createBaseBridgeTools() {
             category_name: { type: "string" },
             notes: { type: ["string", "null"] },
             shop_source: { type: ["string", "null"] },
+            shop_id: { type: ["string", "null"], description: "Exact shop UUID" },
+            shop_name: { type: ["string", "null"], description: "Exact canonical shop name" },
             occurred_at: { type: "string" },
             persisted_cycle_tag: { type: ["string", "null"] },
             debt_cycle_tag: { type: ["string", "null"] },

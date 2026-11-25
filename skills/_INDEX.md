@@ -31,6 +31,7 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 |---|---|---|
 | [card-advisor.md](cards/card-advisor.md) | Tư vấn chọn thẻ quẹt tối ưu cashback, kiểm tra min-spend & cap | `/advisor` · `neon_cli.py cashback` |
 | [card-rule-fetcher.md](cards/card-rule-fetcher.md) | Tra cứu & cập nhật rule thẻ mới từ `rcgv.vn` | `/card-rule` · `scripts/rcgv_card_rules.py` |
+| **Volunteer Cashback** | Định nghĩa Real Cashback VIB-only cho trả góp, Volunteer cost và Savings Offset | MCP `get_finance_cashback_summary` · Dashboard `volunteer-cashback.md` |
 
 ## 5. Báo Cáo & Đối Soát (`reports/`)
 | Skill | Mục đích | Trigger / CLI |

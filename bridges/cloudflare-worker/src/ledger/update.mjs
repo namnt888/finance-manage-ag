@@ -34,7 +34,9 @@ export function createUpdate({
       txnId = resolved.txn_id;
     }
     const fieldUpdate = (field) => (
-      Object.prototype.hasOwnProperty.call(args, "txn_id") || Object.prototype.hasOwnProperty.call(changes, field)
+      Object.prototype.hasOwnProperty.call(args, "txn_id")
+      || Object.prototype.hasOwnProperty.call(changes, field)
+      || Object.prototype.hasOwnProperty.call(args, field)
     ) ? changeValue(field) : undefined;
     const { rows: [before], review } = await guard.read(env, [txnId], "update");
     if (!before) {
@@ -146,6 +148,44 @@ export function createUpdate({
       resolvedAccountName = aRows[0].name;
     }
 
+    let resolvedShopId = undefined;
+    let resolvedShopName = before.shop_name || null;
+    const shopIdUpdate = fieldUpdate("shop_id");
+    const shopNameUpdate = fieldUpdate("shop_name");
+    if (shopIdUpdate !== undefined && shopNameUpdate !== undefined) {
+      if (String(shopIdUpdate || "").trim() !== "" && String(shopNameUpdate || "").trim() !== "") {
+        return { status: "error", message: "provide exactly one of shop_id or shop_name" };
+      }
+    }
+    if (shopIdUpdate !== undefined) {
+      if (shopIdUpdate === null || String(shopIdUpdate).trim() === "") {
+        resolvedShopId = null;
+        resolvedShopName = null;
+      } else {
+        const sRows = await queryPrimary(env, "SELECT id, name FROM public.shops WHERE id = $1 LIMIT 1", [String(shopIdUpdate).trim()]);
+        if (!sRows.length) return { status: "error", message: `Shop UUID not found: ${shopIdUpdate}` };
+        resolvedShopId = sRows[0].id;
+        resolvedShopName = sRows[0].name;
+      }
+    } else if (shopNameUpdate !== undefined) {
+      if (shopNameUpdate === null || String(shopNameUpdate).trim() === "") {
+        resolvedShopId = null;
+        resolvedShopName = null;
+      } else {
+        const sRows = await queryPrimary(
+          env,
+          `SELECT id, name FROM public.shops
+           WHERE LOWER(name) = LOWER(TRIM($1))
+           LIMIT 2`,
+          [String(shopNameUpdate).trim()]
+        );
+        if (!sRows.length) return { status: "error", message: `Shop not found: ${shopNameUpdate}` };
+        if (sRows.length > 1) return { status: "error", message: `Shop lookup is ambiguous: ${shopNameUpdate}` };
+        resolvedShopId = sRows[0].id;
+        resolvedShopName = sRows[0].name;
+      }
+    }
+
     const sets = [];
     const params = [];
     const pushParam = (val) => { params.push(val); return `$${params.length}`; };
@@ -198,6 +238,7 @@ export function createUpdate({
     if (resolvedAccountId !== undefined) {
       sets.push(`account_id = ${pushParam(resolvedAccountId)}::uuid`);
     }
+    if (resolvedShopId !== undefined) sets.push(`shop_id = ${pushParam(resolvedShopId)}::uuid`);
     const notesUpdate = fieldUpdate("notes");
     if (notesUpdate !== undefined) sets.push(`notes = ${pushParam(notesUpdate === null ? null : String(notesUpdate))}`);
     const shopSourceUpdate = fieldUpdate("shop_source");
@@ -253,6 +294,10 @@ export function createUpdate({
     }
     if (notesUpdate !== undefined) setPreviewField("notes", notesUpdate);
     if (shopSourceUpdate !== undefined) setPreviewField("shop_source", shopSourceUpdate);
+    if (resolvedShopId !== undefined) {
+      setPreviewField("shop_id", resolvedShopId);
+      setPreviewField("shop_name", resolvedShopName);
+    }
     if (amountUpdate !== undefined) setPreviewField("amount", Number(amountUpdate));
     if (finalPriceUpdate !== undefined) setPreviewField("final_price", finalPriceUpdate === null ? null : Number(finalPriceUpdate));
     if (isSyncSheetUpdate !== undefined) setPreviewField("is_sync_sheet", Boolean(isSyncSheetUpdate));
@@ -286,7 +331,7 @@ export function createUpdate({
       `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
        AND ${lockCondition} AND ${guard.predicate(env, reviewed || review, params, args.override_lock)}
        ${guard.outerUpdateVersion(env, reviewed || review, params)}
-     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
+     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_id, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
       params
     );
     if (!updated.length) {
@@ -342,6 +387,7 @@ export function createUpdate({
         env,
         `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
               t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
+                t.shop_id, s.name AS shop_name,
               COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
               COALESCE(t.recon_status, 'unreconciled') AS recon_status,
               t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
@@ -353,6 +399,7 @@ export function createUpdate({
        LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
        LEFT JOIN public.people p ON p.id = t.person_id
        LEFT JOIN public.categories c ON c.id = t.category_id
+       LEFT JOIN public.shops s ON s.id=t.shop_id
        WHERE t.id = $1::uuid
        LIMIT 1`,
         [txnId]

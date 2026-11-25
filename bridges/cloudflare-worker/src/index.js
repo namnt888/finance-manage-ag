@@ -47,7 +47,7 @@ import { executeD1 } from "./infrastructure/database/d1.mjs";
 import { executePostgres } from "./infrastructure/database/postgres.mjs";
 import { getTursoClient } from "./infrastructure/database/turso.mjs";
 import { executeSqlTransaction, queryNeon, queryPrimary } from "./infrastructure/database/repository.mjs";
-import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./analytics/index.mjs";
+import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./analytics/index.mjs"; import { executeObsidianMarkdownUpsert } from "./obsidian_write.mjs";
 import { runSubmissionPipeline } from "./submission_pipeline.mjs";
 import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay/index.mjs";
@@ -179,6 +179,7 @@ const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config });
 const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: createSamsungParser({ fetch: fetchApi, config }) });
 
 async function executeBridgeTool(env, toolName, args = {}) {
+  if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
   if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);

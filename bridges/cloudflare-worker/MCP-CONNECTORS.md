@@ -83,7 +83,7 @@ The preview must match Live DB before `confirm=true`. Locked transactions reject
 
 ## Legacy endpoint
 
-`https://finance-manage-ag-bridge.namnt05.workers.dev/mcp` remains compatible and exposes all 46 tools. Use it for existing ChatGPT/Claude automation, not as the recommended Gemini connector.
+`https://finance-manage-ag-bridge.namnt05.workers.dev/mcp` remains compatible and exposes all 47 tools. Use it for existing ChatGPT/Claude automation, not as the recommended Gemini connector.
 
 ## OAuth
 

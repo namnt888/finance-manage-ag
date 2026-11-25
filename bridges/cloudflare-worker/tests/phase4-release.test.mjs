@@ -36,7 +36,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
   const list = await mcpRequest(worker, { BRIDGE_API_TOKEN: TEST_TOKEN }, { method: "tools/list" });
   const tools = list.body.result.tools;
   const fingerprint = registryFingerprint(tools);
-  assert.equal(fingerprint, "fnv1a-6655eb31");
+  assert.equal(fingerprint, "fnv1a-729ebfd6");
 
   let scenario = "ok";
   const requests = [];

@@ -7,7 +7,7 @@ const token = process.env.BRIDGE_API_TOKEN;
 const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
 const expectedBuildId = String(process.env.EXPECTED_BUILD_ID || "").trim();
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
-const expectedFingerprint = "fnv1a-6655eb31";
+const expectedFingerprint = "fnv1a-729ebfd6";
 const configuredRolloutWindowMs = Number(process.env.MCP_ROLLOUT_WINDOW_MS || "20000");
 const rolloutWindowMs = Number.isFinite(configuredRolloutWindowMs) && configuredRolloutWindowMs >= 0
   ? Math.min(configuredRolloutWindowMs, 60000)

@@ -4,7 +4,7 @@
  * VALIDATION_ERROR issue formatter.
  * Dependencies: zod only.
  * Invariants: Tool names, descriptions, aliases (items/entries/cards, account_name/card_name/card_account_id,
- * amount/statement_amount, source_* aliases) and the confirm=false default are part of the 46-tool registry fingerprint
+ * amount/statement_amount, source_* aliases) and the confirm=false default are part of the 47-tool registry fingerprint
  * and must not change.
  */
 import { z } from "zod";

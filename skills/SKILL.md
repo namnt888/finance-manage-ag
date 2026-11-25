@@ -42,6 +42,10 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Preview write first; top-level `confirm=true` only after explicit approval.
    - Submit/batch writes are strict dry-run by default. Omitted/false `confirm` returns `confirmation_required` and must not be treated as a saved transaction.
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
+8. **Obsidian & Volunteer Cashback:**
+   - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
+   - Installment/lent real cashback is VIB-only for `Vib Max`, `VIB Online 2in1`, `VIB Super Card`, `VIB Travel Elite`; all other cards return `real_cashback_earned=0`.
+   - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback=true` when shared cashback exceeds real cashback.
 
 ---
 

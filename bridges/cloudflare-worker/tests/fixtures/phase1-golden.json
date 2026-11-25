@@ -7,8 +7,8 @@
         "content-type": "application/json; charset=utf-8",
         "x-finance-bridge-version": "2026.11.23.4",
         "x-finance-schema-version": "2026.11.23.4",
-        "x-finance-tool-count": "46",
-        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "x-finance-tool-count": "47",
+        "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": "Bearer resource_metadata=\"https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp\""
       },
       "body": {
@@ -47,8 +47,8 @@
         "content-type": "application/json; charset=utf-8",
         "x-finance-bridge-version": "2026.11.23.4",
         "x-finance-schema-version": "2026.11.23.4",
-        "x-finance-tool-count": "46",
-        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "x-finance-tool-count": "47",
+        "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
       },
       "body": {
@@ -67,8 +67,8 @@
         "content-type": "application/json; charset=utf-8",
         "x-finance-bridge-version": "2026.11.23.4",
         "x-finance-schema-version": "2026.11.23.4",
-        "x-finance-tool-count": "46",
-        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "x-finance-tool-count": "47",
+        "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
       },
       "body": {
@@ -80,7 +80,7 @@
             "error_code": "UNKNOWN_TOOL",
             "tool": "no_such_tool",
             "bridge_version": "2026.11.23.4",
-            "registry_fingerprint": "fnv1a-6655eb31",
+            "registry_fingerprint": "fnv1a-729ebfd6",
             "reconnect_required": true,
             "hint": "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
           }
@@ -231,8 +231,8 @@
         "content-type": "application/json; charset=utf-8",
         "x-finance-bridge-version": "2026.11.23.4",
         "x-finance-schema-version": "2026.11.23.4",
-        "x-finance-tool-count": "46",
-        "x-finance-registry-fingerprint": "fnv1a-6655eb31",
+        "x-finance-tool-count": "47",
+        "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
       },
       "body": {
@@ -323,9 +323,10 @@
               }
             },
             "release_ready": false,
-            "registry_fingerprint": "fnv1a-6655eb31",
-            "tool_count": 46,
+            "registry_fingerprint": "fnv1a-729ebfd6",
+            "tool_count": 47,
             "tools": [
+              "upsert_obsidian_markdown_page",
               "get_finance_context",
               "get_finance_snapshot",
               "get_finance_transactions",
@@ -386,8 +387,9 @@
       "bridge_version": "2026.11.23.4",
       "server_time": "<volatile>",
       "configured_backend": "d1",
-      "tool_count": 46,
+      "tool_count": 47,
       "tools": [
+        "upsert_obsidian_markdown_page",
         "get_finance_context",
         "get_finance_snapshot",
         "get_finance_transactions",
@@ -504,9 +506,10 @@
         }
       },
       "release_ready": false,
-      "registry_fingerprint": "fnv1a-6655eb31",
-      "tool_count": 46,
+      "registry_fingerprint": "fnv1a-729ebfd6",
+      "tool_count": 47,
       "tools": [
+        "upsert_obsidian_markdown_page",
         "get_finance_context",
         "get_finance_snapshot",
         "get_finance_transactions",
@@ -565,8 +568,8 @@
           "content-type": "application/json; charset=utf-8",
           "x-finance-bridge-version": "2026.11.23.4",
           "x-finance-schema-version": "2026.11.23.4",
-          "x-finance-tool-count": "46",
-          "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+          "x-finance-tool-count": "47",
+          "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
         },
         "body": {
           "jsonrpc": "2.0",
@@ -587,8 +590,8 @@
               "bridge_version": "2026.11.23.4",
               "schema_version": "2026.11.23.4",
               "connector": "full",
-              "tool_count": 46,
-              "registry_fingerprint": "fnv1a-6655eb31"
+              "tool_count": 47,
+              "registry_fingerprint": "fnv1a-729ebfd6"
             }
           }
         }
@@ -600,8 +603,8 @@
           "content-type": "application/json; charset=utf-8",
           "x-finance-bridge-version": "2026.11.23.4",
           "x-finance-schema-version": "2026.11.23.4",
-          "x-finance-tool-count": "46",
-          "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+          "x-finance-tool-count": "47",
+          "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
         },
         "body": {
           "jsonrpc": "2.0",
@@ -611,8 +614,8 @@
             "bridge_version": "2026.11.23.4",
             "schema_version": "2026.11.23.4",
             "connector": "full",
-            "tool_count": 46,
-            "registry_fingerprint": "fnv1a-6655eb31",
+            "tool_count": 47,
+            "registry_fingerprint": "fnv1a-729ebfd6",
             "server_time": "<volatile>",
             "database_independent": true
           }
@@ -1280,19 +1283,23 @@
         "content-type": "application/json; charset=utf-8",
         "x-finance-bridge-version": "2026.11.23.4",
         "x-finance-schema-version": "2026.11.23.4",
-        "x-finance-tool-count": "46",
-        "x-finance-registry-fingerprint": "fnv1a-6655eb31"
+        "x-finance-tool-count": "47",
+        "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
       },
       "meta": {
         "bridge_version": "2026.11.23.4",
         "schema_version": "2026.11.23.4",
         "connector": "full",
-        "tool_count": 46,
-        "registry_fingerprint": "fnv1a-6655eb31"
+        "tool_count": 47,
+        "registry_fingerprint": "fnv1a-729ebfd6"
       },
-      "tool_count": 46,
-      "tools_sha256": "bf0ac3b3f5508f4ddbd01d077ad6adae290f2ed81a20af2b67e84a50ec953d18",
+      "tool_count": 47,
+      "tools_sha256": "ed5bfa17f3222d855962142ebca5818ab4cc0a4a341877fb8902955277c12228",
       "tools": [
+        [
+          "upsert_obsidian_markdown_page",
+          "72a61f863ce708a9"
+        ],
         [
           "get_finance_context",
           "0bd00868fe4410b5"
@@ -1375,7 +1382,7 @@
         ],
         [
           "update_finance_transaction",
-          "71710b90ba1e9e26"
+          "f91e0ffa0169e7fb"
         ],
         [
           "delete_finance_transaction",
@@ -1521,11 +1528,11 @@
         "registry_fingerprint": "fnv1a-91b730d1"
       },
       "tool_count": 1,
-      "tools_sha256": "121c6adbcd09cfc9220fe44167933d8f5371a9edba96743f190acf3d16ef5343",
+      "tools_sha256": "85d8c57325c5ee13c7a31a5b497e0ca927736882ca40fa962c8b305e0500823c",
       "tools": [
         [
           "finance_write",
-          "d7434dfcb7b7e2a6"
+          "112c70cf7542251d"
         ]
       ]
     },
@@ -1562,7 +1569,7 @@
       "error_code": "DATABASE_UNAVAILABLE",
       "tool": "get_finance_transactions",
       "bridge_version": "2026.11.23.4",
-      "registry_fingerprint": "fnv1a-6655eb31",
+      "registry_fingerprint": "fnv1a-729ebfd6",
       "reconnect_required": false
     }
   },
