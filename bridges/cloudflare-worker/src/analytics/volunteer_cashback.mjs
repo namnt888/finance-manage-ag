@@ -25,25 +25,25 @@ export function deriveVolunteerCashback(row) {
   const amount = num(row?.amount);
   const shared = num(row?.shared_cashback ?? row?.cashback_share_amount ?? 0);
   const isVib = VIB_INSTALLMENT_CARD_NAMES.some((name) => name.toLowerCase() === String(row?.account_name || "").trim().toLowerCase());
-  const suppliedReal = row?.real_cashback_earned;
-  const real = isVib && isInstallmentTransaction(row)
-    ? num(suppliedReal === undefined || suppliedReal === null ? row?.real_awarded ?? 0 : suppliedReal)
-    : 0;
-  const volunteerCost = num(Math.max(0, shared - real));
-  const savingsOffset = num(row?.savings_interest_offset ?? 0);
+  const installment = isInstallmentTransaction(row);
+  const suppliedReal = row?.real_cashback_earned ?? row?.real_awarded;
+  const real = installment && !isVib ? 0 : suppliedReal == null ? null : num(suppliedReal);
+  const volunteerCost = real == null ? null : num(Math.max(0, shared - real));
+  const savingsOffset = row?.savings_interest_offset == null ? null : num(row.savings_interest_offset);
   return {
-    principal_installment: isInstallmentTransaction(row) ? amount : 0,
+    principal_installment: installment && row?.subtype === "lent" ? amount : 0,
     real_cashback_earned: real,
     volunteer_cashback_cost: volunteerCost,
     savings_interest_offset: savingsOffset,
-    net_volunteer_balance: num(real - volunteerCost + savingsOffset),
-    is_volunteer_cashback: shared > real,
+    net_volunteer_balance: real == null || savingsOffset == null ? null : num(real - shared + savingsOffset),
+    is_volunteer_cashback: real == null ? null : shared > real,
   };
 }
 
 export function summarizeVolunteerCashback(rows) {
   const detail = (rows || []).map((row) => ({ ...row, ...deriveVolunteerCashback(row) }));
-  const sum = (field) => num(detail.reduce((total, row) => total + num(row[field]), 0));
+  const sum = (field) => detail.some((row) => row[field] == null)
+    ? null : num(detail.reduce((total, row) => total + num(row[field]), 0));
   return {
     currency: CURRENCY,
     total_principal_installment: sum("principal_installment"),

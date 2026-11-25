@@ -39,6 +39,13 @@ export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, r
       const targetName = String(args.target_name || "").trim();
       const targetType = String(args.target_type || "account").trim().toLowerCase();
       if (!alias || !targetName) throw new PublicError("alias and target_name are required");
+      if (args.confirm === false) {
+        return {
+          status: "confirmation_required", alias, target_type: targetType, target_name: targetName,
+          notes: args.notes || "Learned from chat",
+          warning: "No alias was saved. Confirm to create or replace this alias.",
+        };
+      }
       await queryNeon(
         env,
         `INSERT INTO public.agent_aliases (alias, target_type, target_name, notes, updated_at)
@@ -73,6 +80,18 @@ export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, r
       return await getFinanceTransactions(env, args);
     }
     if (toolName === "sync_person_sheet") {
+      if (args.confirm === false) {
+        if (typeof args.person_name !== "string" || !args.person_name.trim()
+            || typeof args.cycle_tag !== "string" || !args.cycle_tag.trim()) {
+          throw new BridgeError("VALIDATION_ERROR", "sync_person_sheet requires person_name and cycle_tag");
+        }
+        return {
+          status: "confirmation_required",
+          person_name: args.person_name,
+          cycle_tag: args.cycle_tag,
+          message: "No Sheet sync was performed. Confirm to rebuild the Sheet from the current database.",
+        };
+      }
       return await syncPersonSheetFromWorker(env, args.person_name, args.cycle_tag);
     }
     throw new BridgeError("UNKNOWN_TOOL", `Unknown tool: ${toolName}`);

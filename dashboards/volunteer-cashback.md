@@ -14,8 +14,11 @@ const live = await app.vault.adapter.read("dashboards/_data/neon_snapshot.json")
 let snap;
 try { snap = JSON.parse(live); }
 catch { dv.paragraph("⚠️ Không đọc được snapshot live."); throw new Error("snapshot"); }
+if (snap.volunteer?.data_completeness !== "complete") {
+  dv.paragraph("⚠️ Số liệu Volunteer chưa đủ căn cứ: cashback thực theo giao dịch và lãi tiết kiệm ghép nguồn chưa được xác minh. Không dùng snapshot này để kết luận lãi/lỗ.");
+} else {
 const cards = snap.volunteer?.detail || [];
-const volunteerPrincipal = cards.reduce((sum, row) => sum + Number(row.volunteer_principal_installment || 0), 0);
+const volunteerPrincipal = cards.reduce((sum, row) => sum + Number(row.principal_installment || 0), 0);
 const shared = cards.reduce((sum, row) => sum + Number(row.shared_cashback || 0), 0);
 const vibReal = cards
   .filter((row) => /^(Vib |VIB )/i.test(row.account_name || ""))
@@ -25,7 +28,7 @@ const nonVibReal = cards
   .reduce((sum, row) => sum + Number(row.real_cashback_earned || 0), 0);
 const volunteerCost = cards.reduce((sum, row) => sum + Number(row.volunteer_cashback_cost || 0), 0);
 const savingsOffset = Number(snap.volunteer?.savings_interest_offset || 0);
-const netProfit = vibReal + nonVibReal - volunteerCost + savingsOffset;
+const netProfit = vibReal + nonVibReal - shared + savingsOffset;
 
 dv.header(2, "KPI Tổng Quan");
 dv.table(
@@ -43,9 +46,10 @@ dv.table(
 
 dv.header(2, "Chi Tiết Giao Dịch Volunteer Cashback");
 dv.table(
-  ["Thẻ", "Kỳ", "Gốc", "Cashback share", "Real Cashback", "Chi phí cần bù", "Trạng thái"],
+  ["Thẻ", "Người", "Kỳ", "Gốc", "Cashback share", "Real Cashback", "Chi phí cần bù", "Trạng thái"],
   cards.map((row) => [
     row.account_name || "—",
+    row.person_name || "—",
     row.cycle_tag || "—",
     fmtVND(row.principal_installment || 0),
     fmtVND(row.shared_cashback || 0),
@@ -54,6 +58,7 @@ dv.table(
     row.is_volunteer_cashback ? "⚠️ Cần bù" : "✅ Ghép đủ",
   ]),
 );
+}
 ```
 
 ## Break-even Savings Calculator

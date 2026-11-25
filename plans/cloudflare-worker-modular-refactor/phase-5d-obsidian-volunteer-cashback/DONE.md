@@ -1,18 +1,18 @@
-# Phase 5D — Completion Report
+# Phase 5D — Recovery Status
 
-Status: code complete; awaiting independent merge/deploy and Live data approval.
+Status: **incomplete**. PRs #23 and #24 were merged and deployed; recovery fixes were developed on `fix/telegram-phase5d-recovery`. Check PR and workflow status and production build ID before assuming recovery is deployed.
 
-## Completion template
+## Verified
 
-- Obsidian operation: implemented `upsert_obsidian_markdown_page` with allowlist, preview, preview SHA/content binding and exact-repository guard.
-- Account/card auto-create: existing `create_finance_account` path remains; TPBank 5D card template derives live limit/fee and has DataviewJS.
-- Shop update support: `shop_id` / `shop_name` / `shop_source` added to update preview and exact/ambiguous resolution.
-- Live Tuấn updates: pending explicit Live preview/confirmation.
-- Volunteer policy: VIB-only installment real-award derivation, real-only cashback entries, period-scoped yield offset and snapshot/MCP fields.
-- Dashboard: `dashboards/volunteer-cashback.md` created and reads snapshot/Live projection fields.
-- MCP contract: 47 tools; Gemini `finance_write` allowlist includes Obsidian upsert.
-- Tests: 303/303 pass.
-- Wrangler: dry-run pass.
-- Production smoke: not deployed from this branch yet.
-- Live verification: pending.
-- GitHub/PR/merge: pending review/approval.
+- Production smoke reported 47 tools and Turso connected without fallback. The production cashback summary subsequently failed; the recovery branch fixes the SQLite query and reports incomplete attribution instead of inventing amounts.
+- Six Tuấn transactions have the requested shop IDs and their original Sheet inclusion flags restored. A subsequent sync timed out; its outcome on the Sheet is unknown.
+- The Shinhan installment returns real cashback `0` and volunteer cost `625,800 VND` using the recovery code against Turso; this is not a production API verification.
+- Recovery branch: Worker tests 308/308 and Wrangler dry-run pass. Preview guards prevent unconfirmed `sync_person_sheet` and `save_learned_alias` operations from executing; an added regression covers `subtype=installment` without notes.
+
+## Open
+
+- Verify Telegram end-to-end with a real message and rotate the exposed webhook secret safely without dropping pending updates.
+- Verify the actual Google Sheet independently after the timeout.
+- Reconcile non-VIB installment eligibility in card-cycle estimates and caps; allocate savings interest explicitly before reporting net volunteer balance.
+- Review Obsidian upsert safety and verify all requested TPBank card rules.
+- Verify the recovery PR, production deployment and live smoke independently. Preserve the unrelated local snapshot change.

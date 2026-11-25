@@ -3910,8 +3910,8 @@
       "total_real_awarded": 90000,
       "real_cashback_earned": 0,
       "volunteer_cashback_cost": 0,
-      "savings_interest_offset": 0,
-      "net_volunteer_balance": 0,
+      "savings_interest_offset": null,
+      "net_volunteer_balance": null,
       "by_cycle": [
         {
           "cycle_tag": "2026-11",
@@ -3980,10 +3980,15 @@
       ],
       "volunteer_detail": [],
       "data_completeness": {
-        "status": "complete",
+        "status": "partial",
         "source": "v_card_cycle_cashback (cashback_cycles + posted card spend)",
         "served_by": "turso",
-        "card_cycle_rows": 3
+        "card_cycle_rows": 3,
+        "limitations": [
+          "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+        ]
       }
     },
     "statements": [
@@ -3996,15 +4001,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                0 AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?\n           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
-        "params": [
-          "2026-09",
-          "2026-11"
-        ],
-        "write": false
-      },
-      {
-        "sql": "SELECT COALESCE(SUM(t.amount),0) AS savings_interest_offset\n       FROM transactions t\n       WHERE t.status='posted' AND t.cancelled_at IS NULL\n         AND t.type='income'\n         AND (LOWER(COALESCE(t.notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(t.notes,'')) LIKE '%interest%' OR LOWER(COALESCE(t.notes,'')) LIKE '%yield%' OR LOWER(COALESCE(t.notes,'')) LIKE '%tiền lời%')\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ?\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-09",
           "2026-11"
@@ -4027,8 +4024,8 @@
       "total_real_awarded": 0,
       "real_cashback_earned": 0,
       "volunteer_cashback_cost": 0,
-      "savings_interest_offset": 0,
-      "net_volunteer_balance": 0,
+      "savings_interest_offset": null,
+      "net_volunteer_balance": null,
       "by_cycle": [
         {
           "cycle_tag": "2026-11",
@@ -4073,10 +4070,15 @@
       ],
       "volunteer_detail": [],
       "data_completeness": {
-        "status": "complete",
+        "status": "partial",
         "source": "v_card_cycle_cashback (cashback_cycles + posted card spend)",
         "served_by": "turso",
-        "card_cycle_rows": 2
+        "card_cycle_rows": 2,
+        "limitations": [
+          "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+        ]
       }
     },
     "statements": [
@@ -4088,16 +4090,8 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                0 AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) = ?\n           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) = ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
-          "2026-11"
-        ],
-        "write": false
-      },
-      {
-        "sql": "SELECT COALESCE(SUM(t.amount),0) AS savings_interest_offset\n       FROM transactions t\n       WHERE t.status='posted' AND t.cancelled_at IS NULL\n         AND t.type='income'\n         AND (LOWER(COALESCE(t.notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(t.notes,'')) LIKE '%interest%' OR LOWER(COALESCE(t.notes,'')) LIKE '%yield%' OR LOWER(COALESCE(t.notes,'')) LIKE '%tiền lời%')\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ?\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?",
-        "params": [
-          "2026-11",
           "2026-11"
         ],
         "write": false
@@ -4120,8 +4114,8 @@
       "total_real_awarded": 5000,
       "real_cashback_earned": 0,
       "volunteer_cashback_cost": 0,
-      "savings_interest_offset": 0,
-      "net_volunteer_balance": 0,
+      "savings_interest_offset": null,
+      "net_volunteer_balance": null,
       "by_cycle": [
         {
           "cycle_tag": "2026-11",
@@ -4176,10 +4170,15 @@
       ],
       "volunteer_detail": [],
       "data_completeness": {
-        "status": "complete",
+        "status": "partial",
         "source": "v_card_cycle_cashback (cashback_cycles + posted card spend)",
         "served_by": "turso",
-        "card_cycle_rows": 2
+        "card_cycle_rows": 2,
+        "limitations": [
+          "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+        ]
       }
     },
     "statements": [
@@ -4193,19 +4192,11 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                0 AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ? AND LOWER(a.name) LIKE LOWER(?)\n           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ? AND LOWER(a.name) LIKE LOWER(?)\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-06",
           "2026-11",
           "%hsbc%"
-        ],
-        "write": false
-      },
-      {
-        "sql": "SELECT COALESCE(SUM(t.amount),0) AS savings_interest_offset\n       FROM transactions t\n       WHERE t.status='posted' AND t.cancelled_at IS NULL\n         AND t.type='income'\n         AND (LOWER(COALESCE(t.notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(t.notes,'')) LIKE '%interest%' OR LOWER(COALESCE(t.notes,'')) LIKE '%yield%' OR LOWER(COALESCE(t.notes,'')) LIKE '%tiền lời%')\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ?\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?",
-        "params": [
-          "2026-06",
-          "2026-11"
         ],
         "write": false
       }
@@ -4227,8 +4218,8 @@
       "total_real_awarded": 0,
       "real_cashback_earned": 0,
       "volunteer_cashback_cost": 0,
-      "savings_interest_offset": 0,
-      "net_volunteer_balance": 0,
+      "savings_interest_offset": null,
+      "net_volunteer_balance": null,
       "by_cycle": [
         {
           "cycle_tag": "2026-11",
@@ -4273,10 +4264,15 @@
       ],
       "volunteer_detail": [],
       "data_completeness": {
-        "status": "complete",
+        "status": "partial",
         "source": "v_card_cycle_cashback (cashback_cycles + posted card spend)",
         "served_by": "turso",
-        "card_cycle_rows": 2
+        "card_cycle_rows": 2,
+        "limitations": [
+          "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+        ]
       }
     },
     "statements": [
@@ -4289,15 +4285,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                0 AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?\n           AND (t.subtype='lent' OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
-        "params": [
-          "2026-11",
-          "2026-11"
-        ],
-        "write": false
-      },
-      {
-        "sql": "SELECT COALESCE(SUM(t.amount),0) AS savings_interest_offset\n       FROM transactions t\n       WHERE t.status='posted' AND t.cancelled_at IS NULL\n         AND t.type='income'\n         AND (LOWER(COALESCE(t.notes,'')) LIKE '%lãi%' OR LOWER(COALESCE(t.notes,'')) LIKE '%interest%' OR LOWER(COALESCE(t.notes,'')) LIKE '%yield%' OR LOWER(COALESCE(t.notes,'')) LIKE '%tiền lời%')\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) >= ?\n         AND COALESCE(t.persisted_cycle_tag, substr(t.occurred_at,1,7)) <= ?",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-11",
           "2026-11"

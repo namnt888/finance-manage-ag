@@ -44,8 +44,11 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
 8. **Obsidian & Volunteer Cashback:**
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
-   - Installment/lent real cashback is VIB-only for `Vib Max`, `VIB Online 2in1`, `VIB Super Card`, `VIB Travel Elite`; all other cards return `real_cashback_earned=0`.
-   - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback=true` when shared cashback exceeds real cashback.
+   - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
+   - Volunteer savings offsets and net balances are `null` until interest is explicitly allocated. Treat `data_completeness.status=partial` as a warning, not a zero balance.
+   - Stored card-cycle estimates may include ineligible non-VIB installments; do not claim their cashback cap or estimate has been corrected until the underlying cycle is reconciled.
+   - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback` is unknown when real cashback is unknown.
+   - The recovery implementation must be verified on production before relying on these behaviors; see [Phase 5D status](../plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md).
 
 ---
 
@@ -68,7 +71,8 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call. Requires preview/approval and returns `inserted_count` plus `duplicate_skipped_count` for mixed retry outcomes.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
-- `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet (max 1 call per person/cycle).
+- `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet. On `finance_write`, preview with top-level `confirm=false`, then execute once with `confirm=true` after approval. Never retry a timed-out sync in the same turn.
+- `save_learned_alias(alias, target_name, target_type)`: On `finance_write`, preview with top-level `confirm=false` and save only after approval with `confirm=true`.
 - `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
 - `get_card_autopay_cycles(from_due_date?, cycle_month?, due_date?, cluster_filter?)` / `upsert_card_autopay_batch(...)`: Shared MCP/Telegram Auto-Pay source. Use `from_due_date` for Telegram parity; upsert accepts account/card aliases, items/entries, or single-card root shorthand. Preview before write.
   - Telegram phrase `Lưu batch <cluster/card> kỳ YYYY-MM` is a deterministic cluster-opening fast path. If the user includes an amount, do not treat it as a read-only prompt: use the Auto-Pay preview/write flow and require approval.
@@ -82,7 +86,6 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
 - `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
 - `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
-- `save_learned_alias(alias, target_type, target_name)`: Persist abbreviation permanently in `public.agent_aliases`.
 - Research/analytics/audit (read-only, see [reports/research-analytics.md](reports/research-analytics.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
 - Ledger write tools accept optional `idempotency_key` (repeat = `idempotent_replay=true`, no duplicate) and validate amount/type/account/category. Every transaction insert/update/delete is recorded by DB triggers in `transaction_audit_log`. Writes never go to the D1 fallback.
 - Submit/batch additionally persist nullable transaction-level `idempotency_key` values and reject normalized fingerprint duplicates. A retry after timeout must reuse the same key; do not generate a new key for the same logical action.
