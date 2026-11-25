@@ -3986,7 +3986,8 @@
         "card_cycle_rows": 3,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
-          "Savings interest has not been explicitly allocated to volunteer cashback."
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
         ]
       }
     },
@@ -4075,7 +4076,8 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
-          "Savings interest has not been explicitly allocated to volunteer cashback."
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
         ]
       }
     },
@@ -4174,7 +4176,8 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
-          "Savings interest has not been explicitly allocated to volunteer cashback."
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
         ]
       }
     },
@@ -4267,7 +4270,8 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
-          "Savings interest has not been explicitly allocated to volunteer cashback."
+          "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
         ]
       }
     },

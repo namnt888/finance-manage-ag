@@ -132,6 +132,7 @@ export function createCashbackSummary({ queryNeon, runtime, getDbBackend }) {
         limitations: [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
           "Savings interest has not been explicitly allocated to volunteer cashback.",
+          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments.",
         ],
       },
     };

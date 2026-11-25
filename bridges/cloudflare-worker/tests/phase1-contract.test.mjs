@@ -179,6 +179,11 @@ test("sheet sync facade preview never contacts the database or GAS", async () =>
   assert.equal(preview.result.cycle_tag, "2026-11");
   assert.equal(binding.log.length, 0);
   assert.equal(network.calls.length, 0);
+  const legacyPreview = await callTool(worker, env, "sync_person_sheet", {
+    person_name: "Nobody", cycle_tag: "2026-11", confirm: false,
+  });
+  assert.equal(legacyPreview.status, "confirmation_required");
+  assert.equal(binding.log.length, 0);
 
   const confirmed = await callTool(worker, env, "finance_write", {
     operation: "sync_person_sheet",
@@ -188,6 +193,22 @@ test("sheet sync facade preview never contacts the database or GAS", async () =>
   assert.equal(confirmed.preview_only, false);
   assert.equal(confirmed.result.status, "skipped");
   assert.ok(binding.log.length > 0);
+});
+
+test("alias facade preview does not save even with a nested confirmation", async () => {
+  const { env, binding } = createFixtureEnv();
+  const args = { alias: "test-alias", target_name: "VIB", target_type: "account" };
+  const preview = await callTool(worker, env, "finance_write", {
+    operation: "save_learned_alias", arguments: { ...args, confirm: true }, confirm: false,
+  }, { path: "/mcp/write" });
+  assert.equal(preview.preview_only, true);
+  assert.equal(preview.result.status, "confirmation_required");
+  assert.equal(binding.log.filter((entry) => entry.write).length, 0);
+  const confirmed = await callTool(worker, env, "finance_write", {
+    operation: "save_learned_alias", arguments: args, confirm: true,
+  }, { path: "/mcp/write" });
+  assert.equal(confirmed.result.status, "saved");
+  assert.ok(binding.log.some((entry) => entry.write));
 });
 
 test("finance_simulate scenarios never touch the database, network or providers", async () => {

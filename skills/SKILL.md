@@ -46,6 +46,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
    - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
    - Volunteer savings offsets and net balances are `null` until interest is explicitly allocated. Treat `data_completeness.status=partial` as a warning, not a zero balance.
+   - Stored card-cycle estimates may include ineligible non-VIB installments; do not claim their cashback cap or estimate has been corrected until the underlying cycle is reconciled.
    - Lent transactions preserve `cashback_share_percent` / `cashback_share_fixed`; `is_volunteer_cashback=true` when shared cashback exceeds real cashback.
 
 ---
@@ -70,6 +71,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
 - `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet. On `finance_write`, preview with top-level `confirm=false`, then execute once with `confirm=true` after approval. Never retry a timed-out sync in the same turn.
+- `save_learned_alias(alias, target_name, target_type)`: On `finance_write`, preview with top-level `confirm=false` and save only after approval with `confirm=true`.
 - `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
 - `get_card_autopay_cycles(from_due_date?, cycle_month?, due_date?, cluster_filter?)` / `upsert_card_autopay_batch(...)`: Shared MCP/Telegram Auto-Pay source. Use `from_due_date` for Telegram parity; upsert accepts account/card aliases, items/entries, or single-card root shorthand. Preview before write.
   - Telegram phrase `Lưu batch <cluster/card> kỳ YYYY-MM` is a deterministic cluster-opening fast path. If the user includes an amount, do not treat it as a read-only prompt: use the Auto-Pay preview/write flow and require approval.
