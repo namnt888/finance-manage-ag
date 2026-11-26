@@ -175,7 +175,7 @@ test("scheduler: a post-commit summary failure cannot send fabricated balances o
   const f = fixture(t);
   const prepare = f.DB.prepare;
   f.DB.prepare = (sql) => {
-    if (/SELECT b.account_id/.test(sql)) throw new Error("PRIVATE_SUMMARY_FAILURE");
+    if (/SELECT b\.account_id|SELECT id, name, type, is_active, parent_id, initial_balance/.test(sql)) throw new Error("PRIVATE_SUMMARY_FAILURE");
     return prepare(sql);
   };
   await assert.rejects(f.run(), { code: "SERVICE_TRANSFER_RECEIPT_UNAVAILABLE" });
