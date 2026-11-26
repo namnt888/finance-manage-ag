@@ -11,6 +11,7 @@
   - `skills/cards/`: `card-advisor.md`, `card-rule-fetcher.md`
   - `skills/reports/`: `monthly-report.md`, `reconcile-statement.md`, `research-analytics.md`
   - `skills/wealth/`: `wealth-gold.md`
+  - `skills/testing/`: `e2e-db-read-write.md` *(bộ test E2E nhiều Pha kiểm tra kết nối dùng chung Turso & full quyền read/write)*
 
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
 1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (**47 tools** trên legacy connector tại lần kiểm tra gần nhất; xác minh deployment thực tế) và `get_finance_database_status` để biết DB thực tế phục vụ. Với Gemini ưu tiên `/mcp/read` (`finance_read`) và `/mcp/write` (`finance_write`), mỗi connector chỉ 1 action. Research/analytics/audit: xem [skills/reports/research-analytics.md](skills/reports/research-analytics.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.

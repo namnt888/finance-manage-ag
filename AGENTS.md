@@ -52,3 +52,4 @@ All application UI and middleware have been replaced by:
 | `/image-txn`, đọc ảnh chụp màn hình bank/VietQR | [skills/transactions/samsung-image-to-txn.md](skills/transactions/samsung-image-to-txn.md) | `python3 scripts/neon_cli.py submit-txn` |
 | `/wealth`, `/gold`, vàng SJC/9999, chứng chỉ quỹ | [skills/wealth/wealth-gold.md](skills/wealth/wealth-gold.md) | `python3 scripts/neon_cli.py balances --type investment` |
 | `/report`, báo cáo tài chính & cashback hàng tháng | [skills/reports/monthly-report.md](skills/reports/monthly-report.md) | `python3 scripts/neon_cli.py` |
+| `/e2e-test`, test kết nối Turso & full quyền read/write nhiều Pha | [skills/testing/e2e-db-read-write.md](skills/testing/e2e-db-read-write.md) | `python3 scripts/neon_cli.py` · MCP `finance_read`/`finance_write` |
