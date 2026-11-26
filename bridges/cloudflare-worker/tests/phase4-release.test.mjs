@@ -75,11 +75,17 @@ test("workflow requires tests and the read-only schema gate before a main-only d
   const workflow = fs.readFileSync(new URL("../../../.github/workflows/deploy-finance-bridge.yml", import.meta.url), "utf8");
   assert.match(workflow, /pull_request:\s*\n\s+paths:/);
   assert.match(workflow, /deploy:\s*\n\s+needs:\s*test\s*\n\s+if:\s*github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /apply_cashback_entry_mode_migration:\s*\n\s+description: Apply the additive cashback entry mode migration after backing up Turso\s*\n\s+required: true\s*\n\s+type: boolean\s*\n\s+default: false/);
+  assert.match(workflow, /uses: actions\/checkout@v7/);
+  assert.match(workflow, /uses: pnpm\/action-setup@v6/);
+  assert.match(workflow, /uses: actions\/setup-node@v7/);
   assert.match(workflow, /run:\s*pnpm --dir bridges\/cloudflare-worker test/);
+  const migration = workflow.indexOf("node scripts/apply_cashback_entry_mode.mjs");
   const gate = workflow.indexOf("run: node scripts/schema_gate.mjs");
   const deploy = workflow.indexOf("pnpm exec wrangler deploy --secrets-file /dev/stdin");
   const smoke = workflow.indexOf("node scripts/mcp_smoke.mjs");
-  assert.ok(gate > 0 && gate < deploy && deploy < smoke);
+  assert.ok(migration > 0 && migration < gate && gate < deploy && deploy < smoke);
+  assert.match(workflow, /if: github\.event_name == 'workflow_dispatch' && inputs\.apply_cashback_entry_mode_migration/);
   const gateStep = workflow.slice(workflow.indexOf("- name: Verify primary Turso"), workflow.indexOf("- name: Deploy Worker"));
   const deployStep = workflow.slice(workflow.indexOf("- name: Deploy Worker"), workflow.indexOf("- name: Verify production"));
   for (const name of ["TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"]) {

@@ -2,6 +2,12 @@ name: Deploy Finance Bridge
 
 on:
   workflow_dispatch:
+    inputs:
+      apply_cashback_entry_mode_migration:
+        description: Apply the additive cashback entry mode migration after backing up Turso
+        required: true
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -21,13 +27,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -45,13 +51,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -59,6 +65,15 @@ jobs:
 
       - name: Install Worker dependencies
         run: pnpm --dir bridges/cloudflare-worker install --frozen-lockfile
+
+      - name: Apply approved cashback entry mode migration
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_cashback_entry_mode_migration
+        working-directory: bridges/cloudflare-worker
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: node scripts/apply_cashback_entry_mode.mjs
 
       - name: Verify primary Turso schema prerequisites
         working-directory: bridges/cloudflare-worker

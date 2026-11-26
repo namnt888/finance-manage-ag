@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { inspectSchema, runSchemaGate } from "../scripts/schema_gate.mjs";
+import { applyCashbackEntryModeMigration } from "../scripts/apply_cashback_entry_mode.mjs";
 
 function fixture(t) {
   const db = createSchemaDatabase();
@@ -30,6 +31,46 @@ test("cashback entry mode migration preserves legacy attribution as unknown", (t
   const migration = fs.readFileSync(new URL("../../../database/d1/09_add_cashback_entry_mode.sql", import.meta.url), "utf8");
   db.exec(migration);
   assert.equal(db.prepare("SELECT mode FROM cashback_entries WHERE id='legacy'").get().mode, "unknown");
+});
+
+test("manual Turso cashback migration is idempotent and preserves legacy rows", async (t) => {
+  const { db } = fixture(t);
+  db.exec("ALTER TABLE cashback_entries DROP COLUMN mode");
+  db.exec("INSERT INTO cashback_entries (id, transaction_id, account_id, amount) VALUES ('legacy', 'txn', 'card', 42)");
+  const events = [];
+  const clientFactory = () => ({
+    execute: async ({ sql, args = [] }) => {
+      if (/^SELECT\b/.test(sql)) return { rows: db.prepare(sql).all(...args) };
+      db.exec(sql);
+      return { rows: [] };
+    },
+    close: () => {},
+  });
+  const options = {
+    env: { TURSO_DATABASE_URL: "libsql://fixture.invalid", TURSO_AUTH_TOKEN: "fixture" },
+    clientFactory,
+    logger: { log: (event) => events.push(JSON.parse(event)), error: (event) => events.push(JSON.parse(event)) },
+  };
+
+  assert.equal(await applyCashbackEntryModeMigration(options), true);
+  assert.equal(await applyCashbackEntryModeMigration(options), true);
+  assert.deepEqual(events.map((event) => event.applied), [true, false]);
+  assert.equal(db.prepare("SELECT mode FROM cashback_entries WHERE id='legacy'").get().mode, "unknown");
+});
+
+test("manual Turso cashback migration rejects the wrong backend without changing state", async (t) => {
+  const { db } = fixture(t);
+  db.exec("ALTER TABLE cashback_entries DROP COLUMN mode");
+  const before = stateFingerprint(db);
+  const events = [];
+  const result = await applyCashbackEntryModeMigration({
+    env: { TURSO_DATABASE_URL: "libsql://fixture.invalid", TURSO_AUTH_TOKEN: "fixture", DB_BACKEND: "d1" },
+    clientFactory: () => { throw new Error("client must not be created"); },
+    logger: { log: (event) => events.push(event), error: (event) => events.push(event) },
+  });
+  assert.equal(result, false);
+  assert.equal(JSON.parse(events[0]).code, "MIGRATION_CONFIGURATION_ERROR");
+  assert.equal(stateFingerprint(db), before);
 });
 
 for (const [name, change, expected] of [
