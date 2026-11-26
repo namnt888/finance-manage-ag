@@ -129,11 +129,8 @@ export function buildObsidianNote({ resource, record, parentAccountName = null, 
             "",
             "## 2. Cashback Rules",
             "",
-            "| Nhóm | Tỷ lệ hoàn | Ghi chú |",
-            "|---|---:|---|",
-            "| Ẩm thực | **6%** | Áp dụng theo rule đang cấu hình |",
-            "| Mua sắm online | **6%** | Áp dụng theo rule đang cấu hình |",
-            "| Danh mục còn lại | **0.1%** | Tỷ lệ cơ bản |",
+            "- Trạng thái đối chiếu: `pending_verify`.",
+            "- Chưa có đủ bằng chứng để xác nhận toàn bộ 8 rule; không dùng tỷ lệ cashback từ trang này làm số liệu.",
             "",
             "## 3. Installment Cashback Policy",
             "",
@@ -350,8 +347,10 @@ export function previewObsidianMarkdownUpsert({ filePath, content, commitMessage
   }
 
 export function validateObsidianMarkdownPath(filePath) {
-    const path = String(filePath || "").trim().replace(/\\/g, "/");
-    if (!path || path.startsWith("/") || path.includes("\u0000") || path.split("/").includes("..")) {
+    const path = String(filePath || "").trim();
+    const segments = path.split("/");
+    if (!path || path.startsWith("/") || /[\\\u0000-\u001f\u007f%?#]/.test(path)
+      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
       throw new Error("file_path must be a relative vault Markdown path");
     }
     if (!/\.md$/i.test(path)) throw new Error("file_path must end with .md");
@@ -368,7 +367,7 @@ export async function upsertObsidianMarkdownPage(settings, input, { fetchImpl = 
     const repo = String(settings?.repo || "").trim();
     if (repo !== ALLOWED_GITHUB_REPO) throw new Error(repo ? "GITHUB_REPO is not the allowed Finance OS repository" : "GITHUB_REPO not configured");
     const branch = settings?.branch || DEFAULT_GITHUB_BRANCH;
-    const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+    const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`;
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",

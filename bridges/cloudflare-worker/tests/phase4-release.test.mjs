@@ -6,8 +6,70 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { VERSION_INFO } from "../src/core/version.mjs";
+import { createMcpRoute } from "../src/http/routes/mcp.mjs";
 import { registryFingerprint } from "../src/mcp_contract.mjs";
 import { loadWorker, mcpRequest, TEST_TOKEN } from "./helpers/worker.mjs";
+
+test("finance_read isolates operation failures and ping remains database-independent", async () => {
+  const failures = [];
+  const route = createMcpRoute({
+    BRIDGE_TOOLS: [
+      "ping",
+      "get_finance_health",
+      "get_finance_database_status",
+      "get_card_autopay_cycles",
+      "get_finance_cashback_summary",
+    ].map((name) => ({ name })),
+    executeBridgeTool: async (_env, name) => {
+      if (name === "get_finance_health") throw new Error("driver details must not escape");
+      if (name === "get_card_autopay_cycles") throw new Error("schema details must not escape");
+      if (name === "get_finance_cashback_summary") {
+        throw new Error("PRIMARY_AND_FALLBACK_UNAVAILABLE: Turso and D1 could not serve this read request");
+      }
+      if (name === "ping") return { status: "ok", bridge_version: VERSION_INFO.bridge_version };
+      return { active_database: "turso", connection_status: "connected" };
+    },
+    config: { bridgeToken: () => TEST_TOKEN, sensitiveValues: () => [] },
+    observer: { failure: (event) => failures.push(event) },
+  });
+  const env = { BRIDGE_API_TOKEN: TEST_TOKEN };
+  const call = async (path, method, params = {}) => {
+    const response = await route(new Request(`https://fixture.invalid${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "fixture", method, params }),
+    }), env, {});
+    return response.json();
+  };
+  const batch = await call("/mcp/read", "tools/call", {
+    name: "finance_read",
+    arguments: { operations: [
+      { name: "ping" },
+      { name: "get_finance_health" },
+      { name: "get_finance_database_status" },
+      { name: "get_card_autopay_cycles", arguments: { cycle_month: "2026-11" } },
+      { name: "get_finance_cashback_summary", arguments: { account_name: "Shinhan Supreme", cycle_tag: "2026-11" } },
+    ] },
+  });
+  const result = JSON.parse(batch.result.content[0].text);
+  assert.equal(result.status, "partial");
+  assert.equal(result.operation_count, 5);
+  assert.equal(result.results.filter((operation) => !operation.error).length, 2);
+  assert.equal(result.results.filter((operation) => operation.error).length, 3);
+  assert.equal(result.results[0].result.status, "ok");
+  assert.equal(result.results[1].error.code, "TOOL_EXECUTION_ERROR");
+  assert.equal(result.results[1].error.message, "Internal server error");
+  assert.equal(result.results[2].result.active_database, "turso");
+  assert.equal(result.results[3].error.code, "TOOL_EXECUTION_ERROR");
+  assert.equal(result.results[4].error.code, "PRIMARY_AND_FALLBACK_UNAVAILABLE");
+  assert.equal(failures.length, 3);
+  assert.doesNotMatch(JSON.stringify(result), /driver details|schema details/);
+
+  const ping = await call("/mcp/read", "ping");
+  assert.equal(ping.result.status, "ok");
+  assert.equal(ping.result.bridge_version, VERSION_INFO.bridge_version);
+  assert.equal(ping.result.database_independent, true);
+});
 
 test("workflow requires tests and the read-only schema gate before a main-only deployment", () => {
   const workflow = fs.readFileSync(new URL("../../../.github/workflows/deploy-finance-bridge.yml", import.meta.url), "utf8");
@@ -64,7 +126,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     for await (const chunk of req) raw += chunk;
     const rpc = JSON.parse(raw);
     requests.push({ path: req.url, method: rpc.method, name: rpc.params?.name, args: rpc.params?.arguments });
-    const version = scenario === "old_version" ? "2026.11.23.3" : "2026.11.23.10";
+    const version = scenario === "old_version" ? "2026.11.23.3" : "2026.11.26.1";
     const meta = { bridge_version: version, schema_version: VERSION_INFO.schema_version, registry_fingerprint: fingerprint };
     const status = { active_database: "turso", connection_status: "connected", is_fallback_active: scenario === "fallback",
       is_primary_connected: scenario !== "primary_disconnected",

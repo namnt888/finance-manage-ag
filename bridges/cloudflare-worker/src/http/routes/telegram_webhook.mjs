@@ -10,8 +10,9 @@ export function createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, com
   releaseTgUpdate = async () => {}, config, observer, sendTgText }) {
   /** POST update: validate secret/chat before routing; service timeouts and side effects are delegated. */
   return async function handleTelegramWebhook(request, env, ctx) {
-    const secret = config.telegramWebhookSecret(env);
-    if (!secret?.trim() || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) {
+    const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+    const acceptedSecrets = config.telegramWebhookSecrets?.(env) || [config.telegramWebhookSecret(env)];
+    if (!acceptedSecrets.some((secret) => secret?.trim() && suppliedSecret === secret)) {
       return new Response("Forbidden", { status: 403 });
     }
     const update = await request.json();

@@ -220,13 +220,31 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
           throw new BridgeError("VALIDATION_ERROR", `Read connector does not allow operation: ${name || "<missing>"}`);
         }
         const started = performance.now();
-        results.push({
-          name,
-          result: await executeBridgeTool(env, name, operation?.arguments || {}),
-          duration_ms: Math.round(performance.now() - started),
-        });
+        try {
+          results.push({
+            name,
+            result: await executeBridgeTool(env, name, operation?.arguments || {}),
+            duration_ms: Math.round(performance.now() - started),
+          });
+        } catch (error) {
+          observer.failure({ route: "mcp", operation: name, phase: "finance_read_operation", error, startedAt: started });
+          results.push({
+            name,
+            error: {
+              code: publicErrorCode(error),
+              message: publicErrorMessage(error, config.sensitiveValues(env)),
+            },
+            duration_ms: Math.round(performance.now() - started),
+          });
+        }
       }
-      return { status: "ok", read_only: true, operation_count: results.length, results };
+      const errorCount = results.filter((result) => result.error).length;
+      return {
+        status: errorCount === 0 ? "ok" : errorCount === results.length ? "error" : "partial",
+        read_only: true,
+        operation_count: results.length,
+        results,
+      };
     }
     if (profile.kind === "write" && toolName === "finance_write") {
       const operation = String(args.operation || "").trim();

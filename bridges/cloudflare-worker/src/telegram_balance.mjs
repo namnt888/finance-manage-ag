@@ -16,8 +16,16 @@ const STOP_WORDS = new Set([
   "so", "du", "the", "card", "tai", "khoan", "bank", "cua", "tui", "toi",
   "minh", "cho", "toi", "xem", "check", "kha", "dung", "han", "muc",
   "cashback", "cb", "con", "bao", "nhieu", "hien", "tai", "la", "dang",
-  "va", "voi", "khong", "ko", "phai", "not", "please", "giup",
+  "va", "voi", "khong", "ko", "phai", "not", "please", "giup", "txn",
+  "transaction", "transactions", "giao", "dich", "gan", "nhat", "moi",
+  "latest", "last", "recent",
 ]);
+
+export function isTelegramRecentTransactionRequest(text) {
+  const folded = foldText(text);
+  return /(^|\s)(txn|transaction|transactions|giao dich)(\s|$)/.test(folded)
+    && /(^|\s)(gan nhat|moi nhat|latest|last|recent)(\s|$)/.test(folded);
+}
 
 export function isTelegramBalanceReconciliation(text) {
   const folded = foldText(text);

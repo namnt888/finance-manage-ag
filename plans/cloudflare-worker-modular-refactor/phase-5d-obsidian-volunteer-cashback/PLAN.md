@@ -10,7 +10,7 @@ Deliver three bounded capability groups without mixing financial behavior with s
 
 ## Recovery status
 
-Phase 5D is not verified end-to-end. The initial implementation was merged and deployed; recovery fixes were developed on `fix/telegram-phase5d-recovery`. Check the PR and production build ID for their current merge/deploy status. See [DONE.md](DONE.md) for verified results and remaining blockers. The original baseline below is historical.
+Phase 5D is not verified end-to-end. Follow-up recovery work is local and unpushed on `copilot/phase5d-evidence-recovery`, based on `main` at `3e6e639`. GitHub reports PR #25 as open although that head is also the second parent of the current main merge commit; deployment evidence is unresolved. See [DONE.md](DONE.md) for verified results and blockers. The original baseline below is historical.
 
 ## Baseline
 
@@ -69,6 +69,8 @@ Phase 5D is not verified end-to-end. The initial implementation was merged and d
   - VNPAY: 3 IDs
   - TGDĐ: 3 IDs
 - Run `sync_person_sheet` once for `Tuấn` / `2026-11`.
+- A committed shop update runs one cycle-level `FULL_SYNC`; local tests verify the payload reads the committed shop mapping.
+- Do not automatically retry GAS errors. A later explicit rebuild is only safe after confirming the prior request did not remain in flight; a timeout alone is not that evidence.
 
 ### Safety
 
@@ -91,21 +93,23 @@ Phase 5D is not verified end-to-end. The initial implementation was merged and d
    - VIB-only cards: `Vib Max`, `VIB Online 2in1`, `VIB Online 2in1 - Mom`, `VIB Super Card`, `VIB Travel Elite`.
    - VIB installments are eligible, but their real award must be supported by transaction-level evidence; otherwise it is unknown.
    - Installments on other cards have real cashback `0`. A `lent` subtype alone does not establish an installment.
+   - If an aggregate cycle contains a non-VIB installment, expose its estimate, remaining cap and min-spend status as unknown when stored totals cannot be safely recomputed.
 2. Shared cashback remains independent for `lent` debt reductions.
 3. `is_volunteer_cashback` is true only when shared cashback > real cashback.
 4. `volunteer_cashback_cost = max(0, shared_cashback - real_cashback)` when real cashback is known.
 5. `savings_interest_offset` requires explicitly allocated yield interest; otherwise it is unknown.
 6. `net_volunteer_balance = real_cashback - shared_cashback + savings_interest_offset` when both inputs are known.
 
-Stored card-cycle estimates and cap figures still need reconciliation to exclude ineligible non-VIB installment cashback. A transaction-level `0` alone does not prove that the cycle aggregate has been corrected.
+Stored card-cycle estimates and cap figures are not rewritten. A detected non-VIB installment makes affected aggregate metrics unknown; transaction-level attribution alone does not prove that the cycle aggregate has been corrected.
 
 The names above are additive response fields; existing `net_vol_profit` semantics remain compatible.
 
 ### Database
 
-- Add migration `09_add_volunteer_cashback_policy` only if persisted columns are needed.
+- Add additive migration `09_add_cashback_entry_mode` for SQLite/Turso transaction-level attribution.
 - Prefer derived columns in `v_card_cycle_cashback` and transaction read views.
 - Gate schema/migration version in schema gate and add required view columns.
+- SQLite/Turso `cashback_entries.mode` migration uses `unknown` for pre-existing rows; do not infer real-vs-virtual history.
 - No DML is required for historical reads unless real-award fields need reconciliation/audit persistence.
 
 ## Subphase 5D-D — Dashboard and UI

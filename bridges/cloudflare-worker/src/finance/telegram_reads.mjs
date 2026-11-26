@@ -84,14 +84,22 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
-  function getRecentTransactions(env) {
+  function getRecentTransactions(env, accountNames = [], limit = 5) {
+    const names = Array.isArray(accountNames) ? accountNames.filter((name) => String(name || "").trim()) : [];
+    const accountFilter = names.length
+      ? `AND LOWER(a.name) IN (${names.map((_, index) => `$${index + 1}`).join(", ")})`
+      : "";
+    const params = names.map((name) => String(name).trim().toLowerCase());
+    params.push(Math.max(1, Math.min(20, Number.parseInt(String(limit), 10) || 5)));
     return queryNeon(
       env,
       `SELECT t.id, t.type, t.amount, t.notes, substr(t.occurred_at, 1, 10) AS dt, a.name AS account_name
        FROM public.transactions t
        LEFT JOIN public.accounts a ON a.id = t.account_id
        WHERE t.status = 'posted'
-       ORDER BY t.created_at DESC LIMIT 5`,
+       ${accountFilter}
+       ORDER BY t.created_at DESC LIMIT $${params.length}`,
+      params,
     );
   }
 

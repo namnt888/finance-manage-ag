@@ -240,7 +240,6 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
     };
   }
 
-
   async function getFinanceSnapshot(env, args = {}) {
     const acctFilter = args.account_name ? String(args.account_name).trim() : null;
     const personFilter = args.person_name ? String(args.person_name).trim() : null;
@@ -465,12 +464,12 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
          (SELECT COUNT(*) FROM public.accounts) AS accounts_count,
          (SELECT COUNT(*) FROM public.transactions) AS transactions_count,
          (SELECT COUNT(*) FROM public.people) AS people_count,
-         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns,
+         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns, (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('cashback_entries')) AS cashback_entry_columns,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
             AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints', 'account_relationships')) AS migration_tables`
       : `SELECT
-         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns,
+         (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns, (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('cashback_entries')) AS cashback_entry_columns,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
             AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints', 'account_relationships')) AS migration_tables`;
@@ -526,6 +525,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       } : null,
       migration_tables: migrationTables,
       transaction_columns: String(row.transaction_columns || "").split(",").filter(Boolean),
+      cashback_entry_columns: String(row.cashback_entry_columns || "").split(",").filter(Boolean),
       latency_ms: duration,
       db_ms: duration,
       duration_ms: duration,
