@@ -9,9 +9,11 @@ import { BridgeError, PublicError, sanitizeDatabaseError } from "../core/errors.
 import { computeCycleTagJs, isoDateTodayVietnam, monthDistance, previousMonths, requireIsoDate } from "../core/dates.mjs";
 import { foldVietnameseText } from "../core/text.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
+import { createIndexedSnapshotReads } from "./indexed_reads.mjs";
 
 export function createFinanceReads({ queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend,
   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {
+  const indexedReads = createIndexedSnapshotReads({ queryNeon });
   function clampLimit(value, defaultValue, maxValue) {
     const parsed = Number.parseInt(String(value ?? ""), 10);
     if (!Number.isFinite(parsed)) return defaultValue;
@@ -251,74 +253,70 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       throw new PublicError("cycle_tag must use YYYY-MM format");
     }
 
-    const balanceQuery = acctFilter
-      ? [
-          "SELECT account_id, parent_id, account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day, (LOWER(account_name) = LOWER($2)) AS is_exact_match FROM public.v_account_available_balance WHERE is_active = true AND LOWER(account_name) LIKE LOWER($1) ORDER BY is_exact_match DESC, available_balance DESC",
-          [`%${acctFilter}%`, acctFilter],
-        ]
-      : [
+    const balancesPromise = acctFilter
+      ? indexedReads.readFilteredBalances(env, acctFilter)
+      : queryNeon(
+          env,
           "SELECT account_id, parent_id, account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC",
-          [],
-        ];
+          []
+        );
 
-    const cashbackParams = [];
-    const cashbackFilters = ["cycle_tag IS NOT NULL"];
-    if (acctFilter) {
-      cashbackParams.push(`%${acctFilter}%`);
-      const ref = "$" + cashbackParams.length;
-      cashbackFilters.push(`LOWER(account_name) LIKE LOWER(${ref})`);
-    }
-    if (cycleTag) {
-      cashbackParams.push(cycleTag);
-      const ref = "$" + cashbackParams.length;
-      cashbackFilters.push(`cycle_tag = ${ref}`);
-    }
-    cashbackParams.push(cashbackCycles);
-    const cycleLimitRef = "$" + cashbackParams.length;
-    const cashbackQuery = `WITH ranked AS (
-       SELECT account_name, cycle_tag, spent_amount, min_spend_required,
-              is_min_spend_met, est_cashback, max_cashback_cap,
-              remaining_cb_cap, net_vol_profit,
-              ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS cycle_rank
-       FROM public.v_card_cycle_cashback
-       WHERE ${cashbackFilters.join(" AND ")}
-     )
-     SELECT account_name, cycle_tag, spent_amount, min_spend_required,
-            is_min_spend_met, est_cashback, max_cashback_cap,
-            remaining_cb_cap, net_vol_profit
-     FROM ranked
-     WHERE cycle_rank <= ${cycleLimitRef}
-     ORDER BY cycle_tag DESC, spent_amount DESC`;
-
-    const debtsPromise = includeDebts
-      ? (() => {
-        const params = [];
-        const predicates = ["net_debt <> 0"];
-        if (personFilter) {
-          params.push(`%${personFilter}%`);
-          const ref = "$" + params.length;
-          predicates.push(`(LOWER(person_name) LIKE LOWER(${ref}) OR LOWER(person_label) LIKE LOWER(${ref}))`);
-        }
+    const cashbackPromise = acctFilter
+      ? indexedReads.readFilteredCashback(env, acctFilter, cycleTag, cashbackCycles)
+      : (() => {
+        const cashbackParams = [];
+        const cashbackFilters = ["cycle_tag IS NOT NULL"];
         if (cycleTag) {
-          params.push(cycleTag);
-          const ref = "$" + params.length;
-          predicates.push(`debt_cycle_tag = ${ref}`);
+          cashbackParams.push(cycleTag);
+          cashbackFilters.push(`cycle_tag = $${cashbackParams.length}`);
         }
+        cashbackParams.push(cashbackCycles);
+        const cycleLimitRef = `$${cashbackParams.length}`;
         return queryNeon(
           env,
-          `SELECT person_name, debt_cycle_tag, total_original, total_cashback,
-                  total_final_price, total_repaid, net_debt
-           FROM public.v_person_cycle_debt
-           WHERE ${predicates.join(" AND ")}
-           ORDER BY debt_cycle_tag DESC, net_debt DESC`,
-          params
+          `WITH ranked AS (
+             SELECT account_name, cycle_tag, spent_amount, min_spend_required,
+                    is_min_spend_met, est_cashback, max_cashback_cap,
+                    remaining_cb_cap, net_vol_profit,
+                    ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS cycle_rank
+             FROM public.v_card_cycle_cashback
+             WHERE ${cashbackFilters.join(" AND ")}
+           )
+           SELECT account_name, cycle_tag, spent_amount, min_spend_required,
+                  is_min_spend_met, est_cashback, max_cashback_cap,
+                  remaining_cb_cap, net_vol_profit
+           FROM ranked
+           WHERE cycle_rank <= ${cycleLimitRef}
+           ORDER BY cycle_tag DESC, spent_amount DESC`,
+          cashbackParams
         );
-        })()
+      })();
+
+    const debtsPromise = includeDebts
+      ? (personFilter
+          ? indexedReads.readFilteredDebts(env, personFilter, cycleTag)
+          : (() => {
+            const params = [];
+            const predicates = ["net_debt <> 0"];
+            if (cycleTag) {
+              params.push(cycleTag);
+              predicates.push(`debt_cycle_tag = $${params.length}`);
+            }
+            return queryNeon(
+              env,
+              `SELECT person_name, debt_cycle_tag, total_original, total_cashback,
+                      total_final_price, total_repaid, net_debt
+               FROM public.v_person_cycle_debt
+               WHERE ${predicates.join(" AND ")}
+               ORDER BY debt_cycle_tag DESC, net_debt DESC`,
+              params
+            );
+          })())
       : Promise.resolve(null);
 
     const [balances, cashback, debts] = await Promise.all([
-      queryNeon(env, balanceQuery[0], balanceQuery[1]),
-      queryNeon(env, cashbackQuery, cashbackParams),
+      balancesPromise,
+      cashbackPromise,
       debtsPromise,
     ]);
     const result = { balances, cashback };
@@ -800,23 +798,19 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
     const rows = await queryNeon(
       env,
       `SELECT a.id AS account_id, a.name AS account_name, a.billing_day,
-            (SELECT MAX(c.cycle_tag)
-             FROM public.v_card_cycle_cashback c
-             WHERE c.account_id = a.id) AS latest_cycle_tag
+            (SELECT MAX(cc.cycle_tag) FROM public.cashback_cycles cc WHERE cc.account_id = a.id) AS cc_cycle_tag,
+            (SELECT MAX(COALESCE(t.persisted_cycle_tag, substr(t.occurred_at, 1, 7)))
+             FROM public.transactions t WHERE t.status = 'posted' AND t.account_id = a.id) AS txn_cycle_tag
      FROM public.accounts a
      WHERE ${predicate}
      ORDER BY a.name`,
       params
     );
-    return rows.map((row) => {
+    return rows.map(({ cc_cycle_tag, txn_cycle_tag, ...row }) => {
+      const latest_cycle_tag = [cc_cycle_tag, txn_cycle_tag].filter(Boolean).sort().pop() || null;
       const expected = computeCycleTagJs(new Date().toISOString(), Number(row.billing_day || 0));
-      const monthsBehind = row.latest_cycle_tag ? monthDistance(row.latest_cycle_tag, expected) : null;
-      return {
-        ...row,
-        expected_cycle_tag: expected,
-        is_stale: !row.latest_cycle_tag || (monthsBehind ?? 1) > 0,
-        months_behind: monthsBehind,
-      };
+      const monthsBehind = latest_cycle_tag ? monthDistance(latest_cycle_tag, expected) : null;
+      return { ...row, latest_cycle_tag, expected_cycle_tag: expected, is_stale: !latest_cycle_tag || (monthsBehind ?? 1) > 0, months_behind: monthsBehind };
     });
   }
   return {
