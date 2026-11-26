@@ -581,8 +581,13 @@ function handleSheetRequest(e) {
       return ContentService.createTextOutput(JSON.stringify({ success: true, action: "person_settings_updated" })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 1. TIM HOAC TAO TAB THEO cycle_tag
-    var tabName = record.cycle_tag || "Default";
+    // 1. TIM HOAC TAO TAB THEO target_sheet_tab / target_tab / cycle_tag (hỗ trợ sheet_mode === "year")
+    var rawTab = record.target_sheet_tab || record.target_tab || record.cycle_tag || "Default";
+    if (String(record.sheet_mode || "").toLowerCase() === "year") {
+      var yearMatch = String(rawTab).match(/^(\d{4})(?:-\d{2})?$/);
+      if (yearMatch) rawTab = yearMatch[1];
+    }
+    var tabName = rawTab;
     var sheet = ss.getSheetByName(tabName);
 
     if (!sheet) {
@@ -645,7 +650,12 @@ function handleSheetRequest(e) {
       applyBankInfoDisplay(sheet, record);
       applyAllFormatting(sheet);
       applyArrayFormulas(sheet);
-      return ContentService.createTextOutput(JSON.stringify({ success: true, action: "full_sync", count: record.records.length })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        action: "full_sync",
+        target_tab: tabName,
+        count: record.records.length,
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
     // 4c. FULL_SYNC_YEAR — sync all year transactions into a single year-named sheet
