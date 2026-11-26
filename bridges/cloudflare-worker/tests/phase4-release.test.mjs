@@ -79,6 +79,11 @@ test("workflow requires tests and the read-only schema gate before a main-only d
   assert.match(workflow, /uses: actions\/checkout@v7/);
   assert.match(workflow, /uses: pnpm\/action-setup@v6/);
   assert.match(workflow, /uses: actions\/setup-node@v7/);
+  const backupWorkflow = fs.readFileSync(new URL("../../../.github/workflows/turso-backup.yml", import.meta.url), "utf8");
+  assert.match(backupWorkflow, /uses: actions\/checkout@v7/);
+  assert.match(backupWorkflow, /uses: pnpm\/action-setup@v6/);
+  assert.match(backupWorkflow, /uses: actions\/setup-node@v7/);
+  assert.match(backupWorkflow, /install --frozen-lockfile --ignore-scripts/);
   assert.match(workflow, /run:\s*pnpm --dir bridges\/cloudflare-worker test/);
   const migration = workflow.indexOf("node scripts/apply_cashback_entry_mode.mjs");
   const gate = workflow.indexOf("run: node scripts/schema_gate.mjs");
