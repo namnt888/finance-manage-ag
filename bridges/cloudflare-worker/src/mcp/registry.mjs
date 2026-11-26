@@ -383,7 +383,24 @@ export function createBaseBridgeTools() {
     inputSchema: {
       type: "object",
       properties: {
-        txn_id: { type: "string", description: "Full UUID of the transaction to update (optional when smart resolver is unambiguous)" },
+        txn_id: { type: "string", description: "Full UUID of the transaction to update (optional when smart resolver or updates[] is used)" },
+        transaction_id: { type: "string", description: "Alias for txn_id" },
+        updates: {
+          type: "array",
+          minItems: 1,
+          maxItems: 50,
+          description: "Atomic batch update list (1-50 items). Preferred over calling update_finance_transaction repeatedly; commits in one DB transaction and consolidates Sheet sync.",
+          items: {
+            type: "object",
+            required: ["changes"],
+            properties: {
+              txn_id: { type: "string", description: "Full transaction UUID" },
+              transaction_id: { type: "string", description: "Alias for txn_id" },
+              changes: { type: "object" },
+              override_lock: { type: "boolean", default: false },
+            },
+          },
+        },
         person_name: { type: "string", description: "Person resolver/filter or new person_name when updating" },
         keyword: { type: "string", description: "Resolver keyword matched against notes/shop/category/person" },
         notes: { type: "string", description: "New note or resolver keyword" },
@@ -394,7 +411,7 @@ export function createBaseBridgeTools() {
         occurred_at: { type: "string", description: "New ISO timestamp or resolver date/time" },
         cycle_tag: { type: "string", description: "Resolver YYYY-MM cycle" },
         persisted_cycle_tag: { type: "string", description: "New persisted card cycle YYYY-MM" },
-        debt_cycle_tag: { type: ["string", "null"], description: "New person debt cycle YYYY-MM or null" },
+        debt_cycle_tag: { type: ["string", "null"], description: "New person debt cycle YYYY-MM, YYYY, or null" },
         cashback_share_percent: { type: "number", minimum: 0, description: "New cashback share percent" },
         cashback_share_fixed: { type: "number", minimum: 0, description: "New fixed cashback share" },
         type: { type: "string", enum: ["expense", "income", "transfer"], description: "Convert transaction type (optional)" },
@@ -435,6 +452,8 @@ export function createBaseBridgeTools() {
             is_sync_sheet: { type: "boolean" },
           },
         },
+        reason: { type: "string", description: "Optional human-readable reason for audit/review" },
+        async_sheet_sync: { type: "boolean", description: "When true (default on /mcp/write), return DB receipt immediately and run GAS Sheet sync in background via waitUntil" },
         confirm: { type: "boolean", default: false, description: "false = preview only; true = apply after explicit user approval" },
         idempotency_key: { type: "string", description: "Optional 8-128 char client key; repeating the same key+payload returns the stored result instead of writing twice" },
         override_lock: { type: "boolean", default: false, description: "Allow one reviewed mutation of a locked reconciled transaction; mutation clears its reconciliation lock metadata" },

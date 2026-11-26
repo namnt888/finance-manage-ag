@@ -17,7 +17,7 @@ export function createSubmissions({
     return submittedReceipt(prepared, results);
   }
 
-  async function submitParsedTxnToNeon(env, parsed, onCommitted = null, frozen = null) {
+  async function submitParsedTxnToNeon(env, parsed, onCommitted = null, frozen = null, ctx = null) {
     const targets = frozen?.summary_targets;
     const occurredAt = parsed.occurred_at ? normalizeOccurredAt(parsed.occurred_at) : null;
     const warnings = String(occurredAt || "").slice(0, 10) > clock.todayVietnam()
@@ -50,13 +50,15 @@ export function createSubmissions({
           ),
       sheetEnabled: Boolean(parsed.person_name && targets?.person !== null && !parsed.skip_sheet_sync && parsed.is_sync_sheet !== false),
       sheetTimeoutMs: gasSyncTimeoutMs(env),
+      asyncSheetSync: parsed.async_sheet_sync === true,
+      backgroundWaitUntil: ctx && typeof ctx.waitUntil === "function" ? (p) => ctx.waitUntil(p) : null,
       onCommitted,
       checkpointBeforeReads: true,
     });
   }
 
   // commitFence is built by a trusted server caller. Never accept SQL from args or a signed plan.
-  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null, commitFence = null) {
+  async function submitBatchTxnsToNeon(env, args = {}, onCommitted = null, frozen = null, commitFence = null, ctx = null) {
     const items = Array.isArray(args.transactions) ? args.transactions : [];
     if (!items.length) throw new PublicError("transactions array is required and must be non-empty");
     const doSyncSheet = args.sync_sheet !== false;
@@ -129,6 +131,8 @@ export function createSubmissions({
       }))),
       sheetEnabled: doSyncSheet && items.some((item) => item.person_name && item.is_sync_sheet !== false),
       sheetTimeoutMs: gasSyncTimeoutMs(env),
+      asyncSheetSync: args.async_sheet_sync === true,
+      backgroundWaitUntil: ctx && typeof ctx.waitUntil === "function" ? (p) => ctx.waitUntil(p) : null,
       sheetResponseKey: "sheet_syncs",
       onCommitted,
       checkpointBeforeReads: true,

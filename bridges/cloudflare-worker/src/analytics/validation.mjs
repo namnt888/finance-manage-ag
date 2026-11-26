@@ -126,39 +126,63 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     return;
   }
   if (toolName === "update_finance_transaction") {
-    if (!String(args.txn_id || "").trim()) {
+    assertIdempotencyKey(args.idempotency_key, "idempotency_key");
+    const validateUpdateFields = async (item, prefix = "") => {
+      const changes = item.changes && typeof item.changes === "object" && !Array.isArray(item.changes) ? item.changes : {};
+      const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field) ? changes[field] : item[field];
+      const amountUpdate = changeValue("amount");
+      const finalPriceUpdate = changeValue("final_price");
+      if (amountUpdate !== undefined && amountUpdate !== null) validateAmount(amountUpdate, `${prefix}amount`);
+      if (finalPriceUpdate !== undefined && finalPriceUpdate !== null) {
+        const finalPrice = Number(finalPriceUpdate);
+        if (!Number.isFinite(finalPrice) || finalPrice < 0) throw new BridgeError("VALIDATION_ERROR", `${prefix}final_price must be zero or a positive number`);
+      }
+      const typeUpdate = changeValue("type");
+      if (typeUpdate !== undefined && typeUpdate !== null) validateType(typeUpdate, `${prefix}type`);
+      const categoryUpdate = changeValue("category_name");
+      if (categoryUpdate) await assertCategory(categoryUpdate, `${prefix}category_name`);
+      const accountNameUpdate = changeValue("account_name");
+      if (accountNameUpdate) await assertAccount(accountNameUpdate, `${prefix}account_name`);
+      const targetAccountNameUpdate = changeValue("target_account_name");
+      if (targetAccountNameUpdate) await assertAccount(targetAccountNameUpdate, `${prefix}target_account_name`);
+      const persistedCycle = changeValue("persisted_cycle_tag");
+      if (persistedCycle !== undefined && persistedCycle !== null && persistedCycle !== "" && !/^\d{4}-\d{2}$/.test(String(persistedCycle).trim())) {
+        throw new BridgeError("VALIDATION_ERROR", `${prefix}persisted_cycle_tag must use YYYY-MM format`);
+      }
+      const debtCycle = changeValue("debt_cycle_tag");
+      if (debtCycle !== undefined && debtCycle !== null && debtCycle !== "" && !/^\d{4}(?:-\d{2})?$/.test(String(debtCycle).trim())) {
+        throw new BridgeError("VALIDATION_ERROR", `${prefix}debt_cycle_tag must use YYYY-MM format`);
+      }
+      for (const field of ["cashback_share_percent", "cashback_share_fixed"]) {
+        const value = changeValue(field);
+        if (value !== undefined && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
+          throw new BridgeError("VALIDATION_ERROR", `${prefix}${field} must be zero or a positive number`);
+        }
+      }
+    };
+
+    if (Array.isArray(args.updates)) {
+      if (!args.updates.length) throw new BridgeError("VALIDATION_ERROR", "updates array must be non-empty");
+      if (args.updates.length > 50) throw new BridgeError("VALIDATION_ERROR", "updates accepts at most 50 transactions per batch");
+      for (let i = 0; i < args.updates.length; i += 1) {
+        const item = args.updates[i] || {};
+        const itemId = String(item.txn_id || item.transaction_id || "").trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(itemId)) {
+          throw new BridgeError("VALIDATION_ERROR", `updates[${i}].txn_id must be a full UUID`);
+        }
+        if (!item.changes || typeof item.changes !== "object" || Array.isArray(item.changes) || !Object.keys(item.changes).length) {
+          throw new BridgeError("VALIDATION_ERROR", `updates[${i}].changes must be a non-empty object`);
+        }
+        await validateUpdateFields(item, `updates[${i}].`);
+      }
+      return;
+    }
+
+    if (!String(args.txn_id || args.transaction_id || "").trim()) {
       const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag", "shop_name", "shop_id", "shop_source"].some((key) => args[key] !== undefined);
       if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, shop_name, shop_id, shop_source, occurred_at, cycle_tag) is required");
     }
-    const changes = args.changes && typeof args.changes === "object" ? args.changes : {};
-    const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field) ? changes[field] : args[field];
-    const amountUpdate = changeValue("amount");
-    const finalPriceUpdate = changeValue("final_price");
-    if (amountUpdate !== undefined && amountUpdate !== null) validateAmount(amountUpdate, "amount");
-    if (finalPriceUpdate !== undefined && finalPriceUpdate !== null) {
-      const finalPrice = Number(finalPriceUpdate);
-      if (!Number.isFinite(finalPrice) || finalPrice < 0) throw new BridgeError("VALIDATION_ERROR", "final_price must be zero or a positive number");
-    }
-    const typeUpdate = changeValue("type");
-    if (typeUpdate !== undefined && typeUpdate !== null) validateType(typeUpdate, "type");
-    const categoryUpdate = changeValue("category_name");
-    if (categoryUpdate) await assertCategory(categoryUpdate, "category_name");
-    const accountNameUpdate = changeValue("account_name");
-    if (accountNameUpdate) await assertAccount(accountNameUpdate, "account_name");
-    const targetAccountNameUpdate = changeValue("target_account_name");
-    if (targetAccountNameUpdate) await assertAccount(targetAccountNameUpdate, "target_account_name");
-    for (const field of ["persisted_cycle_tag", "debt_cycle_tag"]) {
-      const value = changeValue(field);
-      if (value !== undefined && value !== null && value !== "" && !/^\d{4}-\d{2}$/.test(String(value).trim())) {
-        throw new BridgeError("VALIDATION_ERROR", `${field} must use YYYY-MM format`);
-      }
-    }
-    for (const field of ["cashback_share_percent", "cashback_share_fixed"]) {
-      const value = changeValue(field);
-      if (value !== undefined && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
-        throw new BridgeError("VALIDATION_ERROR", `${field} must be zero or a positive number`);
-      }
-    }
+    await validateUpdateFields(args);
     return;
   }
   if (toolName === "delete_finance_transaction") {
@@ -167,7 +191,7 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       if (args.txn_ids.length > 100) throw new BridgeError("VALIDATION_ERROR", "txn_ids accepts at most 100 transaction IDs");
       return;
     }
-    if (!String(args.txn_id || "").trim()) {
+    if (!String(args.txn_id || args.transaction_id || "").trim()) {
       const hasResolver = ["person_name", "notes", "keyword", "amount", "final_price", "account_name", "occurred_at", "cycle_tag"].some((key) => args[key] !== undefined);
       if (!hasResolver) throw new BridgeError("VALIDATION_ERROR", "txn_id or a transaction resolver (person_name, notes, amount, account_name, occurred_at, cycle_tag) is required");
     }

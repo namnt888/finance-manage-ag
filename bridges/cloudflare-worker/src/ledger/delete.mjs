@@ -32,7 +32,7 @@ export function createDeletes({
     return deleted;
   }
 
-  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}, onCommitted, reviewed) {
+  async function deleteTxnFromNeon(env, txnId, confirm = false, args = {}, onCommitted, reviewed, ctx = null) {
     if (!txnId) {
       const resolved = await resolveTransactionForMutation(env, args);
       if (resolved.status !== "resolved") {
@@ -67,14 +67,23 @@ export function createDeletes({
     const receipt = { status: "deleted", deleted_backup: backup, cascade_deleted_count: cascadeRows.length, sheet_sync: null, updated_account: null };
     return finishMutation(receipt, onCommitted, async () => {
       let sheetSync = null;
-      if (backup.person_name && Boolean(backup.is_sync_sheet)) {
+      const runSheetSync = async () => {
+        if (!backup.person_name || !Boolean(backup.is_sync_sheet)) return null;
         const cycleTag = backup.debt_cycle_tag || backup.persisted_cycle_tag;
-        sheetSync = await syncPersonSheet(env, backup.person_name, cycleTag, undefined, backup.person_id).catch((e) => ({
+        if (args.async_sheet_sync === true && ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(syncPersonSheet(env, backup.person_name, cycleTag, undefined, backup.person_id).catch(() => {}));
+          return { status: "queued", mode: "background", person: backup.person_name, cycle: cycleTag };
+        }
+        return await syncPersonSheet(env, backup.person_name, cycleTag, undefined, backup.person_id).catch((e) => ({
           status: "error",
           error: e.message,
         }));
-      }
-      const updatedAccount = await getAccountCardSummary(env, backup.account_name, true, backup.account_id);
+      };
+      const [resolvedSheetSync, updatedAccount] = await Promise.all([
+        runSheetSync(),
+        getAccountCardSummary(env, backup.account_name, true, backup.account_id),
+      ]);
+      sheetSync = resolvedSheetSync;
       return {
         status: "deleted",
         deleted_backup: backup,
@@ -99,7 +108,7 @@ export function createDeletes({
     return unique;
   }
 
-  async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null, reviewed) {
+  async function deleteTxnsBatchFromNeon(env, args = {}, onCommitted = null, reviewed, ctx = null) {
     const started = clock.now();
     const txnIds = validateTxnIds(args.txn_ids);
     const { rows, review } = await guard.read(env, txnIds, "batch");
@@ -195,6 +204,8 @@ export function createDeletes({
       })),
       sheetEnabled: sheetTargets.size > 0,
       sheetTimeoutMs: gasSyncTimeoutMs(env),
+      asyncSheetSync: args.async_sheet_sync === true,
+      backgroundWaitUntil: ctx && typeof ctx.waitUntil === "function" ? (p) => ctx.waitUntil(p) : null,
       sheetResponseKey: "sheet_syncs",
       checkpointBeforeReads: true,
       onCommitted,

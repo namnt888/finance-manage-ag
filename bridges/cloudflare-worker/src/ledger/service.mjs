@@ -71,32 +71,32 @@ export function createLedgerService(deps) {
 
   /** Only confirm:true commits all legs in one batch. Key/fingerprint guards retain the original UUID.
    * DB failure rolls back the batch; summary reads and optional GAS happen after commit, never a commit retry. */
-  function submit(env, args, onCommitted) {
+  function submit(env, args, onCommitted, ctx = null) {
     if (args.confirm !== true) return previewSubmit(env, args);
     assertAtomicBackend(env);
-    return submitParsedTxnToNeon(env, args, onCommitted);
+    return submitParsedTxnToNeon(env, args, onCommitted, null, ctx);
   }
 
   /** Only confirm:true commits one atomic batch; each item has its own duplicate guard.
    * Any DB error rolls back all items. Primary summaries and consolidated GAS run after commit. */
-  function submitBatch(env, args, onCommitted) {
+  function submitBatch(env, args, onCommitted, ctx = null) {
     if (args.confirm !== true) return preparation.previewLedgerSubmit(env, BATCH, args);
     assertAtomicBackend(env);
-    return submitBatchTxnsToNeon(env, args, onCommitted);
+    return submitBatchTxnsToNeon(env, args, onCommitted, null, null, ctx);
   }
 
   /** Read-only even with confirm:true; no key claim, mutation, rollback or GAS. */
   const previewUpdate = (env, args) => updateTxnInNeon(env, { ...args, confirm: false });
-  /** Only confirm:true permits one lock-guarded UPDATE; failure does not partially update a row.
+  /** Only confirm:true permits one lock-guarded UPDATE (or atomic updates[] batch); failure does not partially update a row.
    * Keyed commands replay through executeOperation. GAS and primary summaries follow the UPDATE. */
-  const update = (env, args, checkpoint) => updateTxnInNeon(env, args, checkpoint);
+  const update = (env, args, checkpoint, ctx = null) => updateTxnInNeon(env, args, checkpoint, undefined, ctx);
 
   /** Only confirm:true deletes the whole guarded set or none. No insert retry/dedup; keyed commands
    * replay through executeOperation. Summaries and any sheet refresh follow the atomic DELETE. */
-  const remove = (env, args, checkpoint) => deleteTxnFromNeon(env, args.txn_id, args.confirm === true, args, checkpoint);
+  const remove = (env, args, checkpoint, ctx = null) => deleteTxnFromNeon(env, args.txn_id || args.transaction_id, args.confirm === true, args, checkpoint, undefined, ctx);
   /** Only confirm:true deletes all unique requested/cascade IDs or none. Keyed commands replay;
    * primary reads and one GAS refresh per sheet target follow commit and cannot roll it back. */
-  const deleteBatch = (env, args, onCommitted) => deleteTxnsBatchFromNeon(env, args, onCommitted);
+  const deleteBatch = (env, args, onCommitted, ctx = null) => deleteTxnsBatchFromNeon(env, args, onCommitted, undefined, ctx);
   /** Single or batch backup only, regardless of confirm; no key claim, commit, rollback or GAS. */
   const previewDelete = (env, args) => (Array.isArray(args.txn_ids) ? deleteBatch : remove)(env, { ...args, confirm: false });
 
@@ -107,28 +107,28 @@ export function createLedgerService(deps) {
     return deps.runIdempotent(deps.queryPrimary, env, operation, args, (checkpoint) => {
       if (operation === "update_finance_transaction") return updateTxnInNeon(env, args, checkpoint, review);
       return Array.isArray(args.txn_ids) ? deleteTxnsBatchFromNeon(env, args, checkpoint, review)
-        : deleteTxnFromNeon(env, args.txn_id, true, args, checkpoint, review);
+        : deleteTxnFromNeon(env, args.txn_id || args.transaction_id, true, args, checkpoint, review);
     });
   }
 
   const operations = new Map([
     [SINGLE, submit], [BATCH, submitBatch], ["update_finance_transaction", update],
-    ["delete_finance_transaction", (env, args, checkpoint) =>
-      Array.isArray(args.txn_ids) ? deleteBatch(env, args, checkpoint) : remove(env, args, checkpoint)],
+    ["delete_finance_transaction", (env, args, checkpoint, ctx = null) =>
+      Array.isArray(args.txn_ids) ? deleteBatch(env, args, checkpoint, ctx) : remove(env, args, checkpoint, ctx)],
   ]);
 
   /** Dispatch a validated command. Only confirm:true claims a replay key. Pass the original payload
    * to the hash; only single submit also stores the operation key on the row. The selected method
    * owns rollback; its commit checkpoint precedes GAS, so a slow sheet cannot repeat a committed batch. */
-  function executeOperation(env, operation, args) {
+  function executeOperation(env, operation, args, ctx = null) {
     const execute = operations.get(operation);
     if (!execute) throw new BridgeError("UNKNOWN_TOOL", `Unknown ledger operation: ${operation}`);
-    if (args.confirm !== true || !args.idempotency_key) return execute(env, args);
+    if (args.confirm !== true || !args.idempotency_key) return execute(env, args, undefined, ctx);
     if (operation === SINGLE || operation === BATCH) assertAtomicBackend(env);
     const { idempotency_key, ...writeArgs } = args;
     const query = operation === SINGLE || operation === BATCH ? deps.queryNeon : deps.queryPrimary;
     return deps.runIdempotent(query, env, operation, args, (checkpoint) =>
-      execute(env, operation === SINGLE ? args : writeArgs, checkpoint));
+      execute(env, operation === SINGLE ? args : writeArgs, checkpoint, ctx));
   }
 
   return {
