@@ -93,11 +93,13 @@ def run_turso_sql(query, params=None):
 
 
 def run_sql(query, params=None):
-    backend = (load_env_var("DB_BACKEND", "") or "").lower()
+    backend = (load_env_var("DB_BACKEND", "turso") or "turso").lower()
     if backend in {"turso", "libsql"}:
         return run_turso_sql(query, params)
     if backend == "d1":
         return run_bridge_sql(query, params)
+    if backend not in {"postgres", "neon"}:
+        return run_turso_sql(query, params)
     db_url = load_neon_url()
     u = urlparse(db_url)
     endpoint = f"https://{u.hostname}/sql"

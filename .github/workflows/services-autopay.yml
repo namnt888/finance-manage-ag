@@ -13,16 +13,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Post due service charges + monthly top-up Vcb Salad -> Vcb Digi
         env:
-          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
           DB_BACKEND: ${{ secrets.DB_BACKEND || 'turso' }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
         run: |
-          if { [ "$DB_BACKEND" = "d1" ] || [ "$DB_BACKEND" = "turso" ] || [ "$DB_BACKEND" = "libsql" ]; } && [ -z "$BRIDGE_API_TOKEN" ]; then
-            echo "BRIDGE_API_TOKEN secret chưa cấu hình (Settings -> Secrets and variables -> Actions)."
+          if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
+            echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
           python3 scripts/services_autopay.py --execute
