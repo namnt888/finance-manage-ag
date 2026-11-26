@@ -399,7 +399,7 @@ for (const [name, args, failure] of [
     if (failure === "summary") {
       const prepare = DB.prepare.bind(DB);
       DB.prepare = (sql) => {
-        if (/SELECT b.account_id, b.account_name/.test(sql)) {
+        if (/SELECT b\.account_id, b\.account_name|SELECT id, name, type, is_active, parent_id, initial_balance/.test(sql)) {
           checkCheckpoint();
           throw new Error("injected post-commit summary failure");
         }

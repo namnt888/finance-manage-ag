@@ -376,6 +376,9 @@ END;
 CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_txn_person ON transactions(person_id);
 CREATE INDEX IF NOT EXISTS idx_txn_occurred ON transactions(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_txn_status_account ON transactions(status, account_id, not_calculate_balance);
+CREATE INDEX IF NOT EXISTS idx_txn_status_person ON transactions(status, person_id, cancelled_at);
+CREATE INDEX IF NOT EXISTS idx_txn_status_cycle_account ON transactions(status, persisted_cycle_tag, account_id);
 
 -- ============================================================================
 -- Deterministic Views (SQLite 1:1 parity with Postgres 02_views.sql)
@@ -414,60 +417,68 @@ WITH account_txns AS (
     AND COALESCE(not_calculate_balance, 0) = 0
   GROUP BY account_id
 ),
-family_map AS (
+account_base AS (
   SELECT
     a.id AS account_id,
-    COALESCE(a.parent_id, a.id) AS family_root_id
+    a.name AS account_name,
+    a.type,
+    a.is_active,
+    a.parent_id,
+    COALESCE(a.parent_id, a.id) AS family_root_id,
+    a.account_number,
+    a.billing_day,
+    a.payment_due_day,
+    a.cashback_type,
+    a.interest_config,
+    COALESCE(a.initial_balance, 0) AS initial_balance,
+    COALESCE(a.credit_limit, 0) AS own_credit_limit,
+    COALESCE(at.own_income, 0) AS own_income,
+    COALESCE(at.own_expense, 0) AS own_expense
   FROM accounts a
-),
-family_agg AS (
-  SELECT
-    fm.family_root_id,
-    COUNT(a.id) AS member_count,
-    SUM(COALESCE(a.initial_balance, 0)) AS family_initial_balance,
-    SUM(COALESCE(at.own_income, 0)) AS family_income,
-    SUM(COALESCE(at.own_expense, 0)) AS family_expense
-  FROM family_map fm
-  JOIN accounts a ON a.id = fm.account_id
   LEFT JOIN account_txns at ON at.account_id = a.id
-  GROUP BY fm.family_root_id
+),
+family_window AS (
+  SELECT
+    ab.*,
+    COUNT(ab.account_id) OVER (PARTITION BY ab.family_root_id) AS member_count,
+    SUM(ab.initial_balance) OVER (PARTITION BY ab.family_root_id) AS family_initial_balance,
+    SUM(ab.own_income) OVER (PARTITION BY ab.family_root_id) AS family_income,
+    SUM(ab.own_expense) OVER (PARTITION BY ab.family_root_id) AS family_expense
+  FROM account_base ab
 )
 SELECT
-  a.id AS account_id,
-  a.name AS account_name,
-  a.type,
-  a.is_active,
-  a.parent_id,
+  fw.account_id,
+  fw.account_name,
+  fw.type,
+  fw.is_active,
+  fw.parent_id,
   root.name AS family_root_name,
-  (fa.member_count > 1) AS is_family,
-  a.account_number,
-  a.billing_day,
-  a.payment_due_day,
-  a.cashback_type,
-  a.interest_config,
-  COALESCE(a.credit_limit, 0) AS own_credit_limit,
+  (fw.member_count > 1) AS is_family,
+  fw.account_number,
+  fw.billing_day,
+  fw.payment_due_day,
+  fw.cashback_type,
+  fw.interest_config,
+  fw.own_credit_limit,
   COALESCE(root.credit_limit, 0) AS effective_credit_limit,
   CASE
-    WHEN a.type = 'credit_card' AND COALESCE(a.credit_limit, 0) > 0 THEN
-      COALESCE(a.credit_limit, 0) - COALESCE(at.own_expense, 0) + COALESCE(at.own_income, 0)
+    WHEN fw.type = 'credit_card' AND fw.own_credit_limit > 0 THEN
+      fw.own_credit_limit - fw.own_expense + fw.own_income
     ELSE
-      COALESCE(a.initial_balance, 0) + COALESCE(at.own_income, 0) - COALESCE(at.own_expense, 0)
+      fw.initial_balance + fw.own_income - fw.own_expense
   END AS own_balance,
   CASE
-    WHEN (fa.member_count > 1 OR a.parent_id IS NOT NULL) AND root.type = 'credit_card' AND COALESCE(root.credit_limit, 0) > 0 THEN
-      COALESCE(root.credit_limit, 0) - COALESCE(fa.family_expense, 0) + COALESCE(fa.family_income, 0)
-    WHEN (fa.member_count > 1 OR a.parent_id IS NOT NULL) AND root.type != 'credit_card' THEN
-      COALESCE(fa.family_initial_balance, 0) + COALESCE(fa.family_income, 0) - COALESCE(fa.family_expense, 0)
-    WHEN a.type = 'credit_card' AND COALESCE(a.credit_limit, 0) > 0 THEN
-      COALESCE(a.credit_limit, 0) - COALESCE(at.own_expense, 0) + COALESCE(at.own_income, 0)
+    WHEN (fw.member_count > 1 OR fw.parent_id IS NOT NULL) AND root.type = 'credit_card' AND COALESCE(root.credit_limit, 0) > 0 THEN
+      COALESCE(root.credit_limit, 0) - fw.family_expense + fw.family_income
+    WHEN (fw.member_count > 1 OR fw.parent_id IS NOT NULL) AND root.type != 'credit_card' THEN
+      fw.family_initial_balance + fw.family_income - fw.family_expense
+    WHEN fw.type = 'credit_card' AND fw.own_credit_limit > 0 THEN
+      fw.own_credit_limit - fw.own_expense + fw.own_income
     ELSE
-      COALESCE(a.initial_balance, 0) + COALESCE(at.own_income, 0) - COALESCE(at.own_expense, 0)
+      fw.initial_balance + fw.own_income - fw.own_expense
   END AS available_balance
-FROM accounts a
-JOIN family_map fm ON fm.account_id = a.id
-JOIN accounts root ON root.id = fm.family_root_id
-JOIN family_agg fa ON fa.family_root_id = fm.family_root_id
-LEFT JOIN account_txns at ON at.account_id = a.id;
+FROM family_window fw
+JOIN accounts root ON root.id = fw.family_root_id;
 
 DROP VIEW IF EXISTS v_person_cycle_debt;
 CREATE VIEW v_person_cycle_debt AS
