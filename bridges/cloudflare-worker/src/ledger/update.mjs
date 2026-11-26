@@ -4,21 +4,25 @@
  * Dependencies: Injected repository, resolver, lock guard, summaries, normalization and GAS.
  * Invariants: Only literal true applies one UPDATE; no pre-commit sheet call or rollback on a post-commit timeout.
  */
+import { BridgeError } from "../core/errors.mjs";
 import { bindReview, checkReview, staleMutation } from "./mutation_guard.mjs";
 import { finishMutation } from "./mutation_receipt.mjs";
 
 export function createUpdate({
-  queryPrimary, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
+  queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
   normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, guard,
 }) {
-  async function updateTxnInNeon(env, args = {}, onCommitted, reviewed) {
+  async function updateTxnInNeon(env, args = {}, onCommitted, reviewed, ctx = null) {
+    if (Array.isArray(args.updates)) {
+      return await updateTxnsBatchInNeon(env, args, onCommitted, ctx);
+    }
     const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
       ? args.changes
       : {};
     const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field)
       ? changes[field]
       : args[field];
-    let txnId = String(args.txn_id || "").trim();
+    let txnId = String(args.txn_id || args.transaction_id || "").trim();
     if (!txnId) {
       const resolved = await resolveTransactionForMutation(env, args);
       if (resolved.status !== "resolved") {
@@ -35,6 +39,7 @@ export function createUpdate({
     }
     const fieldUpdate = (field) => (
       Object.prototype.hasOwnProperty.call(args, "txn_id")
+      || Object.prototype.hasOwnProperty.call(args, "transaction_id")
       || Object.prototype.hasOwnProperty.call(changes, field)
       || Object.prototype.hasOwnProperty.call(args, field)
     ) ? changeValue(field) : undefined;
@@ -345,7 +350,6 @@ export function createUpdate({
       sheet_sync: null, updated_account: null, updated_target_account: null, updated_debt: null,
     };
     return finishMutation(receipt, onCommitted, async () => {
-      let sheetSync = null;
       const sheetTargets = new Map();
       const afterPersonId = resolvedPersonId !== undefined ? resolvedPersonId : before.person_id;
       const afterSyncEnabled = isSyncSheetUpdate !== undefined ? Boolean(isSyncSheetUpdate) : Boolean(before.is_sync_sheet);
@@ -363,47 +367,61 @@ export function createUpdate({
           || before.debt_cycle_tag || before.persisted_cycle_tag;
         addSheetTarget(afterPersonId, resolvedPersonName, afterCycle);
       }
-      if (sheetTargets.size) {
-        sheetSync = await Promise.all([...sheetTargets.values()].map(async ({ personId, personName, cycleTag }) => ({
+      const runSheetSyncs = async () => {
+        if (!sheetTargets.size) return null;
+        const targets = [...sheetTargets.values()];
+        if (args.async_sheet_sync === true && ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(Promise.all(targets.map(({ personId, personName, cycleTag }) =>
+            syncPersonSheet(env, personName, cycleTag, undefined, personId).catch(() => {})
+          )));
+          return targets.map(({ personName, cycleTag }) => ({
             person: personName,
             cycle: cycleTag,
-            ...(await syncPersonSheet(env, personName, cycleTag, undefined, personId).catch((e) => ({
-              status: "error",
-              error: e.message,
-            }))),
-          })));
-      }
+            status: "queued",
+            mode: "background",
+          }));
+        }
+        return await Promise.all(targets.map(async ({ personId, personName, cycleTag }) => ({
+          person: personName,
+          cycle: cycleTag,
+          ...(await syncPersonSheet(env, personName, cycleTag, undefined, personId).catch((e) => ({
+            status: "error",
+            error: e.message,
+          }))),
+        })));
+      };
       const afterAccountId = resolvedAccountId !== undefined ? resolvedAccountId : before.account_id;
       const afterTargetId = resolvedTargetId !== undefined ? resolvedTargetId : before.from_account_id;
-      const [updatedAccount, updatedTargetAccount] = await Promise.all([
-        getAccountCardSummary(env, resolvedAccountName || before.account_name, true, afterAccountId),
-        resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true, afterTargetId) : Promise.resolve(null),
-      ]);
       const debtPersonName = resolvedPersonName || before.person_name;
       const debtCycleTag = debtCycleUpdate || updated[0]?.debt_cycle_tag || updated[0]?.persisted_cycle_tag
         || before.debt_cycle_tag || before.persisted_cycle_tag;
-      const updatedDebt = await getPersonDebtSummary(env, debtPersonName, debtCycleTag, true, afterPersonId);
-      const afterRows = updated[0] ? await queryPrimary(
-        env,
-        `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
-              t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
-                t.shop_id, s.name AS shop_name,
-              COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
-              COALESCE(t.recon_status, 'unreconciled') AS recon_status,
-              t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
-              t.debt_cycle_tag, t.persisted_cycle_tag,
-              a.name AS account_name, fa.name AS target_account_name,
-              p.name AS person_name, c.name AS category_name
-       FROM public.transactions t
-       LEFT JOIN public.accounts a ON a.id = t.account_id
-       LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
-       LEFT JOIN public.people p ON p.id = t.person_id
-       LEFT JOIN public.categories c ON c.id = t.category_id
-       LEFT JOIN public.shops s ON s.id=t.shop_id
-       WHERE t.id = $1::uuid
-       LIMIT 1`,
-        [txnId]
-      ) : [];
+      const [sheetSync, updatedAccount, updatedTargetAccount, updatedDebt, afterRows] = await Promise.all([
+        runSheetSyncs(),
+        getAccountCardSummary(env, resolvedAccountName || before.account_name, true, afterAccountId),
+        resolvedTargetName ? getAccountCardSummary(env, resolvedTargetName, true, afterTargetId) : Promise.resolve(null),
+        getPersonDebtSummary(env, debtPersonName, debtCycleTag, true, afterPersonId),
+        updated[0] ? queryPrimary(
+          env,
+          `SELECT t.id, t.type, t.subtype, t.occurred_at, t.notes, t.amount, t.final_price, t.shop_source,
+                t.from_account_id, t.account_id, t.person_id, t.cashback_share_percent, t.cashback_share_fixed,
+                  t.shop_id, s.name AS shop_name,
+                COALESCE(t.is_sync_sheet, true) AS is_sync_sheet,
+                COALESCE(t.recon_status, 'unreconciled') AS recon_status,
+                t.reconciled_at, t.reconciled_by, t.recon_checkpoint_id,
+                t.debt_cycle_tag, t.persisted_cycle_tag,
+                a.name AS account_name, fa.name AS target_account_name,
+                p.name AS person_name, c.name AS category_name
+         FROM public.transactions t
+         LEFT JOIN public.accounts a ON a.id = t.account_id
+         LEFT JOIN public.accounts fa ON fa.id = t.from_account_id
+         LEFT JOIN public.people p ON p.id = t.person_id
+         LEFT JOIN public.categories c ON c.id = t.category_id
+         LEFT JOIN public.shops s ON s.id=t.shop_id
+         WHERE t.id = $1::uuid
+         LIMIT 1`,
+          [txnId]
+        ) : Promise.resolve([]),
+      ]);
       return {
         status: "updated",
         txn_id: txnId,
@@ -417,6 +435,213 @@ export function createUpdate({
         warnings: updated[0]?.occurred_at && String(updated[0].occurred_at).slice(0, 10) > clock.todayVietnam()
           ? ["future_occurred_at"]
           : [],
+      };
+    });
+  }
+
+  async function updateTxnsBatchInNeon(env, args = {}, onCommitted = null, ctx = null) {
+    const started = clock.now();
+    const rawItems = Array.isArray(args.updates) ? args.updates : [];
+    const seen = new Set();
+    const normalizedItems = rawItems.map((item) => {
+      const txnId = String(item?.txn_id || item?.transaction_id || "").trim();
+      if (seen.has(txnId)) throw new BridgeError("VALIDATION_ERROR", `Duplicate txn_id in updates batch: ${txnId}`);
+      seen.add(txnId);
+      return { txn_id: txnId, changes: item.changes || {}, override_lock: item.override_lock ?? args.override_lock };
+    });
+    const txnIds = normalizedItems.map((i) => i.txn_id);
+    const { rows } = await guard.read(env, txnIds, "batch");
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const missingIds = txnIds.filter((id) => !byId.has(id));
+    if (missingIds.length) {
+      return { status: "not_found", missing_ids: missingIds, txn_ids: txnIds };
+    }
+    const anyOverride = normalizedItems.every((i) => i.override_lock === true);
+    await assertTransactionsUnlocked(env, txnIds, anyOverride);
+
+    const catCache = new Map();
+    const acctCache = new Map();
+    const shopCache = new Map();
+    let peopleRows = null;
+
+    const prepared = [];
+    for (const item of normalizedItems) {
+      const before = byId.get(item.txn_id);
+      const c = item.changes;
+      const sets = [];
+      const params = [];
+      const changedFields = [];
+      const afterPreview = { ...before };
+      const push = (val) => { params.push(val); return `$${params.length}`; };
+      const has = (k) => Object.prototype.hasOwnProperty.call(c, k);
+
+      if (has("notes")) { sets.push(`notes = ${push(c.notes ?? "")}`); changedFields.push("notes"); afterPreview.notes = c.notes ?? ""; }
+      if (has("type")) { sets.push(`type = ${push(String(c.type).trim())}`); changedFields.push("type"); afterPreview.type = String(c.type).trim(); }
+      if (has("subtype")) { const v = c.subtype ? String(c.subtype).trim() : null; sets.push(`subtype = ${push(v)}`); changedFields.push("subtype"); afterPreview.subtype = v; }
+      if (has("amount")) { const v = Math.round(Number(c.amount)); sets.push(`amount = ${push(v)}`); changedFields.push("amount"); afterPreview.amount = v; }
+      if (has("final_price")) { const v = c.final_price === null ? null : Math.round(Number(c.final_price)); sets.push(`final_price = ${push(v)}`); changedFields.push("final_price"); afterPreview.final_price = v; }
+      if (has("occurred_at")) { const v = normalizeOccurredAt(c.occurred_at); sets.push(`occurred_at = ${push(v)}`); changedFields.push("occurred_at"); afterPreview.occurred_at = v; }
+      if (has("persisted_cycle_tag")) { const v = c.persisted_cycle_tag ? String(c.persisted_cycle_tag).trim() : null; sets.push(`persisted_cycle_tag = ${push(v)}`); changedFields.push("persisted_cycle_tag"); afterPreview.persisted_cycle_tag = v; }
+      if (has("debt_cycle_tag")) { const v = c.debt_cycle_tag ? String(c.debt_cycle_tag).trim() : null; sets.push(`debt_cycle_tag = ${push(v)}`); changedFields.push("debt_cycle_tag"); afterPreview.debt_cycle_tag = v; }
+      if (has("cashback_share_percent")) { const v = Number(c.cashback_share_percent || 0); sets.push(`cashback_share_percent = ${push(v)}`); changedFields.push("cashback_share_percent"); afterPreview.cashback_share_percent = v; }
+      if (has("cashback_share_fixed")) { const v = Math.round(Number(c.cashback_share_fixed || 0)); sets.push(`cashback_share_fixed = ${push(v)}`); changedFields.push("cashback_share_fixed"); afterPreview.cashback_share_fixed = v; }
+      if (has("is_sync_sheet")) { const v = Boolean(c.is_sync_sheet); sets.push(`is_sync_sheet = ${push(v)}`); changedFields.push("is_sync_sheet"); afterPreview.is_sync_sheet = v; }
+      if (has("shop_source")) { const v = c.shop_source ? String(c.shop_source).trim() : null; sets.push(`shop_source = ${push(v)}`); changedFields.push("shop_source"); afterPreview.shop_source = v; }
+
+      if (has("category_name")) {
+        const key = String(c.category_name).trim().toLowerCase();
+        if (!catCache.has(key)) {
+          const r = await queryPrimary(env, "SELECT id, name FROM public.categories WHERE LOWER(name) = LOWER(TRIM($1)) OR LOWER(COALESCE(code,'')) = LOWER(TRIM($1)) LIMIT 1", [String(c.category_name)]);
+          catCache.set(key, r[0] || null);
+        }
+        const cat = catCache.get(key);
+        if (!cat) return { status: "error", message: `Category not found: ${c.category_name}`, txn_id: item.txn_id };
+        sets.push(`category_id = ${push(cat.id)}`);
+        changedFields.push("category_id");
+        afterPreview.category_id = cat.id;
+        afterPreview.category_name = cat.name;
+      }
+      if (has("person_name")) {
+        if (!c.person_name || !String(c.person_name).trim()) {
+          sets.push(`person_id = ${push(null)}`);
+          changedFields.push("person_id");
+          afterPreview.person_id = null;
+          afterPreview.person_name = null;
+        } else {
+          if (!peopleRows) peopleRows = await queryPrimary(env, "SELECT id, name, label FROM public.people WHERE is_active = true");
+          const wanted = foldVietnameseText(c.person_name);
+          const match = peopleRows.find((p) => foldVietnameseText(p.name).includes(wanted) || foldVietnameseText(p.label || "").includes(wanted));
+          if (!match) return { status: "error", message: `Person not found: ${c.person_name}`, txn_id: item.txn_id };
+          sets.push(`person_id = ${push(match.id)}`);
+          changedFields.push("person_id");
+          afterPreview.person_id = match.id;
+          afterPreview.person_name = match.name;
+        }
+      }
+      if (has("account_name")) {
+        const key = String(c.account_name).trim().toLowerCase();
+        if (!acctCache.has(key)) {
+          const r = await queryPrimary(env, "SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [String(c.account_name)]);
+          acctCache.set(key, r[0] || null);
+        }
+        const acct = acctCache.get(key);
+        if (!acct) return { status: "error", message: `Account not found: ${c.account_name}`, txn_id: item.txn_id };
+        sets.push(`account_id = ${push(acct.id)}`);
+        changedFields.push("account_id");
+        afterPreview.account_id = acct.id;
+        afterPreview.account_name = acct.name;
+      }
+      if (has("shop_name")) {
+        if (!c.shop_name || !String(c.shop_name).trim()) {
+          sets.push(`shop_id = ${push(null)}`, `shop_source = ${push(null)}`);
+          changedFields.push("shop_id", "shop_source");
+          afterPreview.shop_id = null;
+          afterPreview.shop_source = null;
+        } else {
+          const key = String(c.shop_name).trim().toLowerCase();
+          if (!shopCache.has(key)) {
+            const r = await queryPrimary(env, "SELECT id, name FROM public.shops WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [String(c.shop_name)]);
+            shopCache.set(key, r[0] || null);
+          }
+          const shop = shopCache.get(key);
+          if (!shop) return { status: "error", message: `Shop not found: ${c.shop_name}`, txn_id: item.txn_id };
+          sets.push(`shop_id = ${push(shop.id)}`, `shop_source = ${push(shop.name)}`);
+          changedFields.push("shop_id", "shop_source");
+          afterPreview.shop_id = shop.id;
+          afterPreview.shop_source = shop.name;
+        }
+      }
+      if (!sets.length) {
+        return { status: "no_changes", txn_id: item.txn_id, message: `No valid editable fields provided for ${item.txn_id}` };
+      }
+      if (item.override_lock === true) {
+        sets.push("recon_status = 'unreconciled'", "reconciled_at = NULL", "reconciled_by = NULL", "recon_checkpoint_id = NULL");
+      }
+      const idRef = push(item.txn_id);
+      const lockSql = item.override_lock === true ? "1=1" : "COALESCE(recon_status, 'unreconciled') <> 'locked'";
+      prepared.push({
+        txn_id: item.txn_id,
+        changed_fields: changedFields,
+        before,
+        after_preview: afterPreview,
+        statement: { sql: `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid AND ${lockSql}`, params },
+      });
+    }
+
+    if (args.confirm !== true) {
+      return {
+        status: "confirmation_required",
+        batch_count: prepared.length,
+        txn_ids: txnIds,
+        items: prepared.map(({ txn_id, changed_fields, before, after_preview }) => ({ txn_id, changed_fields, before, after_preview })),
+        warning: "No data changed. Review items, then call again with confirm=true.",
+      };
+    }
+
+    await executeSqlTransaction(env, prepared.map((p) => p.statement));
+
+    const receipt = {
+      status: "updated",
+      batch_count: prepared.length,
+      updated_ids: txnIds,
+      items: prepared.map(({ txn_id, changed_fields, before, after_preview }) => ({ txn_id, changed_fields, before, after: after_preview })),
+      sheet_syncs: null,
+      updated_accounts: [],
+      updated_debts: [],
+    };
+    return finishMutation(receipt, onCommitted, async () => {
+      const sheetTargets = new Map();
+      const accountTargets = new Map();
+      const debtTargets = new Map();
+      const addSheet = (personId, personName, cycleTag) => {
+        if (!personId && !personName) return;
+        sheetTargets.set(`${personId || personName}|||${cycleTag || ""}`, { personId, personName, cycleTag });
+      };
+      for (const p of prepared) {
+        if (p.before.account_id) accountTargets.set(p.before.account_id, { id: p.before.account_id, name: p.before.account_name });
+        if (p.after_preview.account_id) accountTargets.set(p.after_preview.account_id, { id: p.after_preview.account_id, name: p.after_preview.account_name });
+        const bCycle = p.before.debt_cycle_tag || p.before.persisted_cycle_tag;
+        const aCycle = p.after_preview.debt_cycle_tag || p.after_preview.persisted_cycle_tag;
+        if (p.before.person_name && Boolean(p.before.is_sync_sheet)) addSheet(p.before.person_id, p.before.person_name, bCycle);
+        if (p.after_preview.person_name && Boolean(p.after_preview.is_sync_sheet)) addSheet(p.after_preview.person_id, p.after_preview.person_name, aCycle);
+        if (p.after_preview.person_name) {
+          debtTargets.set(`${p.after_preview.person_id || p.after_preview.person_name}|||${aCycle || ""}`, {
+            personId: p.after_preview.person_id, personName: p.after_preview.person_name, cycleTag: aCycle,
+          });
+        }
+      }
+      const runSheets = async () => {
+        if (!sheetTargets.size) return null;
+        const targets = [...sheetTargets.values()];
+        if (args.async_sheet_sync === true && ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(Promise.all(targets.map(({ personId, personName, cycleTag }) =>
+            syncPersonSheet(env, personName, cycleTag, undefined, personId).catch(() => {})
+          )));
+          return targets.map(({ personName, cycleTag }) => ({
+            person: personName, cycle: cycleTag, status: "queued", mode: "background",
+          }));
+        }
+        return await Promise.all(targets.map(async ({ personId, personName, cycleTag }) => ({
+          person: personName,
+          cycle: cycleTag,
+          ...(await syncPersonSheet(env, personName, cycleTag, undefined, personId).catch((e) => ({ status: "error", error: e.message }))),
+        })));
+      };
+      const [sheetSyncs, updatedAccounts, updatedDebts] = await Promise.all([
+        runSheets(),
+        Promise.all([...accountTargets.values()].map(({ id, name }) => getAccountCardSummary(env, name, true, id))),
+        Promise.all([...debtTargets.values()].map(async ({ personId, personName, cycleTag }) => ({
+          person_name: personName,
+          cycle_tag: cycleTag || null,
+          debt: await getPersonDebtSummary(env, personName, cycleTag || null, true, personId),
+        }))),
+      ]);
+      return {
+        ...receipt,
+        sheet_syncs: sheetSyncs,
+        updated_accounts: updatedAccounts.filter(Boolean),
+        updated_debts: updatedDebts,
+        duration_ms: Math.round(clock.now() - started),
       };
     });
   }

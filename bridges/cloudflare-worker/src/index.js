@@ -178,14 +178,14 @@ const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramPro
 const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config });
 const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: createSamsungParser({ fetch: fetchApi, config }) });
 
-async function executeBridgeTool(env, toolName, args = {}) {
+async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
   if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (LEDGER.handles(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);
-    return await LEDGER.executeOperation(env, toolName, args);
+    return await LEDGER.executeOperation(env, toolName, args, ctx);
   }
   if (toolName === "seal_account_reconciliation") {
     await validateWriteArgs(queryNeon, env, toolName, args);
@@ -214,7 +214,7 @@ export default {
       if (oauthResponse) return oauthResponse;
 
       if (["/mcp", "/mcp/read", "/mcp/write", "/mcp/simulate"].includes(url.pathname)) {
-        return await handleMcpRoute(request, env, cors);
+        return await handleMcpRoute(request, env, cors, ctx);
       }
 
       // 1. Standalone Mobile / iPad Web UI

@@ -52,6 +52,8 @@ export async function runSubmissionPipeline({
   sheetEnabled = Boolean(syncSheet),
   sheetTimeoutMs = 5000,
   sheetResponseKey = "sheet_sync",
+  asyncSheetSync = false,
+  backgroundWaitUntil = null,
 }) {
   const started = performance.now();
   const dbStarted = performance.now();
@@ -96,9 +98,17 @@ export async function runSubmissionPipeline({
   }
 
   const sheetStarted = performance.now();
-  const sheetResult = sheetEnabled && syncSheet
-    ? await callSheetSync(syncSheet, result, sheetTimeoutMs)
-    : null;
+  let sheetResult = null;
+  if (sheetEnabled && syncSheet) {
+    if (asyncSheetSync && typeof backgroundWaitUntil === "function") {
+      backgroundWaitUntil(callSheetSync(syncSheet, result, sheetTimeoutMs).catch(() => {}));
+      sheetResult = sheetResponseKey === "sheet_syncs"
+        ? [{ status: "queued", mode: "background" }]
+        : { status: "queued", mode: "background" };
+    } else {
+      sheetResult = await callSheetSync(syncSheet, result, sheetTimeoutMs);
+    }
+  }
   const sheetMs = sheetEnabled && syncSheet ? durationMs(sheetStarted) : 0;
   if (checkpointBeforeReads && [sheetResult].flat().some((s) => ["error", "timeout"].includes((s?.result ?? s)?.status))) {
     result.post_commit_warnings = [...(result.post_commit_warnings || []), "post_commit_sheet_failed"];

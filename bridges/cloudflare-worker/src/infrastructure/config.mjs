@@ -46,6 +46,10 @@ function telegramStatus(env) {
 export const runtimeConfig = Object.freeze({
   sensitiveValues,
   bridgeToken: (env) => env.BRIDGE_API_TOKEN,
+  mcpToolTimeoutMs: (env) => {
+    const configured = Number.parseInt(String(env?.MCP_TOOL_TIMEOUT_MS || ""), 10);
+    return Number.isFinite(configured) ? Math.min(15000, Math.max(25, configured)) : 8500;
+  },
   samsungSigningKey: (env) => env.SAMSUNG_DRAFT_SIGNING_KEY,
   telegramBotToken: (env) => env.TELEGRAM_BOT_TOKEN,
   telegramWebhookSecret: (env) => String(env?.TELEGRAM_WEBHOOK_SECRET ?? "").trim(),

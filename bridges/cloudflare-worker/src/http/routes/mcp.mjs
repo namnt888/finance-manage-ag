@@ -75,9 +75,16 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     },
   }];
 
+  const ASYNC_SHEET_LEDGER_OPS = new Set([
+    "submit_finance_transaction",
+    "submit_finance_transactions_batch",
+    "update_finance_transaction",
+    "delete_finance_transaction",
+  ]);
+
   const MCP_WRITE_TOOLS = [{
     name: "finance_write",
-    description: "One guarded Finance OS mutation action. It runs exactly one supported operation. confirm=false is forced by default and returns a preview; confirm=true is required only after explicit user approval. Transaction writes must return Live DB UUID receipts.",
+    description: "One guarded Finance OS mutation action. ONLY for explicit Finance OS mutations (transactions, accounts, people, categories, cashback rules, autopay batches, sheet sync, reconciliation seal, Obsidian vault markdown). NEVER call for read-only checks, health/status, GitHub/CI/PR, or Telegram webhook/sendMessage tests. Use updates[] on update_finance_transaction for multi-txn edits. confirm=false is forced by default and returns a preview; confirm=true is required only after explicit user approval. Transaction writes must return Live DB UUID receipts.",
     annotations: {
       title: "Finance guarded mutation facade",
       readOnlyHint: false,
@@ -99,7 +106,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
 
   const MCP_SIMULATE_TOOLS = [{
     name: "finance_simulate",
-    description: "Read-only Gemini UI/MCP simulator. Returns deterministic fake receipts and never opens Turso, D1, GAS, or any write path. Use before enabling the production Write connector.",
+    description: "Read-only Gemini UI/MCP simulator. Returns deterministic fake receipts and never opens Turso, D1, GAS, or any write path. Use before enabling the production Write connector or to test anti-hang timeout/guard behavior.",
     annotations: {
       title: "Finance simulator",
       readOnlyHint: true,
@@ -114,7 +121,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       properties: {
         scenario: {
           type: "string",
-          enum: ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"],
+          enum: ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all", "slow_timeout", "write_guard_reject"],
         },
         delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
       },
@@ -128,12 +135,42 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     return { kind: "full", tools: BRIDGE_TOOLS, resource: MCP_RESOURCE_URL };
   }
 
-  async function executeMcpFacadeTool(env, profile, toolName, args = {}) {
+  function mcpToolTimeoutMs(env) {
+    return typeof config.mcpToolTimeoutMs === "function" ? config.mcpToolTimeoutMs(env) : 8500;
+  }
+
+  async function raceMcpDeadline(promise, timeoutMs, toolName) {
+    let timer;
+    const operation = Promise.resolve(promise);
+    operation.catch(() => {});
+    try {
+      return await Promise.race([
+        operation,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new BridgeError(
+            "MCP_TOOL_TIMEOUT",
+            `Tool ${toolName || "mcp"} exceeded the ${timeoutMs}ms server MCP deadline. Stop waiting and do not retry in a loop.`,
+          )), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function executeMcpFacadeTool(env, profile, toolName, args = {}, { toolTimeoutMs = mcpToolTimeoutMs(env), ctx = null } = {}) {
     if (profile.kind === "simulate" && toolName === "finance_simulate") {
       const scenario = String(args.scenario || "").trim();
-      const allowedScenarios = new Set(["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"]);
+      const allowedScenarios = new Set([
+        "health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all",
+        "slow_timeout", "write_guard_reject",
+      ]);
       if (!allowedScenarios.has(scenario)) {
         throw new BridgeError("VALIDATION_ERROR", `Unsupported simulator scenario: ${scenario || "<missing>"}`);
+      }
+      if (scenario === "slow_timeout") {
+        await new Promise((resolve) => setTimeout(resolve, toolTimeoutMs + 100));
+        return { simulated: true, scenario, database_touched: false, status: "unexpected_completion" };
       }
       const delayMs = Math.min(1500, Math.max(0, Number.parseInt(String(args.delay_ms || 0), 10) || 0));
       if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -203,6 +240,21 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
           },
         },
       };
+      if (scenario === "write_guard_reject") {
+        return {
+          simulated: true,
+          scenario,
+          delay_ms: delayMs,
+          result: {
+            simulated: true,
+            allowed: false,
+            database_touched: false,
+            recommended_connector: "finance_read or outside MCP",
+            reason: "Read-only diagnostics, GitHub/CI checks, and Telegram webhook/sendMessage checks must not call finance_write.",
+          },
+          warning: "No Live DB, Turso, D1, GAS, account or transaction was touched.",
+        };
+      }
       const selected = scenario === "all"
         ? Object.fromEntries(Object.entries(scenarios).map(([name, value]) => [name, value]))
         : scenarios[scenario];
@@ -213,17 +265,30 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       if (!operations.length || operations.length > 12) {
         throw new BridgeError("VALIDATION_ERROR", "finance_read.operations must contain 1-12 operations");
       }
+      const deadlineAt = performance.now() + toolTimeoutMs;
       const results = [];
       for (const operation of operations) {
         const name = String(operation?.name || "").trim();
         if (!READ_FACADE_OPERATIONS.includes(name)) {
           throw new BridgeError("VALIDATION_ERROR", `Read connector does not allow operation: ${name || "<missing>"}`);
         }
+        const remainingMs = Math.floor(deadlineAt - performance.now());
+        if (remainingMs <= 0) {
+          results.push({
+            name,
+            error: {
+              code: "MCP_TOOL_TIMEOUT",
+              message: `MCP_TOOL_TIMEOUT: finance_read exceeded the ${toolTimeoutMs}ms server MCP deadline before running ${name}.`,
+            },
+            duration_ms: 0,
+          });
+          continue;
+        }
         const started = performance.now();
         try {
           results.push({
             name,
-            result: await executeBridgeTool(env, name, operation?.arguments || {}),
+            result: await raceMcpDeadline(executeBridgeTool(env, name, operation?.arguments || {}, ctx), remainingMs, name),
             duration_ms: Math.round(performance.now() - started),
           });
         } catch (error) {
@@ -254,19 +319,22 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
       if (args.confirm === true) operationArgs.confirm = true;
       else operationArgs.confirm = false;
+      if (ASYNC_SHEET_LEDGER_OPS.has(operation) && operationArgs.async_sheet_sync === undefined && ctx && typeof ctx.waitUntil === "function") {
+        operationArgs.async_sheet_sync = true;
+      }
       return {
         operation,
         preview_only: operationArgs.confirm !== true,
-        result: await executeBridgeTool(env, operation, operationArgs),
+        result: await executeBridgeTool(env, operation, operationArgs, ctx),
       };
     }
     if (profile.kind !== "full") {
       throw new BridgeError("UNKNOWN_TOOL", `Tool not available on ${profile.kind} connector: ${toolName}`);
     }
-    return await executeBridgeTool(env, toolName, args);
+    return await executeBridgeTool(env, toolName, args, ctx);
   }
 
-  async function handleMcpRequest(request, env, cors) {
+  async function handleMcpRequest(request, env, cors, ctx = null) {
     const profile = mcpProfileForPath(new URL(request.url).pathname);
     const token = new URL(request.url).searchParams.get("token")
       || request.headers.get("X-Bridge-Token")
@@ -351,15 +419,21 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       const toolName = params.name;
       const args = params.arguments || {};
       const startedAt = performance.now();
+      const toolTimeoutMs = mcpToolTimeoutMs(env);
       let payload;
       try {
-        payload = await executeMcpFacadeTool(env, profile, toolName, args);
+        payload = await raceMcpDeadline(
+          executeMcpFacadeTool(env, profile, toolName, args, { toolTimeoutMs, ctx }),
+          toolTimeoutMs,
+          toolName,
+        );
       } catch (err) {
         const secrets = config.sensitiveValues(env);
         const message = publicErrorMessage(err, secrets);
         const errorCode = publicErrorCode(err);
         observer.failure({ route: "mcp", operation: toolName, phase: "tool", error: err, startedAt });
         const rpcCode = errorCode === "UNKNOWN_TOOL" ? -32601 : errorCode === "VALIDATION_ERROR" ? -32602 : -32000;
+        const isMcpTimeout = errorCode === "MCP_TOOL_TIMEOUT";
         return mcpJsonResponse({
           jsonrpc: "2.0",
           error: {
@@ -371,9 +445,12 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
               bridge_version: BRIDGE_VERSION,
               registry_fingerprint: registryFingerprint(profile.tools),
               reconnect_required: errorCode === "UNKNOWN_TOOL",
+              ...(isMcpTimeout ? { retryable: false, timeout_ms: toolTimeoutMs } : {}),
               hint: errorCode === "UNKNOWN_TOOL"
                 ? "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
-                : undefined,
+                : isMcpTimeout
+                  ? "Server aborted the MCP tool call before client timeout. Stop waiting; do not retry in a loop (reuse idempotency_key if retrying a write after verifying DB)."
+                  : undefined,
             },
           },
           id,
@@ -394,9 +471,9 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
   }
 
   /** Validates MCP bearer tokens and JSON-RPC; mutations/timeouts are delegated to guarded services. */
-  return async function handleMcpRoute(request, env, cors) {
+  return async function handleMcpRoute(request, env, cors, ctx = null) {
     if (request.method === "POST") {
-      return await handleMcpRequest(request, env, cors);
+      return await handleMcpRequest(request, env, cors, ctx);
     }
     if (request.method === "DELETE") {
       return new Response(null, { status: 204, headers: cors });

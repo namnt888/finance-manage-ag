@@ -6,7 +6,7 @@
  */
 export function createMutationResolver({ queryNeon, foldVietnameseText }) {
   async function resolveTransactionForMutation(env, args = {}) {
-    const rawId = String(args.txn_id || "").trim();
+    const rawId = String(args.txn_id || args.transaction_id || "").trim();
     if (rawId) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId)) {
         return { status: "invalid_id", txn_id: rawId, candidates: [] };
