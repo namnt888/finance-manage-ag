@@ -181,7 +181,8 @@ CREATE TABLE IF NOT EXISTS cashback_entries (
   transaction_id TEXT,
   account_id TEXT,
   amount REAL DEFAULT 0,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  mode TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE IF NOT EXISTS services (

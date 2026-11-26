@@ -605,8 +605,8 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   const status = await callTool("get_finance_database_status");
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
-  assert.equal(status.migration_version, "08_add_transaction_idempotency");
-  assert.equal(status.migration_target, "08_add_transaction_idempotency");
+  assert.equal(status.migration_version, "09_add_cashback_entry_mode");
+  assert.equal(status.migration_target, "09_add_cashback_entry_mode");
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);

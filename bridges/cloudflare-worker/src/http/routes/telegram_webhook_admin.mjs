@@ -74,7 +74,7 @@ export function createTelegramWebhookAdmin({ tgApi, config }) {
       url: webhookUrl,
       secret_token: config.telegramWebhookSecret(env),
       allowed_updates: ["message", "callback_query"],
-      drop_pending_updates: true,
+      drop_pending_updates: false,
     });
     if (!registered?.ok) {
       return new Response(JSON.stringify({ status: "error", telegram: configStatus, operation: "setWebhook" }), {
@@ -88,7 +88,7 @@ export function createTelegramWebhookAdmin({ tgApi, config }) {
         status: verified.ok ? "ok" : "verification_failed",
         telegram: configStatus,
         expected_url: webhookUrl,
-        pending_updates_dropped: true,
+        pending_updates_dropped: false,
         webhook,
       }), {
         status: verified.ok ? 200 : 502,

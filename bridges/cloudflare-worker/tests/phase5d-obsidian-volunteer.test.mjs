@@ -21,7 +21,18 @@ import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
 
 test("Obsidian upsert validates allowlisted Markdown paths and preview is side-effect free", () => {
   assert.equal(validateObsidianMarkdownPath("accounts/cards/tpbank-jcb-cashback.md"), "accounts/cards/tpbank-jcb-cashback.md");
-  for (const invalid of ["../secret.md", "/tmp/a.md", "README.md", "accounts/cards/a.txt"]) {
+  for (const invalid of [
+    "../secret.md",
+    "/tmp/a.md",
+    "README.md",
+    "accounts/cards/a.txt",
+    "accounts/cards/./nested.md",
+    "accounts//nested.md",
+    "accounts/cards/%2e%2e/secret.md",
+    "accounts/cards/a.md?ref=main",
+    "accounts/cards/a.md#fragment",
+    "accounts\\cards\\a.md",
+  ]) {
     assert.throws(() => validateObsidianMarkdownPath(invalid));
   }
   const preview = previewObsidianMarkdownUpsert({
@@ -112,8 +123,9 @@ test("Tpbank JCB card template is live-account shaped and has required limits", 
   assert.equal(note.path, "accounts/cards/tpbank-jcb-cashback.md");
   assert.match(note.content, /30\.000\.000 đ/);
   assert.match(note.content, /825\.000 đ\/năm/);
-  assert.match(note.content, /6%/);
-  assert.match(note.content, /0\.1%/);
+  assert.match(note.content, /pending_verify/);
+  assert.match(note.content, /chưa có đủ bằng chứng/i);
+  assert.doesNotMatch(note.content, /\b(?:6|0\.1)%/);
   assert.match(note.content, /real cashback khi trả góp = `0 ₫`/);
 });
 
@@ -162,13 +174,20 @@ test("only VIB installment cards earn real cashback; lent/share remains independ
 test("Volunteer summary returns additive live-field names without mental arithmetic", () => {
   const summary = summarizeVolunteerCashback([
     { account_name: "Shinhan Supreme", amount: 31290000, subtype: "lent", notes: "góp 9m", shared_cashback: 625800, real_cashback_earned: 625800, savings_interest_offset: 100000 },
+    { account_name: "Vib Max", amount: 1000000, subtype: "INSTALLMENT", notes: null, cycle_tag: "2026-10", shared_cashback: 200, real_cashback_earned: 100, savings_interest_offset: 50 },
+    { account_name: "VIB Online 2in1", amount: 2000000, subtype: "installment", notes: null, cycle_tag: "2026-11", shared_cashback: 300, real_cashback_earned: 150, savings_interest_offset: 25 },
+    { account_name: "TPBank JCB", amount: 3000000, subtype: "installment", notes: null, cycle_tag: "2026-11", shared_cashback: 400, real_cashback_earned: 999, savings_interest_offset: 0 },
   ]);
   assert.equal(summary.total_principal_installment, 31290000);
-  assert.equal(summary.total_shared_cashback, 625800);
-  assert.equal(summary.total_real_cashback, 0);
-  assert.equal(summary.total_volunteer_cashback_cost, 625800);
-  assert.equal(summary.total_savings_interest_offset, 100000);
-  assert.equal(summary.net_volunteer_balance, -525800);
+  assert.equal(summary.total_shared_cashback, 626700);
+  assert.equal(summary.total_real_cashback, 250);
+  assert.equal(summary.total_volunteer_cashback_cost, 626450);
+  assert.equal(summary.total_savings_interest_offset, 100075);
+  assert.equal(summary.net_volunteer_balance, -526375);
+  assert.equal(summary.detail[1].real_cashback_earned, 100);
+  assert.equal(summary.detail[2].real_cashback_earned, 150);
+  assert.equal(summary.detail[3].real_cashback_earned, 0);
+  assert.equal(summary.detail[3].volunteer_cashback_cost, 400);
   const vib = deriveVolunteerCashback({
     account_name: "Vib Max", subtype: "lent", notes: "góp 9m",
     amount: 1000, shared_cashback: 200, real_cashback_earned: 100, savings_interest_offset: 50,
@@ -187,46 +206,101 @@ test("Volunteer summary returns additive live-field names without mental arithme
   }).real_cashback_earned, 100);
 });
 
-test("cashback summary works on SQLite and does not invent VIB awards or savings offsets", async () => {
+test("cashback summary attributes explicit real entries per transaction, card, and cycle", async () => {
   const db = createSchemaDatabase([`
     INSERT INTO accounts (id, name, type, is_active) VALUES
       ('vib', 'Vib Max', 'credit_card', 1),
+      ('vib-2', 'VIB Online 2in1', 'credit_card', 1),
       ('shin', 'Shinhan Supreme', 'credit_card', 1);
     INSERT INTO cashback_cycles (id, account_id, cycle_tag, real_awarded) VALUES
       ('vib-cycle', 'vib', '2026-11', 100),
+      ('vib-cycle-oct', 'vib', '2026-10', 50),
+      ('vib-2-cycle-oct', 'vib-2', '2026-10', 25),
       ('shin-cycle', 'shin', '2026-11', 0);
     INSERT INTO transactions (id, account_id, amount, type, status, subtype, notes, occurred_at,
       persisted_cycle_tag, cashback_share_fixed)
     VALUES
       ('vib-1', 'vib', 1000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-02', '2026-11', 200),
       ('vib-2', 'vib', 2000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-03', '2026-11', 400),
+      ('vib-oct-awarded', 'vib', 1500, 'expense', 'posted', 'installment', NULL, '2026-10-02', '2026-10', 100),
+      ('vib-oct-unknown', 'vib', 500, 'expense', 'posted', 'installment', NULL, '2026-10-03', '2026-10', 20),
+      ('vib-2-oct', 'vib-2', 2500, 'expense', 'posted', 'lent', 'góp 9m', '2026-10-04', '2026-10', 100),
       ('shin-1', 'shin', 1000, 'expense', 'posted', 'lent', 'góp 9m', '2026-11-04', '2026-11', 200),
       ('shin-2', 'shin', 500, 'expense', 'posted', 'installment', NULL, '2026-11-05', '2026-11', 50);
+    INSERT INTO cashback_entries (id, transaction_id, account_id, mode, amount) VALUES
+      ('entry-vib-1', 'vib-1', 'vib', 'real', 100),
+      ('entry-vib-2', 'vib-2', 'vib', 'real', 200),
+      ('entry-vib-oct', 'vib-oct-awarded', 'vib', 'real', 50),
+      ('entry-vib-2-oct', 'vib-2-oct', 'vib-2', 'real', 25),
+      ('entry-shin-1', 'shin-1', 'shin', 'real', 999);
   `]);
   const env = { DB_BACKEND: "d1", DB: createD1Binding(db) };
   const cashbackSummary = createCashbackSummary({
     queryNeon: queryPrimary,
-    getDbBackend: () => "d1",
     runtime: { activeDatabase: "d1" },
   });
   const summary = await cashbackSummary(env, { cycle_tag: "2026-11" });
   assert.equal(summary.data_completeness.status, "partial");
   assert.equal(summary.volunteer_detail.length, 4);
+  assert.equal(summary.real_cashback_earned, 300);
+  assert.equal(summary.volunteer_cashback_cost, 550);
+  assert.equal(summary.total_real_awarded, 100);
   const shin = summary.volunteer_detail.find((row) => row.id === "shin-1");
   assert.equal(shin.real_cashback_earned, 0);
   assert.equal(shin.volunteer_cashback_cost, 200);
   assert.equal(summary.volunteer_detail.find((row) => row.id === "shin-2").real_cashback_earned, 0);
-  for (const row of summary.volunteer_detail.filter((item) => item.account_name === "Vib Max")) {
-    assert.equal(row.real_cashback_earned, null);
-    assert.equal(row.volunteer_cashback_cost, null);
-  }
-  assert.equal(summary.real_cashback_earned, null);
-  assert.equal(summary.volunteer_cashback_cost, null);
   assert.equal(summary.savings_interest_offset, null);
   assert.equal(summary.net_volunteer_balance, null);
   const filtered = await cashbackSummary(env, { cycle_tag: "2026-11", account_name: "Shinhan" });
   assert.deepEqual(filtered.volunteer_detail.map((row) => row.id), ["shin-2", "shin-1"]);
   assert.equal(filtered.volunteer_cashback_cost, 250);
+  const secondCycle = await cashbackSummary(env, { cycle_tag: "2026-10", account_name: "VIB Online 2in1" });
+  assert.deepEqual(secondCycle.volunteer_detail.map((row) => row.id), ["vib-2-oct"]);
+  assert.equal(secondCycle.real_cashback_earned, 25);
+  assert.equal(secondCycle.volunteer_cashback_cost, 75);
+  const unknownAward = await cashbackSummary(env, { cycle_tag: "2026-10", account_name: "Vib Max" });
+  assert.equal(unknownAward.real_cashback_earned, null);
+  assert.equal(unknownAward.volunteer_cashback_cost, null);
+});
+
+test("non-VIB installment subtype without notes makes only its card-cycle estimate and cap unknown", async () => {
+  const db = createSchemaDatabase([`
+    INSERT INTO accounts (id, name, type, is_active) VALUES
+      ('vib', 'VIB Online 2in1', 'credit_card', 1),
+      ('shin', 'Shinhan Supreme', 'credit_card', 1);
+    INSERT INTO cashback_cycles (id, account_id, cycle_tag, virtual_profit, cb_min_spend, cb_max_budget) VALUES
+      ('vib-nov', 'vib', '2026-11', 500, 1000, 1000),
+      ('vib-dec', 'vib', '2026-12', 550, 1000, 1100),
+      ('shin-nov', 'shin', '2026-11', 600, 1000, 1200),
+      ('shin-dec', 'shin', '2026-12', 700, 1000, 1300);
+    INSERT INTO transactions (id, account_id, amount, type, status, subtype, notes, occurred_at, persisted_cycle_tag)
+    VALUES
+      ('vib-installment', 'vib', 1000, 'expense', 'posted', 'installment', NULL, '2026-11-02', '2026-11'),
+      ('vib-installment-dec', 'vib', 1000, 'expense', 'posted', 'installment', NULL, '2026-12-02', '2026-12'),
+      ('shin-installment-nov', 'shin', 1000, 'expense', 'posted', 'installment', NULL, '2026-11-03', '2026-11'),
+      ('shin-installment-dec', 'shin', 1000, 'expense', 'posted', 'installment', NULL, '2026-12-03', '2026-12');
+  `]);
+  const env = { DB_BACKEND: "d1", DB: createD1Binding(db) };
+  const cashbackSummary = createCashbackSummary({
+    queryNeon: queryPrimary,
+    runtime: { activeDatabase: "d1" },
+  });
+  for (const cycle of ["2026-11", "2026-12"]) {
+    const summary = await cashbackSummary(env, { cycle_tag: cycle });
+    const byKey = new Map(summary.breakdown.map((row) => [`${row.account_id}:${row.cycle_tag}`, row]));
+    const vib = byKey.get(`vib:${cycle}`);
+    assert.equal(vib.cashback_estimate_status, undefined);
+    assert.equal(vib.remaining_cb_cap, cycle === "2026-11" ? 500 : 550);
+
+    const shin = byKey.get(`shin:${cycle}`);
+    assert.equal(shin.est_cashback, null);
+    assert.equal(shin.remaining_cb_cap, null);
+    assert.equal(shin.is_min_spend_met, null);
+    assert.equal(shin.cashback_estimate_status, "unknown_ineligible_installments");
+    assert.equal(shin.ineligible_installment_count, 1);
+    assert.equal(summary.total_est_cashback, null);
+    assert.equal(summary.by_cycle[0].est_cashback, null);
+  }
 });
 
 test("Postgres cashback uses real entries and keeps query parameters aligned", async () => {

@@ -220,6 +220,10 @@ test("getTursoClient validates secrets, caches per credential pair and resets on
   assert.throws(() => getTursoClient({ TURSO_DATABASE_URL: "http://127.0.0.1:9" }), /Missing TURSO_DATABASE_URL/);
   const first = getTursoClient(UNREACHABLE);
   assert.equal(getTursoClient({ ...UNREACHABLE }), first, "same credentials reuse the client");
+  assert.doesNotThrow(() => getTursoClient({
+    TURSO_DATABASE_URL: "libsql://fixture.invalid",
+    TURSO_AUTH_TOKEN: "fixture-token",
+  }), "the web client expands libsql:// to its HTTPS transport");
   const rotated = getTursoClient({ ...UNREACHABLE, TURSO_AUTH_TOKEN: "rotated-token" });
   assert.notEqual(rotated, first, "a rotated token creates a new client");
   resetTursoClient();

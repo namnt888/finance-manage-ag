@@ -21,9 +21,9 @@ import { isTimeoutError, withTimeout } from "../src/core/timeout.mjs";
 import { BRIDGE_VERSION, MIGRATION_VERSION, SCHEMA_VERSION, VERSION_INFO } from "../src/core/version.mjs";
 
 test("version identifiers are frozen contract values and analytics/index keeps the fullpower re-exports", () => {
-  assert.equal(BRIDGE_VERSION, "2026.11.23.4");
-  assert.equal(SCHEMA_VERSION, "2026.11.23.4");
-  assert.equal(MIGRATION_VERSION, "08_add_transaction_idempotency");
+  assert.equal(BRIDGE_VERSION, "2026.11.26.1");
+  assert.equal(SCHEMA_VERSION, "2026.11.26.1");
+  assert.equal(MIGRATION_VERSION, "09_add_cashback_entry_mode");
   assert.deepEqual(VERSION_INFO, { bridge_version: BRIDGE_VERSION, schema_version: SCHEMA_VERSION, migration_version: MIGRATION_VERSION });
   assert.ok(Object.isFrozen(VERSION_INFO));
   assert.equal(FullpowerSchema, SCHEMA_VERSION);

@@ -38,6 +38,25 @@ test("duplicate Telegram update_id is acknowledged without replaying the command
     .get(String(update.update_id)).state, "completed");
 });
 
+test("Telegram webhook temporarily accepts the previous secret during rotation", async () => {
+  const { env } = createFixtureEnv({ TELEGRAM_WEBHOOK_SECRET_PREVIOUS: "previous-webhook" });
+  const ctx = createContext();
+  const response = await worker.fetch(new Request(`${TEST_ORIGIN}/webhook/telegram`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "previous-webhook" },
+    body: JSON.stringify(textUpdate("/help")),
+  }), env, ctx);
+  await ctx.settle();
+  assert.equal(response.status, 200);
+  assert.ok(!(await response.text()).includes("previous-webhook"));
+  const rejected = await worker.fetch(new Request(`${TEST_ORIGIN}/webhook/telegram`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "unrecognized-webhook" },
+    body: JSON.stringify(textUpdate("/help")),
+  }), env, createContext());
+  assert.equal(rejected.status, 403);
+});
+
 after(() => {
   mock.timers.reset();
 });
@@ -149,7 +168,7 @@ test("authenticated Telegram webhook admin registers the configured secret witho
           ok: true,
           result: {
             url: `${TEST_ORIGIN}/webhook/telegram`,
-            pending_update_count: 0,
+            pending_update_count: 3,
             last_error_message: "",
           },
         });
@@ -167,13 +186,14 @@ test("authenticated Telegram webhook admin registers the configured secret witho
   const payload = JSON.parse(response.text);
   assert.equal(payload.status, "ok");
   assert.equal(payload.telegram.status, "configured");
-  assert.equal(payload.pending_updates_dropped, true);
+  assert.equal(payload.pending_updates_dropped, false);
+  assert.equal(payload.webhook.pending_update_count, 3);
   assert.equal(payload.expected_url, `${TEST_ORIGIN}/webhook/telegram`);
   const setWebhook = network.calls.find((call) => call.url.endsWith("/setWebhook"));
   const body = JSON.parse(setWebhook.body);
   assert.equal(body.secret_token, env.TELEGRAM_WEBHOOK_SECRET);
   assert.equal(body.url, `${TEST_ORIGIN}/webhook/telegram`);
-  assert.equal(body.drop_pending_updates, true);
+  assert.equal(body.drop_pending_updates, false);
   assert.deepEqual(body.allowed_updates, ["message", "callback_query"]);
   assert.equal(network.calls.some((call) => call.body?.includes(env.TELEGRAM_BOT_TOKEN)), false);
   assert.equal(response.text.includes(env.TELEGRAM_WEBHOOK_SECRET), false);
@@ -245,6 +265,24 @@ test("/balance VIB reads Live DB views without AI", async () => {
   const traffic = await runDeterministicCommand("/balance VIB");
   assert.match(traffic.find((entry) => entry.method === "sendMessage").text, /Tài khoản ngân hàng[\s\S]*VIB/);
   expectGolden("telegram.balance_vib", traffic);
+});
+
+test("natural-language latest-transaction plus balance query returns both for the requested account", async () => {
+  const { env, db } = createFixtureEnv();
+  db.exec(`
+    INSERT INTO accounts (id, name, type, initial_balance, is_active) VALUES
+      ('f1000000-0000-4000-8000-000000000009', 'VPBank', 'bank', 1200000, 1),
+      ('f1000000-0000-4000-8000-000000000010', 'Sacombank', 'bank', 900000, 1);
+    INSERT INTO transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, created_at, is_sync_sheet) VALUES
+      ('e1000000-0000-4000-8000-000000000003', 150000, 150000, 'expense', 'f1000000-0000-4000-8000-000000000009', '650df87e-4c0a-447a-b7a9-34d258862a51', '2026-11-22T12:00:00+07:00', 'VPBank latest purchase', 'posted', '2026-11-22 05:00:00', 0),
+      ('e1000000-0000-4000-8000-000000000004', 250000, 250000, 'expense', 'f1000000-0000-4000-8000-000000000010', '650df87e-4c0a-447a-b7a9-34d258862a51', '2026-11-23T12:00:00+07:00', 'Other bank purchase', 'posted', '2026-11-23 05:00:00', 0);
+  `);
+  await sendUpdate(env, textUpdate("Txn gần nhất của tài khoản vpbank và số dư"));
+  const reply = telegramTraffic(network.calls).find((entry) => entry.method === "sendMessage")?.text || "";
+  assert.match(reply, /VPBank latest purchase/);
+  assert.match(reply, /Số dư riêng/);
+  assert.doesNotMatch(reply, /Other bank purchase/);
+  assert.equal(network.calls.filter(isProviderCall).length, 0);
 });
 
 test("/trace VIB reconciles against the DB without AI or writes", async () => {

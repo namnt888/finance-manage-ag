@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { test } from "node:test";
 import { createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { inspectSchema, runSchemaGate } from "../scripts/schema_gate.mjs";
@@ -22,6 +23,15 @@ test("schema gate accepts the fixture using only read-only metadata and does not
   assert.equal(stateFingerprint(db), before);
 });
 
+test("cashback entry mode migration preserves legacy attribution as unknown", (t) => {
+  const { db } = fixture(t);
+  db.exec("ALTER TABLE cashback_entries DROP COLUMN mode");
+  db.exec("INSERT INTO cashback_entries (id, transaction_id, account_id, amount) VALUES ('legacy', 'txn', 'card', 42)");
+  const migration = fs.readFileSync(new URL("../../../database/d1/09_add_cashback_entry_mode.sql", import.meta.url), "utf8");
+  db.exec(migration);
+  assert.equal(db.prepare("SELECT mode FROM cashback_entries WHERE id='legacy'").get().mode, "unknown");
+});
+
 for (const [name, change, expected] of [
   ["missing column", "ALTER TABLE transactions DROP COLUMN idempotency_key", "transactions.idempotency_key"],
   ["missing audit trigger", "DROP TRIGGER audit_transactions_delete", "trigger:audit_transactions_delete"],
@@ -29,6 +39,8 @@ for (const [name, change, expected] of [
   ["missing idempotency table", "DROP TABLE finance_idempotency", "table:finance_idempotency"],
   ["missing relationship field", "DROP TABLE account_relationships; CREATE TABLE account_relationships (id TEXT)",
     "account_relationships.account_id"],
+  ["missing cashback entry attribution mode", "ALTER TABLE cashback_entries DROP COLUMN mode",
+    "cashback_entries.mode"],
   ["missing sheet configuration table", "DROP TABLE deploy_configs", "table:deploy_configs"],
   ["missing sheet receipt field", "ALTER TABLE people DROP COLUMN sheet_receipt_info", "people.sheet_receipt_info"],
   ["missing sheet destination field", "ALTER TABLE deploy_configs DROP COLUMN spreadsheet_url", "deploy_configs.spreadsheet_url"],

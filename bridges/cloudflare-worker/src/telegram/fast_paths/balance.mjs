@@ -5,7 +5,8 @@
  * Invariants: No AI provider or financial write; values originate from database reads.
  */
 import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegramBalanceReconciliation,
-  isTelegramBalanceReconciliation, resolveTelegramBalanceIntent } from "../../telegram_balance.mjs";
+  isTelegramBalanceReconciliation, isTelegramRecentTransactionRequest, resolveTelegramBalanceIntent } from "../../telegram_balance.mjs";
+import { fmtVnd } from "../formatters.mjs";
 
 export function createTelegramBalanceFastPath({ reads }) {
   async function handleTelegramBalanceFastPath(env, text, startedAt = Date.now()) {
@@ -46,11 +47,26 @@ export function createTelegramBalanceFastPath({ reads }) {
     }
 
     const names = intent.matchedAccounts.map((account) => account.name);
-    const rows = await reads.getBalances(env, names);
+    const recentRequest = isTelegramRecentTransactionRequest(text);
+    const [rows, recentTransactions] = await Promise.all([
+      reads.getBalances(env, names),
+      recentRequest ? reads.getRecentTransactions(env, names, 1) : Promise.resolve([]),
+    ]);
     if (!rows.length) {
       return {
         handled: true,
         text: "⚠️ Live DB không trả về số dư cho lựa chọn này. Bạn nhắn lại tên tài khoản/thẻ đầy đủ để mình kiểm tra.",
+      };
+    }
+    if (recentRequest) {
+      const recentText = recentTransactions.length
+        ? recentTransactions.map((row) =>
+          `• \`${row.dt}\` *${row.account_name || "-"}*: *${fmtVnd(row.amount)}* (${row.type}) — ${row.notes || "-"}`
+        ).join("\n")
+        : "• Chưa có giao dịch posted nào khớp tài khoản.";
+      return {
+        handled: true,
+        text: `${formatTelegramBalanceCards(rows)}\n\n🕒 *Giao dịch gần nhất:*\n${recentText}\n\n_⚡ Live DB • Fast-Path (0 token • ${Date.now() - startedAt}ms)_`,
       };
     }
     return {

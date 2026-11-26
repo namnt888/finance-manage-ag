@@ -55,6 +55,49 @@ test("all ledger commands preview without a key claim, DML or outbound side effe
   assert.equal(network.calls.length, 0);
 });
 
+test("shop correction syncs committed data once; a failed FULL_SYNC can be explicitly repeated", async (t) => {
+  const gasCalls = [];
+  const { db, network, tool } = await fixture(t, [{
+    match: ({ host }) => host === "gas.fixture",
+    respond: (call) => {
+      gasCalls.push(JSON.parse(call.body));
+      return gasCalls.length === 1
+        ? new Response("unavailable", { status: 503 })
+        : Response.json({ success: true, action: "full_sync" });
+    },
+  }]);
+  db.exec(`
+    INSERT INTO people (id, name, label) VALUES ('sheet-person', 'Sheet Person', 'Sheet Person');
+    INSERT INTO deploy_configs (id, person_id, type, sheet_url, spreadsheet_url)
+      VALUES ('sheet-config', 'sheet-person', 'people_sync', 'https://gas.fixture/sync', 'https://sheet.fixture/doc');
+    INSERT INTO shops (id, name) VALUES ('sheet-shop', 'Fixture shop');
+    UPDATE transactions SET person_id='sheet-person', is_sync_sheet=NULL WHERE id='${txnId}';
+    UPDATE transactions SET person_id='sheet-person', is_sync_sheet=0, persisted_cycle_tag='2026-11'
+      WHERE id='e1000000-0000-4000-8000-000000000002';
+  `);
+
+  const update = await tool("update_finance_transaction", {
+    txn_id: txnId,
+    changes: { shop_name: "Fixture shop" },
+    confirm: true,
+  });
+  assert.equal(update.status, "updated");
+  assert.equal(update.sheet_sync[0].status, "error");
+  assert.equal(gasCalls.length, 1, "the failed FULL_SYNC is not automatically retried");
+  assert.equal(gasCalls[0].record.records[0].shop_source, "Fixture shop");
+
+  const retry = await tool("sync_person_sheet", {
+    person_name: "Sheet Person",
+    cycle_tag: "2026-11",
+    confirm: true,
+  });
+  assert.equal(retry.status, "ok");
+  assert.equal(gasCalls.length, 2);
+  assert.equal(gasCalls[1].record.records[0].shop_source, "Fixture shop");
+  assert.equal(gasCalls[1].record.records.length, 1, "is_sync_sheet=false rows are excluded from the FULL_SYNC payload");
+  assert.equal(network.calls.filter(({ host }) => host === "gas.fixture").length, 2);
+});
+
 test("Samsung provider failures return compact errors without provider content or ledger writes", async (t) => {
   let attempts = 0;
   const { db, DB, network, post } = await fixture(t, [{

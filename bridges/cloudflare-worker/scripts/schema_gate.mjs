@@ -5,11 +5,11 @@ import { pathToFileURL } from "node:url";
 import { MIGRATION_VERSION, SCHEMA_VERSION } from "../src/core/version.mjs";
 import { withTimeout } from "../src/core/timeout.mjs";
 
-const SUPPORTED_MIGRATION = "08_add_transaction_idempotency";
+const SUPPORTED_MIGRATION = "09_add_cashback_entry_mode";
 const REQUIRED_OBJECTS = {
   table: [
     "accounts", "account_relationships", "categories", "shops", "people", "transactions", "deploy_configs",
-    "admin_audit_log", "finance_idempotency", "transaction_audit_log", "reconciliation_checkpoints",
+    "admin_audit_log", "finance_idempotency", "transaction_audit_log", "reconciliation_checkpoints", "cashback_entries",
     "telegram_sessions", "card_autopay_cycles", "card_autopay_items",
   ],
   view: ["v_transactions_enriched", "v_account_available_balance", "v_person_cycle_debt", "v_card_cycle_cashback"],
@@ -27,6 +27,7 @@ const REQUIRED_COLUMNS = {
     "recon", "recon_status", "reconciled_at", "reconciled_by", "recon_checkpoint_id", "is_sync_sheet",
     "not_calculate_balance", "final_price", "from_account_id", "debt_cycle_tag", "persisted_cycle_tag"],
   finance_idempotency: ["operation", "idempotency_key", "state", "transaction_id", "response_json", "created_at", "completed_at"],
+  cashback_entries: ["id", "transaction_id", "account_id", "amount", "mode"],
 };
 const REQUIRED_VIEW_COLUMNS = {
   v_transactions_enriched: [

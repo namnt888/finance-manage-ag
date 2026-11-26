@@ -1,9 +1,8 @@
 /**
- * Phase 5C characterization: one deterministic transcript of every fullpower operation (14 MCP read tools, write
+ * Phase 5C/5D characterization: one deterministic transcript of every fullpower operation (14 MCP read tools, write
  * validation and idempotency) against an in-memory SQLite/D1 double — never Live Turso, GAS, Telegram or a provider.
  * Each step records the result or error, every SQL statement verbatim with its parameters, and whether it wrote.
- * The golden was captured from the pre-split src/fullpower.mjs, so the extracted analytics/* modules must reproduce it
- * byte-for-byte (SQL text included, whitespace and all).
+ * The golden captures the reviewed analytics contract, including intentional Phase 5D response and query changes.
  * Regenerate deliberately (and review the diff) with: UPDATE_PHASE5_ANALYTICS_GOLDEN=1 node --test tests/phase5-analytics.test.mjs
  */
 import assert from "node:assert/strict";
@@ -136,7 +135,7 @@ async function runTranscript() {
     const result = await call("ping");
     return { ...result, duration_ms: typeof result.duration_ms };
   });
-  f.setProbe({ active_database: "turso", connection_status: "connected", migration_tables: ["transactions", "admin_audit_log", "finance_idempotency", "transaction_audit_log", "reconciliation_checkpoints", "account_relationships"], transaction_columns: ["id", "idempotency_key"], latency_ms: 12, db_ms: 10, duration_ms: 14 });
+  f.setProbe({ active_database: "turso", connection_status: "connected", migration_tables: ["transactions", "admin_audit_log", "finance_idempotency", "transaction_audit_log", "reconciliation_checkpoints", "account_relationships"], transaction_columns: ["id", "idempotency_key"], cashback_entry_columns: ["id", "mode"], latency_ms: 12, db_ms: 10, duration_ms: 14 });
   await step("database status turso primary", () => call("get_finance_database_status"));
   f.runtime.lastError = { code: "TURSO_TIMEOUT", at: "2026-11-23T02:58:00.000Z" };
   f.setProbe({ active_database: "d1", connection_status: "fallback", primary_error: "TURSO_TIMEOUT", migration_tables: ["transactions", "admin_audit_log"], transaction_columns: ["id"], latency_ms: 30, db_ms: 25, duration_ms: 40 });
@@ -346,7 +345,7 @@ async function runTranscript() {
 before(() => mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-23T10:00:00+07:00") }));
 after(() => mock.timers.reset());
 
-test("fullpower analytics transcript matches the pre-split golden byte-for-byte", async () => {
+test("fullpower analytics transcript matches the committed golden byte-for-byte", async () => {
   const transcript = await runTranscript();
   if (updating) {
     fs.writeFileSync(goldenPath, `${JSON.stringify(transcript, null, 2)}\n`);

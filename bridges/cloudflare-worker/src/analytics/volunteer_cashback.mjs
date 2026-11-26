@@ -26,12 +26,13 @@ export function deriveVolunteerCashback(row) {
   const shared = num(row?.shared_cashback ?? row?.cashback_share_amount ?? 0);
   const isVib = VIB_INSTALLMENT_CARD_NAMES.some((name) => name.toLowerCase() === String(row?.account_name || "").trim().toLowerCase());
   const installment = isInstallmentTransaction(row);
+  const subtype = String(row?.subtype || "").trim().toLowerCase();
   const suppliedReal = row?.real_cashback_earned ?? row?.real_awarded;
   const real = installment && !isVib ? 0 : suppliedReal == null ? null : num(suppliedReal);
   const volunteerCost = real == null ? null : num(Math.max(0, shared - real));
   const savingsOffset = row?.savings_interest_offset == null ? null : num(row.savings_interest_offset);
   return {
-    principal_installment: installment && row?.subtype === "lent" ? amount : 0,
+    principal_installment: installment && subtype === "lent" ? amount : 0,
     real_cashback_earned: real,
     volunteer_cashback_cost: volunteerCost,
     savings_interest_offset: savingsOffset,

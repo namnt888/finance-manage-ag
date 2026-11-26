@@ -5,8 +5,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "47",
         "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": "Bearer resource_metadata=\"https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp\""
@@ -25,8 +25,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
         "www-authenticate": "Bearer resource_metadata=\"https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp/read\""
@@ -45,8 +45,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "47",
         "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
@@ -65,8 +65,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "47",
         "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
@@ -79,7 +79,7 @@
           "data": {
             "error_code": "UNKNOWN_TOOL",
             "tool": "no_such_tool",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-729ebfd6",
             "reconnect_required": true,
             "hint": "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
@@ -93,8 +93,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
         "www-authenticate": null
@@ -107,7 +107,7 @@
           "data": {
             "error_code": "UNKNOWN_TOOL",
             "tool": "get_finance_health",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-fb2cd30e",
             "reconnect_required": true,
             "hint": "Refresh the MCP connector so the client reloads tools/list; this server is stateless."
@@ -121,8 +121,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
         "www-authenticate": null
@@ -135,7 +135,7 @@
           "data": {
             "error_code": "VALIDATION_ERROR",
             "tool": "finance_read",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-fb2cd30e",
             "reconnect_required": false
           }
@@ -148,8 +148,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-fb2cd30e",
         "www-authenticate": null
@@ -162,7 +162,7 @@
           "data": {
             "error_code": "VALIDATION_ERROR",
             "tool": "finance_read",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-fb2cd30e",
             "reconnect_required": false
           }
@@ -175,8 +175,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-91b730d1",
         "www-authenticate": null
@@ -189,7 +189,7 @@
           "data": {
             "error_code": "VALIDATION_ERROR",
             "tool": "finance_write",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-91b730d1",
             "reconnect_required": false
           }
@@ -202,8 +202,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-2df47c44",
         "www-authenticate": null
@@ -216,7 +216,7 @@
           "data": {
             "error_code": "VALIDATION_ERROR",
             "tool": "finance_simulate",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "registry_fingerprint": "fnv1a-2df47c44",
             "reconnect_required": false
           }
@@ -229,8 +229,8 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "47",
         "x-finance-registry-fingerprint": "fnv1a-729ebfd6",
         "www-authenticate": null
@@ -266,13 +266,13 @@
             "last_successful_query": "<volatile>",
             "last_successful_database": "d1",
             "last_error": null,
-            "schema_version": "2026.11.23.4",
-            "migration_version": "08_add_transaction_idempotency",
-            "migration_target": "08_add_transaction_idempotency",
+            "schema_version": "2026.11.26.1",
+            "migration_version": "09_add_cashback_entry_mode",
+            "migration_target": "09_add_cashback_entry_mode",
             "latency_ms": "<volatile>",
             "db_ms": "<volatile>",
             "duration_ms": "<volatile>",
-            "bridge_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
             "runtime_dependencies": {
               "turso_libsql": false,
               "cloudflare_d1_fallback": true,
@@ -296,8 +296,8 @@
             "configured_backends": [
               "d1"
             ],
-            "bridge_version": "2026.11.23.4",
-            "schema_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
+            "schema_version": "2026.11.26.1",
             "latency_ms": "<volatile>",
             "db_ms": "<volatile>",
             "duration_ms": "<volatile>",
@@ -384,7 +384,7 @@
   "contract.handshake_d1": {
     "ping": {
       "status": "ok",
-      "bridge_version": "2026.11.23.4",
+      "bridge_version": "2026.11.26.1",
       "server_time": "<volatile>",
       "configured_backend": "d1",
       "tool_count": 47,
@@ -453,13 +453,13 @@
       "last_successful_query": "<volatile>",
       "last_successful_database": "d1",
       "last_error": null,
-      "schema_version": "2026.11.23.4",
-      "migration_version": "08_add_transaction_idempotency",
-      "migration_target": "08_add_transaction_idempotency",
+      "schema_version": "2026.11.26.1",
+      "migration_version": "09_add_cashback_entry_mode",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": "<volatile>",
       "db_ms": "<volatile>",
       "duration_ms": "<volatile>",
-      "bridge_version": "2026.11.23.4",
+      "bridge_version": "2026.11.26.1",
       "runtime_dependencies": {
         "turso_libsql": false,
         "cloudflare_d1_fallback": true,
@@ -479,8 +479,8 @@
       "configured_backends": [
         "d1"
       ],
-      "bridge_version": "2026.11.23.4",
-      "schema_version": "2026.11.23.4",
+      "bridge_version": "2026.11.26.1",
+      "schema_version": "2026.11.26.1",
       "latency_ms": "<volatile>",
       "db_ms": "<volatile>",
       "duration_ms": "<volatile>",
@@ -566,8 +566,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "47",
           "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
         },
@@ -583,12 +583,12 @@
             },
             "serverInfo": {
               "name": "finance-manage-ag-full",
-              "version": "2026.11.23.4"
+              "version": "2026.11.26.1"
             },
             "instructions": "Stateless Streamable HTTP endpoint. Reconnect and refresh tools/list after a bridge_version or registry_fingerprint change.",
             "_meta": {
-              "bridge_version": "2026.11.23.4",
-              "schema_version": "2026.11.23.4",
+              "bridge_version": "2026.11.26.1",
+              "schema_version": "2026.11.26.1",
               "connector": "full",
               "tool_count": 47,
               "registry_fingerprint": "fnv1a-729ebfd6"
@@ -601,8 +601,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "47",
           "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
         },
@@ -611,8 +611,8 @@
           "id": "ping-1",
           "result": {
             "status": "ok",
-            "bridge_version": "2026.11.23.4",
-            "schema_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
+            "schema_version": "2026.11.26.1",
             "connector": "full",
             "tool_count": 47,
             "registry_fingerprint": "fnv1a-729ebfd6",
@@ -628,8 +628,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
         },
@@ -645,12 +645,12 @@
             },
             "serverInfo": {
               "name": "finance-manage-ag-read",
-              "version": "2026.11.23.4"
+              "version": "2026.11.26.1"
             },
             "instructions": "Use the single finance_read action with operations[] for all read-only queries. Batch up to 12 reads in one permission action.",
             "_meta": {
-              "bridge_version": "2026.11.23.4",
-              "schema_version": "2026.11.23.4",
+              "bridge_version": "2026.11.26.1",
+              "schema_version": "2026.11.26.1",
               "connector": "read",
               "tool_count": 1,
               "registry_fingerprint": "fnv1a-fb2cd30e"
@@ -663,8 +663,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
         },
@@ -673,8 +673,8 @@
           "id": "ping-1",
           "result": {
             "status": "ok",
-            "bridge_version": "2026.11.23.4",
-            "schema_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
+            "schema_version": "2026.11.26.1",
             "connector": "read",
             "tool_count": 1,
             "registry_fingerprint": "fnv1a-fb2cd30e",
@@ -690,8 +690,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-91b730d1"
         },
@@ -707,12 +707,12 @@
             },
             "serverInfo": {
               "name": "finance-manage-ag-write",
-              "version": "2026.11.23.4"
+              "version": "2026.11.26.1"
             },
             "instructions": "Use the single finance_write action. Omit confirm or set confirm=false for preview; execute only after explicit user approval.",
             "_meta": {
-              "bridge_version": "2026.11.23.4",
-              "schema_version": "2026.11.23.4",
+              "bridge_version": "2026.11.26.1",
+              "schema_version": "2026.11.26.1",
               "connector": "write",
               "tool_count": 1,
               "registry_fingerprint": "fnv1a-91b730d1"
@@ -725,8 +725,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-91b730d1"
         },
@@ -735,8 +735,8 @@
           "id": "ping-1",
           "result": {
             "status": "ok",
-            "bridge_version": "2026.11.23.4",
-            "schema_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
+            "schema_version": "2026.11.26.1",
             "connector": "write",
             "tool_count": 1,
             "registry_fingerprint": "fnv1a-91b730d1",
@@ -752,8 +752,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-2df47c44"
         },
@@ -769,12 +769,12 @@
             },
             "serverInfo": {
               "name": "finance-manage-ag-simulate",
-              "version": "2026.11.23.4"
+              "version": "2026.11.26.1"
             },
             "instructions": "Use the single finance_simulate action only. Every response is fake and no database/GAS operation occurs.",
             "_meta": {
-              "bridge_version": "2026.11.23.4",
-              "schema_version": "2026.11.23.4",
+              "bridge_version": "2026.11.26.1",
+              "schema_version": "2026.11.26.1",
               "connector": "simulate",
               "tool_count": 1,
               "registry_fingerprint": "fnv1a-2df47c44"
@@ -787,8 +787,8 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "x-finance-bridge-version": "2026.11.23.4",
-          "x-finance-schema-version": "2026.11.23.4",
+          "x-finance-bridge-version": "2026.11.26.1",
+          "x-finance-schema-version": "2026.11.26.1",
           "x-finance-tool-count": "1",
           "x-finance-registry-fingerprint": "fnv1a-2df47c44"
         },
@@ -797,8 +797,8 @@
           "id": "ping-1",
           "result": {
             "status": "ok",
-            "bridge_version": "2026.11.23.4",
-            "schema_version": "2026.11.23.4",
+            "bridge_version": "2026.11.26.1",
+            "schema_version": "2026.11.26.1",
             "connector": "simulate",
             "tool_count": 1,
             "registry_fingerprint": "fnv1a-2df47c44",
@@ -1035,7 +1035,7 @@
         "status": "ok",
         "simulated": true,
         "connector": "simulate",
-        "bridge_version": "2026.11.23.4",
+        "bridge_version": "2026.11.26.1",
         "active_database": "simulated-turso",
         "tool_count": 1,
         "database_touched": false
@@ -1174,7 +1174,7 @@
           "status": "ok",
           "simulated": true,
           "connector": "simulate",
-          "bridge_version": "2026.11.23.4",
+          "bridge_version": "2026.11.26.1",
           "active_database": "simulated-turso",
           "tool_count": 1,
           "database_touched": false
@@ -1281,14 +1281,14 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "47",
         "x-finance-registry-fingerprint": "fnv1a-729ebfd6"
       },
       "meta": {
-        "bridge_version": "2026.11.23.4",
-        "schema_version": "2026.11.23.4",
+        "bridge_version": "2026.11.26.1",
+        "schema_version": "2026.11.26.1",
         "connector": "full",
         "tool_count": 47,
         "registry_fingerprint": "fnv1a-729ebfd6"
@@ -1490,14 +1490,14 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-fb2cd30e"
       },
       "meta": {
-        "bridge_version": "2026.11.23.4",
-        "schema_version": "2026.11.23.4",
+        "bridge_version": "2026.11.26.1",
+        "schema_version": "2026.11.26.1",
         "connector": "read",
         "tool_count": 1,
         "registry_fingerprint": "fnv1a-fb2cd30e"
@@ -1515,14 +1515,14 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-91b730d1"
       },
       "meta": {
-        "bridge_version": "2026.11.23.4",
-        "schema_version": "2026.11.23.4",
+        "bridge_version": "2026.11.26.1",
+        "schema_version": "2026.11.26.1",
         "connector": "write",
         "tool_count": 1,
         "registry_fingerprint": "fnv1a-91b730d1"
@@ -1540,14 +1540,14 @@
       "headers": {
         "cache-control": "no-store",
         "content-type": "application/json; charset=utf-8",
-        "x-finance-bridge-version": "2026.11.23.4",
-        "x-finance-schema-version": "2026.11.23.4",
+        "x-finance-bridge-version": "2026.11.26.1",
+        "x-finance-schema-version": "2026.11.26.1",
         "x-finance-tool-count": "1",
         "x-finance-registry-fingerprint": "fnv1a-2df47c44"
       },
       "meta": {
-        "bridge_version": "2026.11.23.4",
-        "schema_version": "2026.11.23.4",
+        "bridge_version": "2026.11.26.1",
+        "schema_version": "2026.11.26.1",
         "connector": "simulate",
         "tool_count": 1,
         "registry_fingerprint": "fnv1a-2df47c44"
@@ -1568,7 +1568,7 @@
     "data": {
       "error_code": "DATABASE_UNAVAILABLE",
       "tool": "get_finance_transactions",
-      "bridge_version": "2026.11.23.4",
+      "bridge_version": "2026.11.26.1",
       "registry_fingerprint": "fnv1a-729ebfd6",
       "reconnect_required": false
     }
@@ -1591,13 +1591,13 @@
         "at": "<volatile>",
         "fallback_active": true
       },
-      "schema_version": "2026.11.23.4",
-      "migration_version": "08_add_transaction_idempotency",
-      "migration_target": "08_add_transaction_idempotency",
+      "schema_version": "2026.11.26.1",
+      "migration_version": "09_add_cashback_entry_mode",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": "<volatile>",
       "db_ms": "<volatile>",
       "duration_ms": "<volatile>",
-      "bridge_version": "2026.11.23.4",
+      "bridge_version": "2026.11.26.1",
       "runtime_dependencies": {
         "turso_libsql": true,
         "cloudflare_d1_fallback": true,

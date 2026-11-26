@@ -24,12 +24,15 @@ function sensitiveValues(env) {
 function telegramStatus(env) {
   const botToken = String(env.TELEGRAM_BOT_TOKEN ?? "").trim();
   const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
+  const previousWebhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET_PREVIOUS ?? "").trim();
   const configuredChats = [env.TELEGRAM_CHAT_ID, env.TELEGRAM_ALLOWED_CHAT_IDS]
     .flatMap((value) => String(value ?? "").split(","))
     .map((id) => id.trim())
     .filter(Boolean);
   const botTokenConfigured = /^\d{8,12}:[A-Za-z0-9_-]{20,100}$/.test(botToken);
-  const webhookSecretConfigured = /^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret);
+  const validWebhookSecret = /^[A-Za-z0-9_-]{1,256}$/;
+  const webhookSecretConfigured = validWebhookSecret.test(webhookSecret)
+    && (!previousWebhookSecret || (validWebhookSecret.test(previousWebhookSecret) && previousWebhookSecret !== webhookSecret));
   const chatAllowlistConfigured = configuredChats.length > 0
     && configuredChats.every((id) => /^-?\d{1,20}$/.test(id));
   return {
@@ -45,7 +48,11 @@ export const runtimeConfig = Object.freeze({
   bridgeToken: (env) => env.BRIDGE_API_TOKEN,
   samsungSigningKey: (env) => env.SAMSUNG_DRAFT_SIGNING_KEY,
   telegramBotToken: (env) => env.TELEGRAM_BOT_TOKEN,
-  telegramWebhookSecret: (env) => env.TELEGRAM_WEBHOOK_SECRET,
+  telegramWebhookSecret: (env) => String(env?.TELEGRAM_WEBHOOK_SECRET ?? "").trim(),
+  telegramWebhookSecrets: (env) => [
+    env?.TELEGRAM_WEBHOOK_SECRET,
+    env?.TELEGRAM_WEBHOOK_SECRET_PREVIOUS,
+  ].map((secret) => String(secret ?? "").trim()).filter(Boolean),
   telegramChatId: (env) => env?.TELEGRAM_CHAT_ID,
   telegramAllowedChatIds: (env) => env.TELEGRAM_ALLOWED_CHAT_IDS,
   telegramStatus,

@@ -18,6 +18,7 @@ const EXPECTED_MIGRATION_TABLES = [
   ["06_add_reconciliation_checkpoints", "reconciliation_checkpoints"],
   ["07_add_account_relationships", "account_relationships"],
   ["08_add_transaction_idempotency", "transactions:idempotency_key"],
+  ["09_add_cashback_entry_mode", "cashback_entries:mode"],
 ];
 
 export function createStatusReads({ queryNeon, probeDatabase, runtime, getDbBackend, bridgeVersion, listToolNames, config }) {
@@ -30,6 +31,9 @@ export function createStatusReads({ queryNeon, probeDatabase, runtime, getDbBack
     const present = new Set(probe.migration_tables);
     if (Array.isArray(probe.transaction_columns) && probe.transaction_columns.includes("idempotency_key")) {
       present.add("transactions:idempotency_key");
+    }
+    if (Array.isArray(probe.cashback_entry_columns) && probe.cashback_entry_columns.includes("mode")) {
+      present.add("cashback_entries:mode");
     }
     let migration = null;
     for (const [version, table] of EXPECTED_MIGRATION_TABLES) {

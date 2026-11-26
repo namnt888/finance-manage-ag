@@ -495,9 +495,9 @@
       "last_successful_query": "2026-11-23T02:59:00.000Z",
       "last_successful_database": "turso",
       "last_error": null,
-      "schema_version": "2026.11.23.4",
-      "migration_version": "08_add_transaction_idempotency",
-      "migration_target": "08_add_transaction_idempotency",
+      "schema_version": "2026.11.26.1",
+      "migration_version": "09_add_cashback_entry_mode",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": 12,
       "db_ms": 10,
       "duration_ms": 14,
@@ -530,9 +530,9 @@
         "at": "2026-11-23T03:00:00.000Z",
         "fallback_active": true
       },
-      "schema_version": "2026.11.23.4",
+      "schema_version": "2026.11.26.1",
       "migration_version": "03_add_admin_audit_log",
-      "migration_target": "08_add_transaction_idempotency",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": 30,
       "db_ms": 25,
       "duration_ms": 40,
@@ -565,9 +565,9 @@
         "at": "2026-11-23T03:00:00.000Z",
         "fallback_error": "D1_DOWN"
       },
-      "schema_version": "2026.11.23.4",
+      "schema_version": "2026.11.26.1",
       "migration_version": null,
-      "migration_target": "08_add_transaction_idempotency",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": null,
       "db_ms": null,
       "duration_ms": 50,
@@ -599,9 +599,9 @@
         "code": "database_unavailable",
         "at": "2026-11-23T03:00:00.000Z"
       },
-      "schema_version": "2026.11.23.4",
+      "schema_version": "2026.11.26.1",
       "migration_version": null,
-      "migration_target": "08_add_transaction_idempotency",
+      "migration_target": "09_add_cashback_entry_mode",
       "latency_ms": null,
       "db_ms": null,
       "duration_ms": 5,
@@ -3986,8 +3986,9 @@
         "card_cycle_rows": 3,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Legacy SQLite cashback entries remain unknown until their mode is explicitly evidenced.",
           "Savings interest has not been explicitly allocated to volunteer cashback.",
-          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+          "A cycle containing a non-VIB installment has unknown cashback estimate, cap remainder, and minimum-spend status because the stored aggregate cannot be safely recomputed."
         ]
       }
     },
@@ -4001,7 +4002,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,\n                COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                t.account_id,\n                a.name AS account_name,\n                a.type AS account_type,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                entry.total_real_cashback AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         LEFT JOIN (\n           SELECT transaction_id, SUM(amount) AS total_real_cashback\n           FROM cashback_entries\n           WHERE LOWER(COALESCE(mode,'virtual'))='real'\n           GROUP BY transaction_id\n         ) entry ON entry.transaction_id=t.id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-09",
           "2026-11"
@@ -4076,8 +4077,9 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Legacy SQLite cashback entries remain unknown until their mode is explicitly evidenced.",
           "Savings interest has not been explicitly allocated to volunteer cashback.",
-          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+          "A cycle containing a non-VIB installment has unknown cashback estimate, cap remainder, and minimum-spend status because the stored aggregate cannot be safely recomputed."
         ]
       }
     },
@@ -4090,7 +4092,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) = ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,\n                COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                t.account_id,\n                a.name AS account_name,\n                a.type AS account_type,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                entry.total_real_cashback AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         LEFT JOIN (\n           SELECT transaction_id, SUM(amount) AS total_real_cashback\n           FROM cashback_entries\n           WHERE LOWER(COALESCE(mode,'virtual'))='real'\n           GROUP BY transaction_id\n         ) entry ON entry.transaction_id=t.id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) = ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-11"
         ],
@@ -4176,8 +4178,9 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Legacy SQLite cashback entries remain unknown until their mode is explicitly evidenced.",
           "Savings interest has not been explicitly allocated to volunteer cashback.",
-          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+          "A cycle containing a non-VIB installment has unknown cashback estimate, cap remainder, and minimum-spend status because the stored aggregate cannot be safely recomputed."
         ]
       }
     },
@@ -4192,7 +4195,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ? AND LOWER(a.name) LIKE LOWER(?)\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,\n                COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                t.account_id,\n                a.name AS account_name,\n                a.type AS account_type,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                entry.total_real_cashback AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         LEFT JOIN (\n           SELECT transaction_id, SUM(amount) AS total_real_cashback\n           FROM cashback_entries\n           WHERE LOWER(COALESCE(mode,'virtual'))='real'\n           GROUP BY transaction_id\n         ) entry ON entry.transaction_id=t.id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ? AND LOWER(a.name) LIKE LOWER(?)\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-06",
           "2026-11",
@@ -4270,8 +4273,9 @@
         "card_cycle_rows": 2,
         "limitations": [
           "Transaction-level real cashback is unknown when no real entry is recorded.",
+          "Legacy SQLite cashback entries remain unknown until their mode is explicitly evidenced.",
           "Savings interest has not been explicitly allocated to volunteer cashback.",
-          "Card-cycle estimates are stored aggregates and may include ineligible non-VIB installments."
+          "A cycle containing a non-VIB installment has unknown cashback estimate, cap remainder, and minimum-spend status because the stored aggregate cannot be safely recomputed."
         ]
       }
     },
@@ -4285,7 +4289,7 @@
         "write": false
       },
       {
-        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,t.persisted_cycle_tag AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                a.name AS account_name,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                NULL AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         \n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
+        "sql": "SELECT t.id,t.amount,t.final_price,t.subtype,t.notes,\n                COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) AS cycle_tag,\n                t.cashback_share_percent,t.cashback_share_fixed,\n                t.account_id,\n                a.name AS account_name,\n                a.type AS account_type,\n                ROUND(COALESCE(t.amount,0)*COALESCE(t.cashback_share_percent,0)/100.0)+COALESCE(t.cashback_share_fixed,0) AS shared_cashback,\n                entry.total_real_cashback AS real_awarded\n         FROM transactions t\n         LEFT JOIN accounts a ON a.id=t.account_id\n         LEFT JOIN (\n           SELECT transaction_id, SUM(amount) AS total_real_cashback\n           FROM cashback_entries\n           WHERE LOWER(COALESCE(mode,'virtual'))='real'\n           GROUP BY transaction_id\n         ) entry ON entry.transaction_id=t.id\n         WHERE t.status='posted' AND t.cancelled_at IS NULL AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) >= ? AND COALESCE(t.persisted_cycle_tag, substr(CAST(t.occurred_at AS TEXT),1,7)) <= ?\n           AND t.type='expense'\n           AND (t.subtype IN ('lent','installment') OR LOWER(COALESCE(t.notes,'')) LIKE '%góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%trả góp%' OR LOWER(COALESCE(t.notes,'')) LIKE '%installment%')\n         ORDER BY t.occurred_at DESC",
         "params": [
           "2026-11",
           "2026-11"

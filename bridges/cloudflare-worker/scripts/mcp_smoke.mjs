@@ -4,7 +4,7 @@ import { MIGRATION_VERSION, SCHEMA_VERSION } from "../src/core/version.mjs";
 const endpoint = process.env.MCP_ENDPOINT
   || "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp";
 const token = process.env.BRIDGE_API_TOKEN;
-const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.23.4";
+const minimumVersion = process.env.MINIMUM_BRIDGE_VERSION || "2026.11.26.1";
 const expectedBuildId = String(process.env.EXPECTED_BUILD_ID || "").trim();
 const requestTimeoutMs = Number.parseInt(process.env.MCP_SMOKE_TIMEOUT_MS || "7000", 10);
 const expectedFingerprint = "fnv1a-729ebfd6";
