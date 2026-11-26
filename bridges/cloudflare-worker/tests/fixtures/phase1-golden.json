@@ -1528,11 +1528,11 @@
         "registry_fingerprint": "fnv1a-91b730d1"
       },
       "tool_count": 1,
-      "tools_sha256": "85d8c57325c5ee13c7a31a5b497e0ca927736882ca40fa962c8b305e0500823c",
+      "tools_sha256": "bca43c89d38bd06774215eff446c255e8128d96656c47670d726005bfec911c1",
       "tools": [
         [
           "finance_write",
-          "112c70cf7542251d"
+          "ca37ae5426f0cb02"
         ]
       ]
     },
@@ -1553,11 +1553,11 @@
         "registry_fingerprint": "fnv1a-2df47c44"
       },
       "tool_count": 1,
-      "tools_sha256": "e69d33971425969fc4bd3c39c392aea62a0c2ffc9da6e1742c1b83204413580e",
+      "tools_sha256": "c27b92522ce5ff3c3131800d1ec2747b1e588887dea43eb6b6dc054c2979bd99",
       "tools": [
         [
           "finance_simulate",
-          "7ae40e513bd4ab88"
+          "fcda701e0630642f"
         ]
       ]
     }

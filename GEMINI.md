@@ -18,6 +18,11 @@
 - Phase 5D chưa hoàn tất: VIB real cashback thiếu evidence và savings offset chưa allocation là `null`, không phải `0`; estimate/cap cấp kỳ có thể còn gồm trả góp non-VIB. Xem [handover](HANDOVER-MEMORY.md#10-handover-2026-11-25--phase-5d-chưa-hoàn-tất) và xác minh deployment trước khi tin contract recovery.
 - Write: luôn preview với top-level `confirm=false`, chỉ gọi lại `confirm=true` sau approval. Nested `arguments.confirm=true` không được override top-level. `submit_finance_transaction` và `submit_finance_transactions_batch` cũng mặc định dry-run khi thiếu `confirm=true`.
 - Nếu MCP không trả lời trong 10 giây: dừng ngay một lần, báo connector/UI appears stuck; không retry/reconnect loop.
+- Chống treo `Finance guarded mutation facade` (`finance_write`):
+  - **Không bao giờ** gọi `finance_write` cho tác vụ read-only, audit, kiểm tra GitHub/PR/CI, hoặc test Telegram webhook/`sendMessage` (những tác vụ này không nằm trong `finance_write`; chỉ dùng `finance_read` cho Finance OS hoặc báo rõ nằm ngoài MCP).
+  - Trong Gemini Web, chỉ bật connector `Finance Manage Ag Write` khi thực sự cần ghi dữ liệu; với prompt audit/đọc, tắt connector Write để tránh hộp thoại `lm_task_permissions` làm kẹt `"Connecting to Finance Manage Ag Write"`.
+  - Không bấm `"Always allow"` cho tool có `destructiveHint: true` trên Gemini Web; sau mỗi lần deploy Worker, nếu Write connector bị treo, hãy Remove & Re-add connector (và kiểm tra trùng link tại `myaccount.google.com/linkedapps`).
+  - Dùng Simulator connector (`/mcp/simulate` → `finance_simulate` với `scenario="health"`, `"write_guard_reject"`, `"slow_timeout"`) để kiểm tra phản hồi UI và cơ chế ngắt timeout (`MCP_TOOL_TIMEOUT`, mặc định 8.5s) trước khi bật Write connector.
 - MCP connection diagnosis:
   - `ping`/health/tools/list must normally respond under ~1 second. If there is no tool result after 8–10 seconds, stop waiting and stop retrying; do not keep calling MCP.
   - Never conclude "no data" or "MCP unavailable" just because the Gemini UI is stuck. Report that the MCP connection appears stuck in the Gemini UI.
