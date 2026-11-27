@@ -76,6 +76,60 @@ class BatchXlsxTursoTest(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["current_debt"], 4200000)
 
+    def test_bank_mappings_migration_markdown_fallback_and_autopay_filter(self):
+        md_mbb = batch_xlsx.load_bank_lookup_from_markdown("mbb_name")
+        md_vib = batch_xlsx.load_bank_lookup_from_markdown("vib_name")
+        self.assertEqual(md_mbb["TCB"], "Kỹ Thương (TCB)")
+        self.assertEqual(md_vib["TCB"], "Ngan hang Ky thuong Viet Nam (Techcombank)")
+
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql"):
+            p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
+            with open(p, "r", encoding="utf-8") as f:
+                con.executescript(f.read())
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM bank_mappings").fetchone()[0], 47)
+
+        con.executescript("""
+            INSERT INTO accounts (id, name, type, is_active, account_number, receiver_name, bank_receive)
+            VALUES
+              ('b-vib', 'VIB', 'bank', 1, '111222', 'NGUYEN THANH NAM', 'VIB'),
+              ('b-mbb', 'MBB', 'bank', 1, '333444', 'NGUYEN THANH NAM', 'MBB'),
+              ('c-tcb', 'TCB Everyday', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', 'TCB'),
+              ('c-vcb', 'VCB Signature', 'credit_card', 1, '777888', 'NGUYEN THANH NAM', 'VCB');
+            INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
+            VALUES
+              ('cy-1', '2026-12', 'vib-cluster', 'Cụm VIB', 'b-vib', 21, '2026-12-21', 'batch_saved', 15000000),
+              ('cy-2', '2026-12', 'mbb-cluster', 'Cụm MBB', 'b-mbb', 25, '2026-12-25', 'batch_saved', 8000000);
+            INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status)
+            VALUES
+              ('it-1', 'cy-1', 'c-tcb', 15000000, 'pending'),
+              ('it-2', 'cy-2', 'c-vcb', 8000000, 'pending');
+        """)
+
+        def sqlite_run_sql(sql, params=None):
+            s = sql.replace("public.", "")
+            s = re.sub(r"\$\d+", "?", s)
+            cur = con.execute(s, params or [])
+            if cur.description:
+                return {"backend": "turso", "rows": [dict(r) for r in cur.fetchall()]}
+            con.commit()
+            return {"backend": "turso", "rows": []}
+
+        with mock.patch.object(neon_cli, "run_sql", side_effect=sqlite_run_sql):
+            vib_items = batch_xlsx.fetch_autopay_items("2026-12", source_bank="VIB")
+            self.assertEqual(len(vib_items), 1)
+            self.assertEqual(vib_items[0]["amount"], 15000000)
+            self.assertEqual(vib_items[0]["bank_code"], "TCB")
+
+            all_items = batch_xlsx.fetch_autopay_items("2026-12")
+            self.assertEqual(len(all_items), 2)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_vib = os.path.join(tmp, "VIB_2026-12.xlsx")
+                res = batch_xlsx.generate_batch_xlsx("VIB", vib_items, out_vib)
+                self.assertEqual(res["rows_written"], 1)
+                self.assertEqual(res["total_amount"], 15000000)
+
 
 if __name__ == "__main__":
     unittest.main()

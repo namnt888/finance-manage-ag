@@ -236,8 +236,34 @@ def resolve_schema(bank_type, custom_template=None):
     return schema
 
 
+def load_bank_lookup_from_markdown(bank_name_field):
+    """Fallback parser for config/bank-mappings/banks.md when Turso bank_mappings is unavailable."""
+    md_path = os.path.join(REPO_ROOT, "config", "bank-mappings", "banks.md")
+    lookup = {}
+    if not os.path.exists(md_path):
+        return lookup
+    col_idx = 3 if bank_name_field == "vib_name" else 2
+    with open(md_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("| `"):
+                continue
+            parts = [p.strip().strip("`") for p in line.strip().strip("|").split("|")]
+            if len(parts) < 4:
+                continue
+            code, short_name, mbb_name, vib_name = parts[0], parts[1], parts[2], parts[3]
+            chosen = parts[col_idx]
+            if not chosen or chosen == "—":
+                chosen = mbb_name if mbb_name and mbb_name != "—" else short_name
+            if not chosen or chosen == "—":
+                continue
+            for k in (code, short_name):
+                if k and k != "—":
+                    lookup[k.strip().upper()] = chosen
+    return lookup
+
+
 def fetch_bank_lookup_map(bank_name_field):
-    """Load bank_code/short_name/aliases -> target bank name from Live DB (Turso)."""
+    """Load bank_code/short_name/aliases -> target bank name from Live DB (Turso), falling back to banks.md."""
     lookup = {}
     try:
         rows = db_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
@@ -259,8 +285,45 @@ def fetch_bank_lookup_map(bank_name_field):
                     if a:
                         lookup[str(a).strip().upper()] = target_val
     except Exception as e:
-        sys.stderr.write(f"[warn] Could not query bank_mappings from Turso ({e}); using raw bank_name.\n")
+        sys.stderr.write(f"[warn] Could not query bank_mappings from Turso ({e}); falling back to config/bank-mappings/banks.md.\n")
+        lookup = load_bank_lookup_from_markdown(bank_name_field)
     return lookup
+
+
+def fetch_autopay_items(cycle_month, source_bank=None):
+    """Fetch pending card_autopay_items for YYYY-MM from Turso, optionally filtered by source bank name."""
+    params = [cycle_month]
+    bank_clause = ""
+    if source_bank:
+        params.append(f"%{source_bank.strip().lower()}%")
+        bank_clause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2"
+    rows = db_query(
+        f"""
+        SELECT i.statement_amount AS amount,
+               c.cluster_name, c.cycle_month,
+               card.name AS card_name, card.receiver_name AS card_receiver,
+               card.account_number AS card_acc_num, card.bank_number AS card_bank_num,
+               card.bank_receive AS card_bank_code,
+               sb.name AS bank_name, sb.receiver_name AS bank_receiver, sb.account_number AS bank_acc_num
+        FROM public.card_autopay_items i
+        JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+        JOIN public.accounts card ON card.id = i.card_account_id
+        LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
+        WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'{bank_clause}
+        ORDER BY c.payment_due_day ASC, card.name ASC
+        """,
+        params,
+    )
+    items = []
+    for r in rows:
+        items.append({
+            "receiver_name": r.get("bank_receiver") or r.get("card_receiver") or "NGUYEN THANH NAM",
+            "bank_number": r.get("bank_acc_num") or r.get("card_bank_num") or r.get("card_acc_num") or "",
+            "bank_code": r.get("card_bank_code") or (r.get("bank_name") or r.get("card_name") or "").split()[0].upper(),
+            "amount": int(round(float(r.get("amount") or 0))),
+            "note": f"Batch {cycle_month} {r.get('card_name')}",
+        })
+    return items
 
 
 def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
@@ -615,6 +678,7 @@ def main():
     p_gen.add_argument("--batch-id", help="Load batch_items from Live DB (Turso) by batch UUID")
     p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Live DB (Turso)")
     p_gen.add_argument("--from-autopay-month", help="Pre-fill Excel batch directly from card_autopay_cycles/items for YYYY-MM")
+    p_gen.add_argument("--source-bank", default=None, help="Optional source bank name filter when using --from-autopay-month (e.g. MBB, VIB)")
     p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
     p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
 
@@ -643,35 +707,9 @@ def main():
             else:
                 items = json.loads(args.items_json)
         elif args.from_autopay_month:
-            from scripts.neon_cli import run_sql
-            rows = run_sql(
-                """
-                SELECT i.statement_amount AS amount,
-                       c.cluster_name, c.cycle_month,
-                       card.name AS card_name, card.receiver_name AS card_receiver,
-                       card.account_number AS card_acc_num, card.bank_number AS card_bank_num,
-                       card.bank_receive AS card_bank_code,
-                       sb.name AS bank_name, sb.receiver_name AS bank_receiver, sb.account_number AS bank_acc_num
-                FROM public.card_autopay_items i
-                JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
-                JOIN public.accounts card ON card.id = i.card_account_id
-                LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
-                WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'
-                ORDER BY c.payment_due_day ASC, card.name ASC
-                """,
-                [args.from_autopay_month],
-            ).get("rows", [])
-            if not rows:
+            items = fetch_autopay_items(args.from_autopay_month, source_bank=args.source_bank)
+            if not items:
                 raise SystemExit(f"No pending card_autopay_items found for month {args.from_autopay_month}")
-            items = []
-            for r in rows:
-                items.append({
-                    "receiver_name": r.get("bank_receiver") or r.get("card_receiver") or "NGUYEN THANH NAM",
-                    "bank_number": r.get("bank_acc_num") or r.get("card_bank_num") or r.get("card_acc_num") or "",
-                    "bank_code": r.get("card_bank_code") or (r.get("bank_name") or r.get("card_name") or "").split()[0].upper(),
-                    "amount": int(round(float(r.get("amount") or 0))),
-                    "note": f"Batch {args.from_autopay_month} {r.get('card_name')}",
-                })
         elif args.batch_id or args.latest_batch:
             _, items = fetch_batch_items_from_neon(batch_id=args.batch_id, bank_type=args.bank)
         else:
