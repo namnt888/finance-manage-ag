@@ -212,7 +212,7 @@ export default {
       const oauthResponse = await handleOauthRoutes(request, env, url, cors, config);
       if (oauthResponse) return oauthResponse;
 
-      if (["/mcp", "/mcp/read", "/mcp/write", "/mcp/simulate"].includes(url.pathname)) {
+      if (["/mcp", "/mcp/os", "/mcp/read", "/mcp/write", "/mcp/simulate"].includes(url.pathname)) {
         return await handleMcpRoute(request, env, cors, ctx);
       }
 

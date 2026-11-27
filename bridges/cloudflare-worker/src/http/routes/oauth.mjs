@@ -7,7 +7,7 @@
 import { base64UrlEncode } from "../../core/base64url.mjs";
 import { htmlEscape, jsonResponse, oauthIssueTokens, oauthSignCode,
   oauthVerifyCode, oauthVerifySignedToken, pkceS256 } from "../../mcp/protocol.mjs";
-import { MCP_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
+import { MCP_RESOURCE_URL, MCP_OS_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 
 /** Validates OAuth requests and secrets; signs tokens only, with no DB/network calls or timeout to apply. */
@@ -18,17 +18,20 @@ export async function handleOauthRoutes(request, env, url, cors, config) {
   if (request.method === "GET" && (
     url.pathname === "/.well-known/oauth-protected-resource"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp"
+    || url.pathname === "/.well-known/oauth-protected-resource/mcp/os"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp/read"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp/write"
     || url.pathname === "/.well-known/oauth-protected-resource/mcp/simulate"
   )) {
-    const resource = url.pathname.endsWith("/mcp/read")
-      ? MCP_READ_RESOURCE_URL
-      : url.pathname.endsWith("/mcp/write")
-        ? MCP_WRITE_RESOURCE_URL
-        : url.pathname.endsWith("/mcp/simulate")
-          ? MCP_SIMULATE_RESOURCE_URL
-          : MCP_RESOURCE_URL;
+    const resource = url.pathname.endsWith("/mcp/os")
+      ? MCP_OS_RESOURCE_URL
+      : url.pathname.endsWith("/mcp/read")
+        ? MCP_READ_RESOURCE_URL
+        : url.pathname.endsWith("/mcp/write")
+          ? MCP_WRITE_RESOURCE_URL
+          : url.pathname.endsWith("/mcp/simulate")
+            ? MCP_SIMULATE_RESOURCE_URL
+            : MCP_RESOURCE_URL;
     return jsonResponse({
       resource,
       authorization_servers: [origin],

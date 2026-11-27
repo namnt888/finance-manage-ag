@@ -36,9 +36,9 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Khi liệt kê số liệu, ưu tiên compact Markdown table và số tiền `1.234.567 ₫`.
    - Telegram/UI hẹp: tối đa 3–6 dòng/card; không paste bảng markdown dài hoặc tool JSON.
 7. **Gemini MCP Facade:**
-   - Batch read operations through one `finance_read` at `/mcp/read`.
-   - One mutation through `finance_write` at `/mcp/write`.
-   - `/mcp/simulate` is QA only; simulated output is never Live DB evidence.
+   - **Recommended (1 connector duy nhất):** `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/os` — expose đủ **2 actions (`finance_read` + `finance_write`)** trong 1 connector, không cần `@` 2 MCP riêng mỗi chat mới và tránh lỗi `INVALID_ARGUMENT`.
+   - Split connectors (vẫn hỗ trợ): `/mcp/read` (`finance_read`) và `/mcp/write` (`finance_write`). `/mcp/simulate` là QA only; simulated output không phải Live DB evidence.
+   - Nếu user yêu cầu ghi nhưng `finance_write` không có trong danh sách tool của phiên hiện tại, **KHÔNG** gọi bừa `finance_write` lên connector Read (tránh `INVALID_ARGUMENT`); báo ngắn 1 dòng để user `@` connector Write hoặc chuyển sang 1 connector duy nhất `/mcp/os` (hoặc gắn sẵn trong Gem).
    - Preview write first; top-level `confirm=true` only after explicit approval.
    - Submit/batch writes are strict dry-run by default. Omitted/false `confirm` returns `confirmation_required` and must not be treated as a saved transaction.
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.

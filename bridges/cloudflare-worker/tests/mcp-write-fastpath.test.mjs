@@ -177,3 +177,41 @@ test("simulator slow_timeout aborts at MCP_TOOL_TIMEOUT_MS and write_guard_rejec
   assert.equal(guardResp.result.database_touched, false);
   assert.equal(binding.log.length, 0);
 });
+
+test("unified /mcp/os exposes both finance_read and finance_write with OAuth discovery and guardrails", async () => {
+  const { env } = createFastpathFixture();
+
+  const discovery = await worker.fetch(
+    new Request("https://finance-manage-ag-bridge.namnt05.workers.dev/.well-known/oauth-protected-resource/mcp/os"),
+    env,
+  );
+  assert.equal(discovery.status, 200);
+  assert.equal((await discovery.json()).resource, "https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/os");
+
+  const listResp = await mcpRequest(worker, env, { path: "/mcp/os", method: "tools/list", params: {} });
+  assert.equal(listResp.status, 200);
+  const names = listResp.body.result.tools.map((t) => t.name);
+  assert.deepEqual(names, ["finance_read", "finance_write"]);
+  assert.equal(listResp.body.result._meta.connector, "os");
+  assert.equal(listResp.body.result._meta.tool_count, 2);
+
+  const readRes = await callTool(worker, env, "finance_read", {
+    operations: [{ name: "ping", arguments: {} }],
+  }, { path: "/mcp/os" });
+  assert.equal(readRes.status, "ok");
+  assert.equal(readRes.operation_count, 1);
+
+  const previewRes = await callTool(worker, env, "finance_write", {
+    operation: "submit_finance_transaction",
+    confirm: false,
+    arguments: {
+      account_name: "Vcb Digi",
+      type: "expense",
+      amount: 1000,
+      category_name: "Ăn uống",
+      notes: "[E2E-OS] preview",
+    },
+  }, { path: "/mcp/os" });
+  assert.equal(previewRes.preview_only, true);
+  assert.equal(previewRes.result.status, "confirmation_required");
+});
