@@ -225,7 +225,7 @@ if (health.release_ready !== true || health.integrations?.telegram?.status !== "
 }
 const telegramStarted = performance.now();
 const telegramAdminEndpoint = endpoint.replace(/\/mcp$/, "/api/telegram-webhook");
-const telegramAdminResponse = await safeFetch(telegramAdminEndpoint, {
+let telegramAdminResponse = await safeFetch(telegramAdminEndpoint, {
   method: "GET",
   headers: { "X-Bridge-Token": token },
   signal: AbortSignal.timeout(requestTimeoutMs),
@@ -234,11 +234,21 @@ let telegramAdmin;
 try { telegramAdmin = await telegramAdminResponse.json(); }
 catch { throw new Error("Telegram webhook readiness returned invalid JSON"); }
 const expectedTelegramWebhook = new URL("/webhook/telegram", endpointUrl.origin).toString();
+if (telegramAdmin.webhook?.url === expectedTelegramWebhook && telegramAdmin.webhook?.last_error_message) {
+  telegramAdminResponse = await safeFetch(telegramAdminEndpoint, {
+    method: "POST",
+    headers: { "X-Bridge-Token": token },
+    signal: AbortSignal.timeout(requestTimeoutMs),
+  });
+  try { telegramAdmin = await telegramAdminResponse.json(); }
+  catch { throw new Error("Telegram webhook refresh returned invalid JSON"); }
+}
 if (!telegramAdminResponse.ok || telegramAdmin.status !== "ok"
     || telegramAdmin.expected_url !== expectedTelegramWebhook
     || telegramAdmin.webhook?.url !== expectedTelegramWebhook
     || telegramAdmin.webhook?.last_error_message) {
-  throw new Error("Telegram webhook is not registered and healthy at the expected Worker URL");
+  const detail = telegramAdmin?.webhook?.last_error_message || telegramAdmin?.status || `HTTP ${telegramAdminResponse.status}`;
+  throw new Error(`Telegram webhook is not registered and healthy at the expected Worker URL (${detail})`);
 }
 const telegramDurationMs = Math.round(performance.now() - telegramStarted);
 if (simulated.simulated !== true || simulated.scenario !== "all" || simulated.result?.health?.database_touched !== false
