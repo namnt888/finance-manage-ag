@@ -232,6 +232,15 @@ CREATE TABLE IF NOT EXISTS batch_items (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS bank_mappings (
+  bank_code TEXT PRIMARY KEY,
+  short_name TEXT,
+  mbb_name TEXT,
+  vib_name TEXT,
+  aliases TEXT DEFAULT '[]',
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS deploy_configs (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL,
