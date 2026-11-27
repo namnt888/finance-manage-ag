@@ -75,7 +75,7 @@ async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
 
 export function createTelegramRouter({ handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi, config, observer }) {
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport, fetch: fetchApi, config, observer }) {
   /** Receives an authenticated, authorized update; may schedule session, provider and reviewed ledger work. */
   return async function handleTelegramUpdate(env, update, ctx) {
     if (update.callback_query) return handleTelegramCallback(env, update, ctx);
@@ -100,11 +100,32 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
         "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
         "• `/batch [tên thẻ/cụm]` — Mở batch Auto-Pay gần nhất, không gọi AI",
+        "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
         "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
         "• `/reset` — Xoá ngữ cảnh chat",
         "",
         "💬 Hoặc nhắn tự nhiên / gửi ảnh bill để nhập giao dịch!",
       ].join("\n"));
+      return new Response("OK");
+    }
+
+    const exportMatch = text.match(/^\/exportbatch(?:\s+(MBB|VIB))?(?:\s+(\d{4}-\d{2}))?(?:\s+(.+))?$/i);
+    if (exportMatch && typeof dispatchBatchExport === "function") {
+      const bank = (exportMatch[1] || "VIB").toUpperCase();
+      const cycleMonth = exportMatch[2] || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
+      const sourceBank = (exportMatch[3] || "").trim();
+      const out = await dispatchBatchExport(env, { bank, cycle_month: cycleMonth, source_bank: sourceBank, send_telegram: true });
+      if (!out.ok) {
+        await sendTgText(env, chatId, `⚠️ Không xuất được Batch ${bank} kỳ \`${cycleMonth}\`: ${out.error}`);
+      } else {
+        const r = out.result;
+        await sendTgText(env, chatId, [
+          `⏳ *Đang xuất file Batch Excel ${r.bank} — Kỳ ${r.cycle_month}*`,
+          `• Số lệnh chuyển: *${r.item_count}*`,
+          `• Tổng tiền batch: *${fmtVnd(r.total_amount)}*`,
+          `• File \`${r.bank}_Batch_${r.cycle_month}.xlsx\` sẽ được gửi thẳng về Telegram sau ~15 giây!`,
+        ].join("\n"));
+      }
       return new Response("OK");
     }
 
