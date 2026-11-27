@@ -35,7 +35,7 @@ import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs";
 import { createTelegramClient } from "./telegram/client.mjs";
 import { createTelegramSessions } from "./telegram/sessions.mjs";
 import { fmtVnd } from "./telegram/formatters.mjs";
-import { gasSyncTimeoutMs, syncPersonSheet } from "./infrastructure/gas.mjs";
+import { gasSyncTimeoutMs, syncBatchSheet, syncPersonSheet } from "./infrastructure/gas.mjs";
 import { runtimeConfig as config } from "./infrastructure/config.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { createTelegramApprovals } from "./telegram/approvals.mjs";
@@ -77,6 +77,7 @@ const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
 const handleTelegramBalanceFastPath = createTelegramBalanceFastPath({ reads: telegramReads });
 const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
   syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal, personId);
+const syncBatchSheetFromWorker = (env, cycleMonth, opts) => syncBatchSheet({ queryPrimary, fetchApi }, env, cycleMonth, opts);
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
   runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
@@ -102,6 +103,7 @@ const CREATE_FINANCE = createFinanceCreateTools({
 const TG_APPROVAL = createTelegramApprovals({
   ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt, config,
   validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
+  onAutopayCommitted: (env, m) => OBSERVE.watch(syncBatchSheetFromWorker(env, m), { route: "autopay", operation: "batch_sheet_sync", phase: "post_commit" }),
 });
 const { showPaymentDecision, deleteButtons, applyTelegramDecision } =
   createTelegramDecisions({ TG_APPROVAL, reads: telegramReads, loadTgSession, saveTgSession, editTgText, observer: OBSERVE, config });
@@ -166,7 +168,7 @@ const batchExportService = createBatchExportService({ queryNeon, config, fetchAp
 const handleTelegramUpdate = createTelegramRouter({
   handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, fetch: fetchApi, config, observer: OBSERVE,
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, syncBatchSheet: syncBatchSheetFromWorker, fetch: fetchApi, config, observer: OBSERVE,
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
@@ -181,7 +183,13 @@ const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMis
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
-  if (AUTOPAY_CYCLE.handlers[toolName]) return await AUTOPAY_CYCLE.handlers[toolName](env, args);
+  if (AUTOPAY_CYCLE.handlers[toolName]) {
+    const out = await AUTOPAY_CYCLE.handlers[toolName](env, args);
+    if (toolName === "upsert_card_autopay_batch" && out?.status === "saved" && out.cycle_month && ctx?.waitUntil) {
+      ctx.waitUntil(OBSERVE.watch(syncBatchSheetFromWorker(env, out.cycle_month), { route: "mcp", operation: "batch_sheet_sync", phase: "post_commit" }));
+    }
+    return out;
+  }
   if (FULL_POWER.handlers[toolName]) return await FULL_POWER.handlers[toolName](env, args);
   if (LEDGER.handles(toolName)) {
     await validateWriteArgs(queryNeon, env, toolName, args);

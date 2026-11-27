@@ -218,3 +218,150 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
     };
   }
 }
+
+/**
+ * Sprint 7C: Push Turso card_autopay_items projection to Google Sheet via GAS BATCH_SYNC.
+ * Non-blocking / fail-open: returns { status: "skipped" } when no BATCH_SHEET_GAS_URL or
+ * deploy_configs(type='batch_sync') is configured; never mutates the ledger.
+ */
+export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => globalThis.fetch(...args) }, env, cycleMonth, options = {}) {
+  const month = String(cycleMonth || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    return { status: "skipped", reason: `Invalid cycle_month: ${month}`, cycle_month: month };
+  }
+
+  let gasUrl = String(env?.BATCH_SHEET_GAS_URL || "").trim();
+  let spreadsheetUrl = String(env?.BATCH_SHEET_SPREADSHEET_URL || "").trim() || null;
+  if (!gasUrl) {
+    const cfgRows = await queryPrimary(
+      env,
+      `SELECT sheet_url, spreadsheet_url
+       FROM public.deploy_configs
+       WHERE type = 'batch_sync' AND sheet_url LIKE 'https://script.google.com/%'
+       LIMIT 1`,
+      [],
+    ).catch(() => []);
+    if (cfgRows.length) {
+      gasUrl = String(cfgRows[0].sheet_url || "").trim();
+      spreadsheetUrl = cfgRows[0].spreadsheet_url || spreadsheetUrl;
+    }
+  }
+  if (!gasUrl) {
+    return {
+      status: "skipped",
+      reason: "No BATCH_SHEET_GAS_URL or deploy_configs(type='batch_sync') configured",
+      cycle_month: month,
+    };
+  }
+
+  const sourceFilter = String(options.source_bank || "").trim();
+  const params = [month];
+  let sourceClause = "";
+  if (sourceFilter) {
+    params.push(`%${sourceFilter.toLowerCase()}%`);
+    sourceClause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2";
+  }
+
+  const rows = await queryPrimary(
+    env,
+    `SELECT
+       c.cluster_name,
+       c.status AS cycle_status,
+       c.payment_due_day,
+       COALESCE(sb.name, '') AS source_bank_name,
+       card.name AS card_name,
+       COALESCE(NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
+       COALESCE(card.bank_receive, '') AS bank_name,
+       i.statement_amount AS amount,
+       i.status AS item_status,
+       COALESCE(i.bank_out_txn_id, i.card_in_txn_id, '') AS txn_uuid
+     FROM public.card_autopay_items i
+     JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+     JOIN public.accounts card ON card.id = i.card_account_id
+     LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
+     WHERE c.cycle_month = $1
+       AND i.statement_amount > 0${sourceClause}
+     ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
+    params,
+  );
+
+  const records = rows.map((r) => {
+    const itemStatus = String(r.item_status || "").toLowerCase();
+    const cycleStatus = String(r.cycle_status || "").toLowerCase();
+    const sheetStatus = (itemStatus === "paid" || cycleStatus === "completed")
+      ? "PAID"
+      : (cycleStatus === "funded_ready" ? "FUNDED" : (itemStatus === "skipped" ? "SKIPPED" : "PENDING"));
+    return {
+      cluster_name: r.cluster_name || "",
+      source_bank_name: r.source_bank_name || "",
+      card_name: r.card_name || "",
+      account_number: r.account_number || "",
+      bank_name: r.bank_name || "",
+      amount: Math.round(Number(r.amount || 0)),
+      memo: `Thanh toan the ${r.card_name || ""} ky ${month}`.trim(),
+      status: sheetStatus,
+      txn_uuid: r.txn_uuid || "",
+    };
+  });
+  const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
+  const bankTag = String(options.bank || "").trim().toUpperCase();
+  const targetTab = String(options.target_sheet_tab || (bankTag ? `${bankTag}_${month}` : `Batch_${month}`));
+  const gasTimeoutMs = gasSyncTimeoutMs(env);
+
+  try {
+    const gasRes = await fetchApi(gasUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "BATCH_SYNC",
+        table: "card_autopay_items",
+        record: {
+          cycle_month: month,
+          cycle_tag: month,
+          target_sheet_tab: targetTab,
+          target_tab: targetTab,
+          total_amount: totalAmount,
+          records,
+        },
+      }),
+      redirect: "follow",
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(gasTimeoutMs)])
+        : AbortSignal.timeout(gasTimeoutMs),
+    });
+    const gasJson = await readBoundedJson(gasRes);
+    if (!gasRes.ok || !gasJson || typeof gasJson !== "object" || Array.isArray(gasJson) || gasJson.error
+        || gasJson.success === false || gasJson.status === "error" || gasJson.invalid_response
+        || (gasJson.success !== true && gasJson.status !== "ok")) {
+      return {
+        status: "error",
+        cycle_month: month,
+        target_tab: targetTab,
+        count: records.length,
+        total_amount: totalAmount,
+        http_status: gasRes.status,
+        error: "GAS_BATCH_SYNC_FAILED",
+      };
+    }
+    return {
+      status: "ok",
+      cycle_month: month,
+      target_tab: targetTab,
+      count: Number.isSafeInteger(gasJson.count) ? gasJson.count : records.length,
+      total_amount: totalAmount,
+      spreadsheet_url: spreadsheetUrl,
+    };
+  } catch (err) {
+    const timedOut = err?.name === "TimeoutError" || /timeout|timed out|abort/i.test(String(err?.message || err));
+    return {
+      status: timedOut ? "timeout" : "error",
+      cycle_month: month,
+      target_tab: targetTab,
+      count: records.length,
+      total_amount: totalAmount,
+      timeout_ms: gasTimeoutMs,
+      error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_BATCH_SYNC_FAILED",
+    };
+  }
+}
+

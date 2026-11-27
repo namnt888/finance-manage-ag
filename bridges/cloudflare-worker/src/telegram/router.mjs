@@ -75,7 +75,7 @@ async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
 
 export function createTelegramRouter({ handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport, fetch: fetchApi, config, observer }) {
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport, syncBatchSheet, fetch: fetchApi, config, observer }) {
   /** Receives an authenticated, authorized update; may schedule session, provider and reviewed ledger work. */
   return async function handleTelegramUpdate(env, update, ctx) {
     if (update.callback_query) return handleTelegramCallback(env, update, ctx);
@@ -101,6 +101,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
         "• `/batch [tên thẻ/cụm]` — Mở batch Auto-Pay gần nhất, không gọi AI",
         "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
+        "• `/syncbatch [YYYY-MM] [VIB|MBB]` — Đẩy bảng Batch lên Google Sheet (`BATCH_SYNC`)",
         "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
         "• `/reset` — Xoá ngữ cảnh chat",
         "",
@@ -125,6 +126,26 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
           `• Tổng tiền batch: *${fmtVnd(r.total_amount)}*`,
           `• File \`${r.bank}_Batch_${r.cycle_month}.xlsx\` sẽ được gửi thẳng về Telegram sau ~15 giây!`,
         ].join("\n"));
+      }
+      return new Response("OK");
+    }
+
+    const syncBatchMatch = text.match(/^\/syncbatch(?:\s+(\d{4}-\d{2}))?(?:\s+(MBB|VIB))?$/i);
+    if (syncBatchMatch && typeof syncBatchSheet === "function") {
+      const cycleMonth = syncBatchMatch[1] || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
+      const bank = (syncBatchMatch[2] || "").toUpperCase();
+      const out = await syncBatchSheet(env, cycleMonth, { bank });
+      if (out.status === "ok") {
+        await sendTgText(env, chatId, [
+          `📊 *Đã đồng bộ Google Sheet Batch — Tab \`${out.target_tab}\`*`,
+          `• Số lệnh: *${out.count}*`,
+          `• Tổng tiền: *${fmtVnd(out.total_amount)}*`,
+          ...(out.spreadsheet_url ? [`• Sheet: ${out.spreadsheet_url}`] : []),
+        ].join("\n"));
+      } else if (out.status === "skipped") {
+        await sendTgText(env, chatId, `ℹ️ Bỏ qua đồng bộ Sheet Batch kỳ \`${cycleMonth}\`: ${out.reason}`);
+      } else {
+        await sendTgText(env, chatId, `⚠️ Đồng bộ Sheet Batch kỳ \`${cycleMonth}\` thất bại (${out.error || out.status}). Dữ liệu Turso vẫn an toàn.`);
       }
       return new Response("OK");
     }

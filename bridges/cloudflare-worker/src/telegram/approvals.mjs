@@ -30,7 +30,7 @@ async function fingerprint(secret, record) {
   return base64UrlEncode(await crypto.subtle.sign("HMAC", key, encode(`telegram-approval-v1:${stableStringify(record)}`)));
 }
 
-export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config }) {
+export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config, onAutopayCommitted }) {
   /** Construct only from a server preview. No DML or GAS; fresh ID for every revised picker/decision. */
   async function issue(env, chatId, action) {
     const id = action.id || crypto.randomUUID(); // draft renderer already generates a fresh UUID
@@ -94,7 +94,11 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
         fence = autopayCommitFence(pending.payment, pending.plans);
       }
       await replace(env, chatId, pending);
-      return ledger.submitBoundBatch(env, { ...pending.args, confirm: true, idempotency_key: key }, pending.plans, fence);
+      const result = await ledger.submitBoundBatch(env, { ...pending.args, confirm: true, idempotency_key: key }, pending.plans, fence);
+      if (pending.payment?.cycle?.cycle_month && typeof onAutopayCommitted === "function") {
+        Promise.resolve(onAutopayCommitted(env, pending.payment.cycle.cycle_month)).catch(() => {});
+      }
+      return result;
     }
     const op = approvalTools[pending.type];
     if (!op || !pending.mutationReview || !pending.reviewed) throw stale();
