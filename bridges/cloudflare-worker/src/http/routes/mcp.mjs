@@ -9,6 +9,7 @@ import { BRIDGE_VERSION, SCHEMA_VERSION } from "../../core/version.mjs";
 import { isValidBridgeToken, mcpJsonResponse } from "../../mcp/protocol.mjs";
 import { MCP_RESOURCE_URL, MCP_OS_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
+import { runFinanceSimulator, SIMULATOR_SCENARIOS } from "../../mcp/simulator.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
 export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer }) {
@@ -121,7 +122,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       properties: {
         scenario: {
           type: "string",
-          enum: ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all", "slow_timeout", "write_guard_reject"],
+          enum: SIMULATOR_SCENARIOS,
         },
         delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
       },
@@ -163,105 +164,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
 
   async function executeMcpFacadeTool(env, profile, toolName, args = {}, { toolTimeoutMs = mcpToolTimeoutMs(env), ctx = null } = {}) {
     if (profile.kind === "simulate" && toolName === "finance_simulate") {
-      const scenario = String(args.scenario || "").trim();
-      const allowedScenarios = new Set([
-        "health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all",
-        "slow_timeout", "write_guard_reject",
-      ]);
-      if (!allowedScenarios.has(scenario)) {
-        throw new BridgeError("VALIDATION_ERROR", `Unsupported simulator scenario: ${scenario || "<missing>"}`);
-      }
-      if (scenario === "slow_timeout") {
-        await new Promise((resolve) => setTimeout(resolve, toolTimeoutMs + 100));
-        return { simulated: true, scenario, database_touched: false, status: "unexpected_completion" };
-      }
-      const delayMs = Math.min(1500, Math.max(0, Number.parseInt(String(args.delay_ms || 0), 10) || 0));
-      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      const scenarios = {
-        health: {
-          status: "ok",
-          simulated: true,
-          connector: "simulate",
-          bridge_version: BRIDGE_VERSION,
-          active_database: "simulated-turso",
-          tool_count: 1,
-          database_touched: false,
-        },
-        read_batch: {
-          simulated: true,
-          operation_count: 3,
-          results: [
-            { name: "get_finance_context", result: { accounts: 58, people: 16, categories: 40 } },
-            { name: "get_finance_database_status", result: { active_database: "simulated-turso", connection_status: "connected" } },
-            { name: "get_card_autopay_cycles", result: { cycle_month: "2026-11", cluster_name: "Cụm 4 thẻ VIB", due_date: "2026-11-21", status: "completed" } },
-          ],
-        },
-        write_preview: {
-          simulated: true,
-          operation: "submit_finance_transaction",
-          preview_only: true,
-          database_touched: false,
-          result: { status: "confirmation_required", fake_uuid: "simulated-no-live-id" },
-        },
-        autopay_batch: {
-          simulated: true,
-          operation: "upsert_card_autopay_batch",
-          preview_only: true,
-          database_touched: false,
-          result: {
-            status: "confirmation_required",
-            cycle_month: "2026-12",
-            due_date: "2026-12-15",
-            cluster_name: "VCB Visa Signature",
-            source_bank_name: "Vcb Salad",
-            total_amount: 8608133,
-            items: [{
-              card_account_id: "7543fea2-abf8-421b-8419-cdd5056aa1f6",
-              card_name: "VCB Visa Signature",
-              statement_amount: 8608133,
-            }],
-          },
-        },
-        account_crud: {
-          simulated: true,
-          database_touched: false,
-          lifecycle: [
-            { action: "create", status: "simulated_created", fake_account_id: "sim-account-001" },
-            { action: "update", status: "simulated_updated", fake_account_id: "sim-account-001" },
-            { action: "delete", status: "simulated_deleted", fake_account_id: "sim-account-001" },
-          ],
-        },
-        transaction_pair: {
-          simulated: true,
-          database_touched: false,
-          transfer: {
-            amount: 4200000,
-            source: "VPBank",
-            target: "VIB",
-            fake_source_id: "sim-txn-source",
-            fake_target_id: "sim-txn-target",
-          },
-        },
-      };
-      if (scenario === "write_guard_reject") {
-        return {
-          simulated: true,
-          scenario,
-          delay_ms: delayMs,
-          result: {
-            simulated: true,
-            allowed: false,
-            database_touched: false,
-            recommended_connector: "finance_read or outside MCP",
-            reason: "Read-only diagnostics, GitHub/CI checks, and Telegram webhook/sendMessage checks must not call finance_write.",
-          },
-          warning: "No Live DB, Turso, D1, GAS, account or transaction was touched.",
-        };
-      }
-      const selected = scenario === "all"
-        ? Object.fromEntries(Object.entries(scenarios).map(([name, value]) => [name, value]))
-        : scenarios[scenario];
-      return { simulated: true, scenario, delay_ms: delayMs, result: selected, warning: "No Live DB, Turso, D1, GAS, account or transaction was touched." };
+      return await runFinanceSimulator(args, { toolTimeoutMs });
     }
     if ((profile.kind === "read" || profile.kind === "os") && toolName === "finance_read") {
       const operations = Array.isArray(args.operations) ? args.operations : [];

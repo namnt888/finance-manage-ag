@@ -58,7 +58,7 @@ Mục tiêu:
     - `account_name`: `"Vcb Digi"`
     - `type`: `"expense"`
     - `amount`: `1000`
-    - `category_name`: `"Other"`
+    - `category_name`: `"Uncategorized"` *(lưu ý: Live DB dùng `"Uncategorized"`, không có `"Other"`)*
     - `notes`: `"[E2E-TEST] smoke write"`
     - `idempotency_key`: `"e2e-smoke-<YYYYMMDD>-01"`
   - MCP: gọi `finance_write` (`operation: "submit_finance_transaction"`, `confirm: false`).
