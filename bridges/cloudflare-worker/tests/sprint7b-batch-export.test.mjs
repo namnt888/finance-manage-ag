@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import worker from "../src/index.js";
+import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
+import { TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
+
+function createBatchFixture() {
+  const db = createSchemaDatabase();
+  db.exec(`
+    INSERT INTO accounts (id, name, type, is_active, account_number, receiver_name, bank_receive)
+    VALUES
+      ('b-vib', 'VIB', 'bank', 1, '111222', 'NGUYEN THANH NAM', 'VIB'),
+      ('c-tcb', 'TCB Everyday', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', 'TCB'),
+      ('c-vcb', 'VCB Signature', 'credit_card', 1, '777888', 'NGUYEN THANH NAM', 'VCB');
+    INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
+    VALUES ('cy-1', '2026-12', 'vib-cluster', 'Cụm VIB', 'b-vib', 21, '2026-12-21', 'batch_ready', 19900258);
+    INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status)
+    VALUES
+      ('it-1', 'cy-1', 'c-tcb', 8608133, 'pending'),
+      ('it-2', 'cy-1', 'c-vcb', 11292125, 'pending');
+  `);
+  return {
+    db,
+    env: {
+      DB: createD1Binding(db),
+      DB_BACKEND: "d1",
+      BRIDGE_API_TOKEN: TEST_TOKEN,
+      FINANCE_GITHUB_TOKEN: "gh-test-token",
+      GITHUB_REPO: "namnt888/finance-manage-ag",
+      GITHUB_BRANCH: "main",
+      TELEGRAM_BOT_TOKEN: "tg-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: "tg-secret",
+      TELEGRAM_ALLOWED_CHAT_IDS: "12345",
+    },
+  };
+}
+
+test("POST /api/batch-export validates token/args, computes live total_amount and dispatches GitHub workflow", async () => {
+  const { env } = createBatchFixture();
+  const dispatched = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    dispatched.push({ url: String(url), method: init.method, body: JSON.parse(init.body || "{}") });
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const unauth = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, { method: "POST" }), env);
+    assert.equal(unauth.status, 401);
+
+    const badBank = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ bank: "UNKNOWN", cycle_month: "2026-12" }),
+    }), env);
+    assert.equal(badBank.status, 400);
+
+    const ok = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ bank: "VIB", cycle_month: "2026-12", send_telegram: true }),
+    }), env);
+    assert.equal(ok.status, 202);
+    const body = await ok.json();
+    assert.equal(body.status, "dispatched");
+    assert.equal(body.item_count, 2);
+    assert.equal(body.total_amount, 19900258);
+    assert.equal(dispatched.length, 1);
+    assert.match(dispatched[0].url, /workflows\/export-batch-xlsx\.yml\/dispatches$/);
+    assert.equal(dispatched[0].body.inputs.bank, "VIB");
+    assert.equal(dispatched[0].body.inputs.cycle_month, "2026-12");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Telegram /exportbatch 0-token command dispatches export-batch-xlsx.yml and reports exact batch total", async () => {
+  const { env } = createBatchFixture();
+  const tgMessages = [];
+  const ghDispatches = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const s = String(url);
+    if (s.includes("api.github.com")) {
+      ghDispatches.push({ url: s, body: JSON.parse(init.body || "{}") });
+      return new Response(null, { status: 204 });
+    }
+    if (s.includes("api.telegram.org")) {
+      tgMessages.push(JSON.parse(init.body || "{}"));
+      return Response.json({ ok: true, result: { message_id: 99 } });
+    }
+    throw new Error(`Unexpected fetch: ${s}`);
+  };
+  try {
+    const resp = await worker.fetch(new Request(`${TEST_ORIGIN}/webhook/telegram`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "tg-secret" },
+      body: JSON.stringify({
+        update_id: 9001,
+        message: { message_id: 1, chat: { id: 12345 }, text: "/exportbatch VIB 2026-12" },
+      }),
+    }), env);
+    assert.equal(resp.status, 200);
+    assert.equal(ghDispatches.length, 1);
+    assert.equal(ghDispatches[0].body.inputs.bank, "VIB");
+    assert.equal(ghDispatches[0].body.inputs.cycle_month, "2026-12");
+    assert.equal(tgMessages.length, 1);
+    assert.match(tgMessages[0].text, /19\.900\.258/);
+    assert.match(tgMessages[0].text, /VIB_Batch_2026-12\.xlsx/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -1,0 +1,103 @@
+name: Export Batch Excel (MBB & VIB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bank:
+        description: "Ngân hàng xuất mẫu Excel (MBB hoặc VIB)"
+        required: true
+        default: "VIB"
+        type: choice
+        options:
+          - VIB
+          - MBB
+      cycle_month:
+        description: "Kỳ Auto-Pay YYYY-MM (ví dụ: 2026-12)"
+        required: true
+        type: string
+      source_bank:
+        description: "Tùy chọn lọc theo tên bank nguồn (để trống = lấy toàn bộ lệnh pending trong kỳ)"
+        required: false
+        default: ""
+        type: string
+      send_telegram:
+        description: "Gửi thẳng file .xlsx + tổng tiền batch về Telegram"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  export-xlsx:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node (for bundled Turso libSQL helper)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Turso libSQL client
+        working-directory: bridges/cloudflare-worker
+        run: npm ci --omit=dev
+
+      - name: Generate bank-ready .xlsx from Turso
+        id: gen
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BANK_CODE: ${{ inputs.bank }}
+          CYCLE_MONTH: ${{ inputs.cycle_month }}
+          SOURCE_BANK: ${{ inputs.source_bank }}
+        run: |
+          mkdir -p batches/exports
+          OUT_FILE="batches/exports/${BANK_CODE}_Batch_${CYCLE_MONTH}.xlsx"
+          ARGS=(--bank "$BANK_CODE" --from-autopay-month "$CYCLE_MONTH" --output "$OUT_FILE")
+          if [ -n "$SOURCE_BANK" ]; then
+            ARGS+=(--source-bank "$SOURCE_BANK")
+          fi
+          RESULT_JSON=$(python3 scripts/batch_xlsx.py generate "${ARGS[@]}")
+          echo "$RESULT_JSON"
+          ROWS=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("rows_written", 0))' "$RESULT_JSON")
+          TOTAL=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("total_amount", 0))' "$RESULT_JSON")
+          TOTAL_FMT=$(python3 -c 'import sys; print(f"{int(sys.argv[1]):,}".replace(",", ".") + " ₫")' "$TOTAL")
+          echo "out_file=$OUT_FILE" >> "$GITHUB_OUTPUT"
+          echo "rows_written=$ROWS" >> "$GITHUB_OUTPUT"
+          echo "total_amount=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "total_formatted=$TOTAL_FMT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .xlsx Artifact (private, 7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-xlsx-${{ inputs.bank }}-${{ inputs.cycle_month }}
+          path: ${{ steps.gen.outputs.out_file }}
+          retention-days: 7
+
+      - name: Send .xlsx document to Telegram
+        if: ${{ inputs.send_telegram == true && secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          OUT_FILE: ${{ steps.gen.outputs.out_file }}
+          BANK_CODE: ${{ inputs.bank }}
+          CYCLE_MONTH: ${{ inputs.cycle_month }}
+          ROWS: ${{ steps.gen.outputs.rows_written }}
+          TOTAL_FMT: ${{ steps.gen.outputs.total_formatted }}
+        run: |
+          CAPTION=$(printf "📦 *Batch Excel %s — Kỳ %s*\n• Số lệnh chuyển: *%s*\n• Tổng tiền batch: *%s*\n\nTải file đính kèm và upload trực tiếp lên Internet Banking %s." "$BANK_CODE" "$CYCLE_MONTH" "$ROWS" "$TOTAL_FMT" "$BANK_CODE")
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            -F "chat_id=${TELEGRAM_CHAT_ID}" \
+            -F "parse_mode=Markdown" \
+            -F "caption=${CAPTION}" \
+            -F "document=@${OUT_FILE}" > /dev/null

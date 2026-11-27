@@ -282,6 +282,7 @@ class BatchExcelView {
             <div class="bx-actions">
               <button type="button" class="bx-btn" data-act="copy-total">📋 Copy tổng</button>
               <button type="button" class="bx-btn" data-act="copy-cli">⚡ Copy lệnh .xlsx (${cliBank})</button>
+              <button type="button" class="bx-btn" data-act="send-tg">📤 Gửi .xlsx về Tele</button>
               <button type="button" class="bx-btn active" data-act="dl-csv">📥 Tải CSV</button>
             </div>
           </div>
@@ -314,6 +315,26 @@ class BatchExcelView {
 
         card.querySelector('[data-act="copy-total"]').onclick = () => this.copyText(Math.round(g.total_amount), `tổng tiền ${fmtVND(g.total_amount)}`);
         card.querySelector('[data-act="copy-cli"]').onclick = () => this.copyText(cliCmd, `lệnh xuất .xlsx (${cliBank})`);
+        card.querySelector('[data-act="send-tg"]').onclick = async (ev) => {
+          const btn = ev.currentTarget;
+          let tok = this.getToken();
+          if (!tok) { tok = await this.promptTokenModal(); if (!tok) return; this.setToken(tok); }
+          btn.textContent = "⏳...";
+          try {
+            const res = await fetch(`${BRIDGE_URL}/api/batch-export`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Bridge-Token": tok },
+              body: JSON.stringify({ bank: cliBank, cycle_month: g.cycle_month, send_telegram: true }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            if (typeof this.Notice === "function") new this.Notice(`✅ Đang gửi ${cliBank}_Batch_${g.cycle_month}.xlsx (${fmtVND(data.total_amount)}) về Telegram!`);
+          } catch (err) {
+            if (typeof this.Notice === "function") new this.Notice(`⚠️ Lỗi xuất .xlsx: ${err.message}`);
+          } finally {
+            btn.textContent = "📤 Gửi .xlsx về Tele";
+          }
+        };
         card.querySelector('[data-act="dl-csv"]').onclick = () => {
           const fname = `${cliBank}_Batch_${g.cycle_month}_${g.cluster_key || "cluster"}.csv`.replace(/[^a-zA-Z0-9._-]/g, "_");
           this.downloadCsv(

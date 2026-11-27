@@ -12,7 +12,7 @@ import { createSettingsRoutes } from "./http/routes/settings.mjs";
 import { createDataRoutes } from "./http/routes/data.mjs";
 import { createLedgerRestRoute } from "./http/routes/ledger_rest.mjs";
 import { createPromptParserRoute } from "./http/routes/prompt_parser.mjs";
-import { createAiModelsRoute } from "./http/routes/ai_models.mjs";
+import { createAiModelsRoute } from "./http/routes/ai_models.mjs"; import { createBatchExportRoute } from "./http/routes/batch_export.mjs"; import { createBatchExportService } from "./finance/batch_export.mjs";
 import { createSamsungWebhook } from "./http/routes/samsung_webhook.mjs";
 import { handleOauthRoutes } from "./http/routes/oauth.mjs";
 import { createMcpRoute } from "./http/routes/mcp.mjs";
@@ -162,10 +162,11 @@ const handleTelegramFastPaths = createTelegramFastPaths({
   AUTOPAY_CYCLE, getVnDateParts, sendTgText, handleTelegramBalanceFastPath,
   reads: telegramReads, LEDGER, deleteButtons, observer: OBSERVE, config,
 });
+const batchExportService = createBatchExportService({ queryNeon, config, fetchApi }); const handleBatchExport = createBatchExportRoute({ batchExportService, config });
 const handleTelegramUpdate = createTelegramRouter({
   handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, fetch: fetchApi, config, observer: OBSERVE,
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, fetch: fetchApi, config, observer: OBSERVE,
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
@@ -216,22 +217,12 @@ export default {
         return await handleMcpRoute(request, env, cors, ctx);
       }
 
-      // 1. Standalone Mobile / iPad Web UI
-      if (url.pathname === "/ui") {
-        return new Response(renderMobileWebUI(), {
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        });
-      }
-
-      // 2. OpenAPI 3.1 Schema for Mistral AI Studio / Le Chat Custom Tools
-      if (url.pathname === "/openapi.json") {
-        return new Response(JSON.stringify(renderOpenApiSpec(url.origin), null, 2), {
-          headers: { ...cors, "Content-Type": "application/json" },
-        });
-      }
+      if (url.pathname === "/ui") return new Response(renderMobileWebUI(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/openapi.json") return new Response(JSON.stringify(renderOpenApiSpec(url.origin), null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
 
       if (url.pathname === "/api/ai-models") return await handleAiModels(request, env, url, cors); if (url.pathname === "/api/telegram-webhook" && ["GET", "POST"].includes(request.method)) return await handleTelegramWebhookAdmin(request, env, url, cors);
       if (url.pathname === "/api/full-snapshot") return await handleFullSnapshot(request, env, url, cors);
+      if (url.pathname === "/api/batch-export" && request.method === "POST") return await handleBatchExport(request, env, url, cors);
 
       if (url.pathname === "/api/settings" && (request.method === "GET" || request.method === "POST")) {
         return await handleSettings(request, env, url, cors);
