@@ -12,7 +12,6 @@ import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { batchD1, executeD1 } from "../src/infrastructure/database/d1.mjs";
-import { executePostgres } from "../src/infrastructure/database/postgres.mjs";
 import { executeSqlTransaction, isReadOnlySql, queryNeon, queryPrimary } from "../src/infrastructure/database/repository.mjs";
 import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useD1, useTurso } from "../src/infrastructure/database/runtime.mjs";
 import { batchTurso, getTursoClient, resetTursoClient } from "../src/infrastructure/database/turso.mjs";
@@ -37,14 +36,14 @@ const tursoDownEnv = (binding, extra = {}) => ({ DB_BACKEND: "turso", ...UNREACH
 
 test("backend selection derives only from DB_BACKEND and the D1 binding", () => {
   const table = [
-    [{}, false, false, "postgres"],
+    [{}, true, false, "turso"],
     [{ DB: {} }, false, true, "d1"],
     [{ DB_BACKEND: "turso" }, true, false, "turso"],
     [{ DB_BACKEND: " LibSQL " }, true, false, "turso"],
     [{ DB_BACKEND: "d1" }, false, true, "d1"],
     [{ DB_BACKEND: "D1", DB: {} }, false, true, "d1"],
-    [{ DB_BACKEND: "postgres", DB: {} }, false, false, "postgres"],
-    [{ DB_BACKEND: "weird", DB: {} }, false, false, "postgres"],
+    [{ DB_BACKEND: "postgres", DB: {} }, false, false, "unsupported"],
+    [{ DB_BACKEND: "weird", DB: {} }, false, false, "unsupported"],
     [{ DB_BACKEND: "", DB: {} }, false, true, "d1"],
   ];
   for (const [env, turso, d1, backend] of table) {
@@ -193,28 +192,6 @@ test("batchD1 is atomic: a failing statement rolls the whole batch back", async 
   assert.equal(db.prepare("SELECT name FROM accounts WHERE id = 'f1000000-0000-4000-8000-000000000001'").get().name, "committed");
 });
 
-test("executePostgres sends one authenticated HTTP request to the connection-string host", async () => {
-  const seen = [];
-  globalThis.fetch = async (url, init) => {
-    seen.push({ url: String(url), init });
-    return Response.json({ rows: [{ ok: 1 }] });
-  };
-  const env = { NEON_DATABASE_URL: " postgresql://user:secret@ep-test-123.neon.tech/db?sslmode=require " };
-  assert.deepEqual(await executePostgres(env, "SELECT $1", [1]), [{ ok: 1 }]);
-  assert.equal(seen[0].url, "https://ep-test-123.neon.tech/sql");
-  assert.equal(seen[0].init.method, "POST");
-  assert.equal(seen[0].init.headers["Neon-Connection-String"], env.NEON_DATABASE_URL.trim());
-  assert.deepEqual(JSON.parse(seen[0].init.body), { query: "SELECT $1", params: [1] });
-  assert.ok(seen[0].init.signal instanceof AbortSignal);
-
-  globalThis.fetch = async () => Response.json({});
-  assert.deepEqual(await executePostgres(env, "SELECT 1"), []);
-  globalThis.fetch = async () => new Response("nope", { status: 502 });
-  await assert.rejects(executePostgres(env, "SELECT 1"), /^Error: Legacy Postgres HTTP 502$/);
-  await assert.rejects(executePostgres({}, "SELECT 1"), /^Error: Missing or invalid legacy Postgres URL$/);
-  await assert.rejects(executePostgres({ NEON_DATABASE_URL: "not-a-url" }, "SELECT 1"), /Missing or invalid legacy Postgres URL/);
-});
-
 test("getTursoClient validates secrets, caches per credential pair and resets on demand", () => {
   assert.throws(() => getTursoClient({}), /^Error: Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN secret$/);
   assert.throws(() => getTursoClient({ TURSO_DATABASE_URL: "http://127.0.0.1:9" }), /Missing TURSO_DATABASE_URL/);
@@ -243,7 +220,7 @@ test("D1 backend: queryNeon/queryPrimary read from D1 and record it as fallback-
   assert.deepEqual(await queryPrimary(env, "SELECT COUNT(*) AS n FROM public.accounts"), [{ n: FIXTURE_ACCOUNTS }], "queryPrimary delegates when Turso is not selected");
 });
 
-test("D1 backend: executeSqlTransaction commits atomically, rejects empty input and refuses legacy Postgres", async () => {
+test("D1 backend: executeSqlTransaction commits atomically, rejects empty input and refuses removed Postgres", async () => {
   const { db, binding } = d1Fixture();
   const env = { DB_BACKEND: "d1", DB: binding };
   await assert.rejects(executeSqlTransaction(env, []), /^Error: transaction requires statements$/);
@@ -258,16 +235,15 @@ test("D1 backend: executeSqlTransaction commits atomically, rejects empty input 
 
   await assert.rejects(
     executeSqlTransaction({ DB_BACKEND: "postgres" }, [{ sql: "SELECT 1" }]),
-    /^Error: atomic finance writes require Turso or D1; legacy Postgres is recovery-only$/,
+    /legacy Postgres has been removed/,
   );
 });
 
-test("legacy Postgres backend serves reads through the HTTP adapter and records it", async () => {
-  globalThis.fetch = async () => Response.json({ rows: [{ n: 3 }] });
-  const env = { DB_BACKEND: "postgres", NEON_DATABASE_URL: "postgresql://u:p@ep-legacy.neon.tech/db" };
-  assert.deepEqual(await queryNeon(env, "SELECT 3 AS n"), [{ n: 3 }]);
-  assert.equal(DATABASE_RUNTIME.activeDatabase, "postgres");
-  assert.equal(DATABASE_RUNTIME.fallbackActive, true);
+test("removed Postgres backend fails closed on queryNeon", async () => {
+  await assert.rejects(
+    queryNeon({ DB_BACKEND: "postgres" }, "SELECT 3 AS n"),
+    /UNSUPPORTED_DATABASE_BACKEND/,
+  );
 });
 
 test("Turso down: read-only SQL falls back to D1 and the runtime reports the primary error", async () => {

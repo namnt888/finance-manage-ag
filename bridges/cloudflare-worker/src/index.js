@@ -44,7 +44,6 @@ import { BRIDGE_VERSION } from "./core/version.mjs";
 import { isoDateTodayVietnam, normalizeOccurredAt } from "./core/dates.mjs";
 import { DATABASE_RUNTIME, getDbBackend, recordDatabaseSuccess, useTurso } from "./infrastructure/database/runtime.mjs";
 import { executeD1 } from "./infrastructure/database/d1.mjs";
-import { executePostgres } from "./infrastructure/database/postgres.mjs";
 import { getTursoClient } from "./infrastructure/database/turso.mjs";
 import { executeSqlTransaction, queryNeon, queryPrimary } from "./infrastructure/database/repository.mjs";
 import { createFullPowerTools, runIdempotent, validateWriteArgs } from "./analytics/index.mjs"; import { executeObsidianMarkdownUpsert } from "./obsidian_write.mjs";
@@ -84,7 +83,7 @@ const LEDGER = createLedgerService({
   uuid: () => crypto.randomUUID(), clock: { now: () => performance.now(), todayVietnam: isoDateTodayVietnam },
 });
 const financeReads = createFinanceReads({
-  queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend,   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config,
+  queryNeon, queryPrimary, executeD1, getDbBackend, DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config,
 });
 const { probeFinanceDatabase, getFinanceTransactions } = financeReads;
 const reconciliation = createFinanceReconciliation({ queryNeon, executeSqlTransaction, LEDGER, reads: financeReads });

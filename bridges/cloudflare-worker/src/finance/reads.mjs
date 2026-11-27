@@ -11,7 +11,7 @@ import { foldVietnameseText } from "../core/text.mjs";
 import { registryFingerprint } from "../mcp_contract.mjs";
 import { createIndexedSnapshotReads } from "./indexed_reads.mjs";
 
-export function createFinanceReads({ queryNeon, queryPrimary, executeD1, executePostgres, getDbBackend,
+export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBackend,
   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {
   const indexedReads = createIndexedSnapshotReads({ queryNeon });
   function clampLimit(value, defaultValue, maxValue) {
@@ -493,16 +493,16 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
           }
         }
       }
-    } else {
+    } else if (getDbBackend(env) === "d1") {
       try {
-        rows = getDbBackend(env) === "d1"
-          ? await executeD1(env, selection, [], 3500)
-          : await executePostgres(env, selection);
-        activeDatabase = getDbBackend(env);
-        recordDatabaseSuccess(activeDatabase, activeDatabase !== "turso");
+        rows = await executeD1(env, selection, [], 3500);
+        activeDatabase = "d1";
+        recordDatabaseSuccess("d1", true);
       } catch (error) {
         primaryError = sanitizeDatabaseError(error);
       }
+    } else {
+      primaryError = "unsupported_database_backend";
     }
     const row = rows[0] || {};
     const duration = Math.round(performance.now() - started);
@@ -534,7 +534,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
   async function getFinanceHealth(env) {
     const probe = await probeFinanceDatabase(env, { includeCounts: true });
     const backend = probe.active_database;
-    const { hasD1, hasPostgres, hasTurso } = config.databaseStatus(env);
+    const { hasD1, hasTurso } = config.databaseStatus(env);
     const telegram = config.telegramStatus(env);
     return {
       status: backend === "turso" ? "ok" : backend ? "degraded" : "error",
@@ -543,11 +543,10 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, execute
       connection_status: probe.connection_status,
       is_primary_connected: probe.is_primary_connected,
       fallback_active: probe.is_fallback_active,
-      fallback_available: hasD1 || hasPostgres,
+      fallback_available: hasD1,
       configured_backends: [
         ...(hasTurso ? ["turso"] : []),
         ...(hasD1 ? ["d1"] : []),
-        ...(hasPostgres ? ["postgres"] : []),
       ],
       bridge_version: BRIDGE_VERSION,
       schema_version: SCHEMA_VERSION,

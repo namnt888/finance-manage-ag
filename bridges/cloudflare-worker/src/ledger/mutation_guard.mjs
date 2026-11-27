@@ -39,8 +39,7 @@ const sqliteColumns = `id amount type account_id category_id person_id occurred_
   persisted_cycle_tag cashback_share_percent cashback_share_fixed shop_id shop_source subtype debt_cycle_tag
   from_account_id final_price recon recon_status reconciled_at reconciled_by recon_checkpoint_id not_calculate_balance
   is_sync_sheet cancelled_at idempotency_key`.split(/\s+/);
-function version(pg, alias) {
-  if (pg) return `CAST(to_jsonb(${alias}) AS text)`;
+function version(alias) {
   // SQLite JSON's default float formatting can collapse adjacent REALs. Keep those lossless too.
   return `json_array(${sqliteColumns.map((k) => {
     const col = `${alias}.${k}`;
@@ -49,8 +48,8 @@ function version(pg, alias) {
   }).join(",")})`;
 }
 
-function relations(selected, pg, hasAutoPay, mode) {
-  const seconds = pg ? "EXTRACT(EPOCH FROM (r.occurred_at-i.occurred_at))" : "(julianday(r.occurred_at)-julianday(i.occurred_at))*86400";
+function relations(selected, mode) {
+  const seconds = "(julianday(r.occurred_at)-julianday(i.occurred_at))*86400";
   const memo = `COALESCE(' (' || r.notes || ')', '')`;
   const suffix = `(' chuyển sang' || ${memo})`;
   const pocketLength = `(length(i.notes)-3-length(${suffix}))`;
@@ -75,7 +74,7 @@ function relations(selected, pg, hasAutoPay, mode) {
         AND EXISTS (SELECT 1 FROM targets WHERE id IN (r.id,i.id,o.id))
     ),
     core_facts(kind,a,b,c) AS (
-      SELECT 'row',CAST(t.id AS text),${version(pg, "t")},'' FROM public.transactions t JOIN targets ON targets.id=t.id
+      SELECT 'row',CAST(t.id AS text),${version("t")},'' FROM public.transactions t JOIN targets ON targets.id=t.id
       UNION SELECT 'selected',CAST(id AS text),'','' FROM selected
       UNION SELECT 'strong',CAST(r.id AS text),CAST(h.id AS text),${cascadePolicy} FROM members r JOIN public.transactions h ON ${durable("r", "h")}
       UNION SELECT 'strong',CAST(r.id AS text),CAST(h.id AS text),${cascadePolicy} FROM members h JOIN public.transactions r ON ${durable("r", "h")}
@@ -86,9 +85,9 @@ function relations(selected, pg, hasAutoPay, mode) {
         ON l.id<>t.id AND t.from_account_id=l.account_id AND l.from_account_id=t.account_id
         AND l.amount=t.amount AND l.occurred_at=t.occurred_at
         ${mode === "update" ? "" : `WHERE NOT COALESCE(${marker("t")} OR ${derived("t")} OR ${marker("l")} OR ${derived("l")},false)`}
-      ${hasAutoPay ? `UNION SELECT 'autopay',CAST(bank_out_txn_id AS text),CAST(card_in_txn_id AS text),'' FROM public.card_autopay_items
+      UNION SELECT 'autopay',CAST(bank_out_txn_id AS text),CAST(card_in_txn_id AS text),'' FROM public.card_autopay_items
         WHERE CAST(bank_out_txn_id AS text) IN (SELECT CAST(id AS text) FROM targets)
-           OR CAST(card_in_txn_id AS text) IN (SELECT CAST(id AS text) FROM targets)` : ""}
+           OR CAST(card_in_txn_id AS text) IN (SELECT CAST(id AS text) FROM targets)
       UNION SELECT kind,CAST(root AS text),CAST(credit AS text),CAST(debit AS text) FROM legacy
         WHERE kind='legacy' OR parent_id=account_id
     ), facts(kind,a,b,c) AS (SELECT * FROM core_facts UNION SELECT * FROM group_facts)`;
@@ -115,16 +114,13 @@ function assertComplete(facts, update) {
   }
 }
 
-export function createMutationGuard({ queryPrimary, getDbBackend }) {
+export function createMutationGuard({ queryPrimary }) {
   async function read(env, ids, mode = "delete") {
-    const pg = getDbBackend(env) === "postgres";
-    // AutoPay tables are optional on legacy recovery databases. Never create them here.
-    const hasAutoPay = !pg || (await queryPrimary(env, "SELECT to_regclass('public.card_autopay_items') AS name"))[0].name != null;
     const refs = ids.map((_, i) => `$${i + 1}::uuid`).join(",");
     const extras = mode === "update" ? `t.final_price,t.from_account_id,t.account_id,t.person_id,
       t.shop_id,s.name AS shop_name,a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name`
       : `t.from_account_id,t.account_id,t.person_id,${mode === "batch" ? "t.final_price," : ""}s.name AS shop_name`;
-    const rows = await queryPrimary(env, `WITH ${relations(refs, pg, hasAutoPay, mode)}
+    const rows = await queryPrimary(env, `WITH ${relations(refs, mode)}
       SELECT f.kind,f.a,f.b,f.c,t.id,t.type,t.subtype,t.occurred_at,t.notes,t.amount,t.shop_source,
         t.cashback_share_percent,t.cashback_share_fixed,
         COALESCE(t.is_sync_sheet,true) AS is_sync_sheet,COALESCE(t.recon_status,'unreconciled') AS recon_status,
@@ -137,27 +133,22 @@ export function createMutationGuard({ queryPrimary, getDbBackend }) {
     const facts = rows.map(({ kind, a, b, c }) => [kind, a, b, c]);
     assertComplete(facts, mode === "update");
     return { rows: rows.filter((r) => r.kind === "row").map(({ kind, a, b, c, ...row }) => row),
-      review: { facts, hasAutoPay, mode } };
+      review: { facts, hasAutoPay: true, mode } };
   }
 
   function predicate(env, review, params, overrideLock) {
-    const pg = getDbBackend(env) === "postgres";
     const ref = `$${params.push(JSON.stringify(review.facts))}`;
-    const expected = pg ? `SELECT v->>0,v->>1,v->>2,v->>3 FROM jsonb_array_elements(${ref}::jsonb) v`
-      : `SELECT ${[0, 1, 2, 3].map((i) => `json_extract(value,'$[${i}]')`).join(",")} FROM json_each(${ref})`;
+    const expected = `SELECT ${[0, 1, 2, 3].map((i) => `json_extract(value,'$[${i}]')`).join(",")} FROM json_each(${ref})`;
     const selected = "SELECT a::uuid FROM expected WHERE kind='selected'";
     // Uncorrelated IN builds one approved set before deleting any member (including on SQLite).
-    return `id IN (WITH expected(kind,a,b,c) AS (${expected}), ${relations(selected, pg, review.hasAutoPay, review.mode)}
+    return `id IN (WITH expected(kind,a,b,c) AS (${expected}), ${relations(selected, review.mode)}
       SELECT id FROM targets
       WHERE NOT EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM facts)
         AND NOT EXISTS (SELECT * FROM facts EXCEPT SELECT * FROM expected)
-        ${overrideLock === true ? "" : "AND NOT EXISTS (SELECT 1 FROM members WHERE recon_status='locked')"}
-        ${pg && !review.hasAutoPay ? "AND to_regclass('public.card_autopay_items') IS NULL" : ""})`;
+        ${overrideLock === true ? "" : "AND NOT EXISTS (SELECT 1 FROM members WHERE recon_status='locked')"})`;
   }
-  // PostgreSQL rechecks the outer tuple after waiting for a concurrent writer. An uncorrelated
-  // subquery alone would still contain the statement's original snapshot. SQLite serializes writers.
-  function outerUpdateVersion(env, review, params) {
-    return getDbBackend(env) === "postgres" ? `AND ${version(true, "transactions")}=$${params.push(review.facts.find(([k]) => k === "row")[2])}` : "";
+  function outerUpdateVersion() {
+    return "";
   }
   return { read, predicate, outerUpdateVersion };
 }

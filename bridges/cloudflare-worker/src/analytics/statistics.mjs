@@ -71,7 +71,7 @@ export function createStatusReads({ queryNeon, probeDatabase, runtime, getDbBack
       runtime_dependencies: {
         turso_libsql: configuredBackend === "turso",
         cloudflare_d1_fallback: hasD1,
-        neon_postgres: configuredBackend === "postgres",
+        neon_postgres: false,
         supabase: false,
       },
     };
