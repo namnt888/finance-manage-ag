@@ -71,6 +71,91 @@ def run_bridge_sql(query, params=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _bridge_auth():
+    bridge_url = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+    tok = load_env_var("BRIDGE_API_TOKEN", "")
+    if not tok:
+        raise RuntimeError(
+            "BRIDGE_API_TOKEN is required in .env.local or environment to write transactions via Cloudflare Worker Bridge."
+        )
+    return bridge_url, tok
+
+
+def submit_via_bridge(payload):
+    """Submit a single transaction through Cloudflare Worker Bridge (/api/transactions).
+    Reuses the single source of truth for Turso/SQLite Yield-Pocket split, cycle tags,
+    final_price, idempotency, duplicate guard, audit log and optional GAS sheet sync.
+    """
+    bridge_url, tok = _bridge_auth()
+    clean_payload = {k: v for k, v in payload.items() if v is not None}
+    body = json.dumps(clean_payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{bridge_url}/api/transactions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Bridge-Token": tok,
+            "User-Agent": "finance-neon-cli/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Bridge /api/transactions HTTP {e.code}: {err_body}") from e
+    return data.get("result", data)
+
+
+def call_bridge_mcp_write(operation, arguments, confirm=True):
+    """Call a guarded mutation via Cloudflare Worker Bridge (/mcp/write -> finance_write)."""
+    bridge_url, tok = _bridge_auth()
+    rpc_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "finance_write",
+            "arguments": {
+                "operation": operation,
+                "arguments": {k: v for k, v in (arguments or {}).items() if v is not None},
+                "confirm": bool(confirm),
+            },
+        },
+    }
+    req = urllib.request.Request(
+        f"{bridge_url}/mcp/write",
+        data=json.dumps(rpc_body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "X-Bridge-Token": tok,
+            "User-Agent": "finance-neon-cli/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8")
+            ct = resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Bridge /mcp/write HTTP {e.code}: {err_body}") from e
+
+    if "text/event-stream" in ct:
+        data_line = next((line[5:].strip() for line in raw.splitlines() if line.startswith("data:")), "")
+        rpc = json.loads(data_line) if data_line else {}
+    else:
+        rpc = json.loads(raw)
+    if rpc.get("error"):
+        raise RuntimeError(f"Bridge MCP write error: {json.dumps(rpc['error'], ensure_ascii=False)}")
+    content = (rpc.get("result") or {}).get("content") or []
+    if content and isinstance(content[0], dict) and content[0].get("text"):
+        return json.loads(content[0]["text"])
+    return (rpc.get("result") or {}).get("structuredContent") or rpc.get("result") or rpc
+
+
 def run_turso_sql(query, params=None):
     if load_env_var("BRIDGE_API_TOKEN"):
         return run_bridge_sql(query, params)
@@ -93,11 +178,13 @@ def run_turso_sql(query, params=None):
 
 
 def run_sql(query, params=None):
-    backend = (load_env_var("DB_BACKEND", "") or "").lower()
+    backend = (load_env_var("DB_BACKEND", "turso") or "turso").lower()
     if backend in {"turso", "libsql"}:
         return run_turso_sql(query, params)
     if backend == "d1":
         return run_bridge_sql(query, params)
+    if backend not in {"postgres", "neon"}:
+        return run_turso_sql(query, params)
     db_url = load_neon_url()
     u = urlparse(db_url)
     endpoint = f"https://{u.hostname}/sql"
@@ -826,21 +913,25 @@ def cmd_repay_debt(args):
 
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
     note_text = args.note or f"Repay {args.cycle}"
-    sql = """
-    SELECT public.submit_agent_txn(
-        $1::numeric, 'income', $2::text, $3::text, $4::text,
-        $5::timestamptz, 'repayment', $6::text, 0, 0, $7::text, $7::text
-    ) AS result
-    """
-    res = run_sql(sql, [repay_amt, target_bank, person_name, note_text, occurred, target_bank, args.cycle])
-    txn_result = res.get("rows", [{}])[0].get("result", {})
-
-    sheet_sync_result = None
-    if not args.no_sync_sheet:
-        try:
-            sheet_sync_result = sync_person_sheet(person_name, args.cycle)
-        except Exception as e:
-            sheet_sync_result = {"status": "error", "error": str(e)}
+    bridge_res = submit_via_bridge({
+        "amount": repay_amt,
+        "type": "income",
+        "account_name": target_bank,
+        "person_name": person_name,
+        "notes": note_text,
+        "occurred_at": occurred,
+        "subtype": "repayment",
+        "shop_source": target_bank,
+        "cashback_share_percent": 0,
+        "cashback_share_fixed": 0,
+        "persisted_cycle_tag": args.cycle,
+        "debt_cycle_tag": args.cycle,
+        "category_name": "Debt Repayment",
+        "skip_sheet_sync": bool(args.no_sync_sheet),
+        "confirm": True,
+    })
+    txn_result = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
+    sheet_sync_result = bridge_res.get("sheet_sync") if isinstance(bridge_res, dict) else None
 
     try:
         generate_vault_snapshot()
@@ -858,6 +949,7 @@ def cmd_repay_debt(args):
             "note": note_text,
         },
         "transaction": txn_result,
+        "updated_account": bridge_res.get("updated_account") if isinstance(bridge_res, dict) else None,
         "sheet_sync": sheet_sync_result,
         "chat_balance_card_markdown": chat_card,
     }, ensure_ascii=False, indent=2))
@@ -878,8 +970,8 @@ def cmd_run_services_cron(args):
         LEFT JOIN public.accounts a_sub ON a_sub.id = sub.account_id
         LEFT JOIN public.accounts a_srv ON a_srv.id = srv.account_id
         WHERE sub.is_active = true AND srv.is_active = true
-          AND sub.next_due <= $1::date
-          AND (sub.prepaid_until IS NULL OR sub.prepaid_until <= $1::date)
+          AND substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
+          AND (sub.prepaid_until IS NULL OR substr(CAST(sub.prepaid_until AS TEXT), 1, 10) <= $1)
         ORDER BY srv.name, sub.slot_number
     """, [target_date]).get("rows", [])
 
@@ -910,29 +1002,32 @@ def cmd_run_services_cron(args):
     created = []
     affected_people = set()
     for item in plan:
-        sql = """
-        SELECT public.submit_agent_txn(
-            $1::numeric, 'expense', $2::text, $3::text, $4::text,
-            $5::timestamptz, 'lent', $6::text, 0, 0, $7::text, $7::text
-        ) AS result
-        """
-        res = run_sql(sql, [
-            item["amount"],
-            item["account"],
-            item["person"],
-            item["note"],
-            datetime.now(timezone.utc).isoformat(),
-            item["service"],
-            cycle_tag,
-        ])
+        bridge_res = submit_via_bridge({
+            "amount": item["amount"],
+            "type": "expense",
+            "account_name": item["account"],
+            "person_name": item["person"],
+            "notes": item["note"],
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "subtype": "lent",
+            "shop_source": item["service"],
+            "cashback_share_percent": 0,
+            "cashback_share_fixed": 0,
+            "persisted_cycle_tag": cycle_tag,
+            "debt_cycle_tag": cycle_tag,
+            "category_name": "Bills & Utilities",
+            "skip_sheet_sync": True,
+            "confirm": True,
+        })
+        txn_res = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
         run_sql("""
             UPDATE public.subscriptions
-            SET next_due = (next_due + INTERVAL '1 month')::date,
-                last_synced_at = NOW(),
-                is_synced = true
-            WHERE id = $1::uuid
+            SET next_due = date(substr(CAST(next_due AS TEXT), 1, 10), '+1 month'),
+                last_synced_at = CURRENT_TIMESTAMP,
+                is_synced = 1
+            WHERE id = $1
         """, [item["sub_id"]])
-        created.append({"item": item, "result": res.get("rows", [{}])[0].get("result", {})})
+        created.append({"item": item, "result": txn_res})
         if item["person"]:
             affected_people.add(item["person"])
 
@@ -1047,47 +1142,33 @@ def cmd_confirm_refund(args):
 
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
-    sql = """
-    SELECT public.submit_agent_txn(
-        $1::numeric,
-        $2::text,
-        $3::text,
-        $4::text,
-        $5::text,
-        $6::timestamptz,
-        $7::text,
-        $8::text,
-        $9::numeric,
-        $10::numeric,
-        $11::text,
-        $12::text
-    ) AS result
-    """
-    params = [
-        args.amount,
-        args.type,
-        args.account,
-        args.person,
-        args.note,
-        occurred,
-        args.subtype,
-        args.shop,
-        args.cashback_share_percent,
-        args.cashback_share_fixed,
-        args.persisted_cycle_tag,
-        args.debt_cycle_tag,
-    ]
-    res = run_sql(sql, params)
-    rows = res.get("rows", [])
-    txn_result = rows[0].get("result", {}) if rows else {}
+    payload = {
+        "amount": args.amount,
+        "type": args.type,
+        "account_name": args.account,
+        "person_name": args.person,
+        "notes": args.note,
+        "occurred_at": occurred,
+        "subtype": args.subtype,
+        "shop_source": args.shop,
+        "cashback_share_percent": args.cashback_share_percent,
+        "cashback_share_fixed": args.cashback_share_fixed,
+        "persisted_cycle_tag": args.persisted_cycle_tag,
+        "debt_cycle_tag": args.debt_cycle_tag,
+        "category_name": getattr(args, "category", None),
+        "target_account_name": getattr(args, "target_account", None),
+        "idempotency_key": getattr(args, "idempotency_key", None),
+        "allow_duplicate": True if getattr(args, "allow_duplicate", False) else None,
+        "skip_sheet_sync": bool(args.no_sync_sheet),
+        "confirm": not bool(getattr(args, "dry_run", False)),
+    }
+    bridge_res = submit_via_bridge(payload)
+    if getattr(args, "dry_run", False):
+        print(json.dumps({"mode": "dry_run", "preview": bridge_res}, ensure_ascii=False, indent=2))
+        return
 
-    sheet_sync_result = None
-    if args.person and not args.no_sync_sheet:
-        cycle_tag = txn_result.get("debt_cycle_tag") or txn_result.get("persisted_cycle_tag")
-        try:
-            sheet_sync_result = sync_person_sheet(args.person, cycle_tag)
-        except Exception as e:
-            sheet_sync_result = {"status": "error", "error": str(e)}
+    txn_result = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
+    sheet_sync_result = bridge_res.get("sheet_sync") if isinstance(bridge_res, dict) else None
 
     try:
         generate_vault_snapshot()
@@ -1098,6 +1179,8 @@ def cmd_submit_txn(args):
 
     print(json.dumps({
         "transaction": txn_result,
+        "updated_account": bridge_res.get("updated_account") if isinstance(bridge_res, dict) else None,
+        "updated_target_account": bridge_res.get("updated_target_account") if isinstance(bridge_res, dict) else None,
         "sheet_sync": sheet_sync_result,
         "chat_balance_card_markdown": chat_card,
     }, ensure_ascii=False, indent=2))
@@ -1201,64 +1284,39 @@ def cmd_submit_batch(args):
     if not isinstance(items, list) or not items:
         raise SystemExit("submit-batch expects a non-empty JSON array")
 
-    cat_rows = run_sql("SELECT id, name, code FROM public.categories").get("rows", [])
-    cat_map = {}
-    for c in cat_rows:
-        if c.get("id"):
-            cat_map[str(c["id"]).lower()] = c["id"]
-        if c.get("name"):
-            cat_map[str(c["name"]).strip().lower()] = c["id"]
-        if c.get("code"):
-            cat_map[str(c["code"]).strip().lower()] = c["id"]
-
     results = []
     sync_targets = set()
     for idx, it in enumerate(items):
         occurred = it.get("occurred_at") or datetime.now(timezone.utc).isoformat()
-        sql = """
-        SELECT public.submit_agent_txn(
-            $1::numeric, $2::text, $3::text, $4::text, $5::text, $6::timestamptz,
-            $7::text, $8::text, $9::numeric, $10::numeric, $11::text, $12::text
-        ) AS result
-        """
-        params = [
-            it["amount"],
-            it["type"],
-            it["account"],
-            it.get("person"),
-            it.get("note"),
-            occurred,
-            it.get("subtype"),
-            it.get("shop"),
-            it.get("cashback_share_percent", 0),
-            it.get("cashback_share_fixed", 0),
-            it.get("persisted_cycle_tag"),
-            it.get("debt_cycle_tag"),
-        ]
-        res = run_sql(sql, params)
-        txn_res = (res.get("rows") or [{}])[0].get("result", {})
-        txn_id = txn_res.get("id")
-
-        cat_val = it.get("category") or it.get("category_id")
-        cat_uuid = cat_map.get(str(cat_val).strip().lower()) if cat_val else None
         is_sync = it.get("is_sync_sheet")
-        if txn_id and (cat_uuid or is_sync is False):
-            sets = []
-            up_params = []
-            if cat_uuid:
-                up_params.append(cat_uuid)
-                sets.append(f"category_id = ${len(up_params)}::uuid")
-            if is_sync is False:
-                sets.append("is_sync_sheet = false")
-            up_params.append(txn_id)
-            run_sql(f"UPDATE public.transactions SET {', '.join(sets)} WHERE id = ${len(up_params)}::uuid", up_params)
-            if cat_uuid:
-                txn_res["category_id"] = cat_uuid
+        bridge_res = submit_via_bridge({
+            "amount": it["amount"],
+            "type": it["type"],
+            "account_name": it.get("account") or it.get("account_name"),
+            "person_name": it.get("person") or it.get("person_name"),
+            "notes": it.get("note") or it.get("notes"),
+            "occurred_at": occurred,
+            "subtype": it.get("subtype"),
+            "shop_source": it.get("shop") or it.get("shop_source"),
+            "cashback_share_percent": it.get("cashback_share_percent", 0),
+            "cashback_share_fixed": it.get("cashback_share_fixed", 0),
+            "persisted_cycle_tag": it.get("persisted_cycle_tag"),
+            "debt_cycle_tag": it.get("debt_cycle_tag"),
+            "category_name": it.get("category") or it.get("category_name"),
+            "target_account_name": it.get("target_account") or it.get("target_account_name"),
+            "is_sync_sheet": is_sync,
+            "idempotency_key": it.get("idempotency_key"),
+            "allow_duplicate": True if it.get("allow_duplicate") else None,
+            "skip_sheet_sync": True,
+            "confirm": True,
+        })
+        txn_res = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
 
-        if it.get("person") and not args.no_sync_sheet and is_sync is not False:
+        p_name = it.get("person") or it.get("person_name")
+        if p_name and not args.no_sync_sheet and is_sync is not False:
             cyc = txn_res.get("debt_cycle_tag") or txn_res.get("persisted_cycle_tag")
             if cyc:
-                sync_targets.add((it["person"], cyc))
+                sync_targets.add((p_name, cyc))
         results.append({"index": idx, "transaction": txn_res})
 
     sheet_syncs = []
@@ -1277,8 +1335,26 @@ def cmd_submit_batch(args):
     print(json.dumps({"count": len(results), "results": results, "sheet_syncs": sheet_syncs}, ensure_ascii=False, indent=2))
 
 
+def cmd_delete_txn(args):
+    res = call_bridge_mcp_write(
+        "delete_finance_transaction",
+        {
+            "txn_id": args.txn_id,
+            "reason": args.reason,
+            "override_lock": True if args.override_lock else None,
+        },
+        confirm=not bool(args.dry_run),
+    )
+    if not args.dry_run and not args.no_snapshot:
+        try:
+            generate_vault_snapshot()
+        except Exception as e:
+            sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Zero-Dependency Neon Finance CLI")
+    parser = argparse.ArgumentParser(description="Zero-Dependency Finance CLI (Turso/Bridge primary)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_sql = sub.add_parser("sql", help="Run parameterized SQL query")
@@ -1343,7 +1419,7 @@ def main():
     p_conf.add_argument("--account", default=None, help="Optional target account override")
     p_conf.set_defaults(func=cmd_confirm_refund)
 
-    p_sub = sub.add_parser("submit-txn", help="Submit a transaction via submit_agent_txn RPC + auto-sync Sheet + refresh Snapshot")
+    p_sub = sub.add_parser("submit-txn", help="Submit a transaction via Cloudflare Worker Bridge (Turso) + auto-sync Sheet + refresh Snapshot")
     p_sub.add_argument("--amount", type=float, required=True, help="Positive amount in VND")
     p_sub.add_argument("--type", choices=["expense", "income", "transfer"], required=True)
     p_sub.add_argument("--account", required=True, help="Account or Card name (or Yield Pocket like 'Vpbank Premier')")
@@ -1352,10 +1428,15 @@ def main():
     p_sub.add_argument("--occurred-at", default=None, help="ISO timestamp (defaults to now)")
     p_sub.add_argument("--subtype", default=None, help="e.g. repayment, lent")
     p_sub.add_argument("--shop", default=None, help="Shop or bank source")
+    p_sub.add_argument("--category", default=None, help="Category name (e.g. Food & Dining, Other)")
+    p_sub.add_argument("--target-account", default=None, help="Target account name for transfers / card payments")
     p_sub.add_argument("--cashback-share-percent", type=float, default=0)
     p_sub.add_argument("--cashback-share-fixed", type=float, default=0)
     p_sub.add_argument("--persisted-cycle-tag", default=None)
     p_sub.add_argument("--debt-cycle-tag", default=None)
+    p_sub.add_argument("--idempotency-key", default=None, help="Optional stable idempotency key for safe retries")
+    p_sub.add_argument("--dry-run", action="store_true", help="Preview only (confirm=false), do not write to DB")
+    p_sub.add_argument("--allow-duplicate", action="store_true", help="Explicitly allow duplicate transaction inside 10-min window")
     p_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_sub.set_defaults(func=cmd_submit_txn)
 
@@ -1373,6 +1454,14 @@ def main():
     p_upd.add_argument("--no-sync-sheet", action="store_true")
     p_upd.add_argument("--no-snapshot", action="store_true")
     p_upd.set_defaults(func=cmd_update_txn)
+
+    p_del = sub.add_parser("delete-txn", help="Delete an existing transaction by UUID via Worker Bridge (/mcp/write)")
+    p_del.add_argument("--txn-id", required=True, help="Transaction UUID")
+    p_del.add_argument("--reason", default=None, help="Optional deletion reason")
+    p_del.add_argument("--dry-run", action="store_true", help="Preview only (confirm=false)")
+    p_del.add_argument("--override-lock", action="store_true", help="Override reconciliation lock after review")
+    p_del.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
+    p_del.set_defaults(func=cmd_delete_txn)
 
     p_batch_sub = sub.add_parser("submit-batch", help="Submit multiple transactions in one fast call (JSON array via --json or --file)")
     p_batch_sub.add_argument("--json", default=None, help="JSON array of transaction objects")

@@ -24,11 +24,15 @@ import json
 import os
 import re
 import sys
-import urllib.request
+import uuid
 import zipfile
 from datetime import datetime
-from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
+
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+import neon_cli as db_cli
 
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 AC_NS = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
@@ -37,10 +41,10 @@ ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/200
 ET.register_namespace("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006")
 ET.register_namespace("x14ac", AC_NS)
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(SCRIPTS_DIR)
 
 # Built-in verified schemas for MBB and VIB; any new bank template in batches/templates/<bank>.xlsx
-# is either loaded from Neon `batch_settings.export_config` or auto-detected via `inspect_xlsx()`.
+# is either loaded from Turso `batch_settings.export_config` or auto-detected via `inspect_xlsx()`.
 BUILTIN_SCHEMAS = {
     "MBB": {
         "bank_type": "MBB",
@@ -79,37 +83,16 @@ BUILTIN_SCHEMAS = {
 }
 
 
-def load_neon_url():
-    env_url = os.environ.get("NEON_DATABASE_URL")
-    if env_url:
-        return env_url.strip().strip("\"'")
-    env_file = os.path.join(REPO_ROOT, ".env.local")
-    if os.path.exists(env_file):
-        with open(env_file, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("NEON_DATABASE_URL="):
-                    return line.split("=", 1)[1].strip().strip("\"'")
-    return None
+def db_query(sql, params=None):
+    """Execute SQL against Live DB (Turso/libSQL primary via Bridge or local helper)."""
+    res = db_cli.run_sql(sql, params or [])
+    if isinstance(res, dict):
+        return res.get("rows", [])
+    return res or []
 
 
-def neon_query(sql, params=None):
-    db_url = load_neon_url()
-    if not db_url:
-        raise RuntimeError("NEON_DATABASE_URL not found in .env.local or environment")
-    u = urlparse(db_url)
-    endpoint = f"https://{u.hostname}/sql"
-    body = json.dumps({"query": sql, "params": params or []}).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Neon-Connection-String": db_url,
-        },
-    )
-    with urllib.request.urlopen(req) as resp:
-        return json.loads(resp.read().decode("utf-8")).get("rows", [])
+# Backward-compatible alias for any callers importing neon_query
+neon_query = db_query
 
 
 def split_col_row(cell_ref):
@@ -257,7 +240,7 @@ def fetch_bank_lookup_map(bank_name_field):
     """Load bank_code/short_name/aliases -> target bank name from Live DB (Turso)."""
     lookup = {}
     try:
-        rows = neon_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
+        rows = db_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
         for r in rows:
             target_val = r.get(bank_name_field) or r.get("mbb_name") or r.get("short_name")
             if not target_val:
@@ -276,14 +259,14 @@ def fetch_bank_lookup_map(bank_name_field):
                     if a:
                         lookup[str(a).strip().upper()] = target_val
     except Exception as e:
-        sys.stderr.write(f"[warn] Could not query bank_mappings from Neon ({e}); using raw bank_name.\n")
+        sys.stderr.write(f"[warn] Could not query bank_mappings from Turso ({e}); using raw bank_name.\n")
     return lookup
 
 
 def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
     """Fetch batch items from Live DB (Turso) by batch_id or latest batch of bank_type."""
     if not batch_id:
-        rows = neon_query(
+        rows = db_query(
             "SELECT id, name, bank_type, month_year FROM public.batches WHERE UPPER(bank_type) = $1 ORDER BY created_at DESC LIMIT 1",
             [bank_type.upper()],
         )
@@ -292,13 +275,13 @@ def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
         batch_id = rows[0]["id"]
         batch_meta = rows[0]
     else:
-        rows = neon_query(
-            "SELECT id, name, bank_type, month_year FROM public.batches WHERE id = $1::uuid",
+        rows = db_query(
+            "SELECT id, name, bank_type, month_year FROM public.batches WHERE id = $1",
             [batch_id],
         )
         batch_meta = rows[0] if rows else {"id": batch_id, "name": batch_id, "bank_type": bank_type}
 
-    items = neon_query(
+    items = db_query(
         """
         SELECT
             bi.id,
@@ -312,7 +295,7 @@ def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
             a.receiver_name AS account_default_receiver
         FROM public.batch_items bi
         LEFT JOIN public.accounts a ON a.id = bi.target_account_id
-        WHERE bi.batch_id = $1::uuid
+        WHERE bi.batch_id = $1
         ORDER BY bi.created_at ASC, bi.id ASC
         """,
         [batch_id],
@@ -489,28 +472,32 @@ def create_period_batch(period_slug, bank_type, items_override=None, save_db=Tru
         else:
             due_cond = "v.payment_due_day IS NOT NULL"
 
-        # Query matching cards + latest historical routing from batch_items + current utilized debt
-        rows = neon_query(f"""
+        # Query matching cards + latest historical routing from batch_items + current utilized debt (SQLite/Turso compatible)
+        rows = db_query(f"""
+            WITH latest_hist AS (
+                SELECT
+                    bi.target_account_id,
+                    bi.receiver_name,
+                    bi.bank_number,
+                    bi.bank_code,
+                    bi.cleared_account_id,
+                    ROW_NUMBER() OVER (PARTITION BY bi.target_account_id ORDER BY bi.created_at DESC, bi.id DESC) AS rn
+                FROM public.batch_items bi
+            )
             SELECT
                 v.account_id AS target_account_id,
                 v.account_name AS target_account_name,
                 v.payment_due_day,
-                GREATEST(0, -ROUND(COALESCE(v.own_balance, 0)))::bigint AS current_debt,
+                MAX(0, CAST(ROUND(COALESCE(v.effective_credit_limit, 0) - COALESCE(v.available_balance, 0)) AS INTEGER)) AS current_debt,
                 COALESCE(hist.receiver_name, a.receiver_name, 'NGUYEN THANH NAM') AS receiver_name,
                 COALESCE(NULLIF(hist.bank_number, ''), a.account_number, '') AS bank_number,
                 COALESCE(NULLIF(hist.bank_code, ''), 'VIB') AS bank_code,
                 hist.cleared_account_id
             FROM public.v_account_available_balance v
             JOIN public.accounts a ON a.id = v.account_id
-            LEFT JOIN LATERAL (
-                SELECT bi.receiver_name, bi.bank_number, bi.bank_code, bi.cleared_account_id
-                FROM public.batch_items bi
-                WHERE bi.target_account_id = v.account_id
-                ORDER BY bi.created_at DESC
-                LIMIT 1
-            ) hist ON true
-            WHERE v.is_active = true AND v.type = 'credit_card' AND ({due_cond})
-            ORDER BY v.payment_due_day ASC NULLS LAST, v.account_name ASC
+            LEFT JOIN latest_hist hist ON hist.target_account_id = v.account_id AND hist.rn = 1
+            WHERE v.is_active = 1 AND v.type = 'credit_card' AND ({due_cond})
+            ORDER BY v.payment_due_day ASC, v.account_name ASC
         """)
         items = []
         for r in rows:
@@ -530,33 +517,33 @@ def create_period_batch(period_slug, bank_type, items_override=None, save_db=Tru
 
     batch_id = None
     if save_db:
-        existing = neon_query(
+        existing = db_query(
             "SELECT id FROM public.batches WHERE name = $1 LIMIT 1",
             [batch_name],
         )
         if existing:
             batch_id = existing[0]["id"]
-            neon_query("DELETE FROM public.batch_items WHERE batch_id = $1::uuid AND status = 'pending'", [batch_id])
+            db_query("DELETE FROM public.batch_items WHERE batch_id = $1 AND status = 'pending'", [batch_id])
         else:
-            ins = neon_query(
+            batch_id = str(uuid.uuid4())
+            db_query(
                 """
-                INSERT INTO public.batches (name, bank_type, status, source_account_id, month_year, phase_name)
-                VALUES ($1, $2, 'draft', $3::uuid, $4, $5)
-                RETURNING id
+                INSERT INTO public.batches (id, name, bank_type, status, source_account_id, month_year, phase_name)
+                VALUES ($1, $2, $3, 'draft', $4, $5, $6)
                 """,
-                [batch_name, bt, src_acct_id, month_year, raw_phase],
+                [batch_id, batch_name, bt, src_acct_id, month_year, raw_phase],
             )
-            batch_id = ins[0]["id"]
 
         for it in items:
-            neon_query(
+            db_query(
                 """
                 INSERT INTO public.batch_items (
-                    batch_id, receiver_name, bank_number, bank_code, amount, note,
+                    id, batch_id, receiver_name, bank_number, bank_code, amount, note,
                     status, target_account_id, cleared_account_id
-                ) VALUES ($1::uuid, $2, $3, $4, $5::numeric, $6, 'pending', $7::uuid, $8::uuid)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9)
                 """,
                 [
+                    str(uuid.uuid4()),
                     batch_id,
                     it.get("receiver_name") or "NGUYEN THANH NAM",
                     it.get("bank_number") or "",
