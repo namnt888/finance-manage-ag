@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 25, service: 'money-gemini-sheet-sync' })
+        JSON.stringify({ status: 'ok', version: 26, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -543,6 +543,115 @@ function doGet(e) {
 }
 
 /**
+ * Sprint 7C: Batch Excel / Auto-Pay Projection Sync (read-only view of Turso card_autopay_items).
+ * Tab name defaults to Batch_YYYY-MM (or explicit target_sheet_tab e.g. MBB_2026-12 / VIB_2026-12).
+ */
+function handleBatchSync(ss, record) {
+  var cycleMonth = String((record && (record.cycle_month || record.cycle_tag)) || "Unknown").trim();
+  var tabName = String((record && (record.target_sheet_tab || record.target_tab)) || ("Batch_" + cycleMonth)).trim();
+  var items = (record && Array.isArray(record.records)) ? record.records : [];
+
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+  }
+
+  var headers = [
+    "STT",
+    "Cụm thẻ",
+    "Bank nguồn",
+    "Thẻ / TK nhận",
+    "STK nhận",
+    "Ngân hàng",
+    "Số tiền",
+    "Nội dung CK",
+    "Trạng thái",
+    "UUID giao dịch"
+  ];
+  var numCols = headers.length;
+  var maxRows = Math.max(items.length + 5, 30);
+  sheet.clearContents();
+  sheet.clearFormats();
+
+  // Header row
+  sheet.getRange(1, 1, 1, numCols)
+    .setValues([headers])
+    .setFontWeight("bold")
+    .setFontSize(11)
+    .setBackground("#1e293b")
+    .setFontColor("#ffffff")
+    .setHorizontalAlignment("center");
+  sheet.setFrozenRows(1);
+
+  var totalAmount = 0;
+  var rows = items.map(function (item, idx) {
+    var amt = Math.round(Number(item.amount || 0));
+    totalAmount += amt;
+    return [
+      idx + 1,
+      item.cluster_name || "",
+      item.source_bank_name || "",
+      item.card_name || "",
+      item.account_number ? "'" + String(item.account_number) : "",
+      item.bank_name || "",
+      amt,
+      item.memo || "",
+      String(item.status || "PENDING").toUpperCase(),
+      item.txn_uuid || ""
+    ];
+  });
+
+  if (rows.length > 0) {
+    sheet.getRange(2, 1, rows.length, numCols).setValues(rows).setFontSize(11);
+    sheet.getRange(2, 1, rows.length, numCols)
+      .setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
+    sheet.getRange(2, 1, rows.length, 1).setHorizontalAlignment("center");
+    sheet.getRange(2, 7, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+    sheet.getRange(2, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
+  }
+
+  // Summary total row
+  var summaryRow = rows.length + 2;
+  var sumFormula = rows.length > 0 ? ("=SUM(G2:G" + (rows.length + 1) + ")") : "=0";
+  sheet.getRange(summaryRow, 1, 1, numCols)
+    .setValues([["", "TỔNG CỘNG (" + cycleMonth + ")", "", rows.length + " lệnh", "", "", sumFormula, "", "", ""]])
+    .setFontWeight("bold")
+    .setFontSize(11)
+    .setBackground("#f1f5f9")
+    .setBorder(true, true, true, true, false, false, "#334155", SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange(summaryRow, 7).setNumberFormat("#,##0").setHorizontalAlignment("right");
+
+  // Status conditional formatting on A2:J<maxRows>
+  var dataRange = sheet.getRange(2, 1, Math.max(rows.length, 1), numCols);
+  var cfRules = [
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=$I2="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=$I2="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=$I2="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=$I2="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
+  ];
+  sheet.setConditionalFormatRules(cfRules);
+
+  var widths = [48, 170, 120, 170, 150, 140, 130, 240, 95, 260];
+  for (var c = 0; c < widths.length; c++) {
+    sheet.setColumnWidth(c + 1, widths[c]);
+  }
+
+  return ContentService.createTextOutput(JSON.stringify({
+    success: true,
+    status: "ok",
+    action: "batch_sync",
+    tab: tabName,
+    cycle_month: cycleMonth,
+    count: rows.length,
+    total_amount: totalAmount
+  })).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
  * Shared handler for both GET/POST — Sprint 35.2 refactor
  * (doPost delegates here so GET can use health check while POST runs full sync)
  */
@@ -557,7 +666,7 @@ function handleSheetRequest(e) {
     var action = payload.type;
     var record = payload.record;
 
-    if (action !== "FULL_SYNC" && action !== "FULL_SYNC_YEAR" && (!record || !record.id)) {
+    if (action !== "FULL_SYNC" && action !== "FULL_SYNC_YEAR" && action !== "BATCH_SYNC" && (!record || !record.id)) {
       throw new Error("Invalid record data: " + JSON.stringify(payload));
     }
 
@@ -567,6 +676,11 @@ function handleSheetRequest(e) {
     appendFlowLog('db_sync', 'ok', String(action || '?') + ' sync rows=' + logRows);
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // 0a. Sprint 7C: Batch Excel / Auto-Pay Projection Sync
+    if (action === "BATCH_SYNC") {
+      return handleBatchSync(ss, record || {});
+    }
 
     // 0. Person settings update (FULL_SYNC without records) → apply bank/QR toggles to ALL cycle tabs + year tabs
     if (action === "FULL_SYNC" && !record.records && record.sheet_show_bank_account !== undefined) {
