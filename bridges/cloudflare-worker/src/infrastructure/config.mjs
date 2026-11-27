@@ -70,7 +70,6 @@ export const runtimeConfig = Object.freeze({
     hasD1: Boolean(env.DB),
     readFallbackEnabled: String(env.DB_READ_FALLBACK_ENABLED || "true").toLowerCase() !== "false",
     hasTurso: Boolean(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN),
-    hasPostgres: Boolean(env.NEON_DATABASE_URL),
   }),
   ai: (env) => ({
     AI_PROVIDERS_JSON: env.AI_PROVIDERS_JSON,

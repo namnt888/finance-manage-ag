@@ -4,25 +4,23 @@
  * Dependencies: none.
  * Invariants:
  *  - Backend choice is derived only from `env.DB_BACKEND` (and the presence of the D1 binding when unset); Turso is the
- *    configured primary, D1 and legacy Postgres are fallbacks.
+ *    configured primary and D1 is the read-only/local fallback. Legacy Postgres is removed from Worker runtime.
  *  - DATABASE_RUNTIME is a single mutable object per isolate. Health/status tools and the analytics modules keep a
  *    reference to it, so it must be mutated in place and never replaced.
  */
 
 /**
- * @param {{DB_BACKEND?: string}} env Worker environment.
- * @returns {boolean} True when Turso/libSQL is the selected backend ("turso" or "libsql").
- * Side effects: none. Read/write: n/a.
+ * @param {{DB_BACKEND?: string, DB?: unknown}} env Worker environment.
+ * @returns {boolean} True when Turso/libSQL is the selected backend ("turso", "libsql", or unset without D1 binding).
  */
 export function useTurso(env) {
   const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
-  return mode === "turso" || mode === "libsql";
+  return mode === "turso" || mode === "libsql" || (!mode && !env.DB);
 }
 
 /**
  * @param {{DB_BACKEND?: string, DB?: unknown}} env Worker environment.
  * @returns {boolean} True when Cloudflare D1 is selected ("d1"), or when DB_BACKEND is unset and a D1 binding exists.
- * Side effects: none. Read/write: n/a.
  */
 export function useD1(env) {
   const mode = String(env.DB_BACKEND || "").trim().toLowerCase();
@@ -31,13 +29,12 @@ export function useD1(env) {
 
 /**
  * @param {object} env Worker environment.
- * @returns {"turso"|"d1"|"postgres"} Selected backend; anything that is neither Turso nor D1 is legacy Postgres.
- * Side effects: none. Read/write: n/a.
+ * @returns {"turso"|"d1"|"unsupported"} Selected backend; explicit unsupported backends fail closed.
  */
 export function getDbBackend(env) {
   if (useTurso(env)) return "turso";
   if (useD1(env)) return "d1";
-  return "postgres";
+  return "unsupported";
 }
 
 /** Live view of which database served the last request and the last failure; reported by health/status tools. */
@@ -52,9 +49,8 @@ export const DATABASE_RUNTIME = {
 
 /**
  * Records that `backend` just served a query successfully.
- * @param {"turso"|"d1"|"postgres"} backend Database that answered.
+ * @param {"turso"|"d1"} backend Database that answered.
  * @param {boolean} fallbackActive True when a non-primary database served the request.
- * Side effects: mutates DATABASE_RUNTIME (never clears lastError). Read/write: n/a.
  */
 export function recordDatabaseSuccess(backend, fallbackActive) {
   DATABASE_RUNTIME.activeDatabase = backend;

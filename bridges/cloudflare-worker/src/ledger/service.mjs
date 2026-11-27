@@ -32,8 +32,9 @@ export function createLedgerService(deps) {
   const updateTxnInNeon = createUpdate(mutationDeps);
 
   function assertAtomicBackend(env) {
-    if (deps.getDbBackend(env) === "postgres") {
-      throw new BridgeError("ATOMIC_WRITE_UNAVAILABLE", "Atomic ledger submissions require Turso or local D1; legacy Postgres is recovery-only.");
+    const backend = deps.getDbBackend(env);
+    if (backend !== "turso" && backend !== "d1") {
+      throw new BridgeError("ATOMIC_WRITE_UNAVAILABLE", "Atomic ledger submissions require Turso or local D1; legacy Postgres has been removed.");
     }
   }
 

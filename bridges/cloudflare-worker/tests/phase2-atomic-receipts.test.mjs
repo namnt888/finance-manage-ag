@@ -161,15 +161,15 @@ test("driver dispatch distinguishes libSQL rejection, lost acknowledgement, and 
   assert.equal(f.network.calls.length, 0);
 });
 
-test("legacy SQL HTTP distinguishes an engine rejection from statement completion unknown", async t => {
-  const f = fixture(t), env = { DB_BACKEND: "postgres", NEON_DATABASE_URL: "postgresql://test@test.invalid/db" };
-  for (const [code, state] of [["23505", undefined], ["40003", "processing"]]) {
-    const key = `postgres-${code}`;
-    globalThis.fetch = async () => Response.json({ code }, { status: 400 });
-    await assert.rejects(runIdempotent(queryNeon, f.env, "fixture", { idempotency_key: key }, () =>
-      queryNeon(env, "UPDATE transactions SET notes='edit' RETURNING id")));
-    assert.equal(f.claim(key), state);
-  }
+test("removed legacy Postgres backend fails closed and releases idempotency claim", async t => {
+  const f = fixture(t), env = { DB_BACKEND: "postgres" };
+  const key = "postgres-removed";
+  await assert.rejects(
+    runIdempotent(queryNeon, f.env, "fixture", { idempotency_key: key }, () =>
+      queryNeon(env, "UPDATE transactions SET notes='edit' RETURNING id")),
+    /UNSUPPORTED_DATABASE_BACKEND/,
+  );
+  assert.equal(f.claim(key), undefined);
 });
 
 for (const [description, table, id, item] of [

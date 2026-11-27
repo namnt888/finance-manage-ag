@@ -2,21 +2,19 @@
  * Purpose: The only database entry point for application code: routes reads/writes to the right backend and owns the
  * Turso-primary / D1-read-fallback policy.
  * Owns: queryPrimary, queryNeon, executeSqlTransaction, isReadOnlySql.
- * Dependencies: core/errors.mjs, sql_compat.mjs, infrastructure/database/{runtime,turso,d1,postgres}.mjs.
+ * Dependencies: core/errors.mjs, sql_compat.mjs, infrastructure/database/{runtime,turso,d1}.mjs.
  * Invariants:
  *  - Turso is primary. D1 may answer ONLY read-only SQL (SELECT/WITH/PRAGMA) after a Turso failure and only while
  *    DB_READ_FALLBACK_ENABLED is not "false". Writes never fall back: no INSERT/UPDATE/DELETE/DDL is ever sent to D1
  *    while Turso is the selected backend, so the two databases cannot diverge.
  *  - queryPrimary never falls back at all (used for post-commit reads that must not observe stale data).
- *  - Atomic multi-statement writes exist only on Turso (primary) or D1 (when explicitly selected); legacy Postgres is
- *    recovery-only.
+ *  - Atomic multi-statement writes exist only on Turso (primary) or D1 (when explicitly selected).
  *  - Environment is always injected (`env` parameter); nothing here reads Worker bindings from module scope.
  *  - Failure messages are fixed-format and secret-free (<CODE>: Turso is unavailable; ...).
  */
 import { sanitizeDatabaseError } from "../../core/errors.mjs";
 import { translatePgToSqlite } from "../../sql_compat.mjs";
 import { batchD1, executeD1 } from "./d1.mjs";
-import { executePostgres } from "./postgres.mjs";
 import { DATABASE_RUNTIME, recordDatabaseSuccess, useD1, useTurso } from "./runtime.mjs";
 import { batchTurso, executeTurso, resetTursoClient } from "./turso.mjs";
 
@@ -181,20 +179,14 @@ export async function queryNeon(env, sql, params = []) {
     recordDatabaseSuccess("d1", true);
     return rows;
   }
-  const rows = await executePostgres(env, sql, params, !isReadOnlySql(sql));
-  recordDatabaseSuccess("postgres", true);
-  return rows;
+  throw new Error("UNSUPPORTED_DATABASE_BACKEND: Worker supports only Turso (primary) or D1 (fallback); legacy Postgres has been removed.");
 }
 
 /**
  * Executes statements as ONE atomic write transaction on the selected backend.
  * @param {object} env Worker environment.
- * @param {{sql: string, params?: unknown[]}[]} statements Non-empty list of Postgres-flavoured statements.
+ * @param {{sql: string, params?: unknown[]}[]} statements Non-empty list of statements.
  * @returns {Promise<unknown[]>} Backend result per statement (libSQL ResultSet or D1 result).
- * @throws {Error} "transaction requires statements", the backend error (fail closed, no D1 reroute when Turso fails),
- *   or "atomic finance writes require Turso or D1; legacy Postgres is recovery-only".
- * Side effects: WRITES. Updates DATABASE_RUNTIME on success. Timeout: 10s, then the Turso client is reset.
- * Fallback: none; a failed Turso batch is never retried on D1.
  */
 export async function executeSqlTransaction(env, statements) {
   if (!Array.isArray(statements) || !statements.length) throw new Error("transaction requires statements");
@@ -211,5 +203,5 @@ export async function executeSqlTransaction(env, statements) {
     recordDatabaseSuccess("d1", true);
     return results;
   }
-  throw new Error("atomic finance writes require Turso or D1; legacy Postgres is recovery-only");
+  throw new Error("atomic finance writes require Turso or D1; legacy Postgres has been removed");
 }
