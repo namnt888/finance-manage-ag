@@ -31,7 +31,7 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 |---|---|---|
 | [card-advisor.md](cards/card-advisor.md) | Tư vấn chọn thẻ quẹt tối ưu cashback, kiểm tra min-spend & cap | `/advisor` · `neon_cli.py cashback` |
 | [card-rule-fetcher.md](cards/card-rule-fetcher.md) | Tra cứu & cập nhật rule thẻ mới từ `rcgv.vn` | `/card-rule` · `scripts/rcgv_card_rules.py` |
-| **Volunteer Cashback** | Trả góp non-VIB real = 0; VIB thiếu chứng cứ và offset chưa allocation là `null`. Cycle cap/estimate chưa được xác minh đầy đủ. | MCP `get_finance_cashback_summary` · [Dashboard](../dashboards/volunteer-cashback.md) · [Recovery](../plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md) |
+| **Volunteer Cashback** | Trả góp non-VIB real = 0; VIB thiếu chứng cứ và offset chưa allocation là `null`. Cycle cap/estimate chưa được xác minh đầy đủ. | MCP `get_finance_cashback_summary` · [Dashboard](../dashboards/09-Volunteer-Cashback.md) · [Recovery](../plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md) |
 
 ## 5. Báo Cáo & Đối Soát (`reports/`)
 | Skill | Mục đích | Trigger / CLI |
@@ -44,3 +44,8 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 | Skill | Mục đích | Trigger / CLI |
 |---|---|---|
 | [wealth-gold.md](wealth/wealth-gold.md) | Quản lý vàng SJC/9999, chứng chỉ quỹ & tài sản đầu tư | `/wealth` · `neon_cli.py balances --type investment` |
+
+## 7. Kiểm Thử & Xác Minh Kết Nối (`testing/`)
+| Skill | Mục đích | Trigger / CLI |
+|---|---|---|
+| [e2e-db-read-write.md](testing/e2e-db-read-write.md) | Bộ test E2E nhiều Pha (Pha 0→6) kiểm tra kết nối dùng chung Turso, full quyền Read/Write/Update/Idempotency/Delete & Zero-Residual Data | `/e2e-test` · `neon_cli.py` · MCP `/mcp/read` & `/mcp/write` |
