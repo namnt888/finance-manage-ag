@@ -218,15 +218,11 @@ test("route and finance modules expose one public entry point", () => {
 });
 
 test("module line budgets prevent new or growing oversized files", () => {
-  // Finance Bridge owns this legacy exception: split finance reads.
-  const legacyBudgets = new Map([
-    ["finance/reads.mjs", 827],
-  ]);
   for (const file of files.map(rel)) {
     const source = fs.readFileSync(path.join(srcDir, file), "utf8");
     const lines = source.split("\n").length - (source.endsWith("\n") ? 1 : 0);
-    const limit = legacyBudgets.get(file) ?? (file === "index.js" ? 299
-      : ["telegram", "http", "mcp"].some((dir) => inDir(file, dir)) ? 600 : 800);
+    const limit = file === "index.js" ? 299
+      : ["telegram", "http", "mcp"].some((dir) => inDir(file, dir)) ? 600 : 800;
     assert.ok(lines <= limit, `${file} has ${lines} lines (limit ${limit})`);
   }
 });
