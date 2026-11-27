@@ -90,25 +90,30 @@ sequenceDiagram
 - Output thêm `kind: "transaction" | "balance_snapshot"`, `confidence`, `matched_account_id`.
 - `confidence < 0.7` hoặc account không khớp → draft yêu cầu chọn account (tái dùng picker `awaitingAccountChoice`).
 
-### Phase 8C — Preview 2 chiều trên Telegram
-- `/webhook/samsung` thêm `push_telegram: true`: tạo approval qua `TG_APPROVAL.issue` (fingerprint HMAC, hết hạn 5 phút) và gửi thẻ:
-  `💳 Vcb Digi • −45.000 ₫ • Ăn uống • 14:32` + nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ`.
-- `✅` → `LEDGER.submitBound` với `idempotency_key = samsung:<sha256(noti)>`; Duplicate Guard 10 phút giữ nguyên → noti gửi 2 lần không bị ghi đôi.
-- `balance_snapshot` → không ghi ledger; trả thẻ đối soát dạng `/trace` (Số dư app vs Live DB, chênh lệch do Bridge tính).
-- Giữ nguyên luồng HTTP `confirm=true + confirmation_token` hiện tại cho client cũ.
+### Phase 8C — Preview 2 chiều trên Telegram + Đối soát số dư
+- **Ảnh giao dịch** → thẻ preview `confirm=false`: `💳 Vcb Digi • −45.000 ₫ • Ăn uống • 14:32` + nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ` (approval HMAC, hết hạn 5 phút).
+- `✅` → `LEDGER.submitBound` với `idempotency_key = img:<sha256(ảnh)>`; Duplicate Guard 10 phút giữ nguyên → share cùng ảnh 2 lần không ghi đôi.
+- **Ảnh số dư (`balance_snapshot`)** → **chỉ đối soát, không bao giờ ghi ledger**:
+  - Bridge tính `diff = số dư app − Live DB` (deterministic, không để LLM tính).
+  - `diff = 0` → `✅ Khớp số dư Vcb Digi: 546.827 ₫`.
+  - `diff ≠ 0` → `⚠️ Lệch X ₫` + **gợi ý** (read-only): giao dịch gần nhất sau checkpoint đối soát, giao dịch `pending`/chưa post, các khoản cùng số tiền `|diff|` trong 7 ngày, cashback/phí/lãi chưa ghi. Kèm nút `📝 Nháp giao dịch bù` → mở preview `confirm=false` bình thường (vẫn phải `✅` mới ghi).
+- `/webhook/samsung` (HTTP) vẫn giữ luồng `confirm=true + confirmation_token` cho client cũ; thêm tuỳ chọn `push_telegram: true` để đẩy preview về Telegram.
 
-### Phase 8D — Hướng dẫn Samsung Modes & Routines / MacroDroid + E2E
-- `skills/transactions/samsung-image-to-txn.md`: cấu hình trigger noti app bank (VCB, VIB, MBB, TCB…), action HTTP POST `/webhook/samsung` header `X-Bridge-Token`, body `{notification_text, app, push_telegram:true}`; tuỳ chọn chụp màn hình + crop vùng số dư gửi `image_base64`.
-- Test: router fallback, provider text-only không nhận ảnh, duplicate noti, approval hết hạn, `balance_snapshot` không ghi DB, architecture budget giữ nguyên, `tool_count = 47`, fingerprint không đổi.
+### Phase 8D — Luồng điện thoại: Capture → Crop → Share + E2E
+- **Luồng chính (không cần cài gì thêm):** noti bank tới → bạn chụp màn hình → crop vùng số tiền/số dư → **Share → Telegram → chat với Bot**. Bot nhận ảnh ở `/webhook/telegram` (đi qua Vision Router 8A) → trả preview / đối soát.
+- **Tuỳ chọn 1-chạm:** app *HTTP Shortcuts* (hoặc MacroDroid) đăng ký làm share target cho ảnh → `POST /webhook/samsung` với `image_base64` + `push_telegram: true` → kết quả vẫn hiện trên Telegram. *(Samsung Modes & Routines không tự gửi HTTP được nên cần app trung gian.)*
+- Viết lại `skills/transactions/samsung-image-to-txn.md` theo 2 luồng trên.
+- Test: router fallback, provider chỉ đọc chữ không nhận ảnh, share cùng ảnh 2 lần, approval hết hạn, `balance_snapshot` không ghi DB (khớp / lệch + gợi ý), architecture budget giữ nguyên, `tool_count = 47`, fingerprint không đổi.
 
 ## 3. Bất biến (không được phá)
 - Không ghi DB khi chưa có `✅` hoặc `confirm=true` + token ký.
 - Không tự tính số dư trong LLM; số dư/chênh lệch lấy từ Bridge.
+- Ảnh số dư không bao giờ tự sinh giao dịch hay Balance Adjustment.
 - Không log ảnh, số thẻ, STK, API key.
 - MCP registry giữ 47 tools, fingerprint `fnv1a-729ebfd6` (không thêm tool MCP mới trong Sprint 8).
 - `http/routes/*` không chứa SQL; mỗi module 1 public export + header Purpose/Owns/Dependencies/Invariants.
 
-## 4. Cần bạn chốt
-1. Thứ tự provider vision ưu tiên: **Gemini → OpenRouter free → Mistral** có ổn không?
-2. Samsung noti: chỉ **gửi preview Telegram** (an toàn), hay muốn tuỳ chọn auto-ghi cho giao dịch nhỏ (ví dụ < 100.000 ₫)? *(Mặc định đề xuất: luôn preview.)*
-3. Ảnh số dư: chỉ **đối soát** (read-only), hay muốn nút `Tạo Balance Adjustment` (preview → confirm)?
+## 4. Quyết định đã chốt (2026-11-27)
+1. ✅ Thứ tự provider vision: **Gemini → OpenRouter free → Mistral** (text-only: DeepSeek → Groq).
+2. ✅ Không auto-trigger từ noti: bạn **tự capture + crop + share ảnh** vào Telegram Bot (hoặc share target HTTP Shortcuts). Luôn preview, không tự ghi.
+3. ✅ Ảnh số dư **chỉ đối soát**: khớp → báo OK; lệch → gợi ý nguyên nhân + nút nháp giao dịch bù (preview `confirm=false`).
