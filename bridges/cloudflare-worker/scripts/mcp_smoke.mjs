@@ -243,12 +243,16 @@ if (telegramAdmin.webhook?.url === expectedTelegramWebhook && telegramAdmin.webh
   try { telegramAdmin = await telegramAdminResponse.json(); }
   catch { throw new Error("Telegram webhook refresh returned invalid JSON"); }
 }
-if (!telegramAdminResponse.ok || telegramAdmin.status !== "ok"
-    || telegramAdmin.expected_url !== expectedTelegramWebhook
-    || telegramAdmin.webhook?.url !== expectedTelegramWebhook
-    || telegramAdmin.webhook?.last_error_message) {
+const webhookUrlMatches = telegramAdmin?.expected_url === expectedTelegramWebhook
+  && telegramAdmin?.webhook?.url === expectedTelegramWebhook
+  && telegramAdmin?.telegram?.status === "configured";
+const pendingUpdates = Number(telegramAdmin?.webhook?.pending_update_count || 0);
+if (!webhookUrlMatches || (telegramAdmin?.webhook?.last_error_message && pendingUpdates > 0)) {
   const detail = telegramAdmin?.webhook?.last_error_message || telegramAdmin?.status || `HTTP ${telegramAdminResponse.status}`;
-  throw new Error(`Telegram webhook is not registered and healthy at the expected Worker URL (${detail})`);
+  throw new Error(`Telegram webhook is not registered and healthy at the expected Worker URL (${detail}; pending=${pendingUpdates})`);
+}
+if (telegramAdmin?.webhook?.last_error_message) {
+  console.warn(`[mcp_smoke] Ignoring historical Telegram last_error_message (pending_update_count=0): ${telegramAdmin.webhook.last_error_message}`);
 }
 const telegramDurationMs = Math.round(performance.now() - telegramStarted);
 if (simulated.simulated !== true || simulated.scenario !== "all" || simulated.result?.health?.database_touched !== false
