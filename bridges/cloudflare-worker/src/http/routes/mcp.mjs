@@ -7,7 +7,7 @@
 import { BridgeError, publicErrorCode, publicErrorMessage, redactErrorText } from "../../core/errors.mjs";
 import { BRIDGE_VERSION, SCHEMA_VERSION } from "../../core/version.mjs";
 import { isValidBridgeToken, mcpJsonResponse } from "../../mcp/protocol.mjs";
-import { MCP_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
+import { MCP_RESOURCE_URL, MCP_OS_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
@@ -128,7 +128,10 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     },
   }];
 
+  const MCP_OS_TOOLS = [...MCP_READ_TOOLS, ...MCP_WRITE_TOOLS];
+
   function mcpProfileForPath(pathname) {
+    if (pathname === "/mcp/os") return { kind: "os", tools: MCP_OS_TOOLS, resource: MCP_OS_RESOURCE_URL };
     if (pathname === "/mcp/read") return { kind: "read", tools: MCP_READ_TOOLS, resource: MCP_READ_RESOURCE_URL };
     if (pathname === "/mcp/write") return { kind: "write", tools: MCP_WRITE_TOOLS, resource: MCP_WRITE_RESOURCE_URL };
     if (pathname === "/mcp/simulate") return { kind: "simulate", tools: MCP_SIMULATE_TOOLS, resource: MCP_SIMULATE_RESOURCE_URL };
@@ -260,7 +263,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
         : scenarios[scenario];
       return { simulated: true, scenario, delay_ms: delayMs, result: selected, warning: "No Live DB, Turso, D1, GAS, account or transaction was touched." };
     }
-    if (profile.kind === "read" && toolName === "finance_read") {
+    if ((profile.kind === "read" || profile.kind === "os") && toolName === "finance_read") {
       const operations = Array.isArray(args.operations) ? args.operations : [];
       if (!operations.length || operations.length > 12) {
         throw new BridgeError("VALIDATION_ERROR", "finance_read.operations must contain 1-12 operations");
@@ -311,7 +314,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
         results,
       };
     }
-    if (profile.kind === "write" && toolName === "finance_write") {
+    if ((profile.kind === "write" || profile.kind === "os") && toolName === "finance_write") {
       const operation = String(args.operation || "").trim();
       if (!WRITE_FACADE_OPERATIONS.includes(operation)) {
         throw new BridgeError("VALIDATION_ERROR", `Write connector does not allow operation: ${operation || "<missing>"}`);

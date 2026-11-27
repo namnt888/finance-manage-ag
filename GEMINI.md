@@ -5,10 +5,10 @@
 - Khi liệt kê nhiều dòng/số liệu, dùng bảng Markdown compact; không dùng danh sách bullet dài. Telegram/UI hẹp: tối đa 3–6 dòng/card.
 - Format mọi số tiền `1.234.567 ₫`.
 - Connector Gemini:
-  - Read: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/read`, gọi action duy nhất `finance_read` với `operations: [{name, arguments}]`.
-  - Write: `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/write`, gọi action duy nhất `finance_write` với `{operation, arguments, confirm}`.
+  - **Unified (Khuyên dùng — 1 connector duy nhất):** `https://finance-manage-ag-bridge.namnt05.workers.dev/mcp/os`, expose đúng **2 actions (`finance_read` + `finance_write`)** trong cùng 1 MCP — không cần `@` 2 connector mỗi chat mới, hết lỗi `INVALID_ARGUMENT` do thiếu Write connector.
+  - Split (vẫn hỗ trợ): Read `.../mcp/read` (`finance_read`) và Write `.../mcp/write` (`finance_write`). Nếu phiên chỉ gắn Read mà user yêu cầu ghi, **không** cố gọi `finance_write` lên Read; báo ngắn 1 dòng để user `@` Write hoặc chuyển sang `/mcp/os`.
   - Simulator QA: `.../mcp/simulate`, chỉ test permission/UI; output giả không phải Live DB.
-  - Không attach legacy `/mcp` 47-action vào Gemini khi đã có Read/Write; xác minh tool count thực tế sau reconnect.
+  - Không attach legacy `/mcp` 47-action vào Gemini khi đã có `/mcp/os` hoặc Read/Write; xác minh tool count thực tế sau reconnect.
 - Khi chỉ upload một file vào Gemini, dùng [`skills/SKILL.md`](skills/SKILL.md). Các file domain trong `skills/<domain>/<skill-name>.md` vẫn là nguồn chi tiết; chỉ re-upload master khi contract/rule đổi.
 - Read: gộp tối đa 12 operation trong một `finance_read`; luôn lấy health/status cùng call khi reconnect nếu cần.
 - Auto-Pay: `get_card_autopay_cycles` dùng `from_due_date` cho kỳ sắp tới; `upsert_card_autopay_batch` nhận `cluster_key` hoặc `account_name`, `due_date` hoặc `cycle_month`, `items`/`entries` hoặc root shorthand. Luôn preview trước `confirm=true`.
