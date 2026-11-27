@@ -243,9 +243,10 @@ if (telegramAdmin.webhook?.url === expectedTelegramWebhook && telegramAdmin.webh
   try { telegramAdmin = await telegramAdminResponse.json(); }
   catch { throw new Error("Telegram webhook refresh returned invalid JSON"); }
 }
+const telegramConfigured = !telegramAdmin?.telegram || telegramAdmin.telegram.status === "configured";
 const webhookUrlMatches = telegramAdmin?.expected_url === expectedTelegramWebhook
   && telegramAdmin?.webhook?.url === expectedTelegramWebhook
-  && telegramAdmin?.telegram?.status === "configured";
+  && telegramConfigured;
 const pendingUpdates = Number(telegramAdmin?.webhook?.pending_update_count || 0);
 if (!webhookUrlMatches || (telegramAdmin?.webhook?.last_error_message && pendingUpdates > 0)) {
   const detail = telegramAdmin?.webhook?.last_error_message || telegramAdmin?.status || `HTTP ${telegramAdminResponse.status}`;
