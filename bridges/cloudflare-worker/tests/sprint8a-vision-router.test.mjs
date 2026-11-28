@@ -108,6 +108,29 @@ test("visionRouter falls back Gemini -> OpenRouter on HTTP 429 and never leaks k
   assert.equal(out.attempts.at(-1).ok, true);
 });
 
+test("visionRouter falls through when a vision provider returns prose instead of requested JSON", async () => {
+  const calls = [];
+  const fetchMock = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("openrouter.ai/api/v1/models")) {
+      return new Response(JSON.stringify({ data: [{ id: "qwen/qwen2.5-vl-72b-instruct:free", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"], architecture: { input_modalities: ["text", "image"] } }] }), { status: 200 });
+    }
+    if (String(url).includes("generativelanguage.googleapis.com/v1beta/models")) return new Response("error", { status: 503 });
+    if (String(url).includes("generativelanguage.googleapis.com")) return new Response(JSON.stringify({ choices: [{ message: { content: "Đây là ảnh hóa đơn." } }] }), { status: 200 });
+    if (String(url).includes("openrouter.ai/api/v1/chat/completions")) return new Response(JSON.stringify({ choices: [{ message: { content: '{"amount":45000}' } }] }), { status: 200 });
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+  const out = await router.callWithFallback(
+    { GEMINI_API_KEY: "gemini-secret", OPENROUTER_API_KEY: "openrouter-secret" },
+    { hasImage: true, responseFormat: { type: "json_object" }, messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,FAKE" } }] }] },
+  );
+  assert.equal(out.provider.name, "openrouter");
+  assert.deepEqual(out.attempts.map((attempt) => attempt.status), ["invalid_json", "invalid_json", 200]);
+  assert.ok(calls.some((url) => url.includes("openrouter.ai/api/v1/chat/completions")));
+});
+
 test("visionRouter throws clear PublicError when only text-only providers are configured for an image", async () => {
   const fetchMock = async () => new Response(JSON.stringify({ data: [] }), { status: 200 });
   const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
@@ -171,6 +194,36 @@ test("Workers AI binding is exposed as a keyless vision provider and returns an 
   assert.equal(bindingCalls.length, 1);
   assert.equal(bindingCalls[0].input.image, "data:image/jpeg;base64,FAKE_IMG_DATA");
   assert.equal(data.choices[0].message.content, '{"amount":45000}');
+});
+
+test("Workers AI repairs prose vision output into the requested JSON object", async () => {
+  const calls = [];
+  const provider = {
+    name: "cloudflare",
+    model: "@cf/meta/llama-3.2-11b-vision-instruct",
+    transport: "workers-ai",
+    capabilities: { text: true, vision: true },
+    binding: {
+      run: async (_model, input) => {
+        calls.push(input);
+        return calls.length === 1
+          ? { response: "Ảnh có giao dịch 45.000 VND tại VCB, loại chi tiêu, merchant Cafe ABC." }
+          : { response: JSON.stringify({ kind: "transaction", amount: 45000, type: "expense", account_name: "Vcb Digi", matched_account_id: "acc-vcb", confidence: 0.91, notes: "Cafe ABC" }) };
+      },
+    },
+  };
+  const { requestTelegramProvider } = await import("../src/telegram/agent/provider_client.mjs");
+  const response = await requestTelegramProvider({ fetch: async () => { throw new Error("unexpected fetch"); } }, provider, [
+    { role: "system", content: "Return only JSON for the finance draft." },
+    { role: "user", content: [{ type: "text", text: "Parse this" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,FAKE" } }] },
+  ], [], 10000, { responseFormat: { type: "json_object" } });
+  const data = await response.json();
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].image, "data:image/jpeg;base64,FAKE");
+  assert.equal(calls[1].image, undefined);
+  assert.match(calls[1].messages.at(-1).content, /45\.000 VND/);
+  assert.equal(JSON.parse(data.choices[0].message.content).amount, 45000);
 });
 
 test("Workers AI is primary and reports model agreement failures without exposing provider details", async () => {
@@ -242,4 +295,18 @@ test("Samsung parser uses Vision Router with live account IDs and emits classifi
   assert.match(systemPrompt, /acc-vcb-digi/);
   assert.match(systemPrompt, /Vcb Digi/);
   assert.match(systemPrompt, /"vd" -> "Vcb Digi"/);
+});
+
+test("Samsung parser extracts one valid JSON object from provider commentary and code fences", async () => {
+  const parser = createSamsungParser({
+    loadContext: async () => ({ accounts: [], aliases: [] }),
+    visionRouter: {
+      callWithFallback: async () => ({
+        data: { choices: [{ message: { content: 'Kết quả OCR:\n```json\n{"kind":"transaction","amount":18000,"confidence":0.92,"account_name":null}\n```' } }] },
+      }),
+    },
+  });
+  const draft = await parser({}, { text: "bill", imageBase64: "FAKE" });
+  assert.equal(draft.amount, 18000);
+  assert.equal(draft.confidence, 0.92);
 });

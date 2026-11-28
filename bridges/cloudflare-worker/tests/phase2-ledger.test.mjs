@@ -111,7 +111,7 @@ test("Samsung provider failures return compact errors without provider content o
   assert.deepEqual(response, { error: "Tất cả AI provider đều lỗi (mistral:503)." });
   assert.ok(!JSON.stringify(response).includes("private provider"));
   const invalid = await post("/webhook/samsung", { text: "fixture" }, 500);
-  assert.deepEqual(invalid, { error: "Provider returned an invalid draft" });
+  assert.deepEqual(invalid, { error: "Tất cả AI provider đều lỗi (mistral:invalid_json)." });
   assert.equal(stateFingerprint(db), before);
   assert.ok(!DB.log.some((entry) => entry.write));
   assert.equal(network.calls.length, 2);
