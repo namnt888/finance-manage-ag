@@ -32,11 +32,18 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
         Array.isArray(m.supportedGenerationMethods) &&
         m.supportedGenerationMethods.includes("generateContent") &&
         /flash/i.test(m.name || "") &&
-        !/(tts|image|audio|lite|8b|exp|preview-0|omni|robotics|computer-use|2\.5-flash|2\.0-flash)/i.test(m.name || "")
+        !/(tts|image|audio|lite|8b|exp|preview-0|omni|robotics|computer-use)/i.test(m.name || "")
       )
       .map((m) => String(m.name).replace(/^models\//, ""))
       .sort((a, b) => {
-        const score = (id) => (/^gemini-3\.\d+-flash$/i.test(id) ? 5 : /gemini-3.*flash/i.test(id) ? 4 : /flash-latest/i.test(id) ? 3 : /flash/i.test(id) ? 2 : 1);
+        const score = (id) => (
+          /^gemini-3\.\d+-flash$/i.test(id) ? 6
+            : /gemini-3.*flash/i.test(id) ? 5
+              : /^gemini-2\.5-flash$/i.test(id) ? 4
+                : /2\.5-flash|flash-latest/i.test(id) ? 3
+                  : /2\.0-flash/i.test(id) ? 2
+                    : 1
+        );
         return score(b) - score(a) || b.localeCompare(a);
       });
     return flash.slice(0, 2);
@@ -96,21 +103,26 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
     });
     freeTool.sort((a, b) => {
       const score = (id) => {
-        if (/qwen.*(72b|32b|coder|3)|gemini|llama-3\.3|mistral|deepseek/i.test(id)) return 3;
+        if (/gemini|qwen.*(vl|72b|32b|coder|3)|llama-3\.3|mistral|deepseek/i.test(id)) return 3;
         if (/llama|gemma|stepfun|arcee/i.test(id)) return 2;
         return 1;
       };
       return score(b.id) - score(a.id);
     });
-    const picked = ["openrouter/free"];
+    const picked = hasImage ? [] : ["openrouter/free"];
     for (const m of freeTool) {
       if (m.id && !picked.includes(m.id) && !/gemma-4|ling-3/i.test(m.id)) {
         picked.push(m.id);
         if (picked.length >= 2) break;
       }
     }
+    if (hasImage && !picked.length) {
+      return ["google/gemini-2.0-flash-exp:free", "meta-llama/llama-3.2-11b-vision-instruct:free"];
+    }
     return picked;
   }
+
+  const VISION_ORDER = { gemini: 0, openrouter: 1, mistral: 2, github: 3, custom: 4 };
 
   async function buildTelegramProviderList(env, hasImage) {
     const providers = [];
@@ -120,56 +132,108 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
         const parsed = JSON.parse(settings.AI_PROVIDERS_JSON);
         if (Array.isArray(parsed)) {
           for (const p of parsed) {
-            if (p && p.key && p.url && p.model) providers.push(p);
+            if (p && p.key && p.url && p.model) {
+              const vision = Boolean(p.capabilities?.vision ?? p.vision);
+              providers.push({ ...p, capabilities: { text: true, vision } });
+            }
           }
         }
       } catch (e) {}
     }
     if (settings.AI_API_KEY && settings.AI_BASE_URL && settings.AI_MODEL) {
-      providers.push({ name: "custom", url: settings.AI_BASE_URL.trim(), key: settings.AI_API_KEY.trim(), model: settings.AI_MODEL.trim() });
+      providers.push({
+        name: "custom",
+        url: settings.AI_BASE_URL.trim(),
+        key: settings.AI_API_KEY.trim(),
+        model: settings.AI_MODEL.trim(),
+        capabilities: { text: true, vision: /vision|vl|pixtral|gemini|gpt-4o|claude/i.test(settings.AI_MODEL) },
+      });
     }
-    if (settings.GROQ_API_KEY) {
+    if (!hasImage && settings.GROQ_API_KEY) {
       const key = settings.GROQ_API_KEY.trim();
       const models = settings.GROQ_MODEL
         ? [settings.GROQ_MODEL.trim()]
         : await discoverGroqModels(key);
       for (const m of (models.length ? models : ["llama-3.3-70b-versatile"])) {
-        providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key, model: m });
+        providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key, model: m, capabilities: { text: true, vision: false } });
       }
     }
     if (settings.MISTRAL_API_KEY) {
-      providers.push({ name: "mistral", url: "https://api.mistral.ai/v1/chat/completions", key: settings.MISTRAL_API_KEY.trim(), model: (settings.MISTRAL_MODEL || (hasImage ? "pixtral-12b-2409" : "mistral-small-latest")).trim() });
+      const model = (settings.MISTRAL_MODEL || (hasImage ? "pixtral-12b-2409" : "mistral-small-latest")).trim();
+      providers.push({
+        name: "mistral",
+        url: "https://api.mistral.ai/v1/chat/completions",
+        key: settings.MISTRAL_API_KEY.trim(),
+        model,
+        capabilities: { text: true, vision: true },
+      });
     }
-    if (settings.DEEPSEEK_API_KEY) {
-      providers.push({ name: "deepseek", url: "https://api.deepseek.com/chat/completions", key: settings.DEEPSEEK_API_KEY.trim(), model: (settings.DEEPSEEK_MODEL || "deepseek-chat").trim() });
+    if (!hasImage && settings.DEEPSEEK_API_KEY) {
+      providers.push({
+        name: "deepseek",
+        url: "https://api.deepseek.com/chat/completions",
+        key: settings.DEEPSEEK_API_KEY.trim(),
+        model: (settings.DEEPSEEK_MODEL || "deepseek-chat").trim(),
+        capabilities: { text: true, vision: false },
+      });
     }
     if (settings.GITHUB_TOKEN) {
-      providers.push({ name: "github", url: "https://models.github.ai/inference/chat/completions", key: settings.GITHUB_TOKEN.trim(), model: (settings.GITHUB_MODEL || "openai/gpt-4o-mini").trim() });
+      const model = (settings.GITHUB_MODEL || "openai/gpt-4o-mini").trim();
+      providers.push({
+        name: "github",
+        url: "https://models.github.ai/inference/chat/completions",
+        key: settings.GITHUB_TOKEN.trim(),
+        model,
+        capabilities: { text: true, vision: /gpt-4o|gpt-4\.1|gemini|claude/i.test(model) },
+      });
     }
     if (settings.GEMINI_API_KEY) {
       const key = settings.GEMINI_API_KEY.trim();
       const models = settings.GEMINI_MODEL
         ? [settings.GEMINI_MODEL.trim()]
         : await discoverGeminiModels(key);
-      for (const m of (models.length ? models : ["gemini-3.8-flash"])) {
-        providers.push({ name: "gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key, model: m });
+      for (const m of (models.length ? models : ["gemini-2.5-flash", "gemini-2.0-flash"])) {
+        providers.push({
+          name: "gemini",
+          url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+          key,
+          model: m,
+          capabilities: { text: true, vision: true },
+        });
       }
     }
     if (settings.OPENROUTER_API_KEY) {
       const orKey = settings.OPENROUTER_API_KEY.trim();
       const liveFree = await discoverOpenRouterFreeModels(hasImage);
       for (const m of liveFree) {
-        providers.push({ name: "openrouter", url: "https://openrouter.ai/api/v1/chat/completions", key: orKey, model: m });
+        providers.push({
+          name: "openrouter",
+          url: "https://openrouter.ai/api/v1/chat/completions",
+          key: orKey,
+          model: m,
+          capabilities: { text: true, vision: Boolean(hasImage) },
+        });
       }
     }
-    if (settings.NVIDIA_API_KEY) {
+    if (!hasImage && settings.NVIDIA_API_KEY) {
       const key = settings.NVIDIA_API_KEY.trim();
       const models = settings.NVIDIA_MODEL
         ? [settings.NVIDIA_MODEL.trim()]
         : await discoverNvidiaModels(key);
       for (const m of (models.length ? models : ["meta/llama-3.3-70b-instruct"])) {
-        providers.push({ name: "nvidia", url: "https://integrate.api.nvidia.com/v1/chat/completions", key, model: m });
+        providers.push({
+          name: "nvidia",
+          url: "https://integrate.api.nvidia.com/v1/chat/completions",
+          key,
+          model: m,
+          capabilities: { text: true, vision: false },
+        });
       }
+    }
+    if (hasImage) {
+      return providers
+        .filter((p) => p.capabilities?.vision === true)
+        .sort((a, b) => (VISION_ORDER[a.name] ?? 10) - (VISION_ORDER[b.name] ?? 10));
     }
     return providers;
   }

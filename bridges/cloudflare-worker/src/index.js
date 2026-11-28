@@ -31,7 +31,7 @@ import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
 import { publicErrorMessage } from "./core/errors.mjs";
 import { createBridgeObserver } from "./core/observability.mjs";
 import { createSamsungParser } from "./samsung/parser.mjs";
-import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs";
+import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs"; import { createVisionRouter } from "./vision/router.mjs";
 import { createTelegramClient } from "./telegram/client.mjs";
 import { createTelegramSessions } from "./telegram/sessions.mjs";
 import { fmtVnd } from "./telegram/formatters.mjs";
@@ -70,7 +70,7 @@ import { assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
 const BRIDGE_TOOLS = createBaseBridgeTools();
 const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => registryFingerprint(BRIDGE_TOOLS) });
 const fetchApi = (...args) => globalThis.fetch(...args);
-const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi, config });
+const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi, config }); const visionRouter = createVisionRouter({ fetch: fetchApi, buildTelegramProviderList });
 const { tgApi, sendTgText, editTgText } = createTelegramClient({ fetch: fetchApi, config });
 const { loadTgSession, saveTgSession, getRecentChatRows } = createTelegramSessions({ queryNeon, queryPrimary }); const { claim: claimTgUpdate, complete: completeTgUpdate, release: releaseTgUpdate } = createTelegramUpdateClaims({ queryPrimary });
 const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
@@ -177,7 +177,7 @@ const { handleSettings, handleNotifyTelegram, handleTelegramWebhookAdmin } = cre
 const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
 const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
-const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config });
+const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config, visionRouter });
 const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: createSamsungParser({ fetch: fetchApi, config }) });
 
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
