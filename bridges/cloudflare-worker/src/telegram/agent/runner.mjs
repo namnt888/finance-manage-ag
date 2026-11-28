@@ -5,7 +5,7 @@
  * Invariants: Ledger calls are unconfirmed previews; provider failure is rendered by the caller without raw payloads.
  */
 import { foldVietnameseText } from "../../core/text.mjs";
-import { publicErrorMessage } from "../../core/errors.mjs";
+import { PublicError, publicErrorMessage } from "../../core/errors.mjs";
 import { compactToolOutputForTelegram, extractRateLimitRemaining, formatTelegramTelemetryFooter,
   extractWriteReceipts, formatCompactWriteSummary } from "../formatters.mjs";
 import { sanitizeTelegramTxnDraft, buildDraftPreviewResult } from "../drafts.mjs";
@@ -218,6 +218,9 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
     ]);
     const { aliases, accounts, people, categories } = catalog;
     if (!providers.length) {
+      if (imageUrl) {
+        throw new PublicError("Không có provider vision nào khả dụng. Hãy kiểm tra GEMINI_API_KEY, OPENROUTER_API_KEY hoặc MISTRAL_API_KEY.");
+      }
       throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY / NVIDIA_API_KEY).");
     }
     const aliasSection = aliases.length
@@ -256,15 +259,21 @@ Quy tắc:
     const guardrailCtx = { userText: text, hasImage: Boolean(imageUrl), accounts, people, aliases };
 
     const requireTool = Boolean(imageUrl) || needsToolGrounding(text);
+    const triedProviders = [];
     for (const provider of providers) {
       if (deadline - Date.now() < 2000) {
         break;
       }
+      triedProviders.push(provider.name);
       try {
         return await runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool, { deadline, onStage, guardrailCtx });
       } catch {
         // Continue to the next configured provider without exposing upstream error details.
       }
+    }
+    if (imageUrl) {
+      const tried = [...new Set(triedProviders)].join(" → ") || "none";
+      throw new PublicError(`Không provider vision nào đọc được ảnh lúc này (đã thử: ${tried}). Kiểm tra GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`);
     }
     throw new Error(`Tất cả ${providers.length} AI provider đều lỗi.`);
   }

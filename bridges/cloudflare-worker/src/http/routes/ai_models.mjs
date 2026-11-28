@@ -4,7 +4,7 @@
  * Dependencies: Injected fetch and per-request provider configuration.
  * Invariants: No finance or ledger calls; existing authentication and model ordering are preserved.
  */
-export function createAiModelsRoute({ fetch: fetchApi, config }) {
+export function createAiModelsRoute({ fetch: fetchApi, config, visionRouter = null }) {
   const getModels = (url, options = {}) => fetchApi(url, { ...options, signal: AbortSignal.timeout(10000) })
     .then((response) => response.json())
     .catch((error) => ({
@@ -21,6 +21,10 @@ export function createAiModelsRoute({ fetch: fetchApi, config }) {
     const bridgeToken = config.bridgeToken(env);
     if (bridgeToken && token !== bridgeToken) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: cors });
+    }
+    if (url.searchParams.get("capability") === "vision" && visionRouter) {
+      const capabilities = await visionRouter.inspectCapabilities(env);
+      return new Response(JSON.stringify(capabilities, null, 2), { headers: { ...cors, "Content-Type": "application/json" } });
     }
     const settings = config.ai(env);
     const out = {};

@@ -1,0 +1,141 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createProviderCatalog } from "../src/telegram/agent/provider_catalog.mjs";
+import { createVisionRouter } from "../src/vision/router.mjs";
+import { createAiModelsRoute } from "../src/http/routes/ai_models.mjs";
+import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
+import { PublicError } from "../src/core/errors.mjs";
+
+const ALL_KEYS_ENV = {
+  BRIDGE_API_TOKEN: "test-bridge-token",
+  DEEPSEEK_API_KEY: "sk-deepseek-secret",
+  GROQ_API_KEY: "gsk-groq-secret",
+  NVIDIA_API_KEY: "nvapi-secret",
+  MISTRAL_API_KEY: "mistral-secret",
+  OPENROUTER_API_KEY: "or-secret",
+  GEMINI_API_KEY: "gemini-secret",
+};
+
+test("provider_catalog keeps gemini-2.5-flash/2.0-flash, filters out text-only providers for images, and orders Gemini -> OpenRouter -> Mistral", async () => {
+  const fetchMock = async (url) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) {
+      return new Response(JSON.stringify({
+        models: [
+          { name: "models/gemini-2.0-flash", supportedGenerationMethods: ["generateContent"] },
+          { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+          { name: "models/gemini-2.5-flash-tts", supportedGenerationMethods: ["generateContent"] },
+        ],
+      }), { status: 200 });
+    }
+    if (String(url).includes("openrouter.ai")) {
+      return new Response(JSON.stringify({
+        data: [
+          { id: "deepseek/deepseek-chat:free", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"], architecture: { input_modalities: ["text"] } },
+          { id: "qwen/qwen2.5-vl-72b-instruct:free", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"], architecture: { input_modalities: ["text", "image"] } },
+        ],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const visionList = await buildTelegramProviderList(ALL_KEYS_ENV, true);
+
+  assert.ok(visionList.length >= 4);
+  const names = visionList.map((p) => p.name);
+  assert.ok(!names.includes("deepseek"), "deepseek must never receive images");
+  assert.ok(!names.includes("groq"), "groq must never receive images");
+  assert.ok(!names.includes("nvidia"), "nvidia must never receive images");
+  assert.deepEqual([...new Set(names)], ["gemini", "openrouter", "mistral"]);
+  assert.equal(visionList[0].name, "gemini");
+  assert.equal(visionList[0].model, "gemini-2.5-flash");
+  assert.equal(visionList[1].model, "gemini-2.0-flash");
+  assert.equal(visionList.find((p) => p.name === "openrouter").model, "qwen/qwen2.5-vl-72b-instruct:free");
+  assert.equal(visionList.find((p) => p.name === "mistral").model, "pixtral-12b-2409");
+});
+
+test("provider_catalog falls back to real Gemini flash models when discovery fails", async () => {
+  const fetchMock = async () => new Response("error", { status: 503 });
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const visionList = await buildTelegramProviderList({ GEMINI_API_KEY: "gemini-secret" }, true);
+  assert.deepEqual(visionList.map((p) => p.model), ["gemini-2.5-flash", "gemini-2.0-flash"]);
+});
+
+test("visionRouter falls back Gemini -> OpenRouter on HTTP 429 and never leaks keys or images in attempts", async () => {
+  const calledUrls = [];
+  const fetchMock = async (url) => {
+    const s = String(url);
+    if (s.includes("v1beta/models?")) return new Response("err", { status: 500 });
+    if (s.includes("openrouter.ai/api/v1/models")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    calledUrls.push(s);
+    if (s.includes("generativelanguage.googleapis.com")) {
+      return new Response(JSON.stringify({ error: "quota exceeded" }), { status: 429 });
+    }
+    if (s.includes("openrouter.ai/api/v1/chat/completions")) {
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: "{\"amount\":45000}" } }],
+      }), { status: 200 });
+    }
+    return new Response("unexpected", { status: 500 });
+  };
+
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+
+  const out = await router.callWithFallback(
+    {
+      DEEPSEEK_API_KEY: "sk-deepseek-secret",
+      GROQ_API_KEY: "gsk-groq-secret",
+      GEMINI_API_KEY: "gemini-secret",
+      OPENROUTER_API_KEY: "or-secret",
+      MISTRAL_API_KEY: "mistral-secret",
+    },
+    {
+      hasImage: true,
+      messages: [
+        { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/jpeg;base64,FAKE_IMG_DATA" } }] },
+      ],
+    },
+  );
+
+  assert.equal(out.provider.name, "openrouter");
+  assert.ok(calledUrls.every((u) => !u.includes("deepseek") && !u.includes("groq")));
+  const attemptsJson = JSON.stringify(out.attempts);
+  assert.ok(!attemptsJson.includes("FAKE_IMG_DATA"));
+  assert.ok(!attemptsJson.includes("gemini-secret"));
+  assert.ok(!attemptsJson.includes("or-secret"));
+  assert.equal(out.attempts.at(-1).ok, true);
+});
+
+test("visionRouter throws clear PublicError when only text-only providers are configured for an image", async () => {
+  const fetchMock = async () => new Response(JSON.stringify({ data: [] }), { status: 200 });
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+
+  await assert.rejects(
+    () => router.callWithFallback(
+      { DEEPSEEK_API_KEY: "sk-deepseek", GROQ_API_KEY: "gsk-groq" },
+      { hasImage: true, messages: [{ role: "user", content: "hi" }] },
+    ),
+    (err) => err instanceof PublicError && /Không có provider vision nào khả dụng/i.test(err.message),
+  );
+});
+
+test("GET /api/ai-models?capability=vision returns ordered vision providers without leaking keys", async () => {
+  const fetchMock = async () => new Response(JSON.stringify({ data: [], models: [] }), { status: 200 });
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const visionRouter = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+  const handleAiModels = createAiModelsRoute({ fetch: fetchMock, config, visionRouter });
+
+  const url = new URL("https://bridge.test/api/ai-models?capability=vision");
+  const req = new Request(url, { headers: { "X-Bridge-Token": "test-bridge-token" } });
+  const res = await handleAiModels(req, ALL_KEYS_ENV, url, {});
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.ok(!raw.includes("gemini-secret"));
+  assert.ok(!raw.includes("or-secret"));
+  assert.ok(!raw.includes("mistral-secret"));
+  const body = JSON.parse(raw);
+  assert.equal(body.capability_filter, "vision");
+  assert.deepEqual([...new Set(body.vision_providers.map((p) => p.name))], ["gemini", "openrouter", "mistral"]);
+});

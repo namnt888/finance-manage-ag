@@ -283,12 +283,14 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         } catch (agentErr) {
           observer.failure({ route: "telegram", operation: "telegram_agent", phase: "agent", error: agentErr, startedAt: agentStartedAt });
           agentOut = {
-            text: [
-              "⚠️ *AI Agent đang tạm quá tải.*",
-              "• Dữ liệu Live DB không thay đổi.",
-              "• Dùng lệnh 0-token: `/batch <tên thẻ>`, `/autopay`, `/balance <tên>`, `/undo`.",
-              "• Nếu cần nhập giao dịch, gửi lại nội dung ngắn gọn sau vài giây.",
-            ].join("\n"),
+            text: agentErr instanceof PublicError
+              ? `⚠️ ${agentErr.message}\n• Dữ liệu Live DB không thay đổi.`
+              : [
+                "⚠️ *AI Agent đang tạm quá tải.*",
+                "• Dữ liệu Live DB không thay đổi.",
+                "• Dùng lệnh 0-token: `/batch <tên thẻ>`, `/autopay`, `/balance <tên>`, `/undo`.",
+                "• Nếu cần nhập giao dịch, gửi lại nội dung ngắn gọn sau vài giây.",
+              ].join("\n"),
             pendingAction: null,
             replyMarkup: null,
           };
