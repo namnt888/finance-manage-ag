@@ -14,7 +14,7 @@ export function installFetchRecorder(routes = []) {
     const call = { url, method, body, host: new URL(url).host, redirect: init.redirect };
     calls.push(call);
     for (const route of routes) {
-      if (route.match(call)) return await route.respond(call, calls.length);
+      if (route.match(call)) return await route.respond(call, calls.length, init);
     }
     throw new Error(`Unexpected outbound fetch during test: ${method} ${url}`);
   };
