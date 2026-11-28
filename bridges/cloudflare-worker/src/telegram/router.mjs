@@ -10,49 +10,65 @@ import { fmtVnd } from "./formatters.mjs";
 import { approvalButtons, approvalPrefixes, cascadePreviewText, reviewedTransferText } from "./drafts.mjs";
 
 const MAX_TELEGRAM_PHOTO_BYTES = 20 * 1024 * 1024;
-const PHOTO_DOWNLOAD_ERROR = "Không tải được ảnh Telegram. Hãy gửi lại sau vài giây, ưu tiên dạng Ảnh/Photo đã nén.";
 const PHOTO_TOO_LARGE = "Ảnh Telegram vượt giới hạn 20 MiB; hãy gửi ảnh nhỏ hơn.";
 
-async function fetchTelegramImage(fetchApi, url, options) {
+function photoStageError(stage, status = null) {
+  const suffix = status ? `${stage} HTTP ${status}` : stage;
+  return new PublicError(`Không tải được ảnh Telegram (${suffix}). Hãy gửi lại sau vài giây, ưu tiên dạng Ảnh/Photo đã nén.`);
+}
+
+async function fetchTelegramImage(fetchApi, url, { stage, timeoutMs }) {
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await fetchApi(url, options);
+      const response = await fetchApi(url, {
+        redirect: "follow",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
       if (response.ok || (response.status < 500 && response.status !== 429)) return response;
-      lastError = new PublicError(PHOTO_DOWNLOAD_ERROR);
+      lastError = photoStageError(stage, response.status);
     } catch (error) {
-      lastError = error;
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      lastError = photoStageError(`${stage}_${timedOut ? "timeout" : "network"}`);
     }
   }
-  throw lastError || new PublicError(PHOTO_DOWNLOAD_ERROR);
+  throw lastError || photoStageError(stage);
 }
 
 function telegramImageFile(msg) {
   const photo = Array.isArray(msg?.photo) && msg.photo.length ? msg.photo[msg.photo.length - 1] : null;
-  const document = msg?.document && /^image\/(?:jpeg|jpg|png|webp)$/i.test(String(msg.document.mime_type || ""))
-    ? msg.document : null;
-  return photo || document;
+  const document = msg?.document;
+  const mime = String(document?.mime_type || "").toLowerCase();
+  const filename = String(document?.file_name || "").toLowerCase();
+  const imageDocument = document && (mime.startsWith("image/") || /\.(?:jpe?g|png|webp)$/i.test(filename))
+    ? document : null;
+  return photo || imageDocument;
 }
 
 async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
   try {
-    if (!botToken || typeof photo?.file_id !== "string" || !photo.file_id) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    if (!botToken || typeof photo?.file_id !== "string" || !photo.file_id) throw photoStageError("metadata_config");
     if (Number(photo.file_size) > MAX_TELEGRAM_PHOTO_BYTES) throw new PublicError(PHOTO_TOO_LARGE);
-    const options = { redirect: "error", signal: AbortSignal.timeout(10000) };
-    const metadata = await fetchTelegramImage(fetchApi, `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(photo.file_id)}`, options);
-    if (!metadata.ok) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    const metadata = await fetchTelegramImage(
+      fetchApi,
+      `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(photo.file_id)}`,
+      { stage: "metadata", timeoutMs: 7000 },
+    );
+    if (!metadata.ok) throw photoStageError("metadata", metadata.status);
     const data = await metadata.json();
     const file = data?.result;
     const path = file?.file_path;
     if (!data?.ok || typeof path !== "string" || !/^[A-Za-z0-9_./-]+$/.test(path)
         || path.split("/").some((part) => !part || part === "." || part === "..")) {
-      throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+      throw photoStageError("metadata_path");
     }
     if (Number(file.file_size) > MAX_TELEGRAM_PHOTO_BYTES) throw new PublicError(PHOTO_TOO_LARGE);
-    const image = await fetchTelegramImage(fetchApi, `https://api.telegram.org/file/bot${botToken}/${path}`, {
-      redirect: "error", signal: AbortSignal.timeout(10000),
-    });
-    if (!image.ok || !image.body) throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    const image = await fetchTelegramImage(
+      fetchApi,
+      `https://api.telegram.org/file/bot${botToken}/${path}`,
+      { stage: "file_download", timeoutMs: 10000 },
+    );
+    if (!image.ok || !image.body) throw photoStageError("file_download", image.status || null);
     if (Number(image.headers.get("content-length")) > MAX_TELEGRAM_PHOTO_BYTES) {
       await image.body.cancel();
       throw new PublicError(PHOTO_TOO_LARGE);
@@ -86,11 +102,13 @@ async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
     const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => signature[i] === v);
     const webp = [0x52, 0x49, 0x46, 0x46].every((v, i) => signature[i] === v)
       && [0x57, 0x45, 0x42, 0x50].every((v, i) => signature[i + 8] === v);
-    if (!jpeg && !png && !webp) throw new PublicError("Ảnh Telegram không hợp lệ hoặc không hỗ trợ.");
+    if (!jpeg && !png && !webp) {
+      throw new PublicError("Ảnh Telegram không phải JPEG/PNG/WebP. Hãy gửi lại ảnh đã nén dưới dạng Ảnh/Photo.");
+    }
     return `data:image/${jpeg ? "jpeg" : png ? "png" : "webp"};base64,${encoded.join("")}`;
   } catch (error) {
     if (error instanceof PublicError) throw error;
-    throw new PublicError(PHOTO_DOWNLOAD_ERROR);
+    throw photoStageError("decode");
   }
 }
 

@@ -170,7 +170,7 @@ for (const [mime, signature] of [
   assert.deepEqual(Buffer.from(image.split(",")[1], "base64"), Buffer.from(bytes));
   assert.ok(!providerCalls[0].body.includes(env.TELEGRAM_BOT_TOKEN));
   assert.ok(!providerCalls[0].body.includes("photos/file_0.jpg"));
-  assert.ok(network.calls.filter((call) => isTelegramCall(call) && !call.body).every((call) => call.redirect === "error"));
+  assert.ok(network.calls.filter((call) => isTelegramCall(call) && !call.body).every((call) => call.redirect === "follow"));
   assert.deepEqual(nonSessionWrites(DB), []);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
 });
@@ -198,6 +198,32 @@ test("Telegram image documents use structured vision parsing and ask for an acco
   assert.ok(reply.reply_markup.inline_keyboard.flat().some((button) => button.callback_data?.startsWith("draft_acc:")));
   assert.deepEqual(nonSessionWrites(DB), []);
   assert.deepEqual(db.prepare("SELECT * FROM transactions ORDER BY id").all(), beforeTransactions);
+});
+
+test("Telegram getFile retries transient metadata failures with a fresh abort signal", async (t) => {
+  const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const signals = [];
+  let metadataAttempts = 0;
+  const routes = [
+    { match: (call) => isTelegramCall(call) && call.url.includes("/getFile?"),
+      respond: (_call, _callNumber, options) => {
+        signals.push(options.signal);
+        metadataAttempts++;
+        if (metadataAttempts === 1) throw new DOMException("temporary timeout", "TimeoutError");
+        return Response.json({ ok: true, result: { file_path: "photos/retried.jpg", file_size: bytes.length } });
+      } },
+    { match: (call) => isTelegramCall(call) && call.url.includes("/file/bot"), respond: () => new Response(bytes) },
+    providerImageDraft(),
+  ];
+  const { network, post } = await fixture(t, routes);
+  await post("/webhook/telegram", { message: { message_id: 78, chat: { id: chat }, caption: "Bill",
+    photo: [{ file_id: "fixture-photo", file_size: bytes.length }] } });
+
+  assert.equal(metadataAttempts, 2);
+  assert.equal(signals.length, 2);
+  assert.notEqual(signals[0], signals[1]);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  assert.equal(network.calls.filter(isProviderCall).length, 1);
 });
 
 for (const mode of ["metadata", "unsafe_path", "too_large", "oversized_header", "oversized_stream", "invalid_image", "network"]) {
