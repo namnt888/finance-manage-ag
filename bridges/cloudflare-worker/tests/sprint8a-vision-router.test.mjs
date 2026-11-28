@@ -231,11 +231,46 @@ test("Workers AI structured vision reads the image without a system prompt, then
   assert.ok(!calls[0].input.messages, "the vision step must use a plain prompt, not chat messages");
   assert.equal(typeof calls[0].input.prompt, "string");
   assert.notEqual(calls[1].model, calls[0].model, "JSON conversion must use a text model");
+  assert.equal(calls[1].model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
   assert.equal(calls[1].input.image, undefined);
   assert.equal(calls[1].input.messages[0].role, "system");
   assert.match(calls[1].input.messages[0].content, /Catalog: Vcb Digi/);
   assert.match(calls[1].input.messages.at(-1).content, /HM CON LAI: 29,477,413 VND/);
   assert.equal(JSON.parse(data.choices[0].message.content).amount, 18000);
+});
+
+test("Workers AI skips a retired JSON model and reports a safe error code when every model fails", async () => {
+  const retired = "5028: @cf/meta/llama-3.3-70b-instruct-fp8-fast was deprecated on 2026-05-30. PRIVATE_DETAIL";
+  const draft = { kind: "transaction", amount: 18000, type: "expense" };
+  const makeProvider = (textBehaviour) => ({
+    name: "cloudflare",
+    model: "@cf/meta/llama-3.2-11b-vision-instruct",
+    transport: "workers-ai",
+    capabilities: { text: true, vision: true },
+    binding: {
+      run: async (model, input) => {
+        if (input.image) return { response: "PS: -18,000 VND" };
+        return textBehaviour(model);
+      },
+    },
+  });
+  const messages = [
+    { role: "system", content: "Return JSON." },
+    { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,FAKE" } }] },
+  ];
+  const { requestTelegramProvider } = await import("../src/telegram/agent/provider_client.mjs");
+  const noFetch = async () => { throw new Error("unexpected fetch"); };
+
+  const recovered = await requestTelegramProvider({ fetch: noFetch }, makeProvider((model) => {
+    if (model.includes("70b")) throw new Error(retired);
+    return { choices: [{ message: { content: JSON.stringify(draft) } }] };
+  }), messages, null, 10000, { responseFormat: { type: "json_object" } });
+  assert.equal(JSON.parse((await recovered.json()).choices[0].message.content).amount, 18000);
+
+  await assert.rejects(
+    () => requestTelegramProvider({ fetch: noFetch }, makeProvider(() => { throw new Error(retired); }), messages, null, 10000, { responseFormat: { type: "json_object" } }),
+    (error) => error.providerStatus === "ai_error_5028" && !error.message.includes("PRIVATE_DETAIL"),
+  );
 });
 
 test("Workers AI is primary and reports model agreement failures without exposing provider details", async () => {
