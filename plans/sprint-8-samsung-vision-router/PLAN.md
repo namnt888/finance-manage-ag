@@ -117,6 +117,6 @@ sequenceDiagram
 - `http/routes/*` không chứa SQL; mỗi module 1 public export + header Purpose/Owns/Dependencies/Invariants.
 
 ## 4. Quyết định đã chốt
-1. ✅ 2026-11-28: chọn **A. Cloudflare Workers AI** làm provider bổ sung vì dùng chung nền tảng Worker, không quản lý PAT/API key; thứ tự vision `Gemini → Cloudflare Workers AI → OpenRouter free → Mistral`; text-only vẫn `DeepSeek → Groq`.
+1. ✅ 2026-11-28: chọn **A. Cloudflare Workers AI** làm provider chính cho ảnh vì dùng chung nền tảng Worker, không quản lý PAT/API key; thứ tự vision `Cloudflare Workers AI → Gemini → OpenRouter free → Mistral`; text-only vẫn `DeepSeek → Groq`. Model Meta phải được user submit prompt `agree` một lần sau khi chấp nhận License/AUP.
 2. ✅ Không auto-trigger từ noti: bạn **tự capture + crop + share ảnh** vào Telegram Bot (hoặc share target HTTP Shortcuts). Luôn preview, không tự ghi.
 3. ✅ Ảnh số dư **chỉ đối soát**: khớp → báo OK; lệch → gợi ý nguyên nhân + nút nháp giao dịch bù (preview `confirm=false`).

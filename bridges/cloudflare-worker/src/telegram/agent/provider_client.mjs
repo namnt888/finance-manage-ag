@@ -35,6 +35,14 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs) {
       provider.binding.run(provider.model, toWorkersAiInput(messages, tools)),
       timeout,
     ]);
+  } catch (error) {
+    const needsAgreement = /model agreement|submit\s+(?:the\s+)?prompt\s+['“]?agree|license.*prior to using/i.test(String(error?.message || ""));
+    if (needsAgreement) {
+      const agreementError = new Error("Workers AI model agreement required");
+      agreementError.providerStatus = "license_required";
+      throw agreementError;
+    }
+    throw error;
   } finally {
     clearTimeout(timeoutId);
   }

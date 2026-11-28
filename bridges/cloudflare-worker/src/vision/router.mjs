@@ -1,6 +1,6 @@
 /**
  * Purpose: Route text and image AI requests across configured providers with capability filtering and fallback.
- * Owns: Capability-based provider selection, ordered vision fallback (Gemini -> Cloudflare -> OpenRouter -> Mistral), and bounded timeouts.
+ * Owns: Capability-based provider selection, ordered vision fallback (Cloudflare -> Gemini -> OpenRouter -> Mistral), and bounded timeouts.
  * Dependencies: Injected fetch, buildTelegramProviderList, and core PublicError.
  * Invariants: Image payloads are never sent to text-only providers; logs/attempts never include images, card numbers, or API keys.
  */
@@ -8,8 +8,8 @@ import { PublicError } from "../core/errors.mjs";
 import { requestTelegramProvider } from "../telegram/agent/provider_client.mjs";
 
 const VISION_PRIORITY = {
-  gemini: 0,
-  cloudflare: 1,
+  cloudflare: 0,
+  gemini: 1,
   openrouter: 2,
   mistral: 3,
   github: 4,
@@ -43,7 +43,7 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
     });
     return {
       capability_filter: "vision",
-      vision_order: ["gemini", "cloudflare", "openrouter", "mistral"],
+      vision_order: ["cloudflare", "gemini", "openrouter", "mistral"],
       vision_providers: visionList.map(summarize),
       text_provider_count: textList.length,
     };
@@ -110,16 +110,19 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
           name: provider.name,
           model: provider.model,
           ok: false,
-          status: timedOut ? "timeout" : "network_error",
+          status: err?.providerStatus || (timedOut ? "timeout" : "network_error"),
           latency_ms: Date.now() - startedAt,
         });
       }
     }
 
     const tried = attempts.map((a) => `${a.name}:${a.status}`).join(", ") || "none";
+    const needsAgreement = attempts.some((attempt) => attempt.name === "cloudflare" && attempt.status === "license_required");
     throw new PublicError(
       hasImage
-        ? `Không provider vision nào đọc được ảnh lúc này (${tried}). Kiểm tra Workers AI binding AI / GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`
+        ? needsAgreement
+          ? `Workers AI chưa sẵn sàng (${tried}). Model Meta yêu cầu bạn submit the prompt 'agree' một lần sau khi đọc License/AUP, rồi gửi lại ảnh; DB chưa thay đổi.`
+          : `Không provider vision nào đọc được ảnh lúc này (${tried}). Kiểm tra Workers AI binding AI / GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`
         : `Tất cả AI provider đều lỗi (${tried}).`,
     );
   }
