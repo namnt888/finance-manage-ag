@@ -131,6 +131,15 @@ function providerTool(name, args) {
   };
 }
 
+function providerImageDraft(args = sample) {
+  return {
+    match: (call) => call.host === "api.mistral.ai",
+    respond: () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({
+      kind: "transaction", confidence: 0.96, matched_account_id: "f1000000-0000-4000-8000-000000000001", ...args,
+    }) } }] }),
+  };
+}
+
 for (const [mime, signature] of [
   ["jpeg", [0xff, 0xd8, 0xff, 0xe0]],
   ["png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
@@ -147,7 +156,7 @@ for (const [mime, signature] of [
         controller.enqueue(bytes.slice(7));
         controller.close();
       } })) },
-    providerTool("submit_finance_transaction", sample),
+    providerImageDraft(),
   ];
   const { db, DB, env, network, post } = await fixture(t, routes);
   const before = db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
@@ -164,6 +173,31 @@ for (const [mime, signature] of [
   assert.ok(network.calls.filter((call) => isTelegramCall(call) && !call.body).every((call) => call.redirect === "error"));
   assert.deepEqual(nonSessionWrites(DB), []);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
+});
+
+test("Telegram image documents use structured vision parsing and ask for an account when OCR has no match", async (t) => {
+  const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const routes = [
+    { match: (call) => isTelegramCall(call) && call.url.includes("/getFile?"),
+      respond: () => Response.json({ ok: true, result: { file_path: "documents/file_1.png", file_size: bytes.length } }) },
+    { match: (call) => isTelegramCall(call) && call.url.includes("/file/bot"), respond: () => new Response(bytes) },
+    { match: (call) => isProviderCall(call), respond: () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({
+      kind: "transaction", amount: 123, type: "expense", account_name: null, matched_account_id: null,
+      category_name: "Uncategorized", confidence: 0.96, notes: "receipt without visible account",
+    }) } }] }) },
+  ];
+  const { db, DB, network, post } = await fixture(t, routes);
+  const beforeTransactions = db.prepare("SELECT * FROM transactions ORDER BY id").all();
+  await post("/webhook/telegram", { message: { message_id: 78, chat: { id: chat }, caption: "Bill",
+    document: { file_id: "fixture-document", file_size: bytes.length, mime_type: "image/png", file_name: "receipt.png" } } });
+
+  const providerCalls = network.calls.filter(isProviderCall);
+  assert.equal(providerCalls.length, 1, "structured image parsing must not require a second tool-calling round");
+  const reply = telegramPayloads(network).findLast((payload) => payload.method === "editMessageText");
+  assert.match(reply.text, /Xác nhận tài khoản\/thẻ/i);
+  assert.ok(reply.reply_markup.inline_keyboard.flat().some((button) => button.callback_data?.startsWith("draft_acc:")));
+  assert.deepEqual(nonSessionWrites(DB), []);
+  assert.deepEqual(db.prepare("SELECT * FROM transactions ORDER BY id").all(), beforeTransactions);
 });
 
 for (const mode of ["metadata", "unsafe_path", "too_large", "oversized_header", "oversized_stream", "invalid_image", "network"]) {

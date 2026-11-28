@@ -122,11 +122,21 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
     return picked;
   }
 
-  const VISION_ORDER = { gemini: 0, openrouter: 1, mistral: 2, github: 3, custom: 4 };
+  const CLOUDFLARE_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+  const VISION_ORDER = { gemini: 0, cloudflare: 1, openrouter: 2, mistral: 3, github: 4, custom: 5 };
 
   async function buildTelegramProviderList(env, hasImage) {
     const providers = [];
     const settings = config.ai(env);
+    if (hasImage && typeof settings.WORKERS_AI?.run === "function") {
+      providers.push({
+        name: "cloudflare",
+        model: CLOUDFLARE_VISION_MODEL,
+        transport: "workers-ai",
+        binding: settings.WORKERS_AI,
+        capabilities: { text: true, vision: true },
+      });
+    }
     if (settings.AI_PROVIDERS_JSON) {
       try {
         const parsed = JSON.parse(settings.AI_PROVIDERS_JSON);

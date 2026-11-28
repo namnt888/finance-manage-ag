@@ -1,6 +1,7 @@
 # Sprint 8 Plan — Vision Router + Samsung Noti/Ảnh → Telegram Preview 2 Chiều
 
-- **Branch:** `plan/sprint-8-samsung-vision-router` *(Draft — chờ review trước khi code 8A)*
+- **Branch:** Sprint 8A đã merge `main` qua `45a7f8a`; implementation tiếp theo đang ở `feat/sprint-8b-cloudflare-workers-ai` (chưa commit/push).
+- **Trạng thái 2026-11-28:** 8A baseline hoàn tất; provider bổ sung đã chọn **A. Cloudflare Workers AI**; parser Samsung đã chuyển sang Vision Router + Turso catalog. Còn thiếu picker low-confidence của 8B, toàn bộ 8C, và 8D/E2E/deploy.
 - **Trạng thái Sprint 7:** Code 7A/7B/7C đã live trên `main`. Phần GitHub PAT (`FINANCE_GITHUB_TOKEN` thiếu `Actions: Read and write` → `/exportbatch` HTTP 403) và gắn `BATCH_SHEET_GAS_URL` **tạm pending** phía user, không chặn Sprint 8.
 - **Mục tiêu:** Gửi ảnh chụp số dư / thông báo ngân hàng (Telegram hoặc Samsung Routine) → Bridge bóc tách bằng AI đa provider → Telegram hiện **thẻ preview `confirm=false`** với nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ` → chỉ ghi Turso khi bạn bấm xác nhận.
 
@@ -36,16 +37,17 @@ flowchart TD
 
   subgraph Providers["🤖 Provider (fallback theo thứ tự)"]
     P1["Gemini Flash (text+vision)"]
-    P2["OpenRouter free vision"]
-    P3["Mistral Pixtral (vision)"]
-    P4["DeepSeek / Groq (text-only)"]
+    P2["Cloudflare Workers AI (binding AI, vision)"]
+    P3["OpenRouter free vision"]
+    P4["Mistral Pixtral (vision)"]
+    P5["DeepSeek / Groq (text-only)"]
   end
 
   TGI --> WH
   SAM --> WH
   WH --> ROUTER
   CTX --> ROUTER
-  ROUTER --> P1 & P2 & P3 & P4
+  ROUTER --> P1 & P2 & P3 & P4 & P5
   ROUTER --> CLASS
   CLASS -->|transaction| DRAFT
   CLASS -->|balance_snapshot| TRACE
@@ -77,18 +79,19 @@ sequenceDiagram
 
 ## 2. Chia Phase
 
-### Phase 8A — Vision Router đa provider (sửa Telegram đọc ảnh)
-- Tạo `src/vision/router.mjs` (1 export `createVisionRouter`): danh sách provider có cờ `{ text: true, vision: true|false }`, timeout 10s/provider, tổng budget 20s, fallback theo thứ tự `Gemini → OpenRouter free vision → Mistral Pixtral`; text-only dùng thêm `DeepSeek → Groq`.
-- Sửa `discoverGeminiModels`: cho phép `2.5-flash`/`2.0-flash` làm fallback vision; ưu tiên model mới nhất còn `generateContent`.
-- Ảnh không bao giờ gửi tới provider text-only; log chỉ ghi `provider/model/latency`, **không** ghi ảnh hay key.
-- Telegram photo path (`telegram/router.mjs`) dùng router mới; lỗi trả 1 dòng rõ ràng ("Không provider vision nào khả dụng: kiểm tra GEMINI_API_KEY/OPENROUTER_API_KEY") thay vì lỗi chung.
-- Endpoint chẩn đoán `GET /api/ai-models?capability=vision` (cần bridge token) liệt kê provider vision khả dụng.
+### Phase 8A — Vision Router đa provider (đã merge `main`; provider A đang bổ sung trên branch 8B)
+- [x] Tạo `src/vision/router.mjs` với capability filter, timeout 10s/provider và tổng budget 20s.
+- [x] Sửa `discoverGeminiModels`; ảnh không đi tới DeepSeek/Groq text-only.
+- [x] Telegram photo path nhận provider lỗi rõ ràng; `/api/ai-models?capability=vision` hoạt động.
+- [x] Chọn provider A: `[ai] binding = "AI"` + `@cf/meta/llama-3.2-11b-vision-instruct`; thứ tự hiện tại `Gemini → Cloudflare Workers AI → OpenRouter → Mistral`.
+- [ ] Deploy và xác nhận một lần Meta license bằng prompt `agree` cho model Workers AI.
 
-### Phase 8B — Samsung parser dùng Router + context Turso
-- `samsung/parser.mjs` gọi Vision Router thay vì Mistral cứng.
-- Prompt nhận danh sách `accounts` active (tên + alias đã học qua `save_learned_alias`), **không** gửi số thẻ/STK.
-- Output thêm `kind: "transaction" | "balance_snapshot"`, `confidence`, `matched_account_id`.
-- `confidence < 0.7` hoặc account không khớp → draft yêu cầu chọn account (tái dùng picker `awaitingAccountChoice`).
+### Phase 8B — Samsung parser dùng Router + context Turso (đang làm)
+- [x] `samsung/parser.mjs` gọi Vision Router thay vì Mistral cứng.
+- [x] Prompt lấy account active `id/name/type` + alias từ Turso, không gửi số thẻ/STK.
+- [x] Output thêm `kind: "transaction" | "balance_snapshot"`, `confidence`, `matched_account_id`.
+- [x] Telegram hỗ trợ ảnh `photo` và image `document`, retry `429/5xx` một lần khi tải file.
+- [x] `confidence < 0.7` hoặc account không khớp → yêu cầu chọn account qua picker `awaitingAccountChoice`; vẫn chưa ghi DB.
 
 ### Phase 8C — Preview 2 chiều trên Telegram + Đối soát số dư
 - **Ảnh giao dịch** → thẻ preview `confirm=false`: `💳 Vcb Digi • −45.000 ₫ • Ăn uống • 14:32` + nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ` (approval HMAC, hết hạn 5 phút).
@@ -113,7 +116,7 @@ sequenceDiagram
 - MCP registry giữ 47 tools, fingerprint `fnv1a-729ebfd6` (không thêm tool MCP mới trong Sprint 8).
 - `http/routes/*` không chứa SQL; mỗi module 1 public export + header Purpose/Owns/Dependencies/Invariants.
 
-## 4. Quyết định đã chốt (2026-11-27)
-1. ✅ Thứ tự provider vision: **Gemini → OpenRouter free → Mistral** (text-only: DeepSeek → Groq).
+## 4. Quyết định đã chốt
+1. ✅ 2026-11-28: chọn **A. Cloudflare Workers AI** làm provider bổ sung vì dùng chung nền tảng Worker, không quản lý PAT/API key; thứ tự vision `Gemini → Cloudflare Workers AI → OpenRouter free → Mistral`; text-only vẫn `DeepSeek → Groq`.
 2. ✅ Không auto-trigger từ noti: bạn **tự capture + crop + share ảnh** vào Telegram Bot (hoặc share target HTTP Shortcuts). Luôn preview, không tự ghi.
 3. ✅ Ảnh số dư **chỉ đối soát**: khớp → báo OK; lệch → gợi ý nguyên nhân + nút nháp giao dịch bù (preview `confirm=false`).

@@ -268,9 +268,16 @@ test("Samsung parsing and AI model discovery bound provider calls and report tim
       calls.push(new URL(url).host);
       throw options.signal.reason;
     };
-    const parse = createSamsungParser({ fetch: fetchApi, config });
+    const visionRouter = {
+      callWithFallback: async (_env, input) => {
+        assert.equal(input.perProviderTimeoutMs, 10000);
+        assert.equal(input.totalBudgetMs, 20000);
+        throw new Error("Vision provider request timed out");
+      },
+    };
+    const parse = createSamsungParser({ visionRouter, loadContext: async () => ({ accounts: [], aliases: [] }) });
     await assert.rejects(parse({ MISTRAL_API_KEY: "fixture" }, { text: "fixture" }), {
-      message: "Mistral request timed out after 10 seconds",
+      message: "Vision provider request timed out",
     });
 
     const handleModels = createAiModelsRoute({ fetch: fetchApi, config });
@@ -281,12 +288,12 @@ test("Samsung parsing and AI model discovery bound provider calls and report tim
     };
     const denied = await handleModels(new Request(url), env, url, {});
     assert.equal(denied.status, 401);
-    assert.equal(calls.length, 1, "an unauthorized request must not contact a provider");
+    assert.equal(calls.length, 0, "an unauthorized request must not contact a provider");
     const response = await handleModels(new Request(url, { headers: { "X-Bridge-Token": TEST_TOKEN } }), env, url, {});
     const body = await response.json();
     assert.equal(response.status, 200);
-    assert.deepEqual(limits, [10000, 10000, 10000, 10000, 10000, 10000]);
-    assert.equal(calls.length, 6);
+    assert.deepEqual(limits, [10000, 10000, 10000, 10000, 10000]);
+    assert.equal(calls.length, 5);
     for (const name of ["openrouter", "groq", "mistral", "gemini", "nvidia"]) {
       assert.equal(body[`${name}_error`], "Provider request timed out after 10 seconds");
     }

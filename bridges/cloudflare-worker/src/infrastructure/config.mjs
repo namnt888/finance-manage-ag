@@ -72,6 +72,7 @@ export const runtimeConfig = Object.freeze({
     hasTurso: Boolean(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN),
   }),
   ai: (env) => ({
+    WORKERS_AI: env.AI,
     AI_PROVIDERS_JSON: env.AI_PROVIDERS_JSON,
     AI_API_KEY: env.AI_API_KEY,
     AI_BASE_URL: env.AI_BASE_URL,

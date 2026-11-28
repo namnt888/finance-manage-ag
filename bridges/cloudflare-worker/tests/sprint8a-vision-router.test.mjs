@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createProviderCatalog } from "../src/telegram/agent/provider_catalog.mjs";
 import { createVisionRouter } from "../src/vision/router.mjs";
 import { createAiModelsRoute } from "../src/http/routes/ai_models.mjs";
+import { createSamsungParser } from "../src/samsung/parser.mjs";
 import { runtimeConfig as config } from "../src/infrastructure/config.mjs";
 import { PublicError } from "../src/core/errors.mjs";
 
@@ -138,4 +139,76 @@ test("GET /api/ai-models?capability=vision returns ordered vision providers with
   const body = JSON.parse(raw);
   assert.equal(body.capability_filter, "vision");
   assert.deepEqual([...new Set(body.vision_providers.map((p) => p.name))], ["gemini", "openrouter", "mistral"]);
+});
+
+test("Workers AI binding is exposed as a keyless vision provider and returns an OpenAI-compatible response", async () => {
+  const bindingCalls = [];
+  const env = {
+    AI: {
+      run: async (model, input) => {
+        bindingCalls.push({ model, input });
+        return { response: '{"amount":45000}', tool_calls: [] };
+      },
+    },
+  };
+  const fetchMock = async () => {
+    throw new Error("Workers AI must not use fetch");
+  };
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const providers = await buildTelegramProviderList(env, true);
+  const provider = providers.find((item) => item.name === "cloudflare");
+  assert.equal(providers[0]?.name, "cloudflare");
+  assert.equal(provider?.model, "@cf/meta/llama-3.2-11b-vision-instruct");
+  assert.deepEqual(provider?.capabilities, { text: true, vision: true });
+
+  const { requestTelegramProvider } = await import("../src/telegram/agent/provider_client.mjs");
+  const response = await requestTelegramProvider({ fetch: fetchMock }, provider, [
+    { role: "system", content: "Parse the image as JSON." },
+    { role: "user", content: [{ type: "text", text: "Receipt" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,FAKE_IMG_DATA" } }] },
+  ], [], 10000);
+  const data = await response.json();
+
+  assert.equal(bindingCalls.length, 1);
+  assert.equal(bindingCalls[0].input.image, "data:image/jpeg;base64,FAKE_IMG_DATA");
+  assert.equal(data.choices[0].message.content, '{"amount":45000}');
+});
+
+test("Samsung parser uses Vision Router with live account IDs and emits classification metadata", async () => {
+  const calls = [];
+  const visionRouter = {
+    callWithFallback: async (env, input) => {
+      calls.push({ env, input });
+      return {
+        provider: { name: "cloudflare", model: "@cf/meta/llama-3.2-11b-vision-instruct" },
+        data: { choices: [{ message: { content: JSON.stringify({
+          kind: "transaction",
+          amount: 45000,
+          type: "expense",
+          account_name: "Vcb Digi",
+          confidence: 0.96,
+          matched_account_id: "acc-vcb-digi",
+          notes: "Cafe",
+        }) } }] },
+      };
+    },
+  };
+  const parser = createSamsungParser({
+    visionRouter,
+    loadContext: async () => ({
+      accounts: [{ id: "acc-vcb-digi", name: "Vcb Digi", type: "bank" }],
+      aliases: [{ alias: "vd", target_type: "account", target_name: "Vcb Digi" }],
+    }),
+  });
+
+  const env = { AI: {} };
+  const draft = await parser(env, { text: "cafe", imageBase64: "FAKE_IMG_DATA" });
+  assert.equal(draft.kind, "transaction");
+  assert.equal(draft.confidence, 0.96);
+  assert.equal(draft.matched_account_id, "acc-vcb-digi");
+  assert.equal(calls[0].env, env);
+  assert.equal(calls[0].input.hasImage, true);
+  const systemPrompt = calls[0].input.messages[0].content;
+  assert.match(systemPrompt, /acc-vcb-digi/);
+  assert.match(systemPrompt, /Vcb Digi/);
+  assert.match(systemPrompt, /"vd" -> "Vcb Digi"/);
 });

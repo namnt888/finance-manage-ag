@@ -9,15 +9,32 @@ triggers:
 
 # Skill: Banking Screenshot / OCR to Transaction (`samsung-image-to-txn`)
 
-## 1. Extraction Schema
-From the banking screenshot or notification image, extract:
-- `amount`: Numeric VND (strip `.`, `,`, `VND`, `đ`).
-- `type`: `expense` (payment/debit), `income` (credit/received), or `transfer`.
-- `account`: Match card digits or bank logo against `accounts/cards/_INDEX.md` and `accounts/banks/_INDEX.md`.
-- `occurred_at`: Timestamp shown on receipt (convert to ISO `+07:00`).
-- `shop` / `note`: Merchant name and transfer description.
-- `person`: Detect if transfer description or recipient matches `people/_INDEX.md`.
+## 1. Luồng Nhận Ảnh
+- **Mặc định:** chụp màn hình thông báo/ứng dụng bank → crop chỉ vùng số tiền, số dư và thông tin cần thiết → Share vào Telegram Bot.
+- **Tuỳ chọn 1 chạm:** HTTP Shortcuts/MacroDroid POST ảnh tới `/webhook/samsung` với `push_telegram: true`; Samsung Routine thuần không tự gửi HTTP.
+- Telegram/Bridge dùng Vision Router theo thứ tự `Gemini → Cloudflare Workers AI → OpenRouter free → Mistral`; ảnh không gửi sang provider text-only.
+- Không gọi provider hai lần cho cùng request. Nếu timeout/quota, dùng fallback trong tổng budget 20 giây.
 
-## 2. Execution
-- If confidence >= 90% and user requested immediate submit, call `python3 scripts/neon_cli.py submit-txn ...`.
-- Otherwise, show the parsed preview table and ask for 1-click confirmation.
+## 2. Schema Bóc Tách
+- `kind`: `transaction` hoặc `balance_snapshot`.
+- `amount`: số VND nguyên dương, không giữ dấu `,`, `.`, `VND`, `đ`.
+- `type`: `expense`, `income`, `transfer`; `null` cho ảnh số dư.
+- `account_name` và `matched_account_id`: chỉ chọn từ Turso account catalog active; không gửi/hardcode STK hay số thẻ vào prompt.
+- `occurred_at`, `notes`, `shop_source`, `person_name`, `cashback_share_percent`.
+- `confidence`: số từ 0 đến 1; dưới `0.7` hoặc không khớp account phải mở picker, không đoán.
+
+## 3. Phê Duyệt & Ghi Ledger
+- Mọi ảnh `transaction` chỉ tạo preview `confirm=false` và approval HMAC hết hạn 5 phút.
+- Không submit dù `confidence >= 0.9` nếu chưa có nút `✅ Ghi DB` hoặc request xác nhận ký hợp lệ.
+- Khi submit, dùng `LEDGER.submitBound`/CLI tương ứng; receipt bắt buộc có UUID thật và balance card từ DB.
+- Chia sẻ lại cùng ảnh phải bị duplicate guard chặn; không lặp submit sau timeout nếu không có cùng idempotency key.
+
+## 4. Ảnh Số Dư
+- `balance_snapshot` chỉ đối soát read-only; Bridge tính `diff = số dư app - Live DB`.
+- Không tự tạo `Balance Adjustment`, không để LLM tính chênh lệch, không ghi ledger.
+- Lệch số dư chỉ hiện gợi ý evidence gần nhất và nút nháp giao dịch bù; nháp vẫn cần `✅` mới ghi.
+
+## 5. Bảo Mật
+- Không log ảnh, base64/data URI, API key, số thẻ hoặc STK.
+- Chỉ log provider/model/latency và trạng thái fallback.
+- Provider Cloudflare dùng Worker binding `AI`, không PAT. Model Meta cần xác nhận license một lần bằng prompt `agree` trước lần chạy production đầu tiên.

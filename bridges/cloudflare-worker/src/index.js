@@ -71,6 +71,7 @@ const BRIDGE_TOOLS = createBaseBridgeTools();
 const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => registryFingerprint(BRIDGE_TOOLS) });
 const fetchApi = (...args) => globalThis.fetch(...args);
 const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchApi, config }); const visionRouter = createVisionRouter({ fetch: fetchApi, buildTelegramProviderList });
+const parseSamsungDraft = createSamsungParser({ visionRouter, loadContext: (env) => telegramReads.getAgentCatalog(env) });
 const { tgApi, sendTgText, editTgText } = createTelegramClient({ fetch: fetchApi, config });
 const { loadTgSession, saveTgSession, getRecentChatRows } = createTelegramSessions({ queryNeon, queryPrimary }); const { claim: claimTgUpdate, complete: completeTgUpdate, release: releaseTgUpdate } = createTelegramUpdateClaims({ queryPrimary });
 const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
@@ -154,7 +155,7 @@ BRIDGE_TOOLS.push(...FULL_POWER.tools);
 assertMcpToolRegistry(BRIDGE_TOOLS);
 const handleMcpRoute = createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer: OBSERVE });
 const { runTelegramAgent } = createTelegramAgent({
-  BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads: telegramReads, fetch: fetchApi, config,
+  BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, parseImageDraft: parseSamsungDraft, reads: telegramReads, fetch: fetchApi, config,
 });
 const handleTelegramCallback = createTelegramCallbackRouter({
   tgApi, sendTgText, editTgText, reads: telegramReads, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
@@ -178,7 +179,7 @@ const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
 const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
 const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config, visionRouter });
-const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: createSamsungParser({ fetch: fetchApi, config }) });
+const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: parseSamsungDraft });
 
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
