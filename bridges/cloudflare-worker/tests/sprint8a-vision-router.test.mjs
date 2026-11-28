@@ -196,7 +196,7 @@ test("Workers AI binding is exposed as a keyless vision provider and returns an 
   assert.equal(data.choices[0].message.content, '{"amount":45000}');
 });
 
-test("Workers AI repairs prose vision output into the requested JSON object", async () => {
+test("Workers AI structured vision reads the image without a system prompt, then converts the transcript with a text model", async () => {
   const calls = [];
   const provider = {
     name: "cloudflare",
@@ -204,26 +204,38 @@ test("Workers AI repairs prose vision output into the requested JSON object", as
     transport: "workers-ai",
     capabilities: { text: true, vision: true },
     binding: {
-      run: async (_model, input) => {
-        calls.push(input);
-        return calls.length === 1
-          ? { response: "Ảnh có giao dịch 45.000 VND tại VCB, loại chi tiêu, merchant Cafe ABC." }
-          : { response: JSON.stringify({ kind: "transaction", amount: 45000, type: "expense", account_name: "Vcb Digi", matched_account_id: "acc-vcb", confidence: 0.91, notes: "Cafe ABC" }) };
+      run: async (model, input) => {
+        calls.push({ model, input });
+        // Llama 3.2 Vision ignores the image whenever a system message is present.
+        if (input.image) {
+          return input.messages?.some((message) => message.role === "system")
+            ? { response: "Tôi không thể phân tích ảnh vì ảnh không được cung cấp." }
+            : { response: "PS: -18,000 VND\nND: GIAO DICH TAI 7ELEVEN_1163, VNM\nHM CON LAI: 29,477,413 VND" };
+        }
+        const draft = { kind: "transaction", amount: 18000, type: "expense", account_name: null, matched_account_id: null, shop_source: "7ELEVEN", confidence: 0.8 };
+        // Real JSON-mode results carry both the OpenAI-style choices and a pre-parsed `response` object.
+        return { choices: [{ message: { role: "assistant", content: JSON.stringify(draft) } }], response: draft };
       },
     },
   };
   const { requestTelegramProvider } = await import("../src/telegram/agent/provider_client.mjs");
   const response = await requestTelegramProvider({ fetch: async () => { throw new Error("unexpected fetch"); } }, provider, [
-    { role: "system", content: "Return only JSON for the finance draft." },
-    { role: "user", content: [{ type: "text", text: "Parse this" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,FAKE" } }] },
+    { role: "system", content: "Return only JSON. Catalog: Vcb Digi" },
+    { role: "user", content: [{ type: "text", text: "Bill" }, { type: "image_url", image_url: { url: "data:image/png;base64,FAKE" } }] },
   ], [], 10000, { responseFormat: { type: "json_object" } });
   const data = await response.json();
 
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].image, "data:image/jpeg;base64,FAKE");
-  assert.equal(calls[1].image, undefined);
-  assert.match(calls[1].messages.at(-1).content, /45\.000 VND/);
-  assert.equal(JSON.parse(data.choices[0].message.content).amount, 45000);
+  assert.equal(calls[0].model, "@cf/meta/llama-3.2-11b-vision-instruct");
+  assert.equal(calls[0].input.image, "data:image/png;base64,FAKE");
+  assert.ok(!calls[0].input.messages, "the vision step must use a plain prompt, not chat messages");
+  assert.equal(typeof calls[0].input.prompt, "string");
+  assert.notEqual(calls[1].model, calls[0].model, "JSON conversion must use a text model");
+  assert.equal(calls[1].input.image, undefined);
+  assert.equal(calls[1].input.messages[0].role, "system");
+  assert.match(calls[1].input.messages[0].content, /Catalog: Vcb Digi/);
+  assert.match(calls[1].input.messages.at(-1).content, /HM CON LAI: 29,477,413 VND/);
+  assert.equal(JSON.parse(data.choices[0].message.content).amount, 18000);
 });
 
 test("Workers AI is primary and reports model agreement failures without exposing provider details", async () => {
