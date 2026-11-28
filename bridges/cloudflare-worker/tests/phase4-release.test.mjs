@@ -128,7 +128,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
           url: scenario === "telegram_webhook_error" ? "https://wrong.example/webhook/telegram"
             : `http://127.0.0.1:${server.address().port}/webhook/telegram`,
           pending_update_count: 0,
-          last_error_message: null,
+          last_error_message: scenario === "telegram_historical_error" ? "historical Telegram timeout" : null,
         },
       }));
       return;
@@ -213,7 +213,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
 
-  for (const variant of ["ok", "old_version", "bad_fingerprint", "fallback", "primary_disconnected", "missing_fallback_flag",
+  for (const variant of ["ok", "telegram_historical_error", "old_version", "bad_fingerprint", "fallback", "primary_disconnected", "missing_fallback_flag",
     "degraded_health", "telegram_misconfigured", "telegram_webhook_error", "unsafe_simulator", "bad_preview", "malformed", "bad_build", "missing_build", "bad_facade_build",
     "rollout_build", "rollout_facade_build", "build_http_failure", "write_build",
     "bad_status_version", "bad_status_schema", "bad_header_schema", "bad_facade_schema", "bad_migration"]) {
@@ -222,7 +222,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     badBuildResponses = 0;
     badFacadeBuildResponses = 0;
     const result = await runSmoke(["rollout_build", "rollout_facade_build"].includes(variant) ? { MCP_ROLLOUT_WINDOW_MS: "2500" } : {});
-    assert.equal(result.code, ["ok", "rollout_build", "rollout_facade_build"].includes(variant) ? 0 : 1, `${variant}: ${result.stderr}`);
+    assert.equal(result.code, ["ok", "telegram_historical_error", "rollout_build", "rollout_facade_build"].includes(variant) ? 0 : 1, `${variant}: ${result.stderr}`);
     assert.ok(!result.stdout.includes(TEST_TOKEN) && !result.stderr.includes(TEST_TOKEN));
     assert.ok(!result.stdout.includes(privateBody) && !result.stderr.includes(privateBody));
     assert.ok(requests.every((request) => request.args?.confirm !== true));
