@@ -7,14 +7,20 @@
 import { PublicError } from "../core/errors.mjs";
 
 function parseJsonDraft(content) {
-  const cleaned = String(content || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-  try {
-    const parsed = JSON.parse(cleaned);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    return parsed;
-  } catch {
-    throw new PublicError("Provider returned an invalid draft");
+  const text = String(content || "").trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1];
+  const candidates = [text];
+  if (fenced) candidates.unshift(fenced.trim());
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {}
   }
+  throw new PublicError("Provider returned an invalid draft");
 }
 
 export function createSamsungParser({ visionRouter, loadContext }) {

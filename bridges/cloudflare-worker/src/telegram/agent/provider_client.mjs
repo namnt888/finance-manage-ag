@@ -4,7 +4,38 @@
  * Dependencies: Injected fetch, provider bindings and AbortSignal.
  * Invariants: Provider credentials are sent only to the selected provider and never returned to Telegram.
  */
-function toWorkersAiInput(messages, tools) {
+function extractJsonObject(content) {
+  const text = String(content || "").trim();
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? JSON.stringify(parsed) : null;
+  } catch {}
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index++) {
+      const char = text[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        const candidate = text.slice(start, index + 1);
+        try {
+          const parsed = JSON.parse(candidate);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return JSON.stringify(parsed);
+        } catch {}
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+function toWorkersAiInput(messages, tools, { includeImage = true } = {}) {
   let image = null;
   const cleanMessages = messages.map((message) => {
     if (!Array.isArray(message?.content)) return message;
@@ -18,23 +49,46 @@ function toWorkersAiInput(messages, tools) {
     }
     return { ...message, content: text.join("\n") };
   });
-  const input = { messages: cleanMessages, max_tokens: 1024 };
-  if (image) input.image = image;
+  const input = { messages: cleanMessages, max_tokens: 1024, temperature: 0 };
+  if (includeImage && image) input.image = image;
   if (Array.isArray(tools) && tools.length) input.tools = tools;
   return input;
 }
 
-async function requestWorkersAi(provider, messages, tools, timeoutMs) {
-  let timeoutId;
-  const timeout = new Promise((_, reject) => {
-    timeoutId = setTimeout(() => reject(new DOMException("Workers AI request timed out", "TimeoutError")), timeoutMs);
-  });
+async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFormat) {
+  const deadline = Date.now() + timeoutMs;
+  async function run(input) {
+    const remaining = Math.max(1, deadline - Date.now());
+    let timeoutId;
+    try {
+      return await Promise.race([
+        provider.binding.run(provider.model, input),
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new DOMException("Workers AI request timed out", "TimeoutError")), remaining);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
   let output;
   try {
-    output = await Promise.race([
-      provider.binding.run(provider.model, toWorkersAiInput(messages, tools)),
-      timeout,
-    ]);
+    output = await run(toWorkersAiInput(messages, tools));
+    let content = typeof output === "string" ? output : String(output?.response ?? output?.result ?? "");
+    const requiresJson = responseFormat?.type === "json_object";
+    let repaired = extractJsonObject(content);
+    if (requiresJson && !repaired) {
+      const repairMessages = [
+        { role: "system", content: "Convert the provided transcription into exactly one valid JSON object. Preserve only evidence from the transcription. Output JSON only, with no Markdown or commentary." },
+        ...messages.filter((message) => message.role === "system"),
+        { role: "user", content: `Transcription to convert:\n${content}` },
+      ];
+      output = await run(toWorkersAiInput(repairMessages, null, { includeImage: false }));
+      content = typeof output === "string" ? output : String(output?.response ?? output?.result ?? "");
+      repaired = extractJsonObject(content);
+    }
+    if (requiresJson) content = repaired || content;
+    return { output, content };
   } catch (error) {
     const needsAgreement = /model agreement|submit\s+(?:the\s+)?prompt\s+['“]?agree|license.*prior to using/i.test(String(error?.message || ""));
     if (needsAgreement) {
@@ -43,10 +97,11 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs) {
       throw agreementError;
     }
     throw error;
-  } finally {
-    clearTimeout(timeoutId);
   }
-  const content = typeof output === "string" ? output : String(output?.response ?? output?.result ?? "");
+}
+
+async function workersAiResponse(provider, messages, tools, timeoutMs, responseFormat) {
+  const { output, content } = await requestWorkersAi(provider, messages, tools, timeoutMs, responseFormat);
   const message = { role: "assistant", content };
   if (Array.isArray(output?.tool_calls) && output.tool_calls.length) message.tool_calls = output.tool_calls;
   return new Response(JSON.stringify({
@@ -59,7 +114,7 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs) {
 export async function requestTelegramProvider({ fetch: fetchApi }, provider, messages, tools, remainingMs, { responseFormat = null } = {}) {
   const timeoutMs = Math.min(11000, remainingMs);
   if (provider?.transport === "workers-ai") {
-    return requestWorkersAi(provider, messages, tools, timeoutMs);
+    return workersAiResponse(provider, messages, tools, timeoutMs, responseFormat);
   }
   const headers = {
     "Content-Type": "application/json",

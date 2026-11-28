@@ -21,6 +21,25 @@ function visionRank(provider) {
   return Object.hasOwn(VISION_PRIORITY, name) ? VISION_PRIORITY[name] : 10;
 }
 
+function containsJsonObject(content) {
+  const text = String(content || "").trim();
+  if (!text) return false;
+  const candidates = [text];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  return candidates.some((candidate) => {
+    try {
+      const value = JSON.parse(candidate);
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList }) {
   async function selectProviders(env, { hasImage = false } = {}) {
     const raw = await buildTelegramProviderList(env, Boolean(hasImage));
@@ -99,6 +118,11 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
         try {
           data = JSON.parse(rawBody);
         } catch {
+          attempts.push({ name: provider.name, model: provider.model, ok: false, status: "invalid_json", latency_ms: latencyMs });
+          continue;
+        }
+        if (responseFormat?.type === "json_object"
+            && !containsJsonObject(data?.choices?.[0]?.message?.content)) {
           attempts.push({ name: provider.name, model: provider.model, ok: false, status: "invalid_json", latency_ms: latencyMs });
           continue;
         }
