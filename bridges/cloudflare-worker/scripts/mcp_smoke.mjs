@@ -234,7 +234,9 @@ let telegramAdmin;
 try { telegramAdmin = await telegramAdminResponse.json(); }
 catch { throw new Error("Telegram webhook readiness returned invalid JSON"); }
 const expectedTelegramWebhook = new URL("/webhook/telegram", endpointUrl.origin).toString();
-if (telegramAdmin.webhook?.url === expectedTelegramWebhook && telegramAdmin.webhook?.last_error_message) {
+const pendingTelegramUpdates = Number(telegramAdmin.webhook?.pending_update_count || 0);
+if (telegramAdmin.webhook?.url === expectedTelegramWebhook
+    && telegramAdmin.webhook?.last_error_message && pendingTelegramUpdates > 0) {
   telegramAdminResponse = await safeFetch(telegramAdminEndpoint, {
     method: "POST",
     headers: { "X-Bridge-Token": token },
