@@ -55,9 +55,14 @@ function toWorkersAiInput(messages, tools) {
   return input;
 }
 
-const OCR_PROMPT = "Read all text in this image exactly as written, line by line. Output only the text.";
+const OCR_PROMPT = "Read all text in this image exactly as written, line by line. Output only the original text. Do not translate, explain or add notes.";
 // Llama 3.2 Vision drops the image when a system message is present, so OCR must use a bare prompt.
-const JSON_TEXT_MODELS = ["@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"];
+// Workers AI retires models without notice (error 5028), so the JSON step tries each model in turn.
+const JSON_TEXT_MODELS = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct-fast"];
+
+function aiErrorCode(error) {
+  return /^(\d{4}):/.exec(String(error?.message || ""))?.[1] || null;
+}
 
 function outputText(output) {
   if (typeof output === "string") return output;
@@ -94,17 +99,24 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFo
     }
 
     const userText = input.messages.filter((message) => message.role === "user").map((message) => message.content).filter(Boolean).join("\n");
-    const ocr = await run(provider.model, { prompt: OCR_PROMPT, image: input.image, max_tokens: 400, temperature: 0 });
+    const ocr = await run(provider.model, { prompt: OCR_PROMPT, image: input.image, max_tokens: 250, temperature: 0 });
     const transcript = outputText(ocr).trim();
     const conversion = [
       ...input.messages.filter((message) => message.role === "system"),
       { role: "user", content: `${userText ? `Ghi chú người dùng: ${userText}\n` : ""}Văn bản OCR từ ảnh:\n${transcript}` },
     ];
+    let lastError = null;
     for (const model of JSON_TEXT_MODELS) {
-      const output = await run(model, { messages: conversion, max_tokens: 500, temperature: 0, response_format: responseFormat });
-      const json = extractJsonObject(outputText(output));
-      if (json) return { output, content: json };
+      try {
+        const output = await run(model, { messages: conversion, max_tokens: 500, temperature: 0, response_format: responseFormat });
+        const json = extractJsonObject(outputText(output));
+        if (json) return { output, content: json };
+      } catch (error) {
+        if (error?.name === "TimeoutError" || /model agreement/i.test(String(error?.message))) throw error;
+        lastError = error;
+      }
     }
+    if (lastError) throw lastError;
     return { output: ocr, content: transcript };
   } catch (error) {
     const needsAgreement = /model agreement|submit\s+(?:the\s+)?prompt\s+['“]?agree|license.*prior to using/i.test(String(error?.message || ""));
@@ -112,6 +124,12 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFo
       const agreementError = new Error("Workers AI model agreement required");
       agreementError.providerStatus = "license_required";
       throw agreementError;
+    }
+    const code = aiErrorCode(error);
+    if (code) {
+      const aiError = new Error("Workers AI request failed");
+      aiError.providerStatus = `ai_error_${code}`;
+      throw aiError;
     }
     throw error;
   }
