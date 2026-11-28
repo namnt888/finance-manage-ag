@@ -1,6 +1,6 @@
 /**
  * Purpose: Render and apply reviewed Telegram ledger decisions.
- * Owns: Payment/delete previews, account-picker rotation and decision replies.
+ * Owns: Payment/delete previews, draft edit buttons (account, category, person, direction) and decision replies.
  * Dependencies: Injected approval service, finance reads, session store and Telegram client.
  * Invariants: Only an authenticated current, fingerprint-bound approval may reach a confirmed ledger write.
  */
@@ -8,8 +8,13 @@ import { approvalTools } from "./approvals.mjs";
 import { publicTelegramError } from "../core/errors.mjs";
 import { formatDeleteResultMessage, extractWriteReceipts, formatCompactWriteSummary } from "./formatters.mjs";
 import { buildDraftPreviewResult, approvalPrefixes, reviewedTransferText, approvalButtons } from "./drafts.mjs";
+import { createDraftEnrichment } from "./draft_enrichment.mjs";
+
+const DRAFT_EDIT_ACTIONS = new Set(["draft_pick_acc", "draft_acc", "draft_pick_cat", "draft_cat", "draft_pick_ppl", "draft_ppl",
+  "draft_sub", "draft_typ", "draft_back"]);
 
 export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, saveTgSession, editTgText, observer, config }) {
+  const { applyDraftAction } = createDraftEnrichment({ reads });
   async function showPaymentDecision(env, chatId, msgId, summary, action) {
     const text = `🧾 Xem trước (chưa ghi sổ):\n${summary}\nXác nhận trong 5 phút.`;
     if (text.length > 3800) throw new Error("Bản xem trước vượt giới hạn Telegram.");
@@ -34,20 +39,17 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
         await TG_APPROVAL.replace(env, chatId, pending);
         return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
       }
-      if (action === "draft_pick_acc" || action === "draft_acc") {
+      if (DRAFT_EDIT_ACTIONS.has(action)) {
         if (pending.reminderKey) throw new Error("Không thể đổi tài khoản trên thông báo thanh toán.");
-        const choosing = action === "draft_pick_acc";
-        const selected = pending.candidates?.[choice];
-        if (!choosing && (!pending.awaitingAccountChoice || !/^\d+$/.test(choice) || !selected?.name)) throw new Error("Lựa chọn tài khoản không hợp lệ.");
-        const candidates = choosing ? await reads.listAccountCandidates(env) : [];
-        if (choosing && !candidates.length) throw new Error("Không tải được danh sách tài khoản.");
+        const next = await applyDraftAction(env, pending, action.slice("draft_".length), choice);
         const preview = buildDraftPreviewResult({
-          draft: choosing ? pending.draft : { ...pending.draft, account_name: selected.name },
-          needsAccountChoice: choosing, candidates, footer: "_⚡ Fast-Path (0 token)_",
+          draft: next.draft, pickKind: next.pickKind, candidates: next.candidates,
+          accountCandidates: next.accountCandidates, hints: next.hints, needsAccountChoice: !next.draft.account_name,
+          footer: "_⚡ Fast-Path (0 token)_",
         });
-        const next = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
-        const text = reviewedTransferText(preview.text, next);
-        await TG_APPROVAL.replace(env, chatId, pending, next);
+        const issued = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
+        const text = reviewedTransferText(preview.text, issued);
+        await TG_APPROVAL.replace(env, chatId, pending, issued);
         return await editTgText(env, chatId, msgId, text, preview.replyMarkup);
       }
       if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");

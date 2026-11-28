@@ -194,7 +194,7 @@ test("Telegram image documents use structured vision parsing and ask for an acco
   const providerCalls = network.calls.filter(isProviderCall);
   assert.equal(providerCalls.length, 1, "structured image parsing must not require a second tool-calling round");
   const reply = telegramPayloads(network).findLast((payload) => payload.method === "editMessageText");
-  assert.match(reply.text, /Xác nhận tài khoản\/thẻ/i);
+  assert.match(reply.text, /Chọn thẻ\/tài khoản/i);
   assert.ok(reply.reply_markup.inline_keyboard.flat().some((button) => button.callback_data?.startsWith("draft_acc:")));
   assert.deepEqual(nonSessionWrites(DB), []);
   assert.deepEqual(db.prepare("SELECT * FROM transactions ORDER BY id").all(), beforeTransactions);

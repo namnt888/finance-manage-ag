@@ -39,21 +39,25 @@ export function createSamsungParser({ visionRouter, loadContext }) {
       .filter((alias) => alias.target_type === "account")
       .map((alias) => ({ alias: alias.alias, account_name: alias.target_name }));
     const aliasLines = aliases.map((entry) => `"${entry.alias}" -> "${entry.account_name}"`);
+    const categoryNames = (catalog?.categories || []).map((category) => category.name).filter(Boolean);
     const systemPrompt = `Bạn là trợ lý tài chính cho finance-manage-ag.
 Chỉ bóc tách từ bằng chứng trong tin nhắn hoặc ảnh, không bịa và chỉ trả JSON hợp lệ.
 Cấu trúc:
 {
   "kind": "transaction | balance_snapshot",
-  "amount": <số tiền VND nguyên dương>,
+  "amount": <số tiền giao dịch VND nguyên dương, giá trị tuyệt đối>,
   "type": "expense | income | transfer | null",
   "subtype": "repayment | lent | null",
   "account_name": "tên tài khoản chính xác trong catalog hoặc null",
   "matched_account_id": "id tài khoản trong catalog hoặc null",
-  "person_name": "tên người nợ hoặc null",
+  "category_name": "một category trong danh sách bên dưới hoặc null",
+  "person_name": "tên người nợ hiển thị trong ảnh hoặc null",
   "notes": "nội dung giao dịch ngắn gọn hoặc null",
   "shop_source": "merchant/ngân hàng hoặc null",
   "cashback_share_percent": <phần trăm, mặc định 0>,
-  "occurred_at": "timestamp trong ảnh hoặc null",
+  "occurred_at": "timestamp trong ảnh định dạng ISO hoặc null",
+  "balance_before": <số dư TRƯỚC giao dịch nếu ảnh có ghi, hoặc null>,
+  "balance_after": <số dư hoặc hạn mức còn lại SAU giao dịch hiển thị trong ảnh, hoặc null>,
   "confidence": <0 đến 1>
 }
 
@@ -61,8 +65,16 @@ Tài khoản active (chỉ chọn trong danh sách này):
 ${JSON.stringify(accounts)}
 Alias tài khoản đã học:
 ${aliasLines.length ? aliasLines.join("\n") : "(không có)"}
+Category hợp lệ: ${categoryNames.length ? categoryNames.join(", ") : "(không có)"}
 
-Ảnh chỉ có số dư và không có giao dịch cụ thể dùng kind="balance_snapshot". Thông báo biến động có số tiền giao dịch (PS, GD, +/-) là kind="transaction": amount là giá trị tuyệt đối của PS/GD, PS âm là expense, PS dương là income; "Số dư", "SD", "HM CON LAI" là số dư sau giao dịch, KHÔNG phải amount. Không sinh Balance Adjustment. Không có STK/số thẻ trong context.`;
+Quy tắc chiều tiền (chỉ đọc dấu và từ khóa, KHÔNG tự cộng trừ số dư):
+- expense (ghi nợ, tiền ra): dấu "-" trước số tiền (PS: -18,000), "GD:-", "TK ... -", "Giao dich tai", "Thanh toan", "Chi tieu", "Rut tien", "Chuyen tien di", "So du giam", "Debit".
+- income (ghi có, tiền vào): dấu "+" (PS: +1,000,000, "TK ... +1,000"), "Nhan tien", "Chuyen den", "Cong tien", "Hoan tien", "Lai", "So du tang", "Credit".
+- Nếu ảnh chỉ có số dư trước và sau mà không có số tiền giao dịch: điền balance_before, balance_after, để amount=null và type=null; hệ thống tự tính chênh lệch, đừng tự cộng trừ.
+- Không chắc chiều tiền thì type=null và confidence thấp; đừng đoán.
+- Chỉ đặt person_name khi tên người xuất hiện trong ảnh hoặc ghi chú.
+
+Ảnh chỉ có số dư và không có giao dịch cụ thể dùng kind="balance_snapshot". Thông báo biến động có số tiền giao dịch là kind="transaction": "Số dư", "SD", "HM CON LAI", "Avail Bal" là số dư sau giao dịch (balance_after), KHÔNG phải amount. Không sinh Balance Adjustment. Không có STK/số thẻ trong context.`;
     const userContent = [];
     if (text) userContent.push({ type: "text", text });
     if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });
