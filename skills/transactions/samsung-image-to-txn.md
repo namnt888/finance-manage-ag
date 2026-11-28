@@ -38,3 +38,6 @@ triggers:
 - Không log ảnh, base64/data URI, API key, số thẻ hoặc STK.
 - Chỉ log provider/model/latency và trạng thái fallback.
 - Provider Cloudflare dùng Worker binding `AI`, không PAT. Model Meta cần xác nhận license một lần bằng prompt `agree` trước lần chạy production đầu tiên.
+
+## Chỉnh bản nháp trên Telegram
+Sau khi đọc ảnh, thẻ nháp có nút `🏷 Category`, `👤 Gắn người`, `↔️ Đổi thành thu/chi`, `🔄 Đổi TK`. Các nút này chỉ sửa nháp; giao dịch chỉ được ghi sau `✅ Ghi DB` và phải in UUID thật từ Live DB.

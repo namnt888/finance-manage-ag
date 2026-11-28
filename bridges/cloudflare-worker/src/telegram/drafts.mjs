@@ -1,31 +1,70 @@
 /**
  * Purpose: Build and render Telegram transaction preview drafts.
- * Owns: Draft guardrails, account picker, approval buttons and cascade preview text.
- * Dependencies: Pure text normalization and Telegram amount formatting.
+ * Owns: Draft guardrails, the draft card, its pickers and approval buttons, and cascade preview text.
+ * Dependencies: Pure text normalization, Telegram amount formatting and Markdown escaping.
  * Invariants: A draft is not approval; generated callback IDs are bound by the approval service.
  */
 import { foldVietnameseText } from "../core/text.mjs";
 import { fmtVnd } from "./formatters.mjs";
+import { escapeTelegramMarkdown } from "./draft_rules.mjs";
 
 function userTextMentionsDate(text = "") {
   const s = String(text || "").toLowerCase();
   return /\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b|\b20\d{2}-\d{1,2}-\d{1,2}\b|hôm\s*qua|hôm\s*kia|yesterday|ngày\s+\d{1,2}/i.test(s);
 }
 
-function buildAccountPickerKeyboard(candidates, id) {
+/** Legacy Markdown allows no escapes inside bold, so specials are dropped from bold values. */
+const bold = (value) => `*${String(value ?? "").replace(/[*_`[]/g, "")}*`;
+const TYPE_LABEL = { expense: "chi", income: "thu", transfer: "chuyển khoản" };
+const CATEGORY_SOURCE = { history: "theo lịch sử", ai: "AI gợi ý", rule: "theo quy tắc", user: "bạn chọn" };
+
+function pickerRows(candidates, id, action, label) {
   const rows = [];
   for (let i = 0; i < candidates.length; i += 2) {
     const row = [];
     for (const offset of [0, 1]) {
-      const c = candidates[i + offset];
-      if (!c) break;
-      const icon = c.type === "credit_card" ? "💳" : "🏦";
-      row.push({ text: `${icon} ${c.name}`.slice(0, 32), callback_data: `draft_acc:${id}:${i + offset}` });
+      const candidate = candidates[i + offset];
+      if (!candidate) break;
+      row.push({ text: label(candidate).slice(0, 32), callback_data: `draft_${action}:${id}:${i + offset}` });
     }
     if (row.length) rows.push(row);
   }
-  rows.push([{ text: "❌ Huỷ", callback_data: `draft_cancel:${id}` }]);
-  return { inline_keyboard: rows };
+  return rows;
+}
+
+const accountLabel = (account) => `${account.matched ? "⭐" : account.type === "credit_card" ? "💳" : "🏦"} ${account.name}`;
+const cancelRow = (id) => [{ text: "❌ Huỷ", callback_data: `draft_cancel:${id}` }];
+const backRow = (id) => [{ text: "⬅️ Quay lại", callback_data: `draft_back:${id}` }];
+
+function pickerKeyboard(kind, candidates, id, hints) {
+  if (kind === "category") return [...pickerRows(candidates, id, "cat", (c) => `🏷 ${c.name}`), backRow(id), cancelRow(id)];
+  if (kind === "person") {
+    return [...pickerRows(candidates, id, "ppl", (c) => `👤 ${c.label || c.name}`),
+      [{ text: "🚫 Không gắn người", callback_data: `draft_ppl:${id}:x` }], backRow(id), cancelRow(id)];
+  }
+  const rows = pickerRows(candidates, id, "acc", accountLabel);
+  if (hints.fullList) return [...rows, backRow(id), cancelRow(id)];
+  return [...rows, [{ text: "➕ Tài khoản khác", callback_data: `draft_pick_acc:${id}` }],
+    [{ text: "🏷 Category", callback_data: `draft_pick_cat:${id}` }, { text: "👤 Người", callback_data: `draft_pick_ppl:${id}` }], cancelRow(id)];
+}
+
+function mainKeyboard(draft, id) {
+  const flip = draft.type === "income" ? "expense" : "income";
+  const rows = [
+    [{ text: "✅ Ghi DB", callback_data: `draft_ok:${id}` }, { text: "🔄 Đổi TK", callback_data: `draft_pick_acc:${id}` }],
+    [{ text: "🏷 Category", callback_data: `draft_pick_cat:${id}` },
+      { text: draft.person_name ? "👤 Đổi người" : "👤 Gắn người", callback_data: `draft_pick_ppl:${id}` }],
+  ];
+  const options = [];
+  if (draft.type !== "transfer") options.push({ text: flip === "income" ? "↔️ Đổi thành thu" : "↔️ Đổi thành chi", callback_data: `draft_typ:${id}:${flip}` });
+  if (draft.person_name && draft.type === "expense") {
+    options.push(draft.subtype === "lent"
+      ? { text: "🧾 Đổi thành chi hộ", callback_data: `draft_sub:${id}:none` }
+      : { text: "🤝 Đổi thành cho mượn", callback_data: `draft_sub:${id}:lent` });
+  }
+  if (options.length) rows.push(options);
+  rows.push(cancelRow(id));
+  return rows;
 }
 
 export function sanitizeTelegramTxnDraft(rawArgs = {}, { userText = "", hasImage = false, accounts = [], people = [], aliases = [] } = {}) {
@@ -82,51 +121,59 @@ export function sanitizeTelegramTxnDraft(rawArgs = {}, { userText = "", hasImage
   return { draft, chosenAcc, needsAccountChoice, suspiciousCash, candidates };
 }
 
-export function buildDraftPreviewResult({ draft, needsAccountChoice, candidates, footer, id = crypto.randomUUID() }) {
-  const amt = fmtVnd(draft.amount || 0);
-  const typeLabel = draft.type || "expense";
-  const catLabel = draft.category_name || "Uncategorized";
-  const dateLabel = draft.occurred_at ? String(draft.occurred_at).slice(0, 10) : "Hôm nay (VN)";
-  const personLine = draft.person_name ? `\n• Người: *${draft.person_name}*` : "";
-  const noteLine = draft.notes ? `\n• Ghi chú: ${draft.notes}` : "";
-
-  if (needsAccountChoice) {
-    const text = [
-      `❓ *Xác nhận tài khoản/thẻ cho giao dịch:*`,
-      `• Số tiền: *${amt}* (${typeLabel})`,
-      `• Category: *${catLabel}* • Ngày: *${dateLabel}*${personLine}${noteLine}`,
-      ``,
-      `👇 Chọn đúng thẻ/tài khoản bên dưới hoặc Huỷ:`,
-      footer ? `\n${footer}` : "",
-    ].filter(Boolean).join("\n");
-    return {
-      text,
-      pendingAction: { type: "submit_draft", id, awaitingAccountChoice: true, draft, candidates: candidates.map((c) => ({ name: c.name, type: c.type })) },
-      replyMarkup: buildAccountPickerKeyboard(candidates, id),
-    };
+function reasonLine(hints) {
+  if (hints.accountReason === "balance") {
+    const left = hints.balanceAfter != null ? ` (số dư/hạn mức còn ${fmtVnd(hints.balanceAfter)})` : "";
+    return `\n_✅ Thẻ/TK khớp số dư Live DB${left}_`;
   }
+  if (hints.typeCorrected) return "\n_↔️ Đã sửa chi/thu theo biến động số dư_";
+  if (hints.typeUnsure) return "\n_⚠️ Chưa chắc là chi hay thu, hãy kiểm tra nút ↔️_";
+  return "";
+}
 
+/**
+ * Renders the draft card. `pickKind` selects a picker (account, category, person); otherwise an unresolved account
+ * shows the account picker and a resolved one shows the confirm card. Pickers keep `awaitingAccountChoice` so the
+ * approval service refuses to write until a normal card is reached.
+ */
+export function buildDraftPreviewResult({ draft, needsAccountChoice, candidates = [], footer, id = crypto.randomUUID(),
+  pickKind = null, accountCandidates = null, hints = {} }) {
+  const kind = pickKind || (needsAccountChoice ? "account" : null);
+  const savedAccounts = (accountCandidates || candidates).map((c) => ({ name: c.name, type: c.type, ...(c.matched ? { matched: true } : {}) }));
+  const source = CATEGORY_SOURCE[hints.categorySource];
+  const personKind = draft.subtype === "lent" ? "cho mượn" : draft.subtype === "repayment" ? "thu nợ" : "chi hộ";
+  const details = [
+    `• Số tiền: ${bold(fmtVnd(draft.amount || 0))} (${TYPE_LABEL[draft.type || "expense"] || draft.type})`,
+    ...(kind === "account" || !draft.account_name ? [] : [`• Thẻ/TK: ${bold(draft.account_name)}`]),
+    `• Category: ${bold(draft.category_name || "Uncategorized")}${source ? ` _(${source})_` : ""} • Ngày: ${bold(draft.occurred_at ? String(draft.occurred_at).slice(0, 10) : "Hôm nay (VN)")}`,
+    ...(draft.person_name ? [`• Người: ${bold(draft.person_name)} (${personKind})`] : []),
+    ...(draft.notes ? [`• Ghi chú: ${escapeTelegramMarkdown(draft.notes)}`] : []),
+  ];
+  const titles = {
+    account: "❓ *Chọn thẻ/tài khoản cho giao dịch:*",
+    category: "🏷 *Chọn category:*",
+    person: "👤 *Chọn người liên quan:*",
+  };
+  const prompts = {
+    account: hints.fullList ? "👇 Chọn từ toàn bộ tài khoản:" : "👇 Chọn đúng thẻ/tài khoản (⭐ = khớp số dư) hoặc Huỷ:",
+    category: "👇 Chọn category bên dưới:",
+    person: "👇 Chọn người (chi hộ, cho mượn hoặc thu nợ):",
+  };
   const text = [
-    `🧾 *Xác nhận ghi giao dịch (Draft):*`,
-    `• Số tiền: *${amt}* (${typeLabel})`,
-    `• Thẻ/TK: *${draft.account_name || "-"}*`,
-    `• Category: *${catLabel}* • Ngày: *${dateLabel}*${personLine}${noteLine}`,
+    kind ? titles[kind] : "🧾 *Xác nhận ghi giao dịch (Draft):*",
+    ...details,
+    kind ? `\n${prompts[kind]}` : reasonLine(hints),
     footer ? `\n${footer}` : "",
   ].filter(Boolean).join("\n");
+  const keyboard = kind ? pickerKeyboard(kind, candidates, id, hints) : mainKeyboard(draft, id);
   return {
     text,
-    pendingAction: { type: "submit_draft", id, awaitingAccountChoice: false, draft, candidates: [] },
-    replyMarkup: {
-      inline_keyboard: [
-        [
-          { text: "✅ Ghi DB", callback_data: `draft_ok:${id}` },
-          { text: "🔄 Chọn TK khác", callback_data: `draft_pick_acc:${id}` },
-        ],
-        [
-          { text: "❌ Huỷ", callback_data: `draft_cancel:${id}` },
-        ],
-      ],
+    pendingAction: {
+      type: "submit_draft", id, awaitingAccountChoice: Boolean(kind), pickKind: kind, draft,
+      candidates: kind ? candidates.map((c) => ({ name: c.name, ...(c.type ? { type: c.type } : {}), ...(c.label ? { label: c.label } : {}), ...(c.matched ? { matched: true } : {}) })) : [],
+      accountCandidates: savedAccounts, hints,
     },
+    replyMarkup: { inline_keyboard: keyboard },
   };
 }
 

@@ -69,8 +69,68 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
-  function listAccountCandidates(env) {
-    return queryPrimary(env, "SELECT name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name LIMIT 16");
+  // Recency comes from the newest rows of the indexed occurred_at column so no query scans the whole ledger.
+  const RECENT_WINDOW = "SELECT account_id, category_id, person_id, type, shop_source, notes, occurred_at FROM public.transactions WHERE status = 'posted' ORDER BY occurred_at DESC LIMIT 400";
+
+  /** Active accounts ordered by latest posted use; never-used accounts follow alphabetically. */
+  function listAccountCandidates(env, { limit = 16, types = null } = {}) {
+    const typeFilter = Array.isArray(types) && types.length ? `AND a.type IN (${types.map((type) => `'${String(type).replace(/[^a-z_]/g, "")}'`).join(", ")})` : "";
+    return queryPrimary(
+      env,
+      `SELECT a.id, a.name, a.type FROM public.accounts a
+       LEFT JOIN (SELECT account_id, MAX(occurred_at) AS last_used FROM (${RECENT_WINDOW}) GROUP BY account_id) r ON r.account_id = a.id
+       WHERE a.is_active = 1 ${typeFilter}
+       ORDER BY CASE WHEN r.last_used IS NULL THEN 1 ELSE 0 END, r.last_used DESC, a.name LIMIT $1`,
+      [Math.max(1, Math.min(24, Number(limit) || 16))],
+    );
+  }
+
+  /** Available balance per active account, used only to match a notification's remaining balance. */
+  function listAccountBalances(env) {
+    return queryNeon(
+      env,
+      "SELECT account_name, type, available_balance FROM public.v_account_available_balance WHERE is_active = 1",
+    );
+  }
+
+  /** Most used category for a merchant token and type within the recent window; excludes system and Uncategorized. */
+  async function suggestCategory(env, { token, type }) {
+    const safe = String(token || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (safe.length < 3) return null;
+    const rows = await queryNeon(
+      env,
+      `SELECT c.name, COUNT(*) AS uses, MAX(w.occurred_at) AS last_used
+       FROM (${RECENT_WINDOW}) w JOIN public.categories c ON c.id = w.category_id
+       WHERE w.type = $1 AND COALESCE(c.type, '') <> 'system' AND LOWER(c.name) <> 'uncategorized'
+         AND (LOWER(COALESCE(w.shop_source, '')) LIKE $2 OR LOWER(COALESCE(w.notes, '')) LIKE $2)
+       GROUP BY c.name ORDER BY uses DESC, last_used DESC LIMIT 1`,
+      [String(type || "expense"), `%${safe}%`],
+    );
+    return rows[0] ? { name: rows[0].name, uses: Number(rows[0].uses) } : null;
+  }
+
+  /** Categories recently used for this transaction type, newest first. */
+  function listRecentCategories(env, type, limit = 8) {
+    return queryNeon(
+      env,
+      `SELECT c.name, MAX(w.occurred_at) AS last_used
+       FROM (${RECENT_WINDOW}) w JOIN public.categories c ON c.id = w.category_id
+       WHERE w.type = $1 AND COALESCE(c.type, '') <> 'system' AND COALESCE(c.is_active, 1) = 1
+       GROUP BY c.name ORDER BY MAX(w.occurred_at) DESC LIMIT $2`,
+      [String(type || "expense"), Math.max(1, Math.min(16, Number(limit) || 8))],
+    );
+  }
+
+  /** Active people ordered by latest linked transaction in the recent window. */
+  function listRecentPeople(env, limit = 8) {
+    return queryNeon(
+      env,
+      `SELECT p.name, p.label FROM public.people p
+       LEFT JOIN (SELECT person_id, MAX(occurred_at) AS last_used FROM (${RECENT_WINDOW}) WHERE person_id IS NOT NULL GROUP BY person_id) r ON r.person_id = p.id
+       WHERE COALESCE(p.is_active, 1) = 1
+       ORDER BY CASE WHEN r.last_used IS NULL THEN 1 ELSE 0 END, r.last_used DESC, p.name LIMIT $1`,
+      [Math.max(1, Math.min(16, Number(limit) || 8))],
+    );
   }
 
   function getOpenDebts(env, name) {
@@ -141,5 +201,6 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   return {
     getBalanceTrace, listActiveAccounts, getBalances, listAccountCandidates, getOpenDebts,
     getRecentTransactions, getLatestTransaction, getTransactionLog, getAgentCatalog,
+    listAccountBalances, suggestCategory, listRecentCategories, listRecentPeople,
   };
 }

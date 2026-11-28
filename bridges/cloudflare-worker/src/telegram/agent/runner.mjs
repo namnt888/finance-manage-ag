@@ -9,11 +9,13 @@ import { PublicError, publicErrorMessage } from "../../core/errors.mjs";
 import { compactToolOutputForTelegram, extractRateLimitRemaining, formatTelegramTelemetryFooter,
   extractWriteReceipts, formatCompactWriteSummary } from "../formatters.mjs";
 import { sanitizeTelegramTxnDraft, buildDraftPreviewResult } from "../drafts.mjs";
+import { createDraftEnrichment } from "../draft_enrichment.mjs";
 import { createTelegramToolSelection, needsToolGrounding } from "./tool_selection.mjs";
 import { requestTelegramProvider } from "./provider_client.mjs";
 
 export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, parseImageDraft, reads, fetch: fetchApi, config }) {
   const selectTelegramTools = createTelegramToolSelection({ BRIDGE_TOOLS });
+  const enrichment = createDraftEnrichment({ reads });
   async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
     const messages = baseMessages.map((m) => ({ ...m }));
     let usedTool = false;
@@ -219,32 +221,12 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
       if (parsed?.kind === "balance_snapshot") {
         throw new PublicError("Đây là ảnh số dư. Bản đối soát read-only của Phase 8C chưa bật; Live DB không thay đổi.");
       }
-      const confidence = Number(parsed?.confidence);
-      const matchedById = accounts.find((account) => account.id === parsed?.matched_account_id);
-      const matchedByName = accounts.find((account) =>
-        foldVietnameseText(account.name) === foldVietnameseText(parsed?.account_name || ""));
-      const matchedAccount = matchedById || (Number.isFinite(confidence) && confidence >= 0.7 ? matchedByName : null);
-      const draft = {
-        ...parsed,
-        account_name: matchedAccount?.name || null,
-        category_name: parsed?.category_name || "Uncategorized",
-      };
-      delete draft.kind;
-      delete draft.confidence;
-      delete draft.matched_account_id;
-      delete draft.confirm;
-      const sanitized = sanitizeTelegramTxnDraft(draft, {
-        userText: text,
-        hasImage: true,
-        accounts,
-        people,
-        aliases,
+      const view = await enrichment.enrichImageDraft(env, { parsed, catalog, text });
+      return buildDraftPreviewResult({
+        draft: view.draft, hints: view.hints, pickKind: view.pickKind, candidates: view.candidates,
+        accountCandidates: view.accountCandidates, needsAccountChoice: view.needsAccountChoice,
+        footer: "_🤖 Vision Router · Chưa ghi DB_",
       });
-      if (!Number.isFinite(confidence) || confidence < 0.7) {
-        sanitized.needsAccountChoice = true;
-        sanitized.candidates = accounts.filter((account) => account.type === "credit_card" || account.type === "bank").slice(0, 8);
-      }
-      return buildDraftPreviewResult({ ...sanitized, footer: "_🤖 Vision Router · Chưa ghi DB_" });
     }
     const providers = await buildTelegramProviderList(env, Boolean(imageUrl));
     if (!providers.length) {

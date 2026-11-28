@@ -120,3 +120,11 @@ sequenceDiagram
 1. ✅ 2026-11-28: chọn **A. Cloudflare Workers AI** làm provider chính cho ảnh vì dùng chung nền tảng Worker, không quản lý PAT/API key; thứ tự vision `Cloudflare Workers AI → Gemini → OpenRouter free → Mistral`; text-only vẫn `DeepSeek → Groq`. Model Meta phải được user submit prompt `agree` một lần sau khi chấp nhận License/AUP.
 2. ✅ Không auto-trigger từ noti: bạn **tự capture + crop + share ảnh** vào Telegram Bot (hoặc share target HTTP Shortcuts). Luôn preview, không tự ghi.
 3. ✅ Ảnh số dư **chỉ đối soát**: khớp → báo OK; lệch → gợi ý nguyên nhân + nút nháp giao dịch bù (preview `confirm=false`).
+
+## Draft Intelligence (Telegram card)
+
+- Thẻ nháp dùng chữ đậm; giá trị có `_ * \` [` được làm sạch/escape.
+- Category tự gợi ý từ lịch sử merchant (400 dòng mới nhất), nếu không có thì AI gợi ý; nút `🏷 Category` để chọn lại.
+- Tài khoản: tự chọn khi số dư Live DB khớp `balance_after`; nếu không, hiện các TK dùng gần đây (⭐ = khớp số dư) và nút `🔄 Đổi TK` (toàn bộ danh sách, `⬅️ Quay lại`).
+- Người: `👤 Gắn người` (chi hộ / `🤝 cho mượn`; thu → thu nợ + Repayment). `↔️ Đổi thành thu/chi` đảo chiều; chiều suy ra từ số dư trước/sau, sau đó mới tới model/từ khoá, nếu chưa chắc hiện `⚠️ Chưa chắc`.
+- Mọi chỉnh sửa chỉ đổi bản nháp; chỉ `✅ Ghi DB` mới ghi ledger.
