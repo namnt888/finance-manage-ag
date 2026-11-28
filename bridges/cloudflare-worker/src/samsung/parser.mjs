@@ -62,7 +62,7 @@ ${JSON.stringify(accounts)}
 Alias tài khoản đã học:
 ${aliasLines.length ? aliasLines.join("\n") : "(không có)"}
 
-Ảnh số dư phải dùng kind="balance_snapshot". Không sinh Balance Adjustment hay giao dịch. Không có STK/số thẻ trong context.`;
+Ảnh chỉ có số dư và không có giao dịch cụ thể dùng kind="balance_snapshot". Thông báo biến động có số tiền giao dịch (PS, GD, +/-) là kind="transaction": amount là giá trị tuyệt đối của PS/GD, PS âm là expense, PS dương là income; "Số dư", "SD", "HM CON LAI" là số dư sau giao dịch, KHÔNG phải amount. Không sinh Balance Adjustment. Không có STK/số thẻ trong context.`;
     const userContent = [];
     if (text) userContent.push({ type: "text", text });
     if (imageUrl) userContent.push({ type: "image_url", image_url: { url: imageUrl } });

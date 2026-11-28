@@ -35,7 +35,7 @@ function extractJsonObject(content) {
   return null;
 }
 
-function toWorkersAiInput(messages, tools, { includeImage = true } = {}) {
+function toWorkersAiInput(messages, tools) {
   let image = null;
   const cleanMessages = messages.map((message) => {
     if (!Array.isArray(message?.content)) return message;
@@ -50,19 +50,33 @@ function toWorkersAiInput(messages, tools, { includeImage = true } = {}) {
     return { ...message, content: text.join("\n") };
   });
   const input = { messages: cleanMessages, max_tokens: 1024, temperature: 0 };
-  if (includeImage && image) input.image = image;
+  if (image) input.image = image;
   if (Array.isArray(tools) && tools.length) input.tools = tools;
   return input;
 }
 
+const OCR_PROMPT = "Read all text in this image exactly as written, line by line. Output only the text.";
+// Llama 3.2 Vision drops the image when a system message is present, so OCR must use a bare prompt.
+const JSON_TEXT_MODELS = ["@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"];
+
+function outputText(output) {
+  if (typeof output === "string") return output;
+  // With response_format Workers AI returns both `choices` and a pre-parsed object in `response`.
+  const choice = output?.choices?.[0]?.message?.content;
+  if (typeof choice === "string" && choice.trim()) return choice;
+  const value = output?.response ?? output?.result;
+  if (value && typeof value === "object") return JSON.stringify(value);
+  return String(value ?? "");
+}
+
 async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFormat) {
   const deadline = Date.now() + timeoutMs;
-  async function run(input) {
+  async function run(model, input) {
     const remaining = Math.max(1, deadline - Date.now());
     let timeoutId;
     try {
       return await Promise.race([
-        provider.binding.run(provider.model, input),
+        provider.binding.run(model, input),
         new Promise((_, reject) => {
           timeoutId = setTimeout(() => reject(new DOMException("Workers AI request timed out", "TimeoutError")), remaining);
         }),
@@ -71,24 +85,27 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFo
       clearTimeout(timeoutId);
     }
   }
-  let output;
   try {
-    output = await run(toWorkersAiInput(messages, tools));
-    let content = typeof output === "string" ? output : String(output?.response ?? output?.result ?? "");
     const requiresJson = responseFormat?.type === "json_object";
-    let repaired = extractJsonObject(content);
-    if (requiresJson && !repaired) {
-      const repairMessages = [
-        { role: "system", content: "Convert the provided transcription into exactly one valid JSON object. Preserve only evidence from the transcription. Output JSON only, with no Markdown or commentary." },
-        ...messages.filter((message) => message.role === "system"),
-        { role: "user", content: `Transcription to convert:\n${content}` },
-      ];
-      output = await run(toWorkersAiInput(repairMessages, null, { includeImage: false }));
-      content = typeof output === "string" ? output : String(output?.response ?? output?.result ?? "");
-      repaired = extractJsonObject(content);
+    const input = toWorkersAiInput(messages, tools);
+    if (!requiresJson || !input.image) {
+      const output = await run(provider.model, input);
+      return { output, content: outputText(output) };
     }
-    if (requiresJson) content = repaired || content;
-    return { output, content };
+
+    const userText = input.messages.filter((message) => message.role === "user").map((message) => message.content).filter(Boolean).join("\n");
+    const ocr = await run(provider.model, { prompt: OCR_PROMPT, image: input.image, max_tokens: 400, temperature: 0 });
+    const transcript = outputText(ocr).trim();
+    const conversion = [
+      ...input.messages.filter((message) => message.role === "system"),
+      { role: "user", content: `${userText ? `Ghi chú người dùng: ${userText}\n` : ""}Văn bản OCR từ ảnh:\n${transcript}` },
+    ];
+    for (const model of JSON_TEXT_MODELS) {
+      const output = await run(model, { messages: conversion, max_tokens: 500, temperature: 0, response_format: responseFormat });
+      const json = extractJsonObject(outputText(output));
+      if (json) return { output, content: json };
+    }
+    return { output: ocr, content: transcript };
   } catch (error) {
     const needsAgreement = /model agreement|submit\s+(?:the\s+)?prompt\s+['“]?agree|license.*prior to using/i.test(String(error?.message || ""));
     if (needsAgreement) {
