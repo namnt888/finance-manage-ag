@@ -108,10 +108,10 @@ test("Samsung provider failures return compact errors without provider content o
   }]);
   const before = stateFingerprint(db);
   const response = await post("/webhook/samsung", { text: "fixture" }, 500);
-  assert.deepEqual(response, { error: "Mistral HTTP 503" });
+  assert.deepEqual(response, { error: "Tất cả AI provider đều lỗi (mistral:503)." });
   assert.ok(!JSON.stringify(response).includes("private provider"));
   const invalid = await post("/webhook/samsung", { text: "fixture" }, 500);
-  assert.deepEqual(invalid, { error: "Mistral returned an invalid draft" });
+  assert.deepEqual(invalid, { error: "Provider returned an invalid draft" });
   assert.equal(stateFingerprint(db), before);
   assert.ok(!DB.log.some((entry) => entry.write));
   assert.equal(network.calls.length, 2);

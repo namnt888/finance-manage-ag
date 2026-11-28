@@ -12,7 +12,7 @@ import { sanitizeTelegramTxnDraft, buildDraftPreviewResult } from "../drafts.mjs
 import { createTelegramToolSelection, needsToolGrounding } from "./tool_selection.mjs";
 import { requestTelegramProvider } from "./provider_client.mjs";
 
-export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, reads, fetch: fetchApi, config }) {
+export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, parseImageDraft, reads, fetch: fetchApi, config }) {
   const selectTelegramTools = createTelegramToolSelection({ BRIDGE_TOOLS });
   async function runTelegramAgentWithProvider(env, provider, baseMessages, tools, requireTool = false, { deadline = Date.now() + 22000, onStage = null, guardrailCtx = null } = {}) {
     const messages = baseMessages.map((m) => ({ ...m }));
@@ -212,14 +212,44 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
 
   async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = null }) {
     const deadline = Date.now() + 22000;
-    const [providers, catalog] = await Promise.all([
-      buildTelegramProviderList(env, Boolean(imageUrl)),
-      reads.getAgentCatalog(env),
-    ]);
+    const catalog = await reads.getAgentCatalog(env);
     const { aliases, accounts, people, categories } = catalog;
+    if (imageUrl && typeof parseImageDraft === "function") {
+      const parsed = await parseImageDraft(env, { text, imageUrl, catalog });
+      if (parsed?.kind === "balance_snapshot") {
+        throw new PublicError("Đây là ảnh số dư. Bản đối soát read-only của Phase 8C chưa bật; Live DB không thay đổi.");
+      }
+      const confidence = Number(parsed?.confidence);
+      const matchedById = accounts.find((account) => account.id === parsed?.matched_account_id);
+      const matchedByName = accounts.find((account) =>
+        foldVietnameseText(account.name) === foldVietnameseText(parsed?.account_name || ""));
+      const matchedAccount = matchedById || (Number.isFinite(confidence) && confidence >= 0.7 ? matchedByName : null);
+      const draft = {
+        ...parsed,
+        account_name: matchedAccount?.name || null,
+        category_name: parsed?.category_name || "Uncategorized",
+      };
+      delete draft.kind;
+      delete draft.confidence;
+      delete draft.matched_account_id;
+      delete draft.confirm;
+      const sanitized = sanitizeTelegramTxnDraft(draft, {
+        userText: text,
+        hasImage: true,
+        accounts,
+        people,
+        aliases,
+      });
+      if (!Number.isFinite(confidence) || confidence < 0.7) {
+        sanitized.needsAccountChoice = true;
+        sanitized.candidates = accounts.filter((account) => account.type === "credit_card" || account.type === "bank").slice(0, 8);
+      }
+      return buildDraftPreviewResult({ ...sanitized, footer: "_🤖 Vision Router · Chưa ghi DB_" });
+    }
+    const providers = await buildTelegramProviderList(env, Boolean(imageUrl));
     if (!providers.length) {
       if (imageUrl) {
-        throw new PublicError("Không có provider vision nào khả dụng. Hãy kiểm tra GEMINI_API_KEY, OPENROUTER_API_KEY hoặc MISTRAL_API_KEY.");
+        throw new PublicError("Không có provider vision nào khả dụng. Hãy kiểm tra Workers AI binding AI, GEMINI_API_KEY, OPENROUTER_API_KEY hoặc MISTRAL_API_KEY.");
       }
       throw new Error("Chưa cấu hình AI key nào (GITHUB_TOKEN / OPENROUTER_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / GEMINI_API_KEY / AI_API_KEY / NVIDIA_API_KEY).");
     }
@@ -273,7 +303,7 @@ Quy tắc:
     }
     if (imageUrl) {
       const tried = [...new Set(triedProviders)].join(" → ") || "none";
-      throw new PublicError(`Không provider vision nào đọc được ảnh lúc này (đã thử: ${tried}). Kiểm tra GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`);
+      throw new PublicError(`Không provider vision nào đọc được ảnh lúc này (đã thử: ${tried}). Kiểm tra Workers AI binding AI / GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`);
     }
     throw new Error(`Tất cả ${providers.length} AI provider đều lỗi.`);
   }
