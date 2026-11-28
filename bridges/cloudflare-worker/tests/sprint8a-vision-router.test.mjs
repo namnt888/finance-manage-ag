@@ -173,6 +173,37 @@ test("Workers AI binding is exposed as a keyless vision provider and returns an 
   assert.equal(data.choices[0].message.content, '{"amount":45000}');
 });
 
+test("Workers AI is primary and reports model agreement failures without exposing provider details", async () => {
+  const agreementText = "Model Agreement: Prior to using this model, you must submit the prompt 'agree'. PRIVATE_ACCOUNT_DETAIL";
+  const env = {
+    GEMINI_API_KEY: "gemini-secret",
+    AI: {
+      run: async () => { throw new Error(agreementText); },
+    },
+  };
+  const fetchMock = async (url) => {
+    if (String(url).includes("generativelanguage.googleapis.com")) {
+      return new Response(JSON.stringify({ models: [] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+  const providers = await router.selectProviders(env, { hasImage: true });
+  assert.equal(providers[0].name, "cloudflare");
+
+  await assert.rejects(
+    () => router.callWithFallback({ AI: env.AI }, {
+      hasImage: true,
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,FAKE" } }] }],
+    }),
+    (err) => err instanceof PublicError
+      && /cloudflare:license_required/.test(err.message)
+      && /submit the prompt/i.test(err.message)
+      && !err.message.includes("PRIVATE_ACCOUNT_DETAIL"),
+  );
+});
+
 test("Samsung parser uses Vision Router with live account IDs and emits classification metadata", async () => {
   const calls = [];
   const visionRouter = {

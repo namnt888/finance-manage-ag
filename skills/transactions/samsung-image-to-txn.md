@@ -12,7 +12,7 @@ triggers:
 ## 1. Luồng Nhận Ảnh
 - **Mặc định:** chụp màn hình thông báo/ứng dụng bank → crop chỉ vùng số tiền, số dư và thông tin cần thiết → Share vào Telegram Bot.
 - **Tuỳ chọn 1 chạm:** HTTP Shortcuts/MacroDroid POST ảnh tới `/webhook/samsung` với `push_telegram: true`; Samsung Routine thuần không tự gửi HTTP.
-- Telegram/Bridge dùng Vision Router theo thứ tự `Gemini → Cloudflare Workers AI → OpenRouter free → Mistral`; ảnh không gửi sang provider text-only.
+- Telegram/Bridge dùng Vision Router theo thứ tự `Cloudflare Workers AI → Gemini → OpenRouter free → Mistral`; ảnh không gửi sang provider text-only.
 - Không gọi provider hai lần cho cùng request. Nếu timeout/quota, dùng fallback trong tổng budget 20 giây.
 
 ## 2. Schema Bóc Tách

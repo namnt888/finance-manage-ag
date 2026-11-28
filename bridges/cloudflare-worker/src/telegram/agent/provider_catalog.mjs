@@ -123,7 +123,7 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
   }
 
   const CLOUDFLARE_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
-  const VISION_ORDER = { gemini: 0, cloudflare: 1, openrouter: 2, mistral: 3, github: 4, custom: 5 };
+  const VISION_ORDER = { cloudflare: 0, gemini: 1, openrouter: 2, mistral: 3, github: 4, custom: 5 };
 
   async function buildTelegramProviderList(env, hasImage) {
     const providers = [];
