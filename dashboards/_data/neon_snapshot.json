@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-28T07:35:27.843763+00:00",
+  "updated_at": "2026-11-29T07:09:42.343417+00:00",
   "balances": [
     {
       "account_id": "672c1ad8-a1fd-4e71-8a2b-5c1460ac7628",
@@ -47177,6 +47177,31 @@
       "notes": null,
       "created_at": "2026-11-25 01:00:57",
       "updated_at": "2026-11-25 01:00:58",
+      "item_id": null,
+      "card_account_id": null,
+      "card_account_name": null,
+      "statement_amount": null,
+      "item_status": null,
+      "bank_out_txn_id": null,
+      "card_in_txn_id": null
+    },
+    {
+      "cycle_id": "a3df464e-bc11-4b31-86e0-2872bfd24f0a",
+      "cycle_month": "2026-12",
+      "cluster_key": "197ee58b-0e39-4da3-8192-951924fc1771_DUE09",
+      "cluster_name": "Cụm 2 thẻ MSB Mom",
+      "source_bank_id": "197ee58b-0e39-4da3-8192-951924fc1771",
+      "source_account_name": "MSB Mom",
+      "payment_due_day": 9,
+      "due_date": "2026-12-09",
+      "status": "missing_batch",
+      "total_amount": 0,
+      "funded_confirmed_at": null,
+      "completed_at": null,
+      "last_notified_stage": "T-10",
+      "notes": null,
+      "created_at": "2026-11-29 01:00:52",
+      "updated_at": "2026-11-29 01:00:53",
       "item_id": null,
       "card_account_id": null,
       "card_account_name": null,
