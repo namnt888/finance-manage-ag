@@ -5,7 +5,8 @@
 ## Sprint 8 Resume State (2026-12-01)
 - Vision/OCR 8A/8B đã live qua `main` build `9c142808...`: bank-agnostic parser, Cloudflare → Gemini hedged fallback, Telegram draft card, category/account/person picker, số dư/STK matching.
 - Phiếu chuyển nội bộ khớp unique STK → `Internal Transfer`; ambiguity hiện picker nguồn/nhận + `📋 Copy lệnh`. Copy/draft không ghi DB.
-- Tiếp theo chỉ làm Phase 8C `balance_snapshot` read-only reconciliation, rồi 8D idempotency/HTTP Shortcuts/E2E. Nguồn chi tiết và resume prompt: [HANDOVER-MEMORY mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) + [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md).
+- **Ưu tiên P0 trước 8C:** Phase 8Y Yield Pocket accounts + migration bank↔yield đúng 2 leg; dry-run/backup/sealed guard/dashboard/skills. Task + agent prompt: [PHASE-8Y-YIELD-POCKETS.md](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md).
+- Sau 8Y mới làm Phase 8C `balance_snapshot` read-only + image idempotency, rồi 8D HTTP Shortcuts/E2E. Nguồn chi tiết: [HANDOVER-MEMORY mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) + [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md).
 
 ## ⚠️ Thay Đổi Cấu Trúc `skills/` (Bắt Buộc Biết)
 - Hệ thống **KHÔNG còn dùng** `skills/<tên>/SKILL.md`.

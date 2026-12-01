@@ -2,7 +2,8 @@
 
 - **Production 2026-12-01:** `main` merge PR `#56 → #60`; build `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` đã xác minh qua `x-finance-build-id`, backend `turso` connected.
 - **Đã hoàn tất 8A/8B:** Vision Router + Workers AI two-step OCR/JSON + Gemini hedge, Telegram draft intelligence, bank-agnostic transfer/slip parsing và Live DB STK matching. Mọi thay đổi chỉ tạo draft cho đến `✅ Ghi DB`.
-- **Tiếp theo:** Phase 8C `balance_snapshot` read-only reconciliation + image idempotency; sau đó 8D HTTP Shortcuts/E2E. Không bắt đầu lại 8A/8B.
+- **Tiếp theo (P0):** [Phase 8Y — Yield Pocket Accounts + Historical Migration](PHASE-8Y-YIELD-POCKETS.md), phải hoàn tất trước `balance_snapshot` để 8C không reconcile trên family balance bị lệch.
+- **Sau 8Y:** Phase 8C balance reconciliation + image idempotency; rồi 8D HTTP Shortcuts/E2E. Không bắt đầu lại 8A/8B.
 - **Resume source:** [HANDOVER-MEMORY mục 11](../../HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence).
 - **Trạng thái Sprint 7:** Code 7A/7B/7C đã live. GitHub PAT/BATCH GAS URL vẫn là cấu hình bên ngoài, không chặn Sprint 8.
 
@@ -16,8 +17,9 @@
 | Telegram image draft | ✅ Live | Photo/document, `429/5xx` download retry, bold card, category/person/account/direction/subtype pickers |
 | Transfer STK match | ✅ Live | OCR STK → Live DB `account_number`/`bank_number`; unique match auto-suggest, ambiguity dùng picker + Copy command |
 | Approval/write safety | ✅ Live | HMAC 5 phút, submit chỉ sau `✅`; copy/picker không mutate hoặc ghi DB |
-| Balance snapshot reconciliation | ⏳ Phase 8C | Hiện báo read-only chưa bật; chưa query/diff/render evidence |
-| HTTP Shortcuts + full E2E | ⏳ Phase 8D | Còn image idempotency, share target, approval expiry và production E2E |
+| Yield account model + legacy transfer migration | 🔴 P0 / Phase 8Y | Chuẩn hóa yield độc lập, đúng 2 leg, dry-run/backup trước; task tại [PHASE-8Y-YIELD-POCKETS.md](PHASE-8Y-YIELD-POCKETS.md) |
+| Balance snapshot reconciliation | ⏳ Phase 8C | Chỉ start sau 8Y; hiện chưa query/diff/render evidence |
+| HTTP Shortcuts + full E2E | ⏳ Phase 8D | Chạy sau 8C: image idempotency, share target, approval expiry và production E2E |
 
 ## 1. Kiến trúc mới
 
@@ -97,7 +99,12 @@ sequenceDiagram
 - [x] STK unique → auto `Internal Transfer`; ambiguous → picker nguồn/nhận + full list + `Copy command`. Picker/copy không ghi DB.
 - [x] HMAC approval 5 phút vẫn là điểm guard duy nhất trước write.
 
-### Phase 8C — Balance snapshot read-only + image draft idempotency (⏳ next)
+### Phase 8Y — Yield Pocket model + migration (🔴 P0 before 8C)
+- [ ] Thực thi task [PHASE-8Y-YIELD-POCKETS.md](PHASE-8Y-YIELD-POCKETS.md): model yield độc lập, legacy migration, dashboard và skills.
+- [ ] Không apply production trong lượt code đầu; bắt buộc dry-run, backup plan, per-account/family invariant và sealed-row blockers.
+- [ ] Hoàn tất checkpoint balance family trước khi mở Phase 8C. Batch MBB/VIB templates đã sẵn; không rebuild.
+
+### Phase 8C — Balance snapshot read-only + image draft idempotency (after 8Y)
 - **Ảnh giao dịch đã xong 8B:** giữ preview, picker và HMAC approval. Thêm stable `idempotency_key = img:<sha256(canonical normalized image)>`; cùng ảnh/share lại không ghi đôi.
 - [ ] `sha256` phải dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Same logical retry giữ cùng key.
 - **Ảnh số dư (`balance_snapshot`)** → **chỉ đối soát, không bao giờ ghi ledger**:

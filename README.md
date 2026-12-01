@@ -2,7 +2,7 @@
 
 Hệ thống quản lý tài chính cá nhân, 24 thẻ tín dụng (Cashback Rules & Shared Family Limits), công nợ theo kỳ (`People Debt` + Google Sheets sync), số dư sinh lời (`VPBank Premier / Super Sinh Lời`, `MSB Saving`, `Shinhan`), đầu tư Vàng/Chứng chỉ quỹ, và **Batch Transfer tự động (`MBB`, `VIB`, và bất kỳ ngân hàng nào)** theo kiến trúc **Zero-Code / Agent-First**.
 
-> **Trạng thái 2026-12-01:** Phase 5D vẫn có phần recovery chưa hoàn tất (đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-26--phase-5d-chưa-hoàn-tất)). Sprint 8A/8B Vision Router + Telegram draft intelligence đã live; production build `9c142808...`, Turso connected. Trước khi tiếp tục OCR/Telegram, đọc [handover mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) và [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md); việc kế tiếp là Phase 8C `balance_snapshot` read-only reconciliation.
+> **Trạng thái 2026-12-01:** Phase 5D vẫn có phần recovery chưa hoàn tất (đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-26--phase-5d-chưa-hoàn-tất)). Sprint 8A/8B Vision Router + Telegram draft intelligence đã live; production build `9c142808...`, Turso connected. Việc ưu tiên P0 trước 8C là [Phase 8Y Yield Pocket + migration 2 leg](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md); sau đó mới chạy 8C balance snapshot + 8D E2E.
 
 ---
 
