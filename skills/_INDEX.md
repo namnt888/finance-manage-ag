@@ -8,7 +8,7 @@ Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file th
 | Skill | Mục đích | Trigger / CLI |
 |---|---|---|
 | [submit-txn.md](transactions/submit-txn.md) | Ghi giao dịch thu/chi/chuyển khoản chuẩn hoá, bắt buộc `category_id` & trả UUID receipt | `/submit` · `neon_cli.py submit-txn` / `submit-batch` |
-| [samsung-image-to-txn.md](transactions/samsung-image-to-txn.md) | Bóc tách ảnh chụp bill / chuyển khoản / VietQR thành giao dịch | `/image-txn` · `neon_cli.py submit-txn` |
+| [samsung-image-to-txn.md](transactions/samsung-image-to-txn.md) | OCR ảnh bill/chuyển khoản đa ngân hàng qua Vision Router; live STK match + Telegram draft (không ghi trước ✅). 8C balance reconciliation còn tiếp | `/image-txn` · Telegram Bot · `neon_cli.py submit-txn` |
 | [refund-flow.md](transactions/refund-flow.md) | Ghi nhận & đối soát hoàn tiền (`Refund` / chờ hoàn) | `/refund` · `neon_cli.py submit-txn` |
 
 ## 2. Ngân Hàng, Lương & Dịch Vụ (`banking/`)

@@ -1,20 +1,23 @@
 # Sprint 8 Plan — Vision Router + Samsung Noti/Ảnh → Telegram Preview 2 Chiều
 
-- **Branch:** Sprint 8A đã merge `main` qua `45a7f8a`; implementation tiếp theo đang ở `feat/sprint-8b-cloudflare-workers-ai` (chưa commit/push).
-- **Trạng thái 2026-11-28:** 8A baseline hoàn tất; provider bổ sung đã chọn **A. Cloudflare Workers AI**; parser Samsung đã chuyển sang Vision Router + Turso catalog. Còn thiếu picker low-confidence của 8B, toàn bộ 8C, và 8D/E2E/deploy.
-- **Trạng thái Sprint 7:** Code 7A/7B/7C đã live trên `main`. Phần GitHub PAT (`FINANCE_GITHUB_TOKEN` thiếu `Actions: Read and write` → `/exportbatch` HTTP 403) và gắn `BATCH_SHEET_GAS_URL` **tạm pending** phía user, không chặn Sprint 8.
-- **Mục tiêu:** Gửi ảnh chụp số dư / thông báo ngân hàng (Telegram hoặc Samsung Routine) → Bridge bóc tách bằng AI đa provider → Telegram hiện **thẻ preview `confirm=false`** với nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ` → chỉ ghi Turso khi bạn bấm xác nhận.
+- **Production 2026-12-01:** `main` merge PR `#56 → #60`; build `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` đã xác minh qua `x-finance-build-id`, backend `turso` connected.
+- **Đã hoàn tất 8A/8B:** Vision Router + Workers AI two-step OCR/JSON + Gemini hedge, Telegram draft intelligence, bank-agnostic transfer/slip parsing và Live DB STK matching. Mọi thay đổi chỉ tạo draft cho đến `✅ Ghi DB`.
+- **Tiếp theo:** Phase 8C `balance_snapshot` read-only reconciliation + image idempotency; sau đó 8D HTTP Shortcuts/E2E. Không bắt đầu lại 8A/8B.
+- **Resume source:** [HANDOVER-MEMORY mục 11](../../HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence).
+- **Trạng thái Sprint 7:** Code 7A/7B/7C đã live. GitHub PAT/BATCH GAS URL vẫn là cấu hình bên ngoài, không chặn Sprint 8.
 
-## 0. Hiện trạng (vấn đề cần sửa)
+## 0. Hiện trạng
 
-| Vấn đề | Vị trí | Hậu quả |
+| Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
-| Samsung parser hard-code Mistral (`pixtral-12b-2409` / `mistral-small-latest`) | `src/samsung/parser.mjs` | Thiếu/hết quota `MISTRAL_API_KEY` là webhook fail, không fallback |
-| `discoverGeminiModels` loại bỏ `2.5-flash` / `2.0-flash` | `src/telegram/agent/provider_catalog.mjs` | Có `GEMINI_API_KEY` vẫn có thể không còn model vision → Telegram báo lỗi khi gửi ảnh |
-| Provider list không phân biệt text-only và vision | `provider_catalog.mjs` | Ảnh có thể bị gửi tới DeepSeek/Groq (text-only) → lỗi |
-| Samsung webhook chỉ trả JSON về HTTP caller | `src/http/routes/samsung_webhook.mjs` | Routine trên điện thoại không có UI để duyệt; không có preview 2 chiều trên Telegram |
-| Prompt parser liệt kê tên account cứng | `parser.mjs` | Tên thẻ mới không map được, dễ sai `account_name` |
-| Ảnh **số dư** (không phải giao dịch) chưa có luồng riêng | — | Không đối soát được "số dư app bank" với Live DB |
+| Vision multi-provider | ✅ Live | Cloudflare binding `AI` → Gemini hedge/fallback → OpenRouter → Mistral; text-only không nhận ảnh |
+| Two-step OCR/JSON | ✅ Live | Vision OCR dùng bare prompt; text model sinh JSON; retired model/license/output-shape đã có fallback/test |
+| Bank-agnostic parser | ✅ Live | Đọc theo nhãn `Debit/Credit Account`, nguồn/nhận, amount/balance, không hardcode layout ngân hàng |
+| Telegram image draft | ✅ Live | Photo/document, `429/5xx` download retry, bold card, category/person/account/direction/subtype pickers |
+| Transfer STK match | ✅ Live | OCR STK → Live DB `account_number`/`bank_number`; unique match auto-suggest, ambiguity dùng picker + Copy command |
+| Approval/write safety | ✅ Live | HMAC 5 phút, submit chỉ sau `✅`; copy/picker không mutate hoặc ghi DB |
+| Balance snapshot reconciliation | ⏳ Phase 8C | Hiện báo read-only chưa bật; chưa query/diff/render evidence |
+| HTTP Shortcuts + full E2E | ⏳ Phase 8D | Còn image idempotency, share target, approval expiry và production E2E |
 
 ## 1. Kiến trúc mới
 
@@ -28,7 +31,7 @@ flowchart TD
   subgraph Bridge["☁️ Cloudflare Worker Bridge"]
     WH["/webhook/telegram\n/webhook/samsung"]
     ROUTER["vision/router.mjs\nchọn provider theo capability"]
-    CTX["Turso accounts context\n(tên + alias, KHÔNG số thẻ)"]
+    CTX["Turso accounts context\n(tên + alias cho AI; STK DB chỉ ở Worker)"]
     CLASS["Phân loại: transaction | balance_snapshot"]
     DRAFT["Draft ký HMAC (confirm=false)\n+ pending_action telegram_sessions"]
     LEDGER["LEDGER.submitBound\n(idempotency + duplicate guard + lock)"]
@@ -36,8 +39,8 @@ flowchart TD
   end
 
   subgraph Providers["🤖 Provider (fallback theo thứ tự)"]
-    P1["Gemini Flash (text+vision)"]
-    P2["Cloudflare Workers AI (binding AI, vision)"]
+    P1["Cloudflare Workers AI (binding AI, vision)"]
+    P2["Gemini Flash (hedge/fallback vision)"]
     P3["OpenRouter free vision"]
     P4["Mistral Pixtral (vision)"]
     P5["DeepSeek / Groq (text-only)"]
@@ -79,34 +82,37 @@ sequenceDiagram
 
 ## 2. Chia Phase
 
-### Phase 8A — Vision Router đa provider (đã merge `main`; provider A đang bổ sung trên branch 8B)
-- [x] Tạo `src/vision/router.mjs` với capability filter, timeout 10s/provider và tổng budget 20s.
-- [x] Sửa `discoverGeminiModels`; ảnh không đi tới DeepSeek/Groq text-only.
-- [x] Telegram photo path nhận provider lỗi rõ ràng; `/api/ai-models?capability=vision` hoạt động.
-- [x] Chọn provider A: `[ai] binding = "AI"` + `@cf/meta/llama-3.2-11b-vision-instruct`; thứ tự hiện tại `Gemini → Cloudflare Workers AI → OpenRouter → Mistral`.
-- [ ] Deploy và xác nhận một lần Meta license bằng prompt `agree` cho model Workers AI.
+### Phase 8A — Vision Router đa provider (✅ live)
+- [x] `src/vision/router.mjs`: capability filter, Cloudflare first, Gemini hedge sau 7s, tối đa 15s/provider và tổng 22s.
+- [x] Ảnh chỉ đi provider vision; DeepSeek/Groq text-only không nhận ảnh.
+- [x] Workers AI `[ai] binding = "AI"` + Meta Llama Vision; license `agree` đã xác nhận.
+- [x] Two-step OCR/JSON; text model rotation xử lý `5028/5007`, JSON từ `response`/`choices`.
+- [x] Telegram photo/document, download retry và provider errors sanitize; `/api/ai-models?capability=vision` hoạt động.
 
-### Phase 8B — Samsung parser dùng Router + context Turso (đang làm)
-- [x] `samsung/parser.mjs` gọi Vision Router thay vì Mistral cứng.
-- [x] Prompt lấy account active `id/name/type` + alias từ Turso, không gửi số thẻ/STK.
-- [x] Output thêm `kind: "transaction" | "balance_snapshot"`, `confidence`, `matched_account_id`.
-- [x] Telegram hỗ trợ ảnh `photo` và image `document`, retry `429/5xx` một lần khi tải file.
-- [x] `confidence < 0.7` hoặc account không khớp → yêu cầu chọn account qua picker `awaitingAccountChoice`; vẫn chưa ghi DB.
+### Phase 8B — Parser + Telegram Draft Intelligence (✅ live)
+- [x] `samsung/parser.mjs` đọc bill/noti/transfer đa bank theo nhãn; không hardcode layout.
+- [x] Prompt AI chỉ nhận account active `id/name/type` + alias/category; STK DB không đưa vào prompt. OCR STK được Worker đối chiếu với Live DB `account_number`/`bank_number`.
+- [x] `kind`, `confidence`, `matched_account_id`, `balance_before/after`, source/target STK.
+- [x] Draft card bold/Markdown-safe; category lịch sử/AI, account theo balance/recent, person + lent/repayment, direction correction.
+- [x] STK unique → auto `Internal Transfer`; ambiguous → picker nguồn/nhận + full list + `Copy command`. Picker/copy không ghi DB.
+- [x] HMAC approval 5 phút vẫn là điểm guard duy nhất trước write.
 
-### Phase 8C — Preview 2 chiều trên Telegram + Đối soát số dư
-- **Ảnh giao dịch** → thẻ preview `confirm=false`: `💳 Vcb Digi • −45.000 ₫ • Ăn uống • 14:32` + nút `✅ Ghi DB` / `✏️ Sửa` / `❌ Huỷ` (approval HMAC, hết hạn 5 phút).
-- `✅` → `LEDGER.submitBound` với `idempotency_key = img:<sha256(ảnh)>`; Duplicate Guard 10 phút giữ nguyên → share cùng ảnh 2 lần không ghi đôi.
+### Phase 8C — Balance snapshot read-only + image draft idempotency (⏳ next)
+- **Ảnh giao dịch đã xong 8B:** giữ preview, picker và HMAC approval. Thêm stable `idempotency_key = img:<sha256(canonical normalized image)>`; cùng ảnh/share lại không ghi đôi.
+- [ ] `sha256` phải dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Same logical retry giữ cùng key.
 - **Ảnh số dư (`balance_snapshot`)** → **chỉ đối soát, không bao giờ ghi ledger**:
   - Bridge tính `diff = số dư app − Live DB` (deterministic, không để LLM tính).
   - `diff = 0` → `✅ Khớp số dư Vcb Digi: 546.827 ₫`.
   - `diff ≠ 0` → `⚠️ Lệch X ₫` + **gợi ý** (read-only): giao dịch gần nhất sau checkpoint đối soát, giao dịch `pending`/chưa post, các khoản cùng số tiền `|diff|` trong 7 ngày, cashback/phí/lãi chưa ghi. Kèm nút `📝 Nháp giao dịch bù` → mở preview `confirm=false` bình thường (vẫn phải `✅` mới ghi).
 - `/webhook/samsung` (HTTP) vẫn giữ luồng `confirm=true + confirmation_token` cho client cũ; thêm tuỳ chọn `push_telegram: true` để đẩy preview về Telegram.
 
-### Phase 8D — Luồng điện thoại: Capture → Crop → Share + E2E
-- **Luồng chính (không cần cài gì thêm):** noti bank tới → bạn chụp màn hình → crop vùng số tiền/số dư → **Share → Telegram → chat với Bot**. Bot nhận ảnh ở `/webhook/telegram` (đi qua Vision Router 8A) → trả preview / đối soát.
-- **Tuỳ chọn 1-chạm:** app *HTTP Shortcuts* (hoặc MacroDroid) đăng ký làm share target cho ảnh → `POST /webhook/samsung` với `image_base64` + `push_telegram: true` → kết quả vẫn hiện trên Telegram. *(Samsung Modes & Routines không tự gửi HTTP được nên cần app trung gian.)*
-- Viết lại `skills/transactions/samsung-image-to-txn.md` theo 2 luồng trên.
-- Test: router fallback, provider chỉ đọc chữ không nhận ảnh, share cùng ảnh 2 lần, approval hết hạn, `balance_snapshot` không ghi DB (khớp / lệch + gợi ý), architecture budget giữ nguyên, `tool_count = 47`, fingerprint không đổi.
+### Phase 8D — Capture → Crop → Share + E2E (⏳ after 8C)
+- [ ] Luồng chính Telegram: share ảnh → preview → `✅` một lần, share lại cùng ảnh → duplicate replay.
+- [ ] HTTP Shortcuts/MacroDroid share target → `POST /webhook/samsung` (`image_base64` + `push_telegram:true`) → Telegram draft/đối soát.
+- [ ] Test real production: 1 bill transaction, 1 internal transfer, 1 balance snapshot khớp, 1 lệch.
+- [ ] Test approval expired, stale callback, same-image retry, provider timeout/retired/license, ambiguous STK và copy command.
+- [ ] Verify architecture budgets, `tool_count = 47`, fingerprint giữ nguyên, `x-finance-build-id` = merge SHA.
+- [ ] Cập nhật `skills/transactions/samsung-image-to-txn.md`, HANDOVER và release checklist sau khi E2E pass.
 
 ## 3. Bất biến (không được phá)
 - Không ghi DB khi chưa có `✅` hoặc `confirm=true` + token ký.

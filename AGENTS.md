@@ -29,7 +29,8 @@ All application UI and middleware have been replaced by:
 6. **Git Branching Workflow (BẮT BUỘC — KHÔNG Push Trực Tiếp Lên `main`):**
    - Mọi thay đổi code, Worker Bridge, SQL, Skill, hoặc **Obsidian Dashboard / UI (`dashboards/**`)** **BẮT BUỘC** phải tạo branch riêng từ `main` trước khi commit & push (ví dụ: `git checkout -b ui/obsidian-<slug>`, `feat/<slug>`, `fix/<slug>`, `docs/<slug>`).
    - **TUYỆT ĐỐI KHÔNG** commit/push trực tiếp đè lên nhánh `main` ở mỗi lần sửa. Push lên branch mới và báo tên branch (hoặc link PR) để user kiểm tra trước; chỉ merge vào `main` khi user xác nhận rõ ràng.
-7. **Phase 5D recovery:** Đọc [HANDOVER-MEMORY.md mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-25--phase-5d-chưa-hoàn-tất) và [DONE.md](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md). Telegram và Sheet chưa được xác minh end-to-end; Volunteer/cap có dữ liệu chưa đủ. Không coi `null` là `0`, không ghi đè snapshot local ngoài scope và luôn kiểm tra deployment thực tế.
+7. **Phase 5D recovery:** Đọc [HANDOVER-MEMORY.md mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-26--phase-5d-chưa-hoàn-tất) và [DONE.md](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md). Telegram và Sheet chưa được xác minh end-to-end; Volunteer/cap có dữ liệu chưa đủ. Không coi `null` là `0`, không ghi đè snapshot local ngoài scope và luôn kiểm tra deployment thực tế.
+8. **Sprint 8 handoff:** Đọc [HANDOVER-MEMORY.md mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) và [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md) trước khi sửa OCR/Telegram. Phase 8A/8B đã live; không hardcode provider/bank layout; ảnh transaction chỉ tạo draft và STK chỉ được đối chiếu trong Worker với Live DB. Tiếp tục từ Phase 8C (`balance_snapshot` read-only reconciliation), sau đó 8D (HTTP Shortcuts/E2E/idempotency ảnh).
 
 ---
 

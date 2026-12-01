@@ -111,7 +111,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 ## 3. Domain Workflows (`skills/<domain>/<skill-name>.md`)
 - **Transactions (`skills/transactions/`):**
   - `submit-txn.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
-  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into transactions.
+  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Continue from 8C balance reconciliation; never write from a `balance_snapshot`.
   - `refund-flow.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
 - **Banking (`skills/banking/`):**
   - `salary-flow.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
