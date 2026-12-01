@@ -13,7 +13,7 @@ import { createDraftEnrichment } from "./draft_enrichment.mjs";
 const DRAFT_EDIT_ACTIONS = new Set(["draft_pick_acc", "draft_acc", "draft_pick_cat", "draft_cat", "draft_pick_ppl", "draft_ppl",
   "draft_sub", "draft_typ", "draft_back"]);
 
-export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, saveTgSession, editTgText, observer, config }) {
+export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, saveTgSession, sendTgText, editTgText, observer, config }) {
   const { applyDraftAction } = createDraftEnrichment({ reads });
   async function showPaymentDecision(env, chatId, msgId, summary, action) {
     const text = `🧾 Xem trước (chưa ghi sổ):\n${summary}\nXác nhận trong 5 phút.`;
@@ -39,12 +39,21 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
         await TG_APPROVAL.replace(env, chatId, pending);
         return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
       }
+      if (action === "draft_copy") {
+        const draft = pending.draft || {};
+        const from = draft.account_name || pending.hints?.transferNumbers?.source || "<TK nguồn>";
+        const to = draft.target_account_name || pending.hints?.transferNumbers?.target || "<TK nhận>";
+        const command = `chuyển ${Math.round(Number(draft.amount || 0))} từ ${from} sang ${to}`;
+        await sendTgText(env, chatId, `📋 *Lệnh sửa* (chạm giữ để sao chép):\n\`${command}\`\n\nCard vẫn còn, Live DB chưa thay đổi.`);
+        return;
+      }
       if (DRAFT_EDIT_ACTIONS.has(action)) {
         if (pending.reminderKey) throw new Error("Không thể đổi tài khoản trên thông báo thanh toán.");
         const next = await applyDraftAction(env, pending, action.slice("draft_".length), choice);
         const preview = buildDraftPreviewResult({
           draft: next.draft, pickKind: next.pickKind, candidates: next.candidates,
-          accountCandidates: next.accountCandidates, hints: next.hints, needsAccountChoice: !next.draft.account_name,
+          accountCandidates: next.accountCandidates, hints: next.hints,
+          needsAccountChoice: !next.draft.account_name || (next.draft.type === "transfer" && !next.draft.target_account_name),
           footer: "_⚡ Fast-Path (0 token)_",
         });
         const issued = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);

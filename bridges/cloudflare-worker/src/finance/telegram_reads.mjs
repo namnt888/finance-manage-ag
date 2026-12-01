@@ -93,6 +93,25 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
+  /** Resolve OCR account numbers against fresh Live DB values; values stay inside the Worker. */
+  async function resolveAccountNumbers(env, numbers) {
+    const wanted = [...new Set((numbers || []).map((number) => String(number ?? "").replace(/\D/g, "")).filter((number) => number.length >= 4))];
+    if (!wanted.length) return [];
+    const rows = await queryNeon(
+      env,
+      `SELECT id, name, type, account_number, bank_number
+       FROM public.accounts
+       WHERE is_active = 1 AND (account_number IS NOT NULL OR bank_number IS NOT NULL)`,
+    );
+    return wanted.map((number) => ({
+      number,
+      accounts: rows.filter((row) => {
+        const values = [row.account_number, row.bank_number].map((value) => String(value ?? "").replace(/\D/g, ""));
+        return values.some((stored) => stored.length >= 4 && (stored === number || stored.endsWith(number) || number.endsWith(stored)));
+      }),
+    }));
+  }
+
   /** Most used category for a merchant token and type within the recent window; excludes system and Uncategorized. */
   async function suggestCategory(env, { token, type }) {
     const safe = String(token || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -201,6 +220,6 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   return {
     getBalanceTrace, listActiveAccounts, getBalances, listAccountCandidates, getOpenDebts,
     getRecentTransactions, getLatestTransaction, getTransactionLog, getAgentCatalog,
-    listAccountBalances, suggestCategory, listRecentCategories, listRecentPeople,
+    listAccountBalances, resolveAccountNumbers, suggestCategory, listRecentCategories, listRecentPeople,
   };
 }

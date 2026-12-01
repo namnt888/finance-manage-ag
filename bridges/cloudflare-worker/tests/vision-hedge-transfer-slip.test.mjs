@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createVisionRouter } from "../src/vision/router.mjs";
 import { createDraftEnrichment } from "../src/telegram/draft_enrichment.mjs";
+import { createTelegramReads } from "../src/finance/telegram_reads.mjs";
+import { createTelegramDecisions } from "../src/telegram/callbacks.mjs";
 import { findAccountByNumber } from "../src/telegram/draft_rules.mjs";
 import { buildDraftPreviewResult } from "../src/telegram/drafts.mjs";
 
@@ -69,6 +71,22 @@ test("account numbers match by full value or a masked tail and never when ambigu
   assert.equal(findAccountByNumber(accounts, null), null);
 });
 
+test("Live DB resolver reads account_number and bank_number without exposing them to the model prompt", async () => {
+  const reads = createTelegramReads({
+    queryNeon: async (_env, sql) => {
+      assert.match(sql, /account_number, bank_number/);
+      return [
+        { id: "a1", name: "Vcb Salad", type: "bank", account_number: "9389191959", bank_number: null },
+        { id: "a2", name: "Vcb Digi", type: "bank", account_number: "0441000804422", bank_number: null },
+        { id: "a3", name: "Fallback Bank", type: "bank", account_number: null, bank_number: "0012-3456" },
+      ];
+    },
+    queryPrimary: async () => [],
+  });
+  const matches = await reads.resolveAccountNumbers({}, ["9389191959", "**** 4422", "3456"]);
+  assert.deepEqual(matches.map((row) => row.accounts.map((account) => account.name)), [["Vcb Salad"], ["Vcb Digi"], ["Fallback Bank"]]);
+});
+
 const catalog = {
   accounts: [
     { id: "a1", name: "Vcb Salad", type: "bank", account_number: "9389191959" },
@@ -101,11 +119,34 @@ test("the model type is not needed when both account numbers resolve", async () 
   assert.equal(view.draft.type, "transfer");
 });
 
-test("a transfer with only one side known is refused instead of guessed", async () => {
-  await assert.rejects(
-    () => enrichment.enrichImageDraft({}, { parsed: slip({ target_account_number: "5555555555" }), catalog, text: "" }),
-    /chưa đối chiếu được TK nguồn \(…1959\) và TK nhận \(…5555\).*Live DB không thay đổi/,
-  );
+test("fresh Live DB number lookup resolves accounts even when the AI catalog omitted account_number", async () => {
+  const sparseCatalog = { ...catalog, accounts: catalog.accounts.map(({ id, name, type }) => ({ id, name, type })) };
+  const reads = {
+    resolveAccountNumbers: async (_env, numbers) => numbers.map((number) => ({
+      number,
+      accounts: [catalog.accounts.find((account) => account.account_number === number)],
+    })),
+  };
+  const view = await createDraftEnrichment({ reads }).enrichImageDraft({}, { parsed: slip(), catalog: sparseCatalog, text: "" });
+  assert.equal(view.draft.account_name, "Vcb Salad");
+  assert.equal(view.draft.target_account_name, "Vcb Digi");
+  assert.equal(view.needsAccountChoice, false);
+});
+
+test("a transfer with one unresolved side opens a destination picker and offers a copy command", async () => {
+  const reads = {
+    listAccountCandidates: async () => catalog.accounts,
+  };
+  const flow = createDraftEnrichment({ reads });
+  const view = await flow.enrichImageDraft({}, { parsed: slip({ target_account_number: "5555555555" }), catalog, text: "" });
+  assert.equal(view.pickKind, "account");
+  assert.equal(view.hints.transferSide, "target");
+  assert.equal(view.needsAccountChoice, true);
+  const card = buildDraftPreviewResult(view);
+  assert.match(card.text, /Chọn tài khoản nhận/);
+  assert.match(card.text, /Vcb Salad/);
+  assert.ok(card.replyMarkup.inline_keyboard.flat().some((button) => button.text === "📋 Copy lệnh"));
+  assert.deepEqual(card.pendingAction.hints.transferNumbers, { source: "9389191959", target: "5555555555" });
 });
 
 test("a transfer to an unknown third party falls through to the normal expense flow", async () => {
@@ -115,4 +156,32 @@ test("a transfer to an unknown third party falls through to the normal expense f
   });
   assert.notEqual(view.draft.type, "transfer");
   assert.equal(view.needsAccountChoice, true);
+});
+
+test("copy command sends a separate copyable message and leaves the pending transfer untouched", async () => {
+  const pending = {
+    type: "submit_draft",
+    draft: { amount: 700000, type: "transfer", account_name: null, target_account_name: null },
+    hints: { transferNumbers: { source: "9389191959", target: "0441000804422" } },
+  };
+  const sent = [];
+  let confirmed = false;
+  const decisions = createTelegramDecisions({
+    TG_APPROVAL: {
+      inspect: async () => pending,
+      confirm: async () => { confirmed = true; },
+    },
+    reads: {},
+    loadTgSession: async () => ({}),
+    saveTgSession: async () => {},
+    sendTgText: async (_env, chatId, text) => sent.push({ chatId, text }),
+    editTgText: async () => {},
+    observer: { failure: () => {} },
+    config: { sensitiveValues: () => [] },
+  });
+  await decisions.applyTelegramDecision({}, 123, 456, "draft_copy:transfer-id");
+  assert.equal(confirmed, false);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /chuyển 700000 từ 9389191959 sang 0441000804422/);
+  assert.match(sent[0].text, /Live DB chưa thay đổi/);
 });
