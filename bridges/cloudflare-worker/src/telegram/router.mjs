@@ -138,7 +138,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
         "• `/batch [tên thẻ/cụm]` — Mở batch Auto-Pay gần nhất, không gọi AI",
         "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
-        "• `/syncbatch [YYYY-MM] [VIB|MBB]` — Đẩy bảng Batch lên Google Sheet (`BATCH_SYNC`)",
+        "• `/syncbatch [YYYY-MM] [VIB|MBB] [tên thẻ/cụm]` — Đẩy đúng batch lên Sheet (`BATCH_SYNC`)",
         "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
         "• `/reset` — Xoá ngữ cảnh chat",
         "",
@@ -168,11 +168,12 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
       return new Response("OK");
     }
 
-    const syncBatchMatch = text.match(/^\/syncbatch(?:\s+(\d{4}-\d{2}))?(?:\s+(MBB|VIB))?$/i);
+    const syncBatchMatch = text.match(/^\/syncbatch(?:\s+(\d{4}-\d{2}))?(?:\s+(MBB|VIB))?(?:\s+(.+))?$/i);
     if (syncBatchMatch && typeof syncBatchSheet === "function") {
       const cycleMonth = syncBatchMatch[1] || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
       const bank = (syncBatchMatch[2] || "").toUpperCase();
-      const out = await syncBatchSheet(env, cycleMonth, { bank });
+      const clusterFilter = (syncBatchMatch[3] || "").trim().toLowerCase();
+      const out = await syncBatchSheet(env, cycleMonth, { bank, cluster_filter: clusterFilter });
       if (out.status === "ok") {
         await sendTgText(env, chatId, [
           `📊 *Đã đồng bộ Google Sheet Batch — Tab \`${out.target_tab}\`*`,
