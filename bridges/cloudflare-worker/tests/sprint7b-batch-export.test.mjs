@@ -90,6 +90,14 @@ test("POST /api/batch-export validates token/args, computes live total_amount an
     const afterBody = await afterManualPayment.json();
     assert.equal(afterBody.item_count, 1);
     assert.equal(afterBody.total_amount, 11292125);
+    db.exec("UPDATE accounts SET bank_receive = NULL WHERE id = 'c-vcb'");
+    const incomplete = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ bank: "VIB", cycle_month: "2026-12", send_telegram: true }),
+    }), env);
+    assert.equal(incomplete.status, 422);
+    assert.equal((await incomplete.json()).error, "BATCH_DESTINATION_INCOMPLETE");
   } finally {
     globalThis.fetch = origFetch;
   }

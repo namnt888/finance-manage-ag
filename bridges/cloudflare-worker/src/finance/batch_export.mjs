@@ -37,11 +37,23 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
     }
     const rows = await queryNeon(
       env,
-      `SELECT i.id AS item_id, i.statement_amount AS amount,
-              c.cluster_name, card.name AS card_name, sb.name AS source_bank_name
+      `WITH latest_destination AS (
+         SELECT bi.target_account_id, bi.cleared_account_id,
+                ROW_NUMBER() OVER (PARTITION BY bi.target_account_id ORDER BY bi.created_at DESC, bi.id DESC) AS rn
+         FROM public.batch_items bi
+         WHERE bi.target_account_id IS NOT NULL
+       )
+       SELECT i.id AS item_id, i.statement_amount AS amount,
+              c.cluster_name, card.name AS card_name, sb.name AS source_bank_name,
+              COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
+              COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''),
+                       NULLIF(card.bank_number, ''), card.account_number, '') AS bank_number,
+              COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_code
        FROM public.card_autopay_items i
        JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
        JOIN public.accounts card ON card.id = i.card_account_id
+       LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
+       LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
        LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
        WHERE c.cycle_month = $1
          AND i.statement_amount > 0
@@ -63,6 +75,19 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
         error: `No pending card_autopay_items found for ${cycleMonth}${sourceFilter ? ` (${sourceFilter})` : ""}`,
         item_count: 0,
         total_amount: 0,
+      };
+    }
+    const incomplete = rows.flatMap((row) => {
+      const missing = ["receiver_name", "bank_number", "bank_code"].filter((field) => !String(row[field] || "").trim());
+      return missing.length ? [{ card_name: row.card_name, item_id: row.item_id, missing }] : [];
+    });
+    if (incomplete.length) {
+      return {
+        ok: false,
+        status: 422,
+        error: "BATCH_DESTINATION_INCOMPLETE",
+        message: "Cập nhật account đích trước khi export; không tự default STK/người/bank nhận.",
+        incomplete,
       };
     }
 

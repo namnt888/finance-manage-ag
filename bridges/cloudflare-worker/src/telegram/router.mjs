@@ -154,7 +154,8 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
       const sourceBank = (exportMatch[3] || "").trim();
       const out = await dispatchBatchExport(env, { bank, cycle_month: cycleMonth, source_bank: sourceBank, send_telegram: true });
       if (!out.ok) {
-        await sendTgText(env, chatId, `⚠️ Không xuất được Batch ${bank} kỳ \`${cycleMonth}\`: ${out.error}`);
+        const missing = out.incomplete?.map((item) => `${item.card_name}: thiếu ${item.missing.join(", ")}`).join("\n") || "";
+        await sendTgText(env, chatId, `⚠️ Không xuất được Batch ${bank} kỳ \`${cycleMonth}\`: ${out.error}${missing ? `\n${missing}` : ""}`);
       } else {
         const r = out.result;
         await sendTgText(env, chatId, [

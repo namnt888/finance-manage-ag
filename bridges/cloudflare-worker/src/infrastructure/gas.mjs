@@ -356,7 +356,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       amount: Math.round(Number(r.amount || 0)),
       memo: formatBatchNote(exportProfile?.note_template, {
         bank_type: bankTag,
+        bank_label: bankTag ? `${bankTag[0]}${bankTag.slice(1).toLowerCase()}` : "",
         cycle_month: month,
+        month_label: batchMonthLabel(month),
+        phase: batchPhase(r.payment_due_day),
         card_name: r.card_name || "",
       }),
       status: sheetStatus,
@@ -430,5 +433,20 @@ function formatBatchNote(template, values) {
   const raw = String(template || "").trim();
   if (!raw) return `Batch ${values.cycle_month || ""} ${values.card_name || ""}`.trim();
   return raw.replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(values, key) ? String(values[key]) : match);
+}
+
+function batchPhase(paymentDueDay) {
+  const dueDay = Number(paymentDueDay);
+  if (!Number.isInteger(dueDay) || dueDay <= 0) return "";
+  if (dueDay <= 5) return "Before 5";
+  if (dueDay >= 20) return "After 20";
+  return `Due ${dueDay}`;
+}
+
+function batchMonthLabel(cycleMonth) {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(cycleMonth || ""));
+  if (!match) return "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[Number(match[2]) - 1] || ""}${match[1]}`;
 }
 

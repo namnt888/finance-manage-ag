@@ -111,6 +111,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             profile_version: 1,
             template_path: "batches/templates/vib.xlsx",
             template_sha256: "e259d06",
+            note_template: "{card_name} {phase} {month_label} by {bank_label}",
             columns_json: JSON.stringify([
               { field: "index", header: "STT" },
               { field: "receiver_name", header: "Tên người nhận" },
@@ -154,6 +155,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(postedBody.record.records[0].status, "FUNDED");
   assert.equal(postedBody.record.export_profile.profile_version, 1);
   assert.equal(postedBody.record.records[0].receiver_name, "NGUYEN THANH NAM");
+  assert.equal(postedBody.record.records[0].memo, "Vib Max After 20 Dec2026 by Vib");
 });
 
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
