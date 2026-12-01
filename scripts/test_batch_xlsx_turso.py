@@ -3,6 +3,8 @@ import re
 import sqlite3
 import tempfile
 import unittest
+import zipfile
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 import batch_xlsx
@@ -125,10 +127,20 @@ class BatchXlsxTursoTest(unittest.TestCase):
             all_items = batch_xlsx.fetch_autopay_items("2026-12")
             self.assertEqual(len(all_items), 2)
             with tempfile.TemporaryDirectory() as tmp:
-                out_vib = os.path.join(tmp, "VIB_2026-12.xlsx")
-                res = batch_xlsx.generate_batch_xlsx("VIB", vib_items, out_vib)
-                self.assertEqual(res["rows_written"], 1)
-                self.assertEqual(res["total_amount"], 15000000)
+                for bank, column, first_row, expected in (("MBB", "E", 3, 8000000), ("VIB", "D", 5, 15000000)):
+                    with self.subTest(bank=bank):
+                        items = batch_xlsx.fetch_autopay_items("2026-12", source_bank=bank)
+                        self.assertEqual([item["amount"] for item in items], [expected])
+                        out = os.path.join(tmp, f"{bank}_2026-12.xlsx")
+                        res = batch_xlsx.generate_batch_xlsx(bank, items, out)
+                        self.assertEqual(res["rows_written"], 1)
+                        self.assertEqual(res["total_amount"], expected)
+                        with zipfile.ZipFile(out) as workbook:
+                            sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+                            ns = {"m": batch_xlsx.MAIN_NS}
+                            cell = sheet.find(f".//m:c[@r='{column}{first_row}']/m:v", ns)
+                            self.assertIsNotNone(cell)
+                            self.assertEqual(int(cell.text), expected)
 
 
 if __name__ == "__main__":

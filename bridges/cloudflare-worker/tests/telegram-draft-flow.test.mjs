@@ -381,6 +381,18 @@ test("HTTP image push uses Telegram approval and shares image idempotency across
   assert.equal(flow.txns().length, 1);
 });
 
+test("HTTP image push delivers a balance snapshot to Telegram without writing the ledger", async (t) => {
+  const flow = await setup(t, (available) => ({
+    kind: "balance_snapshot", matched_account_id: "f1000000-0000-4000-8000-000000000001",
+    account_name: "VIB", balance_after: available("VIB"), confidence: 0.95,
+  }));
+  const response = await flow.pushImage();
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, "sent");
+  assert.match(flow.lastText(), /Khớp số dư/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
 test("HTTP image push refuses remote URLs without fetching them", async (t) => {
   const flow = await setup(t, notification);
   const response = await flow.pushImage({ image_url: "https://example.test/receipt.png" });

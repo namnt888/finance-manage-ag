@@ -1,0 +1,313 @@
+---
+name: finance-os-banking
+description: Lương, dịch vụ, batch, Auto-Pay và hũ sinh lời.
+---
+
+# Finance OS — Lương, dịch vụ, batch, Auto-Pay và hũ sinh lời
+
+Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp dụng quy tắc và approval của `name: finance-os-gemini-upload`.
+
+## Nghiệp vụ `batch-transfer`
+
+# Skill: Universal Batch Transfer (`batch-transfer`)
+
+## 1. Core Architecture & 2-Way Clearing Rules
+- **Source Templates:** `batches/templates/mbb.xlsx`, `batches/templates/vib.xlsx`, or any new `<bank>.xlsx` registered in `batches/templates/_TEMPLATE_SCHEMAS.md`.
+- **Two Transfer Modes (`v_batch_pending_clear`):**
+  1. **`DIRECT_CARD_PAY` (`cleared_account_id IS NULL`):** Money transfers directly into the credit card account (`target_account_id`) and immediately restores card `available_balance`.
+  2. **`LINKED_BANK_WAIT_DEBIT` (`cleared_account_id IS NOT NULL`):** Money transfers into the card's linked bank account (e.g. MSB / Shinhan / Techcombank) and waits for the bank's auto-debit date to clear the credit card balance.
+- **Invariant `BATCH_CLEARING_ID`:** `88888888-9999-9999-9999-888888888888`.
+
+## 2. Workflows
+
+### A. Generate Batch Excel from User Prompt (`/batch`)
+When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:
+1. **Option 1 — From JSON items (Quick Fill):**
+   Create a JSON array of items or pass directly to `scripts/batch_xlsx.py`:
+   ```bash
+   python3 scripts/batch_xlsx.py generate \
+     --bank VIB \
+     --items-json '[{"receiver_name":"NGUYEN THANH NAM","bank_number":"0389191959","bank_code":"SHBVN","amount":15000000,"note":"Shinhan Supreme Nov2026"}]' \
+     --output batches/exports/VIB_Batch_Nov2026.xlsx
+   ```
+2. **Option 2 — From Live DB (Turso) Batch (`--batch-id` or `--latest-batch`):**
+   ```bash
+   python3 scripts/batch_xlsx.py generate --bank MBB --latest-batch
+   ```
+
+### B. Onboard a Brand-New Bank Excel Template (Any Structure)
+If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb.xlsx`) with a completely different layout:
+1. Run the zero-dependency inspector:
+   ```bash
+   python3 scripts/batch_xlsx.py inspect batches/templates/<new_bank>.xlsx
+   ```
+2. Review the auto-detected `header_row`, `start_row`, `existing_sample_rows`, and `columns` (`index`, `bank_number`, `receiver_name`, `mapped_bank_name`, `amount`, `note`).
+3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md` and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.
+
+---
+
+## Nghiệp vụ `card-autopay-cycle`
+
+# Skill: Credit Card Auto-Pay & Batch Deadline Lifecycle (`card-autopay-cycle`)
+
+> 🔗 **Tài liệu Kế hoạch & Thiết kế DB:** Xem [plans/card-autopay-cycle/PLAN.md](../../../plans/card-autopay-cycle/PLAN.md)
+> 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../../banking/batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../../banking/salary-flow/SKILL.md)
+
+---
+
+## 1. Tổng Quan Kiến Trúc & 3 Giai Đoạn Vận Hành
+
+Hệ thống quản lý thanh toán dư nợ thẻ tín dụng theo **từng Cụm Thẻ (`Card Cluster`)** có chung **Bank nguồn thanh toán (`source_bank_id`)** và **Ngày đến hạn (`payment_due_day`)** (ví dụ: Cụm 4 thẻ VIB ngày 22, Cụm 2 thẻ VPBank ngày 14, Cụm thẻ MSB ngày 09):
+
+1. **Bước Pre-Condition (`T - 10 ngày` trước deadline, lúc `08:00 sáng`):**
+   - Bot tự động gửi danh sách các thẻ trong cụm sắp đến hạn trong 10 ngày tới.
+   - User (hoặc Gemini Agent qua MCP tool `upsert_card_autopay_batch`) nhập số tiền sao kê cần trả cho từng thẻ → Lưu vào DB (`status = 'batch_ready'`).
+2. **Bước Kiểm Tra Số Dư & Đánh Dấu Đủ Tiền (`T - 1` và `T - 0` lúc `08:00 sáng`):**
+   - Đối chiếu tổng tiền Batch của cụm thẻ (`total_amount`) với số dư thực tế (`own_balance`) của Bank nguồn trên Live DB.
+   - Nếu thiếu tiền: hiển thị **2 con số**:
+     - **Số thiếu thực tế (`Exact Shortfall`):** `total_amount - own_balance` (VD: `2,999,000 ₫`)
+     - **Số làm tròn lên (`Rounded Top-up`):** làm tròn lên mốc chẵn dễ chuyển khoản (VD: `3,000,000 ₫`)
+   - Nếu tới ngày `T - 1` / `T - 0` mà chưa nhập Batch (`status = 'missing_batch'`): vẫn hiện thông báo nhắc kèm dư nợ tạm tính trên DB và nút **`⚪ Kỳ này không nợ (0đ)`**.
+   - **2 Nút đánh dấu trạng thái:**
+     - **`✅ Đã đủ tiền ở TK thanh toán`** → chuyển `status = 'funded_ready'`, tạm dừng nhắc buổi sáng, chờ tới `17:00 chiều` ngày `T - 0`.
+     - **`⚪ Kỳ này không nợ (0đ)`** → chuyển `status = 'skipped_zero'`, **tắt luôn tin nhắn 17:00 chiều**.
+3. **Bước Xác Nhận Auto-Pay & Sinh Giao Dịch Repay (`T - 0` lúc `17:00 chiều`):**
+   - Khi các thẻ đã được ngân hàng quét auto-debit xong, lúc `17:00 chiều` ngày đến hạn, bot gửi tin nhắn hỏi xác nhận tạo luồng giao dịch.
+   - Nút **`✅ Đã trả xong — Tạo luồng Txn Repay`** chỉ mở bản xem trước, không ghi sổ.
+   - Sau khi kiểm tra tài khoản nguồn, từng thẻ và số tiền, bấm **`✅ Xác nhận ghi sổ`** trong 5 phút:
+     - Hệ thống tạo các cặp giao dịch trong cùng một transaction cho các thẻ chưa thanh toán có `statement_amount > 0`:
+       1. Vế **Bank nguồn**: `type = 'expense'`, `category = 'Internal Transfer'` (hoặc `'Credit Pay'`), `notes = 'Auto-pay thanh toán thẻ <Tên Thẻ> kỳ <YYYY-MM>'`.
+       2. Vế **Thẻ tín dụng**: `type = 'income'`, `category = 'Internal Transfer'` (hoặc `'Credit Pay'`), `notes = 'Từ <Tên Bank> thanh toán sao kê kỳ <YYYY-MM>'`.
+     - Chuyển `status = 'completed'` và trả về **`Live DB Receipt`** kèm số dư mới của Bank và hạn mức khả dụng mới của toàn bộ cụm thẻ.
+
+---
+
+## 2. Sơ Đồ Trạng Thái Chu Kỳ (`State Diagram`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> missing_batch : Cron T-10 khởi tạo chu kỳ cụm thẻ
+    missing_batch --> batch_ready : Gemini / User nhập số tiền Batch (upsert_card_autopay_batch)
+    missing_batch --> skipped_zero : Bấm [⚪ Kỳ này không nợ (0đ)]
+    batch_ready --> funded_ready : 08:00 AM (T-1/T-0) -> Bấm [✅ Đã đủ tiền ở TK thanh toán]
+    batch_ready --> skipped_zero : 08:00 AM -> Bấm [⚪ Kỳ này không nợ (0đ)]
+    funded_ready --> completed : 17:00 PM (T-0) -> Bấm [✅ Đã trả xong - Tạo luồng Txn Repay]
+    batch_ready --> completed : 17:00 PM (T-0) -> Bấm [✅ Đã trả xong - Tạo luồng Txn Repay]
+    skipped_zero --> [*] : Kết thúc kỳ (Không hỏi lúc 17:00 PM)
+    completed --> [*] : Đã sinh cặp Txn Bank -> Card & cập nhật số dư
+```
+
+---
+
+## 3. Sơ Đồ Tuần Tự End-to-End (`Sequence Diagram`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Cron as ⏰ CF Worker Cron
+    participant DB as 🗄️ Turso Live DB
+    participant TG as 📱 Telegram Bot
+    participant User as 👤 User / Gemini Agent
+
+    Note over Cron,User: GIAI ĐOẠN 1 (Pre-Condition): T - 10 ngày trước hạn (08:00 sáng)
+    Cron->>DB: Quét các cụm thẻ có payment_due_day = (today + 10)
+    DB-->>Cron: Cụm 4 thẻ VIB (Vib Max, 2in1, Super, Travel) - Hạn ngày 22
+    Cron->>TG: 📣 [T-10] Nhắc tạo Batch thanh toán cụm thẻ VIB kỳ YYYY-MM
+    User->>DB: Nhập Batch qua Gemini MCP (Vib Max 3tr, 2in1 1tr, Travel 1tr -> Tổng 5tr)
+    DB-->>User: Lưu card_autopay_cycles (status = 'batch_ready', total = 5,000,000)
+
+    Note over Cron,User: GIAI ĐOẠN 2 (Funding Check): T - 1 & T - 0 lúc 08:00 sáng
+    Cron->>DB: Lấy Batch (5,000,000) & Số dư thực tế Bank VIB (own_balance = 2,001,000)
+    DB-->>Cron: Thiếu thực tế: 2,999,000 ₫ | Làm tròn lên: 3,000,000 ₫
+    Cron->>TG: ⚠️ [08:00 AM] Mai/Hôm nay hạn trả thẻ VIB. Cần nạp thêm: 2,999,000 ₫ (Làm tròn: 3,000,000 ₫)
+    alt Kỳ này có trả thẻ & User đã nạp đủ tiền vào Bank
+        User->>TG: Bấm nút [✅ Đã đủ tiền ở TK thanh toán]
+        TG->>DB: UPDATE status = 'funded_ready', funded_confirmed_at = now()
+        TG-->>User: ✅ Đã ghi nhận đủ tiền. Chờ 17:00 chiều ngày đến hạn để hạch toán Auto-Pay.
+    else Kỳ này không phát sinh dư nợ (hoặc chưa nhập batch vì 0đ)
+        User->>TG: Bấm nút [⚪ Kỳ này không nợ (0đ)]
+        TG->>DB: UPDATE status = 'skipped_zero'
+        TG-->>User: ⚪ Đã đánh dấu kỳ này không nợ (Sẽ không nhắc lúc 17:00 chiều).
+    end
+
+    Note over Cron,User: GIAI ĐOẠN 3 (Repay Ledger Flow): T - 0 lúc 17:00 chiều
+    Cron->>DB: Quét cụm thẻ có due_date = today & status IN ('funded_ready', 'batch_ready')
+    DB-->>Cron: Cụm 4 thẻ VIB (Tổng 5,000,000 ₫ từ Bank VIB)
+    Cron->>TG: 🕔 [17:00 PM] Các thẻ VIB đã auto-pay xong chưa? Tạo luồng Txn Repay chứ?
+    User->>TG: Bấm nút [✅ Đã trả xong — Tạo luồng Txn Repay]
+    TG->>DB: Atomic Transaction: Tạo Expense trên Bank VIB + Income trên từng Thẻ VIB
+    DB-->>TG: Trả về danh sách UUID giao dịch + Số dư mới của Bank VIB & 4 Thẻ
+    TG-->>User: 🧾 Live DB Receipt + Nút [📎 Copy ID]
+```
+
+---
+
+## 4. Quy Tắc Bắt Buộc Khi Thực Thi (`Invariants`)
+
+1. **Một Nguồn Dữ Liệu Cho MCP và Telegram:**
+   - `/autopay`, `/batch <tên thẻ/cụm>` và MCP `get_card_autopay_cycles` phải dùng chung `discoverUpcomingClusters`.
+   - Khi hỏi kỳ sắp tới, dùng `from_due_date` để chọn `due_date >= from_due_date`; không mặc định suy đoán `cycle_month` hiện tại nếu due date đã qua.
+   - `cycle_month` trong `card_autopay_cycles` là tháng thanh toán (`due_date.slice(0, 7)`). Ví dụ VCB Signature kỳ statement đóng 20/11 nhưng hạn 15/12 phải lưu `cycle_month=2026-12`, `due_date=2026-12-15`.
+2. **Input Thân Thiện Cho `upsert_card_autopay_batch`:**
+   - Nhận `cluster_key` hoặc `account_name`/`card_name` để resolve cụm.
+   - Nhận `due_date` hoặc `cycle_month`.
+   - Nhận `items` hoặc `entries`, mỗi item có `card_name`/`account_name`/`card_account_id` và `amount`/`statement_amount`.
+   - Hỗ trợ shorthand root `{account_name, statement_amount, due_date}` cho cụm/thẻ một.
+   - Metadata như `notes`, `source_account_name`, `source_bank_id` được phép; không dùng strict rejection cho các field mở rộng.
+   - Luôn preview khi `confirm` thiếu/false. `confirm=true` mới ghi và vẫn dùng same logical payload để retry.
+3. **Telegram Fast-Path Không Dựa AI:**
+   - `/batch <tên thẻ/cụm>` và `/autopay` phải trả từ Turso trực tiếp, không gọi 9-provider fallback.
+   - Khi AI provider lỗi ở chat tự nhiên, chỉ báo ngắn “AI đang quá tải, DB không đổi” và đề nghị slash command; tuyệt đối không paste danh sách stack/JSON provider.
+   - Câu cluster-only `Lưu/Nhập batch <tên cụm/thẻ> kỳ YYYY-MM` mở đúng cụm qua `/autopay` fast-path.
+   - Nếu câu có số tiền (`8.608.133 đ`, `500k`, `1,5 tr`), phải đi qua provider/tool preview và approval; không được bị nhầm thành tìm cluster read-only.
+4. **Zero Mental Arithmetic:**
+   - Số tiền thiếu (`exact_shortfall`) và số làm tròn (`rounded_shortfall`) luôn được tính từ `total_amount` trong DB trừ đi `own_balance` từ view `public.v_account_available_balance`.
+5. **Idempotent Repay Ledger:**
+   - Mỗi dòng `card_autopay_items` lưu `bank_out_txn_id` và `card_in_txn_id`. Khi chạy bước 17:00 chiều, chỉ sinh giao dịch cho các item chưa có `bank_out_txn_id` (`status = 'pending'`).
+6. **Bắt buộc Category hợp lệ:**
+   - Mọi giao dịch Repay sinh ra ở bước 17:00 chiều phải gắn `category_id` của `Internal Transfer` (`e2443534-cf57-4e0b-a8f7-d797af865094`) hoặc `Credit Pay` (`c1000000-0000-0000-0000-000000000010`), tuyệt đối không để `NULL`.
+7. **Quy tắc Không Bỏ Sót Thẻ (`No-Silent-Card Rule`):**
+   - Mọi thẻ tín dụng đang active thuộc cụm đến hạn (kể cả thẻ đứng một mình như `Bidv Cashback`) **BẮT BUỘC phải xuất hiện trong tin nhắn** ở cả 3 mốc (`T-10`, `08:00`, `17:00`), không bao giờ ẩn thẻ có dư nợ `0 ₫`.
+   - Thẻ không có dư nợ kỳ này phải kèm nhắc nhở nhỏ: `0 ₫ — Không có dư nợ kỳ này (💡 nhớ vô app check lại)`.
+
+---
+
+## Nghiệp vụ `salary-flow`
+
+# 💼 Skill: Luồng Nhận Lương & Phân Phối `Vcb Salad` (`/salary`)
+
+Dùng skill này hàng tháng khi nhận lương về **Vcb Salad (`9389191959`)**, thanh toán sao kê / top-up thẻ **VCB Visa Signature**, hoặc phân phối tiền lương sang **Vcb Digi** / các ngân hàng khác.
+
+---
+
+## 1. Kiến Trúc & Vai Trò Tài Khoản
+- **Tài khoản nhận lương:** `Vcb Salad` (`9389191959`, `type = bank`, `batch_routing_mode = LINKED_BANK_WAIT_DEBIT`)
+- **Thẻ tín dụng liên kết trực tiếp:** `VCB Visa Signature` (chốt sao kê ngày **15**, hạn thanh toán ngày **30/31** — xem [vcb-visa-signature.md](../../../accounts/cards/vcb-visa-signature.md))
+- **Tài khoản con nhận phân bổ dịch vụ:** `Vcb Digi` (`0441000804422`) — nuôi các gói monthly (`Google One`, `Youtube`, `iCloud`)
+
+---
+
+## 2. Quy Trình Vận Hành Chuẩn (3 Bước Hàng Tháng)
+
+### Bước 1 — Ghi nhận tiền lương về `Vcb Salad`
+Khi nhận lương cuối tháng (thường ngày 27–30):
+- **Cách nhanh trên Obsidian:** mở trang [vcb-salad.md](../../../accounts/banks/vcb-salad.md), nhập số tiền lương (mặc định giữ nguyên lương cố định, có thể chỉnh lại nếu tháng đó có update lương) rồi bấm **`📋 Copy Prompt Salad Monthly`** để dán cho Hermes / Claude / Telegram.
+- **Type:** `income`
+- **Account:** `Vcb Salad`
+- **Category:** `Salary`
+- **Notes:** `Salad T<tháng>` (VD: `Salad T11`)
+
+```bash
+python3 scripts/neon_cli.py submit-txn \
+  --amount 28839750 \
+  --type income \
+  --account "Vcb Salad" \
+  --category "Salary" \
+  --note "Salad T11"
+```
+
+### Bước 2 — Thanh toán / Top-up thẻ `VCB Visa Signature`
+Khi trả sao kê (ngày 15) hoặc top-up hạn mức thẻ `VCB Visa Signature` từ `Vcb Salad`, luôn tạo **cặp 2 vế `Internal Transfer`** (hoặc dùng `submit-batch` 1 lần):
+1. **Vế chi (`Vcb Salad`):** `expense`, `category = Internal Transfer`, `note = "Pay VCB Visa Signature (sao kê 15.11)"`
+2. **Vế thu (`VCB Visa Signature`):** `income`, `category = Internal Transfer`, `note = "Nhận thanh toán từ Vcb Salad (sao kê 15.11)"`
+
+```bash
+python3 scripts/neon_cli.py submit-batch --json '[
+  {"amount": 22004633, "type": "expense", "account": "Vcb Salad", "category": "Internal Transfer", "note": "Pay VCB Visa Signature (sao kê 15.11)"},
+  {"amount": 22004633, "type": "income",  "account": "VCB Visa Signature", "category": "Internal Transfer", "note": "Nhận thanh toán từ Vcb Salad (sao kê 15.11)"}
+]'
+```
+
+> **Lưu ý:** Nếu nguồn tiền trả `VCB Visa Signature` xuất phát từ `VPBank` (hoặc Hũ `Vpbank Premier`), chuyển về `Vcb Salad` trước (`Internal Transfer`) rồi mới trả vào `VCB Visa Signature` để khớp sao kê ngân hàng.
+
+### Bước 3 — Phân phối sang `Vcb Digi` (nuôi Service Monthly) hoặc Hũ Sinh Lời
+- **Chuyển sang `Vcb Digi`** để giữ chỗ trả `YouTube` / `iCloud` / `Google One`:
+```bash
+python3 scripts/neon_cli.py submit-batch --json '[
+  {"amount": 607456, "type": "expense", "account": "Vcb Salad", "category": "Internal Transfer", "note": "Chuyển Vcb Salad -> Vcb Digi (holding paid service)"},
+  {"amount": 607456, "type": "income",  "account": "Vcb Digi",  "category": "Internal Transfer", "note": "Từ Vcb Salad chuyển sang (holding paid service)"}
+]'
+```
+- **Chuyển sang `VPBank` / `Vpbank Premier`** (tối ưu lãi suất sinh lời): thực hiện cặp `Internal Transfer` tương tự.
+
+---
+
+## 3. Checklist Sau Khi Ghi
+1. Kiểm tra số dư `Vcb Salad` và hạn mức `VCB Visa Signature`:
+   ```bash
+   python3 scripts/neon_cli.py balances
+   ```
+2. Luôn in kèm UUID `id` trả về từ Live DB (Turso) để xác nhận đã ghi thật.
+
+---
+
+## Nghiệp vụ `services-cron`
+
+# 🔁 Skill: Luồng Tự Động `Vcb Digi` & Dịch Vụ Dùng Chung (`/services-cron`)
+
+Toàn bộ vòng đời 3 bước của dịch vụ dùng chung (**Google One**, **YouTube**, **iCloud**) trên **Vcb Digi (`0441000804422`)** đã được **tự động hóa 100% trên GitHub Actions** (không cần chạy tay hàng tháng):
+
+---
+
+## 1. Lịch Chạy Tự Động (GitHub Actions)
+
+| Bước | GitHub Action Workflow | Lịch chạy (Giờ VN) | Script / Lệnh | Tác vụ tự động |
+|---|---|---|---|---|
+| **Bước 1 & 3** | `Finance OS — Services Autopay (Vcb Digi)` ([services-autopay.yml](../../../.github/workflows/services-autopay.yml)) | **07:10 mỗi ngày** (`10 0 * * *` UTC) | `python3 scripts/services_autopay.py --execute` | • Đầu tháng tự chuyển `629,812 ₫` (`Internal Transfer`) từ `Vcb Salad` → `Vcb Digi` (chống trùng).<br>• Đến ngày cố định tự ghi `Bills & Utilities` trên `Vcb Digi`: **01** Google One (`145,456 ₫`), **18** iCloud (`308,900 ₫`), **20** YouTube (`175,456 ₫`). |
+| **Bước 2** | `Finance OS — Services Member Split & Sheet Sync (1st Monthly)` ([services-member-split.yml](../../../.github/workflows/services-member-split.yml)) | **07:15 ngày 01 hàng tháng** (`15 0 1 * *` UTC) | `python3 scripts/neon_cli.py run-services-cron --execute` | • Quét `public.subscriptions` đang active (`prepaid_until` đã hết hoặc `NULL`).<br>• Chia đều `price_per_cycle / total_slots` thành giao dịch `lent` trên `Vcb Digi` cho từng thành viên.<br>• Tịnh tiến `next_due +1 tháng`, đồng bộ Google Sheet cho tất cả thành viên và commit `neon_snapshot.json`. |
+
+> **Lưu ý chống trùng (Idempotent):**
+> - `services_autopay.py` kiểm tra `notes + YYYY-MM` trong DB trước khi ghi nên chạy hàng ngày không bao giờ ghi trùng.
+> - `run-services-cron` chỉ xử lý slot có `next_due <= today` và sau khi ghi sẽ cộng `next_due + 1 month` ngay, nên chạy lại cũng không bị trùng.
+
+### Worker hourly scheduler — Phase 5A
+
+Luồng Worker đọc System Settings riêng với các GitHub Actions/CLI ở trên. Chỉ khi không có record mới dùng defaults; lỗi đọc, JSON hoặc kiểu cấu hình làm dừng automation với mã lỗi an toàn. Auto-transfer theo lịch dùng **một** `type=transfer` qua ledger, key `system:services-transfer:YYYY-MM`, hai vế commit/rollback cùng nhau. Retry cùng kỳ trả receipt gốc, không tạo thêm giao dịch hay gửi lại thông báo chuyển tiền. Thông báo chỉ dùng UUID và số dư primary từ receipt sau commit; thiếu summary hoặc mất acknowledgement phải đối soát key, không tự retry/repair. Giao dịch legacy khớp note trong tháng vẫn được bỏ qua để tránh ghi trùng; không tự vá vế còn thiếu.
+
+---
+
+## 2. Chạy Thủ Công / Kiểm Tra Khi Cần (CLI)
+1. **Xem trước chia slot thành viên (Dry-Run):**
+   ```bash
+   python3 scripts/neon_cli.py run-services-cron
+   # Hoặc mô phỏng ngày khác:
+   python3 scripts/neon_cli.py run-services-cron --date 2026-12-01
+   ```
+2. **Chạy chia slot thật ngay lập tức:**
+   ```bash
+   python3 scripts/neon_cli.py run-services-cron --execute
+   ```
+3. **Xem trước Autopay `Vcb Salad -> Vcb Digi` + bill theo ngày:**
+   ```bash
+   python3 scripts/services_autopay.py --date 2026-12-20
+   ```
+
+---
+
+## Nghiệp vụ `yield-interest`
+
+# Skill: Yield & Interest Pockets (`yield-interest`)
+
+## 1. Tracked Yield Accounts
+Read individual rules in `accounts/yield-pockets/`:
+- [vpbank-premier.md](../../../accounts/yield-pockets/vpbank-premier.md) — VPBank Super Sinh Lời / VPBank Diamond World linked pocket.
+- [msb-saving.md](../../../accounts/yield-pockets/msb-saving.md) — MSB Saving / Sinh lời không kỳ hạn.
+- [shinhan-premier.md](../../../accounts/yield-pockets/shinhan-premier.md) — Shinhan checking & savings pockets.
+
+The [Yield overview](../../../dashboards/04-Yield-Pockets.md) and each account page show a limited snapshot, not proof of completed production migration or a full-period interest report. The Gemini safety summary is included in [the master skill](../../SKILL.md#yield-pockets--safety-summary-name-yield-interest).
+
+## 2. Recording Interest Payouts or Pocket Transfers
+For Bank ↔ Yield, preview one `type=transfer`, `category_name=Internal Transfer`
+with the actual source and `target_account_name`; approve before confirming. The
+transfer creates two reciprocal ledger legs. Do not book a compensating income.
+An external expense is a separate transaction on the account that actually paid;
+if the pocket must be withdrawn first, preview and approve the transfer and the
+expense separately. For MCP timeouts over 10 seconds, stop instead of retrying a
+write with a new idempotency key.
+
+1. **Interest Paid to Account (`income`):** When the user confirms an actual interest payout, preview `submit_finance_transaction` with `type=income`, `subtype=interest`, `category_name=Other Income`, the account actually credited, and `confirm=false`. Use a stable idempotency key and confirm only after approval. `subtype=interest` identifies new interest payouts for the Yield dashboard; existing unclassified income is not automatically reclassified.
+2. **Check Consolidated vs Standalone Pocket Balances:**
+   ```bash
+   python3 scripts/neon_cli.py balances --type bank
+   python3 scripts/neon_cli.py balances --type savings
+   ```

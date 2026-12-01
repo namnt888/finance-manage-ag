@@ -1,10 +1,10 @@
 # Sprint 8 Plan — Vision Router + Samsung Noti/Ảnh → Telegram Preview 2 Chiều
 
-- **Production 2026-12-01:** Bridge merge [#64](https://github.com/namnt888/finance-manage-ag/pull/64), build `162e32792fb296ea4e488a821f0b4f780c72d0f2` đã xác minh sau apply qua `x-finance-build-id`, backend `turso`, không fallback; 47 tools/fingerprint `fnv1a-729ebfd6`.
+- **Production 2026-12-01:** Bridge merge [#67](https://github.com/namnt888/finance-manage-ag/pull/67), build `221f9fa729ac9a81ca0a1affd21b64ba81ea82c1`; [deploy + MCP smoke](https://github.com/namnt888/finance-manage-ag/actions/runs/46660311862) xác minh build, backend `turso`, không fallback, 47 tools/fingerprint `fnv1a-729ebfd6`.
 - **Đã hoàn tất 8A/8B:** Vision Router + Workers AI two-step OCR/JSON + Gemini hedge, Telegram draft intelligence, bank-agnostic transfer/slip parsing và Live DB STK matching. Mọi thay đổi chỉ tạo draft cho đến `✅ Ghi DB`.
 - **8Y P0 đã hoàn tất phạm vi được duyệt:** [release evidence](PHASE-8Y-YIELD-POCKETS.md#production-release-2026-12-01--approved-scope-complete), 30 cặp canonical, backup/restore/postcheck pass; ba sự kiện cũ deferred giữ nguyên/chưa đối soát. Viewer private đã deploy qua [#65](https://github.com/namnt888/finance-manage-ag/pull/65).
-- **Tiếp theo:** Phase 8C balance reconciliation + image idempotency; rồi 8D HTTP Shortcuts/E2E. Không bắt đầu lại 8A/8B/8Y hay apply lại migration; không coi ngoại lệ lịch sử là đã reconcile.
-- **Resume source:** [HANDOVER-MEMORY mục 11](../../HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence).
+- **Tiếp theo:** Phase 8D HTTP Shortcuts/E2E sau 8C đã deploy. Không bắt đầu lại 8A/8B/8Y hay apply lại migration; không coi ngoại lệ lịch sử là đã reconcile.
+- **Resume source:** [HANDOVER-MEMORY mục 12](../../HANDOVER-MEMORY.md#12-handover-2026-12-01--8c-deployed-8d-underway).
 - **Trạng thái Sprint 7:** Code 7A/7B/7C đã live. GitHub PAT/BATCH GAS URL vẫn là cấu hình bên ngoài, không chặn Sprint 8.
 
 ## 0. Hiện trạng
@@ -18,7 +18,7 @@
 | Transfer STK match | ✅ Live | OCR STK → Live DB `account_number`/`bank_number`; unique match auto-suggest, ambiguity dùng picker + Copy command |
 | Approval/write safety | ✅ Live | HMAC 5 phút, submit chỉ sau `✅`; copy/picker không mutate hoặc ghi DB |
 | Yield account model + legacy transfer migration | ✅ Live / approved scope | 30 cặp, root dư hủy mềm theo approval; backup/restore, postcheck 0 pending và apply check 0 malformed; ba ngoại lệ cũ giữ nguyên |
-| Balance snapshot reconciliation | ⏳ Phase 8C | Chỉ start sau 8Y; hiện chưa query/diff/render evidence |
+| Balance snapshot reconciliation | ✅ 8C code live | Read-only, own/family + evidence; ảnh thật chưa E2E trên production |
 | HTTP Shortcuts + full E2E | ⏳ Phase 8D | Chạy sau 8C: image idempotency, share target, approval expiry và production E2E |
 
 ## 1. Kiến trúc mới
@@ -106,14 +106,14 @@ sequenceDiagram
 
 ### Phase 8C — Balance snapshot read-only + image draft idempotency (after 8Y)
 - **Ảnh giao dịch đã xong 8B:** giữ preview, picker và HMAC approval. Thêm stable `idempotency_key = img:<sha256(canonical normalized image)>`; cùng ảnh/share lại không ghi đôi.
-- [ ] `sha256` phải dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Same logical retry giữ cùng key. **Branch 8C:** representation được chuẩn hóa là bytes sau giải mã base64, không phụ thuộc MIME/padding; chỉ nhận diện bytes giống hệt, không nhận diện ảnh crop/nén lại.
+- [x] `sha256` dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Representation được chuẩn hóa là bytes sau giải mã base64, không phụ thuộc MIME/padding; chỉ nhận diện bytes giống hệt, không nhận diện ảnh crop/nén lại.
 - **Ảnh số dư (`balance_snapshot`)** → **chỉ đối soát, không bao giờ ghi ledger**:
   - Chọn đúng account, phân biệt số dư riêng hũ/bank với family available; ngoại lệ lịch sử chưa đối soát phải được giữ là unresolved, không tự mở/đóng checkpoint hoặc tạo adjustment.
   - Bridge tính `diff = số dư app − Live DB` (deterministic, không để LLM tính).
   - `diff = 0` → `✅ Khớp số dư Vcb Digi: 546.827 ₫`.
   - `diff ≠ 0` → `⚠️ Lệch X ₫` + **gợi ý** (read-only): giao dịch gần nhất sau checkpoint đối soát, giao dịch `pending`/chưa post, các khoản cùng số tiền `|diff|` trong 7 ngày, cashback/phí/lãi chưa ghi. Kèm nút `📝 Nháp giao dịch bù` → mở preview `confirm=false` bình thường (vẫn phải `✅` mới ghi).
 - `/webhook/samsung` (HTTP) vẫn giữ luồng `confirm=true + confirmation_token` cho client cũ; thêm tuỳ chọn `push_telegram: true` để đẩy preview về Telegram.
-- **Trạng thái branch, chưa live:** Telegram đã có đối soát chỉ đọc, evidence giới hạn và nháp cần approval; không tự gán chênh lệch family cho một tài khoản. `push_telegram` và idempotency xuyên HTTP/Telegram hỗ trợ cùng bytes. HTTP preview từ chối URL ảnh từ xa với `IMAGE_BASE64_REQUIRED` để không bypass dedupe; client cần gửi `image_base64` hoặc data URI. Token preview cũ vẫn có hiệu lực tối đa 5 phút sau deploy. Chưa có bảo đảm chống trùng ảnh đã biến đổi pixel/recompression và chưa production E2E; không coi 8C đã hoàn tất hoặc deploy.
+- **8C đã merge/deploy:** Telegram đối soát chỉ đọc, evidence giới hạn và nháp cần approval; không tự gán chênh lệch family cho một tài khoản. `push_telegram` và idempotency xuyên HTTP/Telegram hỗ trợ cùng bytes. HTTP preview từ chối URL ảnh từ xa với `IMAGE_BASE64_REQUIRED`; client cần gửi `image_base64` hoặc data URI. Không bảo đảm chống trùng ảnh đã crop/nén lại. Production E2E ảnh thật là 8D và chưa được xác minh.
 
 ### Phase 8D — Capture → Crop → Share + E2E (⏳ after 8C)
 - [ ] Luồng chính Telegram: share ảnh → preview → `✅` một lần, share lại cùng ảnh → duplicate replay.
