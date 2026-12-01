@@ -1,6 +1,6 @@
 /**
  * Purpose: Pure rules that make Telegram transaction drafts smarter (balance matching, direction, merchant, escaping).
- * Owns: Markdown escaping, merchant token, balance-to-account matching, direction resolution, candidate ranking.
+ * Owns: Markdown escaping, merchant token, account-number and balance-to-account matching, direction resolution, candidate ranking.
  * Dependencies: Pure text normalization only.
  * Invariants: No I/O; compares stored balances with a notification's balance deterministically and never computes a live balance.
  */
@@ -19,6 +19,19 @@ export function merchantToken({ shop_source: shop, notes } = {}) {
     if (token) return token;
   }
   return null;
+}
+
+const digitsOf = (value) => String(value ?? "").replace(/\D/g, "");
+
+/** Account whose stored number equals the digits shown (or ends with a masked tail of 4+ digits); null unless unique. */
+export function findAccountByNumber(accounts, shown) {
+  const wanted = digitsOf(shown);
+  if (wanted.length < 4) return null;
+  const hits = (accounts || []).filter((account) => {
+    const stored = digitsOf(account.account_number);
+    return stored.length >= 4 && (stored === wanted || stored.endsWith(wanted) || wanted.endsWith(stored));
+  });
+  return hits.length === 1 ? hits[0] : null;
 }
 
 const same = (a, b) => Math.round(Number(a)) === Math.round(Number(b));

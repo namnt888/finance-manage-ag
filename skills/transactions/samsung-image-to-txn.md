@@ -41,3 +41,8 @@ triggers:
 
 ## Chỉnh bản nháp trên Telegram
 Sau khi đọc ảnh, thẻ nháp có nút `🏷 Category`, `👤 Gắn người`, `↔️ Đổi thành thu/chi`, `🔄 Đổi TK`. Các nút này chỉ sửa nháp; giao dịch chỉ được ghi sau `✅ Ghi DB` và phải in UUID thật từ Live DB.
+
+## Mọi ngân hàng, phiếu chuyển khoản & timeout
+- Parser không gắn với một bank: đọc theo nhãn (Debit/Credit Account, Tài khoản nguồn/nhận, số dư, +/-). Số tài khoản chỉ được đối chiếu trong Worker (không gửi số TK DB cho model).
+- Phiếu có cả TK nguồn và TK nhận khớp DB → draft `Internal Transfer` (chỉ nút ✅/❌); chỉ khớp một phía → từ chối, hướng dẫn nhắn text; không khớp phía nào → luồng chi/thu thường.
+- Vision gọi Cloudflare trước, sau 7s chưa xong thì chạy song song Gemini (mỗi provider ≤15s, tổng ≤22s); provider đầu tiên trả JSON hợp lệ thắng.

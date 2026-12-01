@@ -6,7 +6,7 @@
  */
 import { PublicError } from "../core/errors.mjs";
 import { foldVietnameseText } from "../core/text.mjs";
-import { matchBalances, merchantToken, rankAccountCandidates, resolveType } from "./draft_rules.mjs";
+import { findAccountByNumber, matchBalances, merchantToken, rankAccountCandidates, resolveType } from "./draft_rules.mjs";
 
 const invalid = () => new Error("Lựa chọn không hợp lệ.");
 const EVIDENCE_FIELDS = ["kind", "confidence", "matched_account_id", "balance_after", "balance_before", "confirm", "category_name"];
@@ -26,6 +26,20 @@ export function createDraftEnrichment({ reads }) {
     return { name: "Uncategorized", source: "none" };
   }
 
+  /** A slip with a source and a destination account becomes an Internal Transfer; anything unresolved is refused, never guessed. */
+  function transferView({ parsed, catalog, amount, source, target }) {
+    const tail = (value) => { const digits = String(value ?? "").replace(/\D/g, ""); return digits ? `…${digits.slice(-4)}` : "không rõ"; };
+    if (!source || !target || source.id === target.id) {
+      throw new PublicError(`Đây là phiếu chuyển khoản nhưng chưa đối chiếu được TK nguồn (${tail(parsed.source_account_number)}) và TK nhận (${tail(parsed.target_account_number)}) với danh sách của bạn. Hãy nhắn: "chuyển ${amount.toLocaleString("vi-VN")} từ <TK nguồn> sang <TK nhận>"; Live DB không thay đổi.`);
+    }
+    const internal = (catalog?.categories || []).find((row) => foldVietnameseText(row.name) === "internal transfer");
+    const draft = { amount, type: "transfer", account_name: source.name, target_account_name: target.name, category_name: internal?.name || "Internal Transfer" };
+    const occurredAt = validTimestamp(parsed.occurred_at);
+    if (occurredAt) draft.occurred_at = occurredAt;
+    if (parsed.notes) draft.notes = parsed.notes;
+    return { draft, hints: { accountReason: "number" }, pickKind: null, candidates: [], accountCandidates: [], needsAccountChoice: false };
+  }
+
   /** Builds the first preview of an image: type from evidence, account from the balance, category from history. */
   async function enrichImageDraft(env, { parsed, catalog, text }) {
     const accounts = catalog?.accounts || [];
@@ -39,12 +53,19 @@ export function createDraftEnrichment({ reads }) {
       modelType = afterValue > before ? "income" : "expense";
     }
     if (!(amount > 0)) throw new PublicError("Không đọc được số tiền giao dịch từ ảnh. Hãy chụp rõ vùng số tiền rồi gửi lại; Live DB không thay đổi.");
+    const byName = (name) => accounts.find((account) => foldVietnameseText(account.name) === foldVietnameseText(name));
+    const source = findAccountByNumber(accounts, parsed.source_account_number);
+    const target = findAccountByNumber(accounts, parsed.target_account_number) || (parsed.target_account_name ? byName(parsed.target_account_name) : null);
+    // A transfer to an unknown third party is an ordinary expense; one known side without the other is refused.
+    if ((source && target && source.id !== target.id) || (parsed.type === "transfer" && (source || target))) {
+      return transferView({ parsed, catalog, amount, source, target });
+    }
+
     const balances = await attempt(() => reads.listAccountBalances?.(env), []);
     const found = matchBalances(balances, { balanceAfter: parsed.balance_after, amount, type: modelType });
     const { type, corrected, unsure } = resolveType(modelType, found);
     const matches = found.filter((match) => match.recorded || match.direction === type);
 
-    const byName = (name) => accounts.find((account) => foldVietnameseText(account.name) === foldVietnameseText(name));
     const modelAccount = accounts.find((account) => account.id === parsed.matched_account_id) || (confident ? byName(parsed.account_name) : null);
     const balanceAccount = matches.length === 1 ? byName(matches[0].name) : null;
     const guess = balanceAccount || modelAccount || null;
