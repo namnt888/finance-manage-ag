@@ -235,15 +235,37 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   if (!gasUrl) {
     const cfgRows = await queryPrimary(
       env,
-      `SELECT sheet_url, spreadsheet_url
+      `SELECT id, sheet_url, spreadsheet_url, config_json
        FROM public.deploy_configs
        WHERE type = 'batch_sync' AND sheet_url LIKE 'https://script.google.com/%'
-       LIMIT 1`,
+       ORDER BY updated_at DESC`,
       [],
     ).catch(() => []);
     if (cfgRows.length) {
-      gasUrl = String(cfgRows[0].sheet_url || "").trim();
-      spreadsheetUrl = cfgRows[0].spreadsheet_url || spreadsheetUrl;
+      const bank = String(options.bank || "").trim().toUpperCase();
+      let selected = null;
+      for (const row of cfgRows) {
+        let cfg = row.config_json;
+        if (typeof cfg === "string") {
+          try { cfg = JSON.parse(cfg || "{}"); }
+          catch { return { status: "error", error: "BATCH_CONFIG_INVALID", config_id: row.id || null }; }
+        }
+        const banks = Array.isArray(cfg?.banks) ? cfg.banks.map((value) => String(value).toUpperCase()) : [];
+        if ((!bank && !banks.length) || (bank && (!banks.length || banks.includes(bank)))) {
+          selected = row;
+          break;
+        }
+      }
+      if (selected) {
+        gasUrl = String(selected.sheet_url || "").trim();
+        spreadsheetUrl = selected.spreadsheet_url || spreadsheetUrl;
+      } else {
+        return {
+          status: "skipped",
+          reason: `No batch_sync config for ${bank || "unscoped batch sync"}`,
+          cycle_month: month,
+        };
+      }
     }
   }
   if (!gasUrl) {

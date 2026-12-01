@@ -170,6 +170,29 @@ test("syncBatchSheet returns error status without throwing on GAS HTTP 500", asy
   assert.equal(res.http_status, 500);
 });
 
+test("batch_sync deploy config is scoped to its explicit bank profiles", async () => {
+  let fetched = false;
+  const res = await syncBatchSheet(
+    {
+      queryPrimary: async (_env, sql) => sql.includes("deploy_configs")
+        ? [{
+          id: "batch-sync-mbb",
+          sheet_url: "https://script.google.com/macros/s/mbb/exec",
+          spreadsheet_url: "https://docs.google.com/spreadsheets/d/mbb",
+          config_json: { banks: ["MBB"] },
+        }]
+        : [],
+      fetchApi: async () => { fetched = true; return Response.json({ success: true }); },
+    },
+    {},
+    "2026-12",
+    { bank: "VIB" },
+  );
+  assert.equal(res.status, "skipped");
+  assert.match(res.reason, /VIB/);
+  assert.equal(fetched, false);
+});
+
 test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total", async () => {
   const sent = [];
   const called = [];
