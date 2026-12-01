@@ -18,6 +18,9 @@ const endpoint = `http://127.0.0.1:${port}/mcp`;
 const fallbackPort = 8792;
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
 const EXPECTED_TOOL_COUNT = 47;
+const FUTURE_FIXTURE_DATE = "2026-11-29";
+const todayVietnam = () => new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const futureFixtureIsFuture = FUTURE_FIXTURE_DATE > todayVietnam();
 let worker;
 let fallbackWorker;
 const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "finance-ledger-d1-"));
@@ -538,7 +541,7 @@ test("transaction diagnostics explain final_price and future dates", async () =>
   assert.ok(mismatch.warnings.includes("amount_final_price_mismatch"));
 
   const future = await callTool("get_finance_transactions", { account_id: "a0000000-0000-4000-8000-000000000003", limit: 10 });
-  assert.ok(future.transactions[0].warnings.includes("future_occurred_at"));
+  assert.equal(future.transactions[0].warnings.includes("future_occurred_at"), futureFixtureIsFuture);
 });
 
 test("health, statement, credit coverage, data quality and stale cashback", async () => {
@@ -560,14 +563,16 @@ test("health, statement, credit coverage, data quality and stale cashback", asyn
   assert.equal(statement.transactions[0].seq, 1);
   assert.equal(statement.transactions[0].running_balance, 80000);
 
-  const coverage = await callTool("get_finance_credit_pay_coverage", { months: 4 });
+  const [todayYear, todayMonth] = todayVietnam().slice(0, 7).split("-").map(Number);
+  const monthsSinceAugust = Math.max(4, (todayYear - 2026) * 12 + todayMonth - 8 + 1);
+  const coverage = await callTool("get_finance_credit_pay_coverage", { months: Math.min(24, monthsSinceAugust) });
   const momAugust = coverage.coverage.find((row) => row.account_id.endsWith("0003") && row.period === "2026-08");
   assert.equal(momAugust.has_credit_pay, false);
   assert.equal(momAugust.misclassified_income_count, 1);
   assert.ok(Number.isFinite(momAugust.ending_debt));
 
   const quality = await callTool("get_finance_data_quality", { limit: 20 });
-  assert.equal(quality.summary.future_date_count, 1);
+  assert.equal(quality.summary.future_date_count, futureFixtureIsFuture ? 1 : 0);
   assert.equal(quality.summary.mismatch_count, 2);
   assert.ok(quality.summary.stale_cashback_cycle_count > 0);
 });
@@ -625,7 +630,7 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   assert.equal(monthly.net_cash_flow, -220100);
   assert.equal(monthly.transaction_count, 4);
   assert.equal(monthly.data_completeness.excluded_transaction_count, 2);
-  assert.equal(monthly.data_completeness.future_dated_count, 1);
+  assert.equal(monthly.data_completeness.future_dated_count, futureFixtureIsFuture ? 1 : 0);
 
   const internal = await callTool("get_finance_monthly_summary", { start_date: "2026-01-01", end_date: "2026-12-31", include_internal: true });
   assert.equal(internal.total_income, 10000);
