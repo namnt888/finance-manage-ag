@@ -85,7 +85,7 @@ jobs:
           retention-days: 7
 
       - name: Send .xlsx document to Telegram
-        if: ${{ inputs.send_telegram == true && secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        if: ${{ inputs.send_telegram == true }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -95,6 +95,10 @@ jobs:
           ROWS: ${{ steps.gen.outputs.rows_written }}
           TOTAL_FMT: ${{ steps.gen.outputs.total_formatted }}
         run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram delivery skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured."
+            exit 0
+          fi
           CAPTION=$(printf "📦 *Batch Excel %s — Kỳ %s*\n• Số lệnh chuyển: *%s*\n• Tổng tiền batch: *%s*\n\nTải file đính kèm và upload trực tiếp lên Internet Banking %s." "$BANK_CODE" "$CYCLE_MONTH" "$ROWS" "$TOTAL_FMT" "$BANK_CODE")
           curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
             -F "chat_id=${TELEGRAM_CHAT_ID}" \
