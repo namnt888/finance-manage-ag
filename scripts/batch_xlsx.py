@@ -379,6 +379,8 @@ def fetch_bank_lookup_map(bank_name_field, export_bank_type=None):
     except Exception as e:
         sys.stderr.write(f"[warn] Could not query bank_mappings from Turso ({e}); falling back to config/bank-mappings/banks.md.\n")
         lookup = load_bank_lookup_from_markdown(bank_name_field)
+    if not lookup:
+        lookup = load_bank_lookup_from_markdown(bank_name_field)
     return lookup
 
 
@@ -581,9 +583,11 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None, pro
             mapped_bank = (
                 item.get("mapped_bank_name")
                 or bank_lookup.get(raw_bank_code)
-                or item.get("bank_name")
-                or raw_bank_code
             )
+            if not mapped_bank:
+                raise RuntimeError(
+                    f"Missing bank mapping for {raw_bank_code or '(empty bank_code)'} in {bank_type.upper()} export profile"
+                )
 
             row_values = {
                 "index": idx,

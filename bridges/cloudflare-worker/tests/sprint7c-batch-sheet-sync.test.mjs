@@ -112,6 +112,8 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             template_path: "batches/templates/vib.xlsx",
             template_sha256: "e259d06",
             note_template: "{card_name} {phase} {month_label} by {bank_label}",
+            sheet_name: "Chuyển tiền nhanh 247",
+            data_start_row: 5,
             columns_json: JSON.stringify([
               { field: "index", header: "STT" },
               { field: "receiver_name", header: "Tên người nhận" },
@@ -150,7 +152,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   );
 
   assert.equal(res.status, "ok");
-  assert.equal(res.target_tab, "VIB_2026-12");
+  assert.equal(res.target_tab, "Chuyển tiền nhanh 247");
   assert.equal(res.spreadsheet_url, "https://docs.google.com/spreadsheets/d/from-db");
   assert.equal(postedBody.record.records[0].status, "FUNDED");
   assert.equal(postedBody.record.export_profile.profile_version, 1);
@@ -212,7 +214,7 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
     },
   });
 
-  await handleUpdate({}, { message: { chat: { id: 12345 }, text: "/syncbatch 2026-12 VIB" } }, {});
+  await handleUpdate({}, { message: { chat: { id: 12345 }, text: "/syncbatch 2026‑12 VIB" } }, {});
   assert.equal(called.length, 1);
   assert.equal(called[0].cycleMonth, "2026-12");
   assert.equal(called[0].opts.bank, "VIB");
@@ -220,11 +222,14 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js defines profile-aware handleBatchSync and routes BATCH_SYNC action (v27)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v28)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*27/);
+  assert.match(code, /version:\s*28/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
-  assert.match(code, /profileColumns/);
+  assert.match(code, /function handleBankTemplateBatchSync/);
+  assert.match(code, /clearContent\(\)/);
+  const helper = code.match(/function handleBankTemplateBatchSync[\s\S]*?\n}\n\n\/\*\*/)?.[0] || "";
+  assert.doesNotMatch(helper, /clearFormats\(\)|setValues\(\[headers\]\)/);
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);
 });

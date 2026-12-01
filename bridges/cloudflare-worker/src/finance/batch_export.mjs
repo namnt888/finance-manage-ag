@@ -35,6 +35,8 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
       params.push(`%${sourceFilter.toLowerCase()}%`);
       sourceClause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2";
     }
+    const bankParam = `$${params.length + 1}`;
+    params.push(bankCode);
     const rows = await queryNeon(
       env,
       `WITH latest_destination AS (
@@ -48,12 +50,17 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
               COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
               COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''),
                        NULLIF(card.bank_number, ''), card.account_number, '') AS bank_number,
-              COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_code
+              COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_code,
+              COALESCE(export_map.display_name, bm.mbb_name, bm.short_name, '') AS mapped_bank_name
        FROM public.card_autopay_items i
        JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
        JOIN public.accounts card ON card.id = i.card_account_id
        LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
        LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
+       LEFT JOIN public.bank_mappings bm ON bm.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+       LEFT JOIN public.batch_export_bank_mappings export_map
+         ON export_map.export_bank_type = ${bankParam}
+        AND export_map.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
        LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
        WHERE c.cycle_month = $1
          AND i.statement_amount > 0
@@ -78,7 +85,8 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
       };
     }
     const incomplete = rows.flatMap((row) => {
-      const missing = ["receiver_name", "bank_number", "bank_code"].filter((field) => !String(row[field] || "").trim());
+      const missing = ["receiver_name", "bank_number", "bank_code", "mapped_bank_name"]
+        .filter((field) => !String(row[field] || "").trim());
       return missing.length ? [{ card_name: row.card_name, item_id: row.item_id, missing }] : [];
     });
     if (incomplete.length) {

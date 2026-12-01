@@ -120,7 +120,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
     const msg = update.message;
     if (!msg) return new Response("OK");
     const chatId = msg.chat.id;
-    const text = (msg.text || msg.caption || "").trim();
+    const text = (msg.text || msg.caption || "").trim().replace(/[\u2010-\u2015\u2212]/g, "-");
 
     if (text === "/reset" || text === "/clear") {
       await saveTgSession(env, chatId, [], null);
