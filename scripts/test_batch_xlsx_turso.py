@@ -170,6 +170,14 @@ class BatchXlsxTursoTest(unittest.TestCase):
         with mock.patch.object(neon_cli, "run_sql", side_effect=sqlite_run_sql):
             profile = batch_xlsx.resolve_schema("MBB")
             self.assertEqual(profile["profile_version"], 1)
+            self.assertEqual(
+                batch_xlsx.render_batch_note(profile, {
+                    "card_name": "HDBank Visa Gold",
+                    "cycle_month": "2026-05",
+                    "payment_due_day": 5,
+                }),
+                "HDBank Visa Gold Before 5 May2026 by Mbb",
+            )
             with tempfile.TemporaryDirectory() as tmp:
                 out = os.path.join(tmp, "filtered.xlsx")
                 result = batch_xlsx.generate_batch_xlsx("MBB", [
@@ -178,6 +186,10 @@ class BatchXlsxTursoTest(unittest.TestCase):
                 ], out)
                 self.assertEqual(result["rows_written"], 1)
                 self.assertEqual(result["zero_amount_items_skipped"], 1)
+                with self.assertRaisesRegex(RuntimeError, "Incomplete beneficiary metadata"):
+                    batch_xlsx.generate_batch_xlsx("MBB", [
+                        {"receiver_name": "", "bank_number": "", "bank_code": "", "amount": 400000}
+                    ], os.path.join(tmp, "incomplete.xlsx"))
             con.execute("UPDATE batch_export_profiles SET template_sha256 = 'bad' WHERE bank_type = 'MBB'")
             with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
                 batch_xlsx.resolve_schema("MBB")

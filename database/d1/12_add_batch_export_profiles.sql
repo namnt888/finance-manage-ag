@@ -48,7 +48,7 @@ INSERT OR IGNORE INTO batch_export_profiles (
     3,
     'mbb_name',
     '[{"col":"A","field":"index","type":"number","style":"3","header":"STT (Ord. No.) (1)"},{"col":"B","field":"bank_number","type":"string","style":"3","header":"Số tài khoản (Account No.) (2)"},{"col":"C","field":"receiver_name","type":"string","style":"3","header":"Tên người thụ hưởng (Beneficiary) (3)"},{"col":"D","field":"mapped_bank_name","type":"string","style":"3","header":"Ngân hàng thụ hưởng/Chi nhánh (Beneficiary Bank) (4)"},{"col":"E","field":"amount","type":"number","style":"4","header":"Số tiền (Amount) (5)"},{"col":"F","field":"note","type":"string","style":"3","header":"Nội dung chuyển khoản (Payment Detail) (6)"}]',
-    '{bank_type} batch {cycle_month} {card_name}',
+    '{card_name} {phase} {month_label} by {bank_label}',
     1
   ),
   (
@@ -61,6 +61,6 @@ INSERT OR IGNORE INTO batch_export_profiles (
     5,
     'vib_name',
     '[{"col":"A","field":"index","type":"number","style":"30","header":"STT"},{"col":"B","field":"receiver_name","type":"string","style":"32","header":"Tên người nhận"},{"col":"C","field":"bank_number","type":"string","style":"31","header":"Số tài khoản nhận"},{"col":"D","field":"amount","type":"number","style":"33","header":"Số tiền chuyển"},{"col":"E","field":"note","type":"string","style":"36","header":"Nội dung giao dịch"},{"col":"F","field":"mapped_bank_name","type":"string","style":"37","header":"Tên ngân hàng nhận"}]',
-    '{bank_type} batch {cycle_month} {card_name}',
+    '{card_name} {phase} {month_label} by {bank_label}',
     1
   );

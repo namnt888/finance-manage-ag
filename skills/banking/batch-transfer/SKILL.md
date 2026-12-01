@@ -27,6 +27,7 @@ triggers:
 - Google Sheet `BATCH_SYNC` với bank cụ thể dùng đúng headers/thứ tự profile; file upload ngân hàng vẫn luôn được clone 100% từ `.xlsx` template bởi `batch_xlsx.py`.
 - Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi thêm `export_bank: "MBB"|"VIB"|<profile>` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, Worker lưu batch, sync Sheet rồi dispatch export; thiếu URL/config/file profile thì batch DB vẫn an toàn và export/Sheet báo lỗi riêng.
 - Trạng thái batch là append-only: cycle `batch_ready → funded_ready → completed`; item `pending/skipped → paid`. Không xóa row đã trả. Khi confirm Auto-Pay, item giữ `bank_out_txn_id` + `card_in_txn_id`; lần export sau chỉ lấy item chưa paid. Khoản card trả thủ công đủ kỳ cũng bị loại bằng `income posted` dù item lịch sử còn là `pending`.
+- Nếu `account_name` mơ hồ (ví dụ HDBank có `#Rei` và `#mom`), hỏi đúng owner. Nếu đích thiếu `receiver_name`, `account_number`/`bank_number` hoặc `bank_receive`, trả `BATCH_DESTINATION_INCOMPLETE` kèm field thiếu; không mặc định tên/STK/bank. Prompt mẫu Gemini: `Preview batch MBB cho HDBank EzCard #Rei kỳ 2026-05, amount 400000, export_bank MBB`; sau preview mới được confirm.
 
 ### A. Generate Batch Excel from User Prompt (`/batch`)
 When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:

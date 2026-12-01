@@ -399,6 +399,7 @@ def fetch_autopay_items(cycle_month, source_bank=None):
         )
         SELECT i.id AS item_id, i.statement_amount AS amount,
                c.cluster_name, c.cycle_month,
+               c.payment_due_day, c.due_date,
                card.name AS card_name, card.receiver_name AS card_receiver,
                COALESCE(dest.receiver_name, card.receiver_name) AS receiver_name,
                COALESCE(dest.account_number, dest.bank_number, card.bank_number, card.account_number, '') AS receiver_account_number,
@@ -430,12 +431,14 @@ def fetch_autopay_items(cycle_month, source_bank=None):
     for r in rows:
         items.append({
             "item_id": r.get("item_id") or "",
-            "receiver_name": r.get("receiver_name") or "NGUYEN THANH NAM",
+            "receiver_name": r.get("receiver_name") or "",
             "bank_number": r.get("receiver_account_number") or "",
             "bank_code": r.get("receiver_bank_code") or "",
             "amount": int(round(float(r.get("amount") or 0))),
             "card_name": r.get("card_name") or "",
             "cycle_month": cycle_month,
+            "payment_due_day": r.get("payment_due_day"),
+            "due_date": r.get("due_date"),
             "note": "",
         })
     return items
@@ -500,6 +503,20 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None, pro
     items = [item for item in items if int(round(float(item.get("amount") or 0))) > 0]
     if not items:
         raise RuntimeError("No positive-amount batch items to export; zero/missing amounts were omitted")
+    incomplete = []
+    for item in items:
+        missing = [
+            field for field in ("receiver_name", "bank_number", "bank_code")
+            if not str(item.get(field) or item.get({"receiver_name": "account_default_receiver", "bank_number": "account_default_number"}.get(field, "")) or "").strip()
+        ]
+        if missing:
+            incomplete.append({
+                "item_id": item.get("item_id") or item.get("id"),
+                "target_account_name": item.get("target_account_name") or item.get("card_name"),
+                "missing": missing,
+            })
+    if incomplete:
+        raise RuntimeError(f"Incomplete beneficiary metadata; update the account before export: {json.dumps(incomplete, ensure_ascii=False)}")
     tpl_path = schema["template_file"]
     if not os.path.exists(tpl_path):
         raise FileNotFoundError(f"Template file not found: {tpl_path}")
@@ -639,8 +656,11 @@ def render_batch_note(schema, item):
     template = str(schema.get("note_template") or "").strip()
     values = {
         "bank_type": schema.get("bank_type") or "",
+        "bank_label": str(schema.get("bank_type") or "").title(),
         "cycle_month": item.get("cycle_month") or "",
         "card_name": item.get("card_name") or item.get("target_account_name") or "Batch Transfer",
+        "phase": batch_phase(item.get("payment_due_day")),
+        "month_label": batch_month_label(item.get("cycle_month")),
     }
     if not template:
         return f"Batch {values['cycle_month']} {values['card_name']}".strip()
@@ -648,6 +668,24 @@ def render_batch_note(schema, item):
         return template.format(**values)
     except KeyError as exc:
         raise RuntimeError(f"Unsupported batch note template placeholder: {exc.args[0]}") from exc
+
+
+def batch_phase(payment_due_day):
+    try:
+        due_day = int(payment_due_day)
+    except (TypeError, ValueError):
+        return ""
+    if due_day <= 5:
+        return "Before 5"
+    if due_day >= 20:
+        return "After 20"
+    return f"Due {due_day}"
+
+
+def batch_month_label(cycle_month):
+    if not cycle_month:
+        return ""
+    return datetime.strptime(str(cycle_month), "%Y-%m").strftime("%b%Y")
 
 
 def create_period_batch(period_slug, bank_type, items_override=None, save_db=True):

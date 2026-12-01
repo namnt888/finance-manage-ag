@@ -17,7 +17,13 @@ export function createBatchExportRoute({ batchExportService, config }) {
     try { body = await request.json(); } catch {}
     const out = await batchExportService.dispatchBatchExport(env, body);
     return new Response(
-      JSON.stringify(out.ok ? out.result : { error: out.error, item_count: out.item_count, total_amount: out.total_amount }),
+      JSON.stringify(out.ok ? out.result : {
+        error: out.error,
+        message: out.message,
+        incomplete: out.incomplete,
+        item_count: out.item_count,
+        total_amount: out.total_amount,
+      }),
       { status: out.status, headers: { ...cors, "Content-Type": "application/json" } },
     );
   };
