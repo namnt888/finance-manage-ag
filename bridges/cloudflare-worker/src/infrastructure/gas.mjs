@@ -286,13 +286,24 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   const bankTag = String(options.bank || "").trim().toUpperCase();
   const bankParam = `$${params.length + 1}`;
   params.push(bankTag);
+  const pendingItemClause = bankTag
+    ? ` AND i.status != 'paid'
+        AND (SELECT COALESCE(SUM(t.amount), 0)
+             FROM public.transactions t
+             WHERE t.account_id = i.card_account_id
+               AND t.status = 'posted'
+               AND t.type = 'income'
+               AND substr(t.occurred_at, 1, 7) = c.cycle_month) < i.statement_amount`
+    : "";
   let exportProfile = null;
   if (bankTag) {
     const profileRows = await queryPrimary(
       env,
-      `SELECT bank_type, profile_version, template_path, template_sha256, columns_json, note_template
-       FROM public.batch_export_profiles
-       WHERE bank_type = $1 AND is_active = TRUE
+      `SELECT p.bank_type, p.profile_version, p.template_path, p.template_sha256, p.columns_json, p.note_template,
+              sp.sheet_name, sp.data_start_row
+       FROM public.batch_export_profiles p
+       JOIN public.batch_export_sheet_profiles sp ON sp.bank_type = p.bank_type
+       WHERE p.bank_type = $1 AND p.is_active = TRUE
        LIMIT 1`,
       [bankTag],
     );
@@ -331,10 +342,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      LEFT JOIN public.bank_mappings bm ON bm.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
      LEFT JOIN public.batch_export_bank_mappings export_map
        ON export_map.export_bank_type = ${bankParam}
-      AND export_map.bank_code = bm.bank_code
+      AND export_map.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
-       AND i.statement_amount > 0${sourceClause}
+       AND i.statement_amount > 0${pendingItemClause}${sourceClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
@@ -367,7 +378,14 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     };
   });
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
-  const targetTab = String(options.target_sheet_tab || (bankTag ? `${bankTag}_${month}` : `Batch_${month}`));
+  const incomplete = records.flatMap((row) => {
+    const missing = ["receiver_name", "account_number", "mapped_bank_name"].filter((field) => !String(row[field] || "").trim());
+    return missing.length ? [{ card_name: row.card_name, missing }] : [];
+  });
+  if (exportProfile && incomplete.length) {
+    return { status: "error", error: "BATCH_DESTINATION_INCOMPLETE", incomplete, cycle_month: month, bank: bankTag };
+  }
+  const targetTab = String(options.target_sheet_tab || exportProfile?.sheet_name || `Batch_${month}`);
   const gasTimeoutMs = gasSyncTimeoutMs(env);
 
   try {

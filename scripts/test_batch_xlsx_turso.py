@@ -86,7 +86,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
 
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql"):
             p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
             with open(p, "r", encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -152,15 +152,22 @@ class BatchXlsxTursoTest(unittest.TestCase):
     def test_batch_profile_checksum_and_zero_amount_filtering(self):
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql"):
             with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel), "r", encoding="utf-8") as f:
                 con.executescript(f.read())
-        with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", "12_add_batch_export_profiles.sql"), "r", encoding="utf-8") as f:
+        with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", "13_add_batch_sheet_profiles.sql"), "r", encoding="utf-8") as f:
             con.executescript(f.read())
         self.assertEqual(con.execute("SELECT COUNT(*) FROM batch_export_profiles").fetchone()[0], 2)
         self.assertGreater(
             con.execute("SELECT COUNT(*) FROM batch_export_bank_mappings WHERE export_bank_type = 'MBB'").fetchone()[0],
             1,
+        )
+        self.assertEqual(tuple(
+            con.execute("SELECT sheet_name, data_start_row FROM batch_export_sheet_profiles WHERE bank_type='MBB'").fetchone()
+        ), ("eMB_BulkPayment", 3))
+        self.assertEqual(
+            con.execute("SELECT display_name FROM batch_export_bank_mappings WHERE export_bank_type='MBB' AND bank_code='HDB'").fetchone()[0],
+            "Phát triển nhà TP HCM (HDB)",
         )
 
         def sqlite_run_sql(sql, params=None):

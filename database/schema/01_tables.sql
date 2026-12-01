@@ -338,6 +338,13 @@ CREATE TABLE IF NOT EXISTS public.batch_export_bank_mappings (
   PRIMARY KEY (export_bank_type, bank_code)
 );
 
+CREATE TABLE IF NOT EXISTS public.batch_export_sheet_profiles (
+  bank_type TEXT PRIMARY KEY,
+  sheet_name TEXT NOT NULL,
+  data_start_row INTEGER NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
 -- 17. bank_mappings
 CREATE TABLE IF NOT EXISTS public.bank_mappings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

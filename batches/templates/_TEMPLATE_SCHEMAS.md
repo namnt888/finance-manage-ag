@@ -132,7 +132,7 @@ Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` c
 ## 4. Parity giữa Sheet, Local và Bank Upload
 
 1. Repo giữ template gốc `.xlsx`; profile Turso lưu SHA-256 và schema cột.
-2. `BATCH_SYNC` tạo tab theo `BANK_YYYY-MM` bằng cùng thứ tự/header profile để người dùng review.
+2. `BATCH_SYNC` ghi đúng tab cố định của template (`eMB_BulkPayment` hoặc `Chuyển tiền nhanh 247`) từ `data_start_row`; không tạo tab, header hay format mới.
 3. File upload ngân hàng được `batch_xlsx.py` clone từ template gốc; Sheet không phải nguồn file.
-4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Job fail nếu data/profile thay đổi.
+4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Job fail nếu data/profile đổi hoặc beneficiary bank mapping thiếu.
 5. Khi GAS URL/spreadsheet được cung cấp, chỉ cập nhật `BATCH_SHEET_GAS_URL` hoặc `deploy_configs(type='batch_sync')`; không hardcode trong code.

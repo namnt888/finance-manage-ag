@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 27, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 28, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -562,11 +562,12 @@ function handleBatchSync(ss, record) {
       throw new Error("Invalid batch export profile columns_json");
     }
   }
+  if (profileColumns.length > 0) {
+    return handleBankTemplateBatchSync(ss, record, items, profile, profileColumns);
+  }
 
   var sheet = ss.getSheetByName(tabName);
-  if (!sheet) {
-    sheet = ss.insertSheet(tabName);
-  }
+  if (!sheet) sheet = ss.insertSheet(tabName);
 
   var genericHeaders = [
     "STT",
@@ -613,6 +614,7 @@ function handleBatchSync(ss, record) {
     if (profileColumns.length > 0) {
       return profileColumns.map(function (column) { return values[column.field] || ""; });
     }
+
     return [
       idx + 1,
       item.cluster_name || "",
@@ -687,6 +689,45 @@ function handleBatchSync(ss, record) {
     action: "batch_sync",
     tab: tabName,
     cycle_month: cycleMonth,
+    count: rows.length,
+    total_amount: totalAmount
+  })).setMimeType(ContentService.MimeType.JSON);
+}
+
+function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
+  var sheetName = String(profile.sheet_name || "").trim();
+  if (!sheetName) throw new Error("Missing batch template sheet_name");
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) throw new Error("Batch template sheet not found: " + sheetName);
+  var startRow = Number(profile.data_start_row || 0);
+  if (startRow < 2) throw new Error("Invalid batch template data_start_row");
+
+  var rowsToClear = Math.max(sheet.getMaxRows() - startRow + 1, 1);
+  sheet.getRange(startRow, 1, rowsToClear, columns.length).clearContent();
+
+  var totalAmount = 0;
+  var rows = items.map(function (item, idx) {
+    var amount = Math.round(Number(item.amount || 0));
+    totalAmount += amount;
+    var values = {
+      index: idx + 1,
+      receiver_name: item.receiver_name || "",
+      bank_number: item.account_number ? "'" + String(item.account_number) : "",
+      mapped_bank_name: item.mapped_bank_name || "",
+      amount: amount,
+      note: item.memo || ""
+    };
+    return columns.map(function (column) { return values[column.field] || ""; });
+  });
+  if (rows.length > 0) {
+    sheet.getRange(startRow, 1, rows.length, columns.length).setValues(rows);
+  }
+  return ContentService.createTextOutput(JSON.stringify({
+    success: true,
+    status: "ok",
+    action: "batch_sync",
+    tab: sheetName,
+    cycle_month: String(record.cycle_month || record.cycle_tag || ""),
     count: rows.length,
     total_amount: totalAmount
   })).setMimeType(ContentService.MimeType.JSON);

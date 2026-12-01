@@ -26,6 +26,9 @@ function createBatchFixture() {
       'e259d06bf55ee233371c56ee054e18a4381309a8899351a5cb9de03694356f35',
       1, 'xl/worksheets/sheet1.xml', 4, 5, 'vib_name', '[]', 1
     );
+    INSERT INTO batch_export_bank_mappings (export_bank_type, bank_code, display_name) VALUES
+      ('VIB', 'TCB', 'Ngan hang Ky thuong Viet Nam (Techcombank)'),
+      ('VIB', 'VCB', 'Ngan hang Ngoai thuong Viet Nam (Vietcombank)');
   `);
   return {
     db,
