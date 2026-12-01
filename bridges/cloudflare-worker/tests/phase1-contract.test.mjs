@@ -270,8 +270,9 @@ test("Samsung parsing and AI model discovery bound provider calls and report tim
     };
     const visionRouter = {
       callWithFallback: async (_env, input) => {
-        assert.equal(input.perProviderTimeoutMs, 10000);
-        assert.equal(input.totalBudgetMs, 20000);
+        assert.equal(input.perProviderTimeoutMs, 15000);
+        assert.equal(input.totalBudgetMs, 22000);
+        assert.equal(input.hedgeAfterMs, 7000);
         throw new Error("Vision provider request timed out");
       },
     };

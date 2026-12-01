@@ -191,7 +191,7 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   async function getAgentCatalog(env) {
     const [aliases, accounts, people, categories] = await Promise.all([
       queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
-      queryNeon(env, "SELECT id, name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name").catch(() => []),
+      queryNeon(env, "SELECT id, name, type, account_number FROM public.accounts WHERE is_active = 1 ORDER BY type, name").catch(() => []),
       queryNeon(env, "SELECT name, label FROM public.people WHERE is_active = 1 ORDER BY name").catch(() => []),
       queryNeon(env, "SELECT name FROM public.categories ORDER BY name").catch(() => []),
     ]);

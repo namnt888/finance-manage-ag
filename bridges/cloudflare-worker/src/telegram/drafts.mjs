@@ -49,6 +49,9 @@ function pickerKeyboard(kind, candidates, id, hints) {
 }
 
 function mainKeyboard(draft, id) {
+  if (draft.type === "transfer") {
+    return [[{ text: "✅ Ghi DB", callback_data: `draft_ok:${id}` }, { text: "❌ Huỷ", callback_data: `draft_cancel:${id}` }]];
+  }
   const flip = draft.type === "income" ? "expense" : "income";
   const rows = [
     [{ text: "✅ Ghi DB", callback_data: `draft_ok:${id}` }, { text: "🔄 Đổi TK", callback_data: `draft_pick_acc:${id}` }],
@@ -126,6 +129,7 @@ function reasonLine(hints) {
     const left = hints.balanceAfter != null ? ` (số dư/hạn mức còn ${fmtVnd(hints.balanceAfter)})` : "";
     return `\n_✅ Thẻ/TK khớp số dư Live DB${left}_`;
   }
+  if (hints.accountReason === "number") return "\n_✅ Khớp số tài khoản nguồn và nhận trong ảnh với danh sách của bạn_";
   if (hints.typeCorrected) return "\n_↔️ Đã sửa chi/thu theo biến động số dư_";
   if (hints.typeUnsure) return "\n_⚠️ Chưa chắc là chi hay thu, hãy kiểm tra nút ↔️_";
   return "";
@@ -144,7 +148,8 @@ export function buildDraftPreviewResult({ draft, needsAccountChoice, candidates 
   const personKind = draft.subtype === "lent" ? "cho mượn" : draft.subtype === "repayment" ? "thu nợ" : "chi hộ";
   const details = [
     `• Số tiền: ${bold(fmtVnd(draft.amount || 0))} (${TYPE_LABEL[draft.type || "expense"] || draft.type})`,
-    ...(kind === "account" || !draft.account_name ? [] : [`• Thẻ/TK: ${bold(draft.account_name)}`]),
+    ...(kind === "account" || !draft.account_name ? []
+      : [draft.type === "transfer" ? `• Chuyển: ${bold(draft.account_name)} → ${bold(draft.target_account_name)}` : `• Thẻ/TK: ${bold(draft.account_name)}`]),
     `• Category: ${bold(draft.category_name || "Uncategorized")}${source ? ` _(${source})_` : ""} • Ngày: ${bold(draft.occurred_at ? String(draft.occurred_at).slice(0, 10) : "Hôm nay (VN)")}`,
     ...(draft.person_name ? [`• Người: ${bold(draft.person_name)} (${personKind})`] : []),
     ...(draft.notes ? [`• Ghi chú: ${escapeTelegramMarkdown(draft.notes)}`] : []),

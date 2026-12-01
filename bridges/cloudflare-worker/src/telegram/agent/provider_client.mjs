@@ -145,9 +145,9 @@ async function workersAiResponse(provider, messages, tools, timeoutMs, responseF
   }), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-/** One provider call, capped by both the 11s round limit and the remaining agent deadline. */
-export async function requestTelegramProvider({ fetch: fetchApi }, provider, messages, tools, remainingMs, { responseFormat = null } = {}) {
-  const timeoutMs = Math.min(11000, remainingMs);
+/** One provider call, capped by both the round limit (11s unless capMs is given) and the remaining deadline. */
+export async function requestTelegramProvider({ fetch: fetchApi }, provider, messages, tools, remainingMs, { responseFormat = null, capMs = 11000 } = {}) {
+  const timeoutMs = Math.min(capMs, remainingMs);
   if (provider?.transport === "workers-ai") {
     return workersAiResponse(provider, messages, tools, timeoutMs, responseFormat);
   }

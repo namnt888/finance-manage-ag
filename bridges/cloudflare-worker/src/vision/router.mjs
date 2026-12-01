@@ -1,6 +1,6 @@
 /**
  * Purpose: Route text and image AI requests across configured providers with capability filtering and fallback.
- * Owns: Capability-based provider selection, ordered vision fallback (Cloudflare -> Gemini -> OpenRouter -> Mistral), and bounded timeouts.
+ * Owns: Capability-based provider selection, ordered vision fallback (Cloudflare -> Gemini -> OpenRouter -> Mistral) with optional hedged starts, and bounded timeouts.
  * Dependencies: Injected fetch, buildTelegramProviderList, and core PublicError.
  * Invariants: Image payloads are never sent to text-only providers; logs/attempts never include images, card numbers, or API keys.
  */
@@ -77,6 +77,7 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
       responseFormat = null,
       perProviderTimeoutMs = 10000,
       totalBudgetMs = 20000,
+      hedgeAfterMs = null,
       onAttempt = null,
     },
   ) {
@@ -92,13 +93,14 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
     const deadline = Date.now() + totalBudgetMs;
     const attempts = [];
 
-    for (const provider of providers) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs < 1500) break;
-      const timeoutMs = Math.min(perProviderTimeoutMs, remainingMs);
+    // Never throws: a failed attempt is recorded and resolves to { ok: false }.
+    async function runProvider(provider, timeoutMs) {
       const startedAt = Date.now();
       if (typeof onAttempt === "function") onAttempt(provider);
-
+      const fail = (status) => {
+        attempts.push({ name: provider.name, model: provider.model, ok: false, status, latency_ms: Date.now() - startedAt });
+        return { ok: false };
+      };
       try {
         const response = await requestTelegramProvider(
           { fetch: fetchApi },
@@ -106,38 +108,64 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
           messages,
           tools,
           timeoutMs,
-          { responseFormat },
+          { responseFormat, capMs: perProviderTimeoutMs },
         );
-        const latencyMs = Date.now() - startedAt;
-        if (!response.ok) {
-          attempts.push({ name: provider.name, model: provider.model, ok: false, status: response.status, latency_ms: latencyMs });
-          continue;
-        }
+        if (!response.ok) return fail(response.status);
         const rawBody = await response.text();
         let data;
         try {
           data = JSON.parse(rawBody);
         } catch {
-          attempts.push({ name: provider.name, model: provider.model, ok: false, status: "invalid_json", latency_ms: latencyMs });
-          continue;
+          return fail("invalid_json");
         }
         if (responseFormat?.type === "json_object"
             && !containsJsonObject(data?.choices?.[0]?.message?.content)) {
-          attempts.push({ name: provider.name, model: provider.model, ok: false, status: "invalid_json", latency_ms: latencyMs });
-          continue;
+          return fail("invalid_json");
         }
+        const latencyMs = Date.now() - startedAt;
         attempts.push({ name: provider.name, model: provider.model, ok: true, status: response.status, latency_ms: latencyMs });
-        return { provider, response, rawBody, data, latencyMs, attempts };
+        return { ok: true, provider, response, rawBody, data, latencyMs };
       } catch (err) {
         const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
-        attempts.push({
-          name: provider.name,
-          model: provider.model,
-          ok: false,
-          status: err?.providerStatus || (timedOut ? "timeout" : "network_error"),
-          latency_ms: Date.now() - startedAt,
-        });
+        return fail(err?.providerStatus || (timedOut ? "timeout" : "network_error"));
       }
+    }
+
+    // The next provider starts when the running one fails, or after hedgeAfterMs while it is still pending.
+    const running = new Set();
+    let next = 0;
+    let launchedAt = 0;
+    const launch = () => {
+      const remainingMs = deadline - Date.now();
+      if (next >= providers.length || remainingMs < 1500) return false;
+      const task = runProvider(providers[next++], Math.min(perProviderTimeoutMs, remainingMs))
+        .then((result) => ({ task, result }));
+      running.add(task);
+      launchedAt = Date.now();
+      return true;
+    };
+
+    launch();
+    while (running.size) {
+      let timer;
+      const racers = [...running];
+      if (hedgeAfterMs && next < providers.length) {
+        racers.push(new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ hedge: true }), Math.max(0, launchedAt + hedgeAfterMs - Date.now()));
+        }));
+      }
+      const settled = await Promise.race(racers);
+      clearTimeout(timer);
+      if (settled.hedge) {
+        if (!launch()) next = providers.length;
+        continue;
+      }
+      running.delete(settled.task);
+      if (settled.result.ok) {
+        const { provider, response, rawBody, data, latencyMs } = settled.result;
+        return { provider, response, rawBody, data, latencyMs, attempts };
+      }
+      if (!running.size) launch();
     }
 
     const tried = attempts.map((a) => `${a.name}:${a.status}`).join(", ") || "none";
