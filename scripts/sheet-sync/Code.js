@@ -92,7 +92,7 @@ function fetchFlowLogs(limit) {
   var last = logSheet.getLastRow();
   if (last < 2) return [];
   var take = Math.min(limit, last - 1);
-  var rows = logSheet.getRange(last - take + 1, 1, take, 3).getValues();
+  var rows = logSheet.getRange(last - take + 1, 1, take, 4).getValues();
   var out = [];
   for (var i = rows.length - 1; i >= 0; i--) {
     out.push({ t: rows[i][0], action: rows[i][1], status: rows[i][2], msg: rows[i][3] });
@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 28, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 29, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -702,35 +702,65 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var startRow = Number(profile.data_start_row || 0);
   if (startRow < 2) throw new Error("Invalid batch template data_start_row");
 
-  var rowsToClear = Math.max(sheet.getMaxRows() - startRow + 1, 1);
-  sheet.getRange(startRow, 1, rowsToClear, columns.length).clearContent();
+  var rowCount = Math.max(sheet.getMaxRows() - startRow + 1, 1);
+  var existing = sheet.getRange(startRow, 1, rowCount, columns.length).getDisplayValues();
+  var bankNumberCol = columns.findIndex(function (column) { return column.field === "bank_number"; }) + 1;
+  var noteCol = columns.findIndex(function (column) { return column.field === "note"; }) + 1;
+  if (!bankNumberCol || !noteCol) throw new Error("Batch template lacks bank_number/note columns");
+  var rowByKey = {};
+  var lastUsedRow = startRow - 1;
+  for (var r = 0; r < existing.length; r++) {
+    var hasData = existing[r].some(function (value) { return String(value || "").trim() !== ""; });
+    if (hasData) lastUsedRow = startRow + r;
+    var existingKey = bankBatchKey(existing[r][bankNumberCol - 1], existing[r][noteCol - 1]);
+    if (existingKey) rowByKey[existingKey] = startRow + r;
+  }
 
   var totalAmount = 0;
-  var rows = items.map(function (item, idx) {
+  var appended = 0;
+  var updated = 0;
+  items.forEach(function (item) {
     var amount = Math.round(Number(item.amount || 0));
     totalAmount += amount;
+    var key = bankBatchKey(item.account_number, item.memo);
+    if (!key) throw new Error("Missing batch row key (account_number/note)");
+    var targetRow = rowByKey[key];
+    if (!targetRow) {
+      targetRow = ++lastUsedRow;
+      rowByKey[key] = targetRow;
+      appended++;
+    } else {
+      updated++;
+    }
     var values = {
-      index: idx + 1,
+      index: targetRow - startRow + 1,
       receiver_name: item.receiver_name || "",
-      bank_number: item.account_number ? "'" + String(item.account_number) : "",
+      bank_number: item.account_number ? String(item.account_number) : "",
       mapped_bank_name: item.mapped_bank_name || "",
       amount: amount,
       note: item.memo || ""
     };
-    return columns.map(function (column) { return values[column.field] || ""; });
+    sheet.getRange(targetRow, bankNumberCol, 1, 1).setNumberFormat("@");
+    sheet.getRange(targetRow, 1, 1, columns.length)
+      .setValues([columns.map(function (column) { return values[column.field] || ""; })]);
   });
-  if (rows.length > 0) {
-    sheet.getRange(startRow, 1, rows.length, columns.length).setValues(rows);
-  }
   return ContentService.createTextOutput(JSON.stringify({
     success: true,
     status: "ok",
     action: "batch_sync",
     tab: sheetName,
     cycle_month: String(record.cycle_month || record.cycle_tag || ""),
-    count: rows.length,
+    count: items.length,
+    appended: appended,
+    updated: updated,
     total_amount: totalAmount
   })).setMimeType(ContentService.MimeType.JSON);
+}
+
+function bankBatchKey(accountNumber, note) {
+  var account = String(accountNumber || "").replace(/^'/, "").trim();
+  var memo = String(note || "").trim();
+  return account && memo ? account + "|" + memo : "";
 }
 
 /**

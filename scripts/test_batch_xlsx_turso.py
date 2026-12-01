@@ -86,7 +86,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
 
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql"):
             p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
             with open(p, "r", encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -152,7 +152,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
     def test_batch_profile_checksum_and_zero_amount_filtering(self):
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql"):
             with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel), "r", encoding="utf-8") as f:
                 con.executescript(f.read())
         with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", "13_add_batch_sheet_profiles.sql"), "r", encoding="utf-8") as f:
@@ -168,6 +168,10 @@ class BatchXlsxTursoTest(unittest.TestCase):
         self.assertEqual(
             con.execute("SELECT display_name FROM batch_export_bank_mappings WHERE export_bank_type='MBB' AND bank_code='HDB'").fetchone()[0],
             "Phát triển nhà TP HCM (HDB)",
+        )
+        self.assertEqual(
+            con.execute("SELECT display_name FROM batch_export_bank_mappings WHERE export_bank_type='MBB' AND bank_code='STB'").fetchone()[0],
+            "Sacombank (STB)",
         )
 
         def sqlite_run_sql(sql, params=None):
@@ -197,6 +201,22 @@ class BatchXlsxTursoTest(unittest.TestCase):
                     batch_xlsx.generate_batch_xlsx("MBB", [
                         {"receiver_name": "", "bank_number": "", "bank_code": "", "amount": 400000}
                     ], os.path.join(tmp, "incomplete.xlsx"))
+                leading_zero_out = os.path.join(tmp, "leading-zero.xlsx")
+                batch_xlsx.generate_batch_xlsx("MBB", [{
+                    "receiver_name": "NGUYEN THANH NAM",
+                    "bank_number": "014704070009500",
+                    "bank_code": "HDB",
+                    "amount": 5941947,
+                    "note": "HDBank Before 5 May2026 by Mbb",
+                }], leading_zero_out)
+                with zipfile.ZipFile(leading_zero_out) as workbook:
+                    sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+                    shared = ET.fromstring(workbook.read("xl/sharedStrings.xml"))
+                    ns = {"m": batch_xlsx.MAIN_NS}
+                    cell = sheet.find(".//m:c[@r='B3']", ns)
+                    self.assertEqual(cell.attrib.get("t"), "s")
+                    strings = ["".join(t.text or "" for t in si.findall(".//m:t", ns)) for si in shared.findall("m:si", ns)]
+                    self.assertEqual(strings[int(cell.find("m:v", ns).text)], "014704070009500")
             con.execute("UPDATE batch_export_profiles SET template_sha256 = 'bad' WHERE bank_type = 'MBB'")
             with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
                 batch_xlsx.resolve_schema("MBB")
