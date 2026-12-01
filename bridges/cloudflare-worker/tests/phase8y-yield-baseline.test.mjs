@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { installFetchRecorder } from "./helpers/network.mjs";
 import { callTool, loadWorker, TEST_TOKEN } from "./helpers/worker.mjs";
+import { unpackPrepared } from "../src/ledger/prepare.mjs";
 
 const seed = fs.readFileSync(new URL("./fixtures/phase1-telegram-seed.sql", import.meta.url), "utf8");
 const bank = "f1000000-0000-4000-8000-000000000001";
@@ -66,24 +67,64 @@ for (const [source, target] of [["VIB", "Fixture pocket"], ["Fixture pocket", "V
 }
 
 test("legacy yield expense includes a real external expense that cannot be removed as an extra transfer leg", async (t) => {
-  const { db, call } = await fixture(t);
+  const { db } = await fixture(t);
   const before = balance(db, bank).available_balance;
-  const receipt = await call({
-    account_name: "Fixture pocket", type: "expense", category_name: "Uncategorized",
-    amount: 125, notes: "external expense fixture", occurred_at: "2026-06-01T10:00:00Z",
-    idempotency_key: "phase8y-real-expense", confirm: true,
-  });
+  const expenseId = "e8000000-0000-4000-8000-000000000002";
+  const insert = db.prepare(`INSERT INTO transactions
+    (id, type, amount, account_id, category_id, status, occurred_at, idempotency_key)
+    VALUES (?, ?, 125, ?, (SELECT id FROM categories WHERE name=?), 'posted', '2026-06-01T10:00:00Z', ?)`);
+  insert.run("e8000000-0000-4000-8000-000000000003", "expense", pocket, "Internal Transfer", "phase8y-real-expense:yield-out");
+  insert.run("e8000000-0000-4000-8000-000000000004", "income", bank, "Internal Transfer", "phase8y-real-expense:yield-in");
+  insert.run(expenseId, "expense", bank, "Uncategorized", "phase8y-real-expense");
   const rows = db.prepare(`SELECT t.id, t.type, t.account_id, c.name AS category
     FROM transactions t JOIN categories c ON c.id=t.category_id
     WHERE t.id=? OR t.idempotency_key IN (?,?)`).all(
-    receipt.id, "phase8y-real-expense:yield-out", "phase8y-real-expense:yield-in",
+    expenseId, "phase8y-real-expense:yield-out", "phase8y-real-expense:yield-in",
   );
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows.find((row) => row.id === receipt.id).category, "Uncategorized");
+  assert.deepEqual(rows.find((row) => row.id === expenseId).category, "Uncategorized");
   assert.equal(balance(db, bank).available_balance, before - 125);
   db.exec("SAVEPOINT proof");
-  db.prepare("DELETE FROM transactions WHERE id=?").run(receipt.id);
+  db.prepare("DELETE FROM transactions WHERE id=?").run(expenseId);
   assert.equal(balance(db, bank).available_balance, before);
   db.exec("ROLLBACK TO proof; RELEASE proof");
   assert.equal(balance(db, bank).available_balance, before - 125);
+});
+
+test("pocket expense must be preceded by an explicit transfer and leaves the ledger unchanged", async (t) => {
+  const { db, call } = await fixture(t);
+  const before = stateFingerprint(db);
+  await assert.rejects(call({
+    account_name: "Fixture pocket", type: "expense", category_name: "Uncategorized",
+    amount: 125, notes: "external expense fixture", occurred_at: "2026-06-01T10:00:00Z",
+    idempotency_key: "phase8y-real-expense", confirm: false,
+  }), /Transfer from the yield pocket/);
+  assert.equal(stateFingerprint(db), before);
+});
+
+test("withdrawal and real external expense are reviewed separately without changing family balance twice", async (t) => {
+  const { db, call } = await fixture(t);
+  const familyBefore = balance(db, bank).available_balance;
+  const withdrawal = {
+    account_name: "Fixture pocket", target_account_name: "VIB", type: "transfer", category_name: "Internal Transfer",
+    amount: 125, notes: "withdraw for purchase", occurred_at: "2026-06-01T10:00:00Z",
+    idempotency_key: "phase8y-separate-withdrawal",
+  };
+  assert.equal((await call({ ...withdrawal, confirm: false })).ledger_insert_count, 2);
+  await call({ ...withdrawal, confirm: true });
+  assert.equal(balance(db, bank).available_balance, familyBefore);
+  const expense = {
+    account_name: "VIB", type: "expense", category_name: "Uncategorized",
+    amount: 125, notes: "actual purchase", occurred_at: "2026-06-01T10:00:01Z",
+    idempotency_key: "phase8y-separate-purchase",
+  };
+  assert.equal((await call({ ...expense, confirm: false })).ledger_insert_count, 1);
+  await call({ ...expense, confirm: true });
+  assert.equal(balance(db, bank).available_balance, familyBefore - 125);
+});
+
+test("old signed yield-helper previews cannot be committed", () => {
+  for (const kind of ["yield_out", "yield_in"]) {
+    assert.throws(() => unpackPrepared({ legs: [{ kind, params: [] }] }), /old yield workflow/);
+  }
 });

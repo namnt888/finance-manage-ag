@@ -23,8 +23,8 @@
 - Nhóm legacy phát sinh từ chi tiêu ngoài gồm **cặp rút hũ và một khoản chi thật riêng**; không được xóa khoản chi để ép cả nhóm còn hai dòng. Chuẩn hóa cặp chuyển khoản thành đúng hai leg, giữ UUID và khoản chi ngoài; nhóm không đủ chứng cứ phải blocked.
 - `accounts.parent_id` đã biểu diễn quan hệ hũ con; hiện code thường suy ra yield pocket từ account có `parent_id` và `type IN ('bank','savings')`.
 - Các account markdown yield hiện nằm trong `accounts/yield-pockets/` và mang frontmatter `type: yield_pocket` nhưng đây là UI/vault notation, chưa phải DB enum chuẩn.
-- `ledger/prepare.mjs` đang có legacy special case: submit `expense` vào account con có `parent_id` thì tự tạo helper legs `:yield-out` + `:yield-in`, sau đó còn tiếp tục chuẩn bị giao dịch gốc. Đây là vùng nguy cơ extra leg/counterparty sai.
-- Normal transfer hiện dùng đúng hai transaction rows: outgoing `account_id=source, from_account_id=target, type=transfer` và incoming `account_id=target, from_account_id=source, type=transfer`, cùng `Internal Transfer`; cặp được nhận diện qua `idempotency_key`/`:paired` và reciprocal relation.
+- Trước Phase 8Y, `ledger/prepare.mjs` tự tạo helper legs `:yield-out` + `:yield-in` khi submit `expense` vào account con. Trên branch này Worker từ chối expense trực tiếp vào hũ `bank/savings`: cần preview transfer về bank trước, rồi preview chi ngoài riêng trên tài khoản thực trả. Preview ký theo workflow cũ cũng bị từ chối; lịch sử legacy vẫn được giữ nguyên.
+- Normal `type=transfer` request hiện lưu đúng hai transaction rows: outgoing `account_id=source, from_account_id=target, type=expense` và incoming `account_id=target, from_account_id=source, type=income`, cùng `Internal Transfer`; cặp được nhận diện qua `idempotency_key`/`:paired` và reciprocal relation. Không đổi stored row types vì balance views dùng `income`/`expense`.
 - `mutation_guard.mjs`, `delete.mjs`, `duplicate_guard.mjs`, `reviewed-mutations.test.mjs` đã có guard legacy markers `:yield-out`, `:yield-in`, `:paired`, notes `[txn:...]` và locked transaction policy. Migration phải giữ hoặc nâng cấp guard, không bỏ qua.
 - `get_finance_snapshot`, indexed reads, account summaries và dashboard đã aggregate family/pocket qua `parent_id`; không được làm `available_balance` tăng/giảm gấp đôi.
 - Reconciliation checkpoints/`sealed` là guard bắt buộc. Row đã khóa không được update/delete trước review + `override_lock=true` rõ ràng theo luồng hiện hữu.
@@ -33,7 +33,7 @@
 
 - `scripts/migrate_yield_transfers.py` chỉ nhận file SQLite local và mới xử lý nhóm có marker UUID cùng cặp key `:yield-out`/`:yield-in` khớp root. Các marker thiếu hoặc không khớp, số liệu mơ hồ và giao dịch locked bị chặn; không xem danh sách này là kiểm kê đầy đủ dữ liệu production.
 - `--dry-run --database <fixture.sqlite> --output <new-report.json> --backup-dir <private-dir>` không sửa DB. Local apply cần `--apply --confirm-local --reviewed-report <new-report.json>` cùng các tham số database/output/backup-dir, sau khi xem report. Script tạo backup SQLite và kiểm tra checksum/snapshot trước khi đổi metadata liên kết; không xóa khoản chi.
-- **Chỉ dùng fixture/dev DB:** chưa hỗ trợ Turso, chưa kiểm tra parity mọi kiểu legacy, chưa có migration production, schema model, Worker, dashboard/skills hay kiểm thử E2E đầy đủ. Không dùng prototype để ghi dữ liệu tài chính thật hoặc coi Phase 8Y là hoàn tất.
+- **Chỉ dùng fixture/dev DB:** chưa hỗ trợ Turso, chưa kiểm tra parity mọi kiểu legacy, chưa có migration production, schema model, dashboard hay kiểm thử E2E đầy đủ. Thay đổi Worker và hai skill liên quan vẫn đang trên branch, chưa deploy. Không dùng prototype để ghi dữ liệu tài chính thật hoặc coi Phase 8Y là hoàn tất.
 
 ## Batch Template Status (Already Exists; Do Not Rebuild)
 

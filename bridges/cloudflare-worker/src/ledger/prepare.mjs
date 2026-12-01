@@ -32,7 +32,7 @@ const INSERTS = Object.freeze({
 });
 
 export function packPrepared({ statements, ...receipt }) {
-  return { ...receipt, legs: statements.map(({ sql, params }) => {
+  return { ...receipt, preparation_version: 2, legs: statements.map(({ sql, params }) => {
     const kind = Object.keys(INSERTS).find((name) => INSERTS[name] === sql);
     if (!kind) throw new PublicError("Unknown prepared ledger statement");
     return { kind, params };
@@ -48,7 +48,10 @@ const legRefs = {
   transfer_in: transferRefs, transfer_out: transferRefs, yield_out: yieldRefs, yield_in: yieldRefs,
 };
 
-export function unpackPrepared({ legs, ...receipt }) {
+export function unpackPrepared({ legs, preparation_version, ...receipt }) {
+  if (preparation_version !== 2 && legs.some((leg) => leg.kind === "yield_out" || leg.kind === "yield_in")) {
+    throw new BridgeError("YIELD_WITHDRAWAL_REQUIRED", "This preview uses the old yield workflow. Create a new transfer preview and record the external expense separately.");
+  }
   const refs = new Map();
   const statements = legs.map(({ kind, params }) => {
     if (!Object.hasOwn(INSERTS, kind)) throw new PublicError("Unknown signed ledger leg");
@@ -107,6 +110,9 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
     const notes = String(parsed.notes || "Auto-submitted via Online Bridge").trim();
     const statements = [];
 
+    if (execAcct.parent_id && ["bank", "savings"].includes(execAcct.type) && txnType === "expense") {
+      throw new BridgeError("YIELD_WITHDRAWAL_REQUIRED", "Transfer from the yield pocket to its parent first, then preview the external expense separately.");
+    }
     if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {
       const pRows = lookup
         ? [lookup.accountsById.get(String(execAcct.parent_id))].filter(Boolean)

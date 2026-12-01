@@ -55,9 +55,8 @@ export function createLedgerService(deps) {
     }
 
     assertAtomicBackend(env);
-    const prepared = unpackPrepared(plan);
     return deps.runIdempotent(deps.queryNeon, env, SINGLE, args, (checkpoint) =>
-      submitParsedTxnToNeon(env, args, checkpoint, prepared));
+      submitParsedTxnToNeon(env, args, checkpoint, unpackPrepared(plan)));
   }
 
   /** Confirmed server-side plans only: one keyed atomic batch, rollback on DB failure, GAS after commit. */

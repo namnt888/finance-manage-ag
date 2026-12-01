@@ -18,6 +18,14 @@ Read individual rules in `accounts/yield-pockets/`:
 - [shinhan-premier.md](../../accounts/yield-pockets/shinhan-premier.md) — Shinhan checking & savings pockets.
 
 ## 2. Recording Interest Payouts or Pocket Transfers
+For Bank ↔ Yield, preview one `type=transfer`, `category_name=Internal Transfer`
+with the actual source and `target_account_name`; approve before confirming. The
+transfer creates two reciprocal ledger legs. Do not book a compensating income.
+An external expense is a separate transaction on the account that actually paid;
+if the pocket must be withdrawn first, preview and approve the transfer and the
+expense separately. For MCP timeouts over 10 seconds, stop instead of retrying a
+write with a new idempotency key.
+
 1. **Interest Paid to Account (`income`):**
    ```bash
    python3 scripts/neon_cli.py submit-txn \

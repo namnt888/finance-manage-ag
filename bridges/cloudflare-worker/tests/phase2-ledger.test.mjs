@@ -343,12 +343,12 @@ test("legacy unmarked yield needs explicit confirmation of the entire group", as
   assert.equal(DB.log.findLast((s) => /WITH selected AS/.test(s.sql)).params.length, 100);
 });
 
-test("yield receipt has all three legs; injected late failures roll back transfer, yield and mixed batches", async (t) => {
+test("injected late failures roll back transfer, yield transfer and mixed batches", async (t) => {
   const { db, tool, network } = await fixture(t);
-  const yieldItem = { ...sample, account_name: "Fixture pocket" };
+  const yieldItem = { ...sample, account_name: "Fixture pocket", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" };
   const transfer = { ...sample, type: "transfer", target_account_name: "TPBank", category_name: "Internal Transfer" };
   const out = await tool(single, { ...yieldItem, confirm: true });
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id=? OR notes LIKE ?").get(out.id, `%[txn:${out.id}]%`).n, 3);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id=? OR notes LIKE ?").get(out.id, `%[txn:${out.id}]%`).n, 2);
   db.exec(`CREATE TRIGGER stop_last BEFORE INSERT ON transactions WHEN NEW.notes='abort primary'
            BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
   const before = stateFingerprint(db);
@@ -365,10 +365,10 @@ test("yield receipt has all three legs; injected late failures roll back transfe
 test("every transfer/yield leg rejects structural and notes-only edits; ordinary notes remain editable", async (t) => {
   const { db, tool } = await fixture(t);
   for (const item of [{ ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank" },
-    { ...sample, notes: "yield edit fixture", account_name: "Fixture pocket" }]) {
+    { ...sample, notes: "yield edit fixture", account_name: "Fixture pocket", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" }]) {
     const root = await tool(single, { ...item, confirm: true });
     const legs = db.prepare("SELECT id FROM transactions WHERE id=? OR notes LIKE ?").all(root.id, `%[txn:${root.id}]`);
-    assert.equal(legs.length, item.type === "transfer" ? 2 : 3);
+    assert.equal(legs.length, 2);
     const before = stateFingerprint(db);
     for (const { id } of legs) {
       for (const changes of [{ amount: 71 }, { account_name: "TPBank" }, { type: "income" }, { occurred_at: "2026-06-08" },
@@ -425,10 +425,10 @@ for (const [name, args, failure] of [
   });
 }
 
-test("pre-existing derived key cannot silently drop a transfer or yield leg", async (t) => {
+test("pre-existing derived key cannot silently drop a transfer leg", async (t) => {
   const { db, tool } = await fixture(t);
   for (const [suffix, args] of [[":paired", { ...sample, type: "transfer", category_name: "Internal Transfer", target_account_name: "TPBank" }],
-    [":yield-in", { ...sample, account_name: "Fixture pocket" }]]) {
+    [":paired", { ...sample, account_name: "Fixture pocket", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" }]]) {
     db.prepare("UPDATE transactions SET idempotency_key=? WHERE id=?").run(`fixture-key${suffix}`, txnId);
     const before = stateFingerprint(db);
     await assert.rejects(tool(single, { ...args, confirm: true, idempotency_key: "fixture-key" }), /DATABASE_CONSTRAINT_VIOLATION/);
