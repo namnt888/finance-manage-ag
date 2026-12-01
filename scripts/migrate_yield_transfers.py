@@ -40,7 +40,11 @@ def load_plan(db):
            FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
            LEFT JOIN categories c ON c.id=t.category_id
            WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
-              OR (t.from_account_id IS NULL AND (t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%'))"""
+              OR (t.from_account_id IS NULL AND (
+                    t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%'
+                    OR (a.parent_id IS NOT NULL AND a.type IN ('bank','savings')
+                        AND LOWER(c.name) = 'internal transfer')
+                  ))"""
     )]
     grouped = {}
     for row in rows:

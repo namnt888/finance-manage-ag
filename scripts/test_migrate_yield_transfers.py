@@ -168,6 +168,24 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(output.read_text())["groups"], [])
 
+    def test_unmarked_pocket_transfer_in_either_direction_is_blocked(self):
+        self.db.executescript("""
+            DELETE FROM transactions;
+            INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status)
+            VALUES
+              ('unknown-deposit',100,'income','pocket','internal','2026-01-01','unmarked','posted'),
+              ('unknown-withdrawal',200,'expense','pocket','internal','2026-01-02','unmarked','posted');
+        """)
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "unmarked.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["pending_count"], 0)
+        self.assertEqual(report["blocked_count"], 2)
+        self.assertEqual({group["legacy_ids"][0] for group in report["groups"]},
+                         {"unknown-deposit", "unknown-withdrawal"})
+        self.assertTrue(all("ambiguous_group" in group["blockers"] for group in report["groups"]))
+
 
 if __name__ == "__main__":
     unittest.main()
