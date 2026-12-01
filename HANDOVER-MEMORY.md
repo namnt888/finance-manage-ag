@@ -180,7 +180,13 @@ Các tool diagnostics/admin bổ sung:
 - Không log ảnh, data URI, STK, API key. Không để model tính số dư/chênh lệch.
 - `balance_snapshot` vẫn read-only intent; chưa triển khai đối soát app balance với Live DB.
 
-### Việc tiếp theo: Phase 8C → 8D
+### Việc tiếp theo: Phase 8Y (P0) → 8C → 8D
+
+0. **8Y — Yield Pocket Accounts + Historical Migration (ưu tiên trước 8C)**
+   - Task/prompt đầy đủ: [PHASE-8Y-YIELD-POCKETS.md](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md).
+   - Phải chuẩn hóa bank ↔ yield thành đúng 2 leg, giữ compatibility current `parent_id`/`bank|savings`, dry-run + backup trước apply, sealed-row guard, dashboard/skills.
+   - Chỉ hoàn tất 8Y mới reconcile ảnh balance ở 8C; nếu family balance còn lệch thì 8C sẽ so sánh sai.
+   - Batch template MBB/VIB **đã có** (`batches/templates/`, `scripts/batch_xlsx.py`, `_TEMPLATE_SCHEMAS.md`); 8Y không tạo lại engine/template.
 
 1. **8C — Balance snapshot read-only reconciliation**
    - Parse `balance_after` + `account_name/matched_account_id` nhưng không tạo transaction.
@@ -200,6 +206,6 @@ Các tool diagnostics/admin bổ sung:
 ### Resume prompt cho chat tiếp theo
 
 ```text
-Tiếp tục Sprint 8 từ Phase 8C, không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11 và plans/sprint-8-samsung-vision-router/PLAN.md. Main hiện đã có Vision Router, hai-bước OCR/JSON, Telegram draft intelligence và STK → Internal Transfer auto-match (production build 9c142808...). Bắt đầu bằng balance_snapshot read-only reconciliation: query deterministic Live DB, render khớp/lệch/evidence, tuyệt đối không ghi ledger. Làm branch riêng, test no-write + idempotency + architecture, PR/deploy và xác minh x-finance-build-id.
+Tiếp tục Sprint 8 từ Phase 8Y (P0, trước 8C), không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và PHASE-8Y-YIELD-POCKETS.md. Production hiện có Vision Router, Telegram draft intelligence và STK → Internal Transfer auto-match. Phase 8Y chuẩn hóa Yield Pocket account + legacy bank↔yield migration đúng 2 leg, bắt buộc dry-run/backup/sealed guard/dashboard/skills. Không apply Turso trong lượt code đầu. Sau 8Y mới tiếp tục 8C balance_snapshot read-only; xác minh no-write, architecture, PR/deploy và x-finance-build-id.
 ```
 
