@@ -9,7 +9,7 @@ import { foldVietnameseText } from "../core/text.mjs";
 import { findAccountByNumber, matchBalances, merchantToken, rankAccountCandidates, resolveType } from "./draft_rules.mjs";
 
 const invalid = () => new Error("Lựa chọn không hợp lệ.");
-const EVIDENCE_FIELDS = ["kind", "confidence", "matched_account_id", "balance_after", "balance_before", "confirm", "category_name"];
+const EVIDENCE_FIELDS = ["kind", "confidence", "matched_account_id", "balance_after", "balance_before", "confirm", "category_name", "source_account_number", "target_account_number", "target_account_name"];
 const attempt = async (call, fallback) => { try { return await call(); } catch { return fallback; } };
 
 function validTimestamp(value) {
@@ -26,18 +26,34 @@ export function createDraftEnrichment({ reads }) {
     return { name: "Uncategorized", source: "none" };
   }
 
-  /** A slip with a source and a destination account becomes an Internal Transfer; anything unresolved is refused, never guessed. */
-  function transferView({ parsed, catalog, amount, source, target }) {
-    const tail = (value) => { const digits = String(value ?? "").replace(/\D/g, ""); return digits ? `…${digits.slice(-4)}` : "không rõ"; };
-    if (!source || !target || source.id === target.id) {
-      throw new PublicError(`Đây là phiếu chuyển khoản nhưng chưa đối chiếu được TK nguồn (${tail(parsed.source_account_number)}) và TK nhận (${tail(parsed.target_account_number)}) với danh sách của bạn. Hãy nhắn: "chuyển ${amount.toLocaleString("vi-VN")} từ <TK nguồn> sang <TK nhận>"; Live DB không thay đổi.`);
-    }
+  async function transferView({ env, parsed, catalog, amount, source, target, sourceCandidates, targetCandidates }) {
     const internal = (catalog?.categories || []).find((row) => foldVietnameseText(row.name) === "internal transfer");
-    const draft = { amount, type: "transfer", account_name: source.name, target_account_name: target.name, category_name: internal?.name || "Internal Transfer" };
+    const draft = { amount, type: "transfer", account_name: source?.name || null, target_account_name: target?.name || null, category_name: internal?.name || "Internal Transfer" };
     const occurredAt = validTimestamp(parsed.occurred_at);
     if (occurredAt) draft.occurred_at = occurredAt;
     if (parsed.notes) draft.notes = parsed.notes;
-    return { draft, hints: { accountReason: "number" }, pickKind: null, candidates: [], accountCandidates: [], needsAccountChoice: false };
+    if (source && target && source.id !== target.id) {
+      return { draft, hints: { accountReason: "number" }, pickKind: null, candidates: [], accountCandidates: [], needsAccountChoice: false };
+    }
+    const allAccounts = sourceCandidates.length && targetCandidates.length
+      ? [...sourceCandidates, ...targetCandidates]
+      : (await attempt(() => reads.listAccountCandidates?.(env, { limit: 16 }), [])) || [];
+    const transferSide = source ? "target" : "source";
+    const candidates = (transferSide === "source" ? sourceCandidates : targetCandidates).length
+      ? (transferSide === "source" ? sourceCandidates : targetCandidates)
+      : allAccounts;
+    return {
+      draft,
+      hints: {
+        transferSide,
+        transferCandidates: { source: sourceCandidates, target: targetCandidates },
+        transferNumbers: { source: parsed.source_account_number || null, target: parsed.target_account_number || null },
+      },
+      pickKind: "account",
+      candidates,
+      accountCandidates: candidates,
+      needsAccountChoice: true,
+    };
   }
 
   /** Builds the first preview of an image: type from evidence, account from the balance, category from history. */
@@ -54,11 +70,25 @@ export function createDraftEnrichment({ reads }) {
     }
     if (!(amount > 0)) throw new PublicError("Không đọc được số tiền giao dịch từ ảnh. Hãy chụp rõ vùng số tiền rồi gửi lại; Live DB không thay đổi.");
     const byName = (name) => accounts.find((account) => foldVietnameseText(account.name) === foldVietnameseText(name));
-    const source = findAccountByNumber(accounts, parsed.source_account_number);
-    const target = findAccountByNumber(accounts, parsed.target_account_number) || (parsed.target_account_name ? byName(parsed.target_account_name) : null);
-    // A transfer to an unknown third party is an ordinary expense; one known side without the other is refused.
-    if ((source && target && source.id !== target.id) || (parsed.type === "transfer" && (source || target))) {
-      return transferView({ parsed, catalog, amount, source, target });
+    const transferNumbers = [parsed.source_account_number, parsed.target_account_number].filter(Boolean);
+    const freshMatches = transferNumbers.length
+      ? (await attempt(() => reads.resolveAccountNumbers?.(env, transferNumbers), [])) || []
+      : [];
+    const candidatesFor = (number) => {
+      const local = (accounts || []).filter((account) => findAccountByNumber([account], number));
+      const digits = String(number ?? "").replace(/\D/g, "");
+      const fresh = freshMatches.find((entry) => entry.number === digits)?.accounts || [];
+      return [...new Map([...fresh, ...local].map((account) => [account.id || account.name, account])).values()];
+    };
+    const sourceCandidates = candidatesFor(parsed.source_account_number);
+    const targetCandidates = candidatesFor(parsed.target_account_number);
+    const source = sourceCandidates.length === 1 ? sourceCandidates[0] : null;
+    const target = targetCandidates.length === 1
+      ? targetCandidates[0]
+      : (confident && parsed.target_account_name ? byName(parsed.target_account_name) : null);
+    if ((source && target && source.id !== target.id)
+        || (parsed.type === "transfer" && (source || target || sourceCandidates.length || targetCandidates.length))) {
+      return transferView({ env, parsed, catalog, amount, source, target, sourceCandidates, targetCandidates });
     }
 
     const balances = await attempt(() => reads.listAccountBalances?.(env), []);
@@ -134,7 +164,23 @@ export function createDraftEnrichment({ reads }) {
       }
       case "acc": {
         if (pending.pickKind !== "account") throw invalid();
-        draft.account_name = chosen().name;
+        const entry = chosen();
+        if (draft.type === "transfer") {
+          const side = hints.transferSide === "target" ? "target" : "source";
+          if (side === "source") draft.account_name = entry.name;
+          else draft.target_account_name = entry.name;
+          hints.accountReason = "user";
+          if (side === "source" && !draft.target_account_name) {
+            hints.transferSide = "target";
+            const targetCandidates = hints.transferCandidates?.target || [];
+            const candidates = targetCandidates.length
+              ? targetCandidates
+              : (await attempt(() => reads.listAccountCandidates?.(env, { limit: 16 }), [])) || [];
+            return view({ pickKind: "account", candidates });
+          }
+          return view();
+        }
+        draft.account_name = entry.name;
         hints.fullList = false;
         hints.accountReason = "user";
         return view();

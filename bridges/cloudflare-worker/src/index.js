@@ -107,7 +107,7 @@ const TG_APPROVAL = createTelegramApprovals({
   onAutopayCommitted: (env, m) => OBSERVE.watch(syncBatchSheetFromWorker(env, m), { route: "autopay", operation: "batch_sheet_sync", phase: "post_commit" }),
 });
 const { showPaymentDecision, deleteButtons, applyTelegramDecision } =
-  createTelegramDecisions({ TG_APPROVAL, reads: telegramReads, loadTgSession, saveTgSession, editTgText, observer: OBSERVE, config });
+  createTelegramDecisions({ TG_APPROVAL, reads: telegramReads, loadTgSession, saveTgSession, sendTgText, editTgText, observer: OBSERVE, config });
 BRIDGE_TOOLS.push(...CREATE_FINANCE.tools);
 
 const AUTOPAY_CYCLE = createAutopayCycleTools({
