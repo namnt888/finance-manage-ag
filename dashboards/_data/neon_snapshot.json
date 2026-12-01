@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-01T15:53:49.765028+00:00",
+  "updated_at": "2026-12-01T16:00:12.851282+00:00",
   "balances": [
     {
       "account_id": "672c1ad8-a1fd-4e71-8a2b-5c1460ac7628",
@@ -47246,7 +47246,7 @@
       "last_notified_stage": null,
       "notes": null,
       "created_at": "2026-12-01 15:50:56",
-      "updated_at": "2026-12-01 15:50:56",
+      "updated_at": "2026-12-01 15:54:51",
       "item_id": "3503ac90-3fd3-4727-b8cf-e70c825685bb",
       "card_account_id": "5c1acec6-14bf-4a1b-b07c-cf4c6b763732",
       "card_account_name": "HDBank EzCard #Rei",
@@ -47828,10 +47828,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "1ec792a0-2344-4603-84c4-04867c8fe687",
@@ -47847,10 +47847,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "55a60c2d-4315-47d2-b4b7-0d950a78b4b0",
@@ -47866,10 +47866,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "cbef282e-5759-4098-9011-46777377273d",
@@ -47885,10 +47885,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "0d1057e7-f2e2-4db3-a0b9-19066ec8094a",
@@ -47904,10 +47904,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "88fe0586-588d-4390-aa77-2a2376df0654",
@@ -47923,10 +47923,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "49e56487-807b-4c6d-bd29-77b70168f554",
@@ -47942,10 +47942,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "3aaa3ddd-8873-4d6d-9278-b95120601a7e",
@@ -47961,10 +47961,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "2d498485-95b4-4fa8-80eb-55e9e419539c",
@@ -47980,10 +47980,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "3495c794-1b87-4d08-86a2-107c3034c9cc",
@@ -47999,10 +47999,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "0cb1b955-4f6c-49eb-98b9-ff3bbfbdc54e",
@@ -48018,10 +48018,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "9af9dd19-35da-4008-b327-250487950e55",
@@ -48056,10 +48056,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "2729bc0d-853c-427d-abcc-8c2c5e831ed4",
@@ -48075,10 +48075,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "ad1be27e-556a-42be-a2db-ac83a03c8400",
@@ -48094,10 +48094,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "163f57b4-db5c-4eee-8cd1-c49e22a3125a",
@@ -48113,10 +48113,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "d1e8ca03-c69b-47d7-a6f1-7d0ad5795d28",
@@ -48132,10 +48132,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     },
     {
       "id": "dd60b289-4419-4e7b-9bd2-112c4043ffee",
@@ -48151,10 +48151,10 @@
       "account_id": "80f93443-44d3-479f-8d35-f94ced10f087",
       "account_name": "Vcb Digi",
       "is_active": 1,
-      "is_synced": 0,
-      "next_due": "2026-12-01",
+      "is_synced": 1,
+      "next_due": "2027-01-01",
       "prepaid_until": null,
-      "last_synced_at": null
+      "last_synced_at": "2026-12-01 15:59"
     }
   ],
   "volunteer": {
