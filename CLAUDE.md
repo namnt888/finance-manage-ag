@@ -3,10 +3,10 @@
 Đọc và tuân thủ toàn bộ quy tắc tại [AGENTS.md](AGENTS.md) và danh mục skill mới tại [skills/_INDEX.md](skills/_INDEX.md).
 
 ## Sprint 8 Resume State (2026-12-01)
-- Vision/OCR 8A/8B đã live qua `main` build `9c142808...`: bank-agnostic parser, Cloudflare → Gemini hedged fallback, Telegram draft card, category/account/person picker, số dư/STK matching.
+- Vision/OCR 8A/8B đã live; Bridge production hiện build `162e32792fb296ea4e488a821f0b4f780c72d0f2` qua #64, Turso primary không fallback, 47 tools/fingerprint `fnv1a-729ebfd6`: bank-agnostic parser, Cloudflare → Gemini hedged fallback, Telegram draft card, category/account/person picker, số dư/STK matching.
 - Phiếu chuyển nội bộ khớp unique STK → `Internal Transfer`; ambiguity hiện picker nguồn/nhận + `📋 Copy lệnh`. Copy/draft không ghi DB.
-- **Ưu tiên P0 trước 8C:** Phase 8Y Yield Pocket accounts + migration bank↔yield đúng 2 leg; dry-run/backup/sealed guard/dashboard/skills. Task + agent prompt: [PHASE-8Y-YIELD-POCKETS.md](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md).
-- Sau 8Y mới làm Phase 8C `balance_snapshot` read-only + image idempotency, rồi 8D HTTP Shortcuts/E2E. Nguồn chi tiết: [HANDOVER-MEMORY mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) + [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md).
+- **8Y đã hoàn tất phạm vi production được duyệt:** 30 cặp canonical, gồm 29 nhóm balance-neutral và một correction chỉ rút hũ đã preview/approve; full backup/restore và postcheck pass. Ba sự kiện cũ deferred giữ nguyên/chưa đối soát. Dashboard private và master + 17 skill đã phát hành; không apply lại migration. Bằng chứng: [PHASE-8Y-YIELD-POCKETS.md](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md).
+- **Tiếp theo 8C:** `balance_snapshot` read-only theo đúng own/family balance + image idempotency; rồi 8D HTTP Shortcuts/E2E. Không coi ba ngoại lệ là đã reconcile hay tự tạo adjustment. Nguồn chi tiết: [HANDOVER-MEMORY mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) + [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md).
 
 ## ⚠️ Thay Đổi Cấu Trúc `skills/` (Bắt Buộc Biết)
 - Mỗi skill nghiệp vụ nằm trong folder mang tên skill: `skills/<domain>/<skill-name>/SKILL.md`.
