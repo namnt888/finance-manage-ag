@@ -109,7 +109,18 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
     };
   }
 
-  return { dispatchBatchExport };
+  function scheduleAutopayExport(env, args, out, ctx, observer) {
+    const exportBank = String(args?.export_bank || args?.batch_bank || "").trim().toUpperCase();
+    if (!exportBank || !ctx?.waitUntil) return;
+    ctx.waitUntil(observer.watch(dispatchBatchExport(env, {
+      bank: exportBank,
+      cycle_month: out.cycle_month,
+      source_bank: out.source_bank_name || "",
+      send_telegram: true,
+    }), { route: "mcp", operation: "batch_export_dispatch", phase: "post_commit" }));
+  }
+
+  return { dispatchBatchExport, scheduleAutopayExport };
 }
 
 async function fingerprintRows(rows) {

@@ -189,18 +189,7 @@ async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
     const out = await AUTOPAY_CYCLE.handlers[toolName](env, args);
     if (toolName === "upsert_card_autopay_batch" && out?.status === "saved" && out.cycle_month && ctx?.waitUntil) {
       ctx.waitUntil(OBSERVE.watch(syncBatchSheetFromWorker(env, out.cycle_month), { route: "mcp", operation: "batch_sheet_sync", phase: "post_commit" }));
-      const exportBank = String(args?.export_bank || args?.batch_bank || "").trim().toUpperCase();
-      if (exportBank) {
-        ctx.waitUntil(OBSERVE.watch(
-          batchExportService.dispatchBatchExport(env, {
-            bank: exportBank,
-            cycle_month: out.cycle_month,
-            source_bank: out.source_bank_name || "",
-            send_telegram: true,
-          }),
-          { route: "mcp", operation: "batch_export_dispatch", phase: "post_commit" },
-        ));
-      }
+      batchExportService.scheduleAutopayExport(env, args, out, ctx, OBSERVE);
     }
     return out;
   }
@@ -219,7 +208,6 @@ async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   }
   return await executeLegacyTool(env, toolName, args);
 }
-
 export default {
   async fetch(request, env, ctx) {
     const startedAt = performance.now();
