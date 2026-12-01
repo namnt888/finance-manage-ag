@@ -66,7 +66,9 @@ async function main() {
     stage = values.apply ? "open_write_transaction" : "open_read_transaction";
     tx = await withTimeout(client.transaction(values.apply ? "write" : "read"));
     stage = "read_source_schema";
-    const schema = await withTimeout(tx.execute("SELECT type, name, sql FROM sqlite_master WHERE name IN ('accounts','categories','transactions','reconciliation_checkpoints','transaction_audit_log','v_account_available_balance')"));
+    const schema = await withTimeout(tx.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"));
+    const sourceVersion = sha256(JSON.stringify(schema.rows.map((row) =>
+      [row.type, row.name, row.tbl_name, row.sql])));
     const objects = new Map(schema.rows.map((row) => [String(row.name), row]));
     const rowCounts = {};
     for (const table of ["accounts", "categories", "transactions", "reconciliation_checkpoints", "transaction_audit_log"]) {
@@ -89,7 +91,6 @@ async function main() {
     stage = "snapshot_balance_view";
     if (!view || view.type !== "view" || !view.sql) throw new Error("Required balance view is missing.");
     local.exec(String(view.sql));
-    const sourceVersion = String((await withTimeout(tx.execute("PRAGMA schema_version"))).rows[0].schema_version);
     local.exec("COMMIT");
     local.close();
     local = null;

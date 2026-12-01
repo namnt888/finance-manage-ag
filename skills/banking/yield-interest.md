@@ -17,6 +17,8 @@ Read individual rules in `accounts/yield-pockets/`:
 - [msb-saving.md](../../accounts/yield-pockets/msb-saving.md) — MSB Saving / Sinh lời không kỳ hạn.
 - [shinhan-premier.md](../../accounts/yield-pockets/shinhan-premier.md) — Shinhan checking & savings pockets.
 
+The [Yield overview](../../dashboards/04-Yield-Pockets.md) and each account page show a limited snapshot, not proof of completed production migration or a full-period interest report. The standalone Gemini contract is included in [the master skill](../SKILL.md#yield-pockets--standalone-gemini-workflow).
+
 ## 2. Recording Interest Payouts or Pocket Transfers
 For Bank ↔ Yield, preview one `type=transfer`, `category_name=Internal Transfer`
 with the actual source and `target_account_name`; approve before confirming. The

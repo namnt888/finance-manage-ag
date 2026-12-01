@@ -42,7 +42,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Preview write first; top-level `confirm=true` only after explicit approval.
    - Submit/batch writes are strict dry-run by default. Omitted/false `confirm` returns `confirmation_required` and must not be treated as a saved transaction.
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
-   - Bank ↔ Yield: preview one `transfer` / `Internal Transfer` with source and target; it produces two reciprocal legs. A real external expense is separate; never add a compensating income. If MCP exceeds 10 seconds, stop; never retry the write using a new key.
+   - Bank ↔ Yield: preview one `transfer` / `Internal Transfer` with source and target; it produces two reciprocal legs. A real external expense is separate; never add a compensating income. See the standalone Yield workflow below. If MCP exceeds 10 seconds, stop; never retry the write using a new key.
 8. **Obsidian & Volunteer Cashback:**
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
    - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
@@ -71,7 +71,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `submit_finance_transaction(...)`: Single txn submit; auto-syncs Google Sheet if `person_name` is set. Transfer between Bank and Yield explicitly; do not rely on automatic expense routing. Requires preview then top-level `confirm=true`; duplicate fingerprint and `idempotency_key` guards are always active unless `allow_duplicate=true` is explicitly approved.
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call. Requires preview/approval and returns `inserted_count` plus `duplicate_skipped_count` for mixed retry outcomes.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
-- `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
+- `delete_finance_transaction(...)`: Preview with top-level `confirm=false`; review the full linked group and locked-row policy before approval. Never assume deleting one Yield leg will safely cascade; incomplete linked groups are rejected.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet. On `finance_write`, preview with top-level `confirm=false`, then execute once with `confirm=true` after approval. Never retry a timed-out sync in the same turn.
 - `save_learned_alias(alias, target_name, target_type)`: On `finance_write`, preview with top-level `confirm=false` and save only after approval with `confirm=true`.
 - `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
@@ -107,12 +107,27 @@ The operation names below are payload names inside `finance_read.operations[].na
 - Google Sheets is a projection. Never write cells directly; submit to Turso first and then call `sync_person_sheet` once for the person/cycle.
 - Direct formatting/formula changes belong in `scripts/sheet-sync/Code.js`, not Gemini.
 
+### Yield Pockets — Standalone Gemini Workflow
+
+This section is self-contained for a one-file Gemini upload. A Yield pocket keeps its own ledger account and `parent_id`; `is_yield_pocket=true` is derived from a bank/savings child. `type: yield_pocket` in Markdown is vault metadata, not a DB transaction/account enum to submit.
+
+1. Reconnect read-only with `get_finance_health` and `get_finance_database_status`; if fallback is active, report stale-read mode and do not write. Use context once for exact source/target/category names. Read balances with a narrowly filtered `get_finance_snapshot`; never sum balances yourself.
+2. Deposit or withdraw with **one** `submit_finance_transaction` operation: `type=transfer`, `category_name=Internal Transfer`, actual source `account_name`, actual destination `target_account_name`, positive `amount`, `occurred_at`, and one stable `idempotency_key`. Preview with top-level `confirm=false`, show source/destination and the two planned ledger legs, then confirm the same payload/key only after approval. Do not send the two stored legs yourself.
+3. Stored legs are source `expense` and destination `income`, with reciprocal `from_account_id` and keys `root` / `root:paired`. This is one internal transfer, not external spending or earned income; it must not change family total.
+4. A real external expense belongs to the account that paid. When funds must leave the pocket first, preview/approve the withdrawal, then preview/approve the external expense separately. Never submit an expense directly to the Yield pocket or add a balancing `income`.
+5. Only confirmed bank interest is `type=income`, `subtype=interest`, `category_name=Other Income`, on the account actually credited. Preview/approval and stable keys still apply. Historical unclassified income is not automatically interest.
+6. Preserve legacy external expenses and UUIDs. Ambiguous or sealed history is blocked, not guessed or unlocked. Migration is an operator procedure, not a Gemini ledger command: require reviewed dry-run, backup/checksum, account/family invariants and separate production approval. A code PR or dashboard alone is not proof of migration.
+7. After an approved write, show the real UUID(s) and updated account values returned by the tool. A timeout over 10 seconds means stop; no new-key retry. Sheet sync is at most once per person/cycle.
+8. Yield overview and account pages use a limited snapshot. Period deposits/withdrawals/interest may be incomplete; unknown reconciliation delta stays unknown. Do not treat unclassified income, a truncated transaction list or missing values as verified zero.
+
+Pages (authenticated Online viewer or Obsidian vault): [Yield overview](../dashboards/04-Yield-Pockets.md), [Vpbank Premier](../accounts/yield-pockets/vpbank-premier.md), [MSB Saving](../accounts/yield-pockets/msb-saving.md), [Shinhan Premier](../accounts/yield-pockets/shinhan-premier.md). Page links do not certify deployment or migration status.
+
 ---
 
 ## 3. Domain Workflows (`skills/<domain>/<skill-name>.md`)
 - **Transactions (`skills/transactions/`):**
   - `submit-txn.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
-  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Continue from 8C balance reconciliation; never write from a `balance_snapshot`.
+  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Complete Phase 8Y migration/verification before 8C balance reconciliation; never write from a `balance_snapshot`.
   - `refund-flow.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
 - **Banking (`skills/banking/`):**
   - `salary-flow.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.

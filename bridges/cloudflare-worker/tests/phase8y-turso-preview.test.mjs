@@ -152,6 +152,19 @@ for (const mutation of ["changed", "locked"]) {
   });
 }
 
+test("libSQL apply rejects schema-only drift outside the exported tables", t => {
+  const f = fixture(t);
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const db = new DatabaseSync(f.database);
+  db.exec("CREATE INDEX yield_review_fixture ON transactions(notes)");
+  db.close();
+  const applyPath = path.join(f.dir, "schema-drift.json");
+  assert.notEqual(f.runTo(applyPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output).status, 0);
+  const report = JSON.parse(fs.readFileSync(applyPath, "utf8"));
+  assert.equal(report.stage, "verify_review");
+  assert.equal(report.outcome, "no_transaction_updates");
+});
+
 test("libSQL apply rolls back both legs if a later update fails", t => {
   const f = fixture(t);
   const db = new DatabaseSync(f.database);

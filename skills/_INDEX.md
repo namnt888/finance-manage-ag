@@ -2,6 +2,8 @@
 
 Tất cả skill được phân nhóm theo nghiệp vụ và đặt tên file theo tên chức năng (`<skill-name>.md`) để dễ tìm kiếm và quản lý.
 
+Gemini chỉ upload một file: [SKILL.md](SKILL.md), gồm workflow Yield tự đủ (hai leg, lãi `subtype=interest`, preview/approval, migration guard và giới hạn snapshot).
+
 ---
 
 ## 1. Giao Dịch & Chứng Từ (`transactions/`)

@@ -3,16 +3,16 @@ import fs from "node:fs";
 import { test } from "node:test";
 
 const code = fs.readFileSync(new URL("../../../dashboards/_views/yield_overview.js", import.meta.url), "utf8");
-const render = new (Object.getPrototypeOf(async function () {}).constructor)("dv", "app", code);
+const render = new (Object.getPrototypeOf(async function () {}).constructor)("dv", "app", "cfg", code);
 
-async function display(snapshot) {
+async function display(snapshot, config = {}) {
   const paragraphs = [], tables = [];
   const dv = {
     paragraph: (text) => paragraphs.push(text),
     table: (headers, rows) => tables.push({ headers, rows }),
     header: () => {},
   };
-  await render(dv, { vault: { adapter: { read: async () => JSON.stringify(snapshot) } } });
+  await render(dv, { vault: { adapter: { read: async () => JSON.stringify(snapshot) } } }, config);
   return { paragraphs, tables };
 }
 
@@ -46,4 +46,38 @@ test("yield dashboard reports an invalid snapshot rather than displaying zero ba
   const result = await display({ balances: [] });
   assert.match(result.paragraphs[0], /không thể hiển thị/i);
   assert.equal(result.tables.length, 0);
+});
+
+test("account Yield overview scopes balances and activity by UUID and rejects a missing account", async () => {
+  const snapshot = {
+    balances: [
+      { account_id: "one", account_name: "First", is_yield_pocket: true, own_balance: 10, available_balance: 20 },
+      { account_id: "two", account_name: "Second", is_yield_pocket: true, own_balance: 30, available_balance: 40 },
+    ],
+    recent_txns: [
+      { account_id: "one", account_name: "First", type: "income", subtype: "interest", amount: 1, ngay: "2026-12-01" },
+      { account_id: "two", account_name: "Second", type: "income", subtype: "interest", amount: 2, ngay: "2026-12-01" },
+    ],
+  };
+  const result = await display(snapshot, { account_id: "two" });
+  assert.deepEqual(result.tables[0].rows.map(row => row[0]), ["Second"]);
+  assert.deepEqual(result.tables[1].rows, [["Second", "2026-12", "0 ₫", "0 ₫", "2 ₫", "0 ₫"]]);
+  const missing = await display(snapshot, { account_id: "missing" });
+  assert.equal(missing.tables.length, 0);
+  assert.match(missing.paragraphs[0], /Không tìm thấy tài khoản Yield/);
+});
+
+test("Yield account Markdown overview runs in the Online adapter without dv.current", async () => {
+  for (const slug of ["vpbank-premier", "msb-saving", "shinhan-premier"]) {
+    const markdown = fs.readFileSync(new URL(`../../../accounts/yield-pockets/${slug}.md`, import.meta.url), "utf8");
+    const id = markdown.match(/^account_id: "([^"]+)"/m)[1];
+    const block = markdown.match(/```dataviewjs\n([\s\S]*?)```/)[1];
+    const rows = [];
+    const dv = { paragraph: () => {}, header: () => {}, table: (_, values) => rows.push(values) };
+    const snapshot = { balances: [{ account_id: id, account_name: slug, is_yield_pocket: true }], recent_txns: [] };
+    const app = { vault: { adapter: { read: async path =>
+      path.endsWith("yield_overview.js") ? code : JSON.stringify(snapshot) } } };
+    await new (Object.getPrototypeOf(async function () {}).constructor)("dv", "app", block)(dv, app);
+    assert.equal(rows[0][0][0], slug);
+  }
 });

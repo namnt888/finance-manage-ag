@@ -7,7 +7,13 @@ try {
     throw new Error("Snapshot thiếu balances hoặc recent_txns; hãy cập nhật snapshot.");
   }
   const accounts = new Map(snap.balances.map((row) => [String(row.account_id), row]));
-  const pockets = snap.balances.filter((row) => row.is_yield_pocket === true || row.is_yield_pocket === 1);
+  const config = typeof cfg === "undefined" ? {} : cfg;
+  const pockets = snap.balances.filter((row) =>
+    (row.is_yield_pocket === true || row.is_yield_pocket === 1) &&
+    (!config.account_id || String(row.account_id) === String(config.account_id)));
+  if (config.account_id && pockets.length === 0) {
+    throw new Error("Không tìm thấy tài khoản Yield trong snapshot; hãy cập nhật snapshot hoặc kiểm tra account_id.");
+  }
   const pocketIds = new Set(pockets.map((row) => String(row.account_id)));
   dv.paragraph(`Snapshot: ${snap.generated_at || "không rõ thời điểm"}; không phải truy vấn Live DB trực tiếp.`);
   dv.table(["Hũ", "Bank mẹ", "Số dư riêng", "Tổng family", "Tỷ trọng", "Mốc đối soát", "Δ đối soát"], pockets.map((row) => {
