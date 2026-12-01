@@ -71,7 +71,8 @@ async function main() {
       [row.type, row.name, row.tbl_name, row.sql])));
     const objects = new Map(schema.rows.map((row) => [String(row.name), row]));
     const rowCounts = {};
-    for (const table of ["accounts", "categories", "transactions", "reconciliation_checkpoints", "transaction_audit_log"]) {
+    for (const table of ["accounts", "categories", "transactions", "reconciliation_checkpoints", "transaction_audit_log",
+      ...(objects.has("agent_aliases") ? ["agent_aliases"] : [])]) {
       stage = `snapshot_${table}`;
       const object = objects.get(table);
       if (!object || object.type !== "table" || !object.sql || /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(object.sql)) {
@@ -83,7 +84,7 @@ async function main() {
       if (!columns.length) throw new Error("Required source table has no readable columns.");
       const columnList = columns.map(identifier).join(",");
       const insert = local.prepare(`INSERT INTO ${identifier(table)} (${columnList}) VALUES (${columns.map(() => "?").join(",")})`);
-      const data = await withTimeout(tx.execute(`SELECT ${columnList} FROM ${identifier(table)} ORDER BY id`));
+      const data = await withTimeout(tx.execute(`SELECT ${columnList} FROM ${identifier(table)} ORDER BY ${identifier(table === "agent_aliases" ? "alias" : "id")}`));
       rowCounts[table] = data.rows.length;
       for (const row of data.rows) insert.run(...columns.map((column) => row[column]));
     }
@@ -158,7 +159,7 @@ async function main() {
       const serialize = (row) => JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))), (_, value) =>
         typeof value === "bigint" ? `${value}n` : value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value);
       for (const group of report.groups) {
-        for (const id of [group.root_expense_id, ...group.legacy_ids]) {
+        for (const id of [group.root_expense_id, ...group.legacy_ids].filter(Boolean)) {
           const oldRow = getBefore.get(id);
           const newRow = (await withTimeout(tx.execute({ sql: "SELECT * FROM transactions WHERE id=?", args: [id] }))).rows[0];
           const leg = group.new_legs.find((item) => item.id === id);
@@ -180,12 +181,24 @@ async function main() {
     };
     const after = Object.fromEntries(balances.map((row) => [row.account_id, { own: asNumber(row.own_balance), family: asNumber(row.available_balance) }]));
     if (JSON.stringify(after) !== JSON.stringify(report.balances_before)) throw new Error("Account or family balance invariant failed.");
-    const remaining = await withTimeout(tx.execute(`SELECT COUNT(*) AS n FROM transactions t
-      LEFT JOIN accounts a ON a.id=t.account_id LEFT JOIN categories c ON c.id=t.category_id
-      WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
-        OR (t.from_account_id IS NULL AND (t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%'
-          OR (a.parent_id IS NOT NULL AND a.type IN ('bank','savings') AND LOWER(c.name)='internal transfer')))`));
-    if (Number(remaining.rows[0].n) !== 0) throw new Error("Unresolved yield groups remain.");
+    const keys = report.groups.map((group) => group.new_key);
+    let malformedCount = 0;
+    if (keys.length) {
+      const result = await withTimeout(tx.execute({
+        sql: `SELECT COUNT(*) AS n FROM transactions o
+          LEFT JOIN transactions i ON i.idempotency_key=o.idempotency_key || ':paired'
+          LEFT JOIN categories c ON c.id=o.category_id
+          WHERE o.idempotency_key IN (${keys.map(() => "?").join(",")}) AND (
+            i.id IS NULL OR o.type<>'expense' OR i.type<>'income'
+            OR o.account_id<>i.from_account_id OR i.account_id<>o.from_account_id
+            OR o.amount<>i.amount OR o.occurred_at<>i.occurred_at
+            OR o.category_id<>i.category_id OR LOWER(COALESCE(c.name,''))<>'internal transfer'
+            OR o.from_account_id IS NULL OR i.from_account_id IS NULL)`,
+        args: keys,
+      }));
+      malformedCount = Number(result.rows[0].n);
+    }
+    if (malformedCount !== 0) throw new Error("Malformed migrated transfer groups remain.");
     stage = "commit";
     commitStarted = true;
     const writeTransaction = tx;
@@ -193,7 +206,7 @@ async function main() {
     await withTimeout(writeTransaction.commit());
     committed = true;
     writeReport({ ...manifest, status: "applied", mode: "apply", backup: manifest.analysis_snapshot,
-      balances_after: after, pending_count: 0, blocked_count: 0 });
+      balances_after: after, pending_count: 0, blocked_count: 0, malformed_migrated_group_count: malformedCount });
     console.log(JSON.stringify({ report: path.resolve(values.output), pending_count: 0, blocked_count: 0 }));
   } catch (error) {
     const rawCode = typeof error.code === "string" ? error.code : "";

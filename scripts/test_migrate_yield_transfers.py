@@ -70,6 +70,19 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertIn("ambiguous_same_time_amount", report["groups"][0]["blockers"])
         self.assertNotIn("new_legs", report["groups"][0])
 
+    def test_internal_transfer_root_is_blocked_once_and_retained_in_review(self):
+        self.db.execute("UPDATE transactions SET category_id='internal',notes='Rút Pocket -> Bank' WHERE id LIKE '%000001'")
+        self.db.execute("UPDATE transactions SET notes=replace(notes,'lunch','Rút Pocket -> Bank') WHERE id NOT LIKE '%000001'")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "invalid-root.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (0, 1))
+        group = report["groups"][0]
+        self.assertEqual(group["blockers"], ["unverified_external_expense"])
+        self.assertEqual(len(group["row_checksums"]), 3)
+        self.assertEqual(group["root_expense_id"], "e8000000-0000-4000-8000-000000000001")
+
     def test_apply_fails_closed(self):
         before = self.db.execute("SELECT * FROM transactions ORDER BY id").fetchall()
         result, output = self.run_cli("--apply", "apply.json")
@@ -230,6 +243,121 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertEqual({group["legacy_ids"][0] for group in report["groups"]},
                          {"unknown-deposit", "unknown-withdrawal"})
         self.assertTrue(all("ambiguous_group" in group["blockers"] for group in report["groups"]))
+
+    def test_exact_standalone_transfers_apply_in_both_directions(self):
+        for source, target, source_name, target_name in [
+            ("bank", "pocket", "Bank", "Pocket"), ("pocket", "bank", "Pocket", "Bank"),
+        ]:
+            with self.subTest(source=source):
+                self.db.execute("DELETE FROM transactions")
+                self.db.executemany(
+                    """INSERT INTO transactions(id,amount,final_price,type,account_id,category_id,occurred_at,notes,status)
+                       VALUES (?,100,100,?,?,'internal','2026-01-01',?,'posted')""",
+                    [("standalone-out", "expense", source, f"Chuyển {source_name} -> {target_name}"),
+                     ("standalone-in", "income", target, f"Từ {source_name} chuyển sang")],
+                )
+                self.db.commit()
+                result, preview = self.run_cli("--dry-run", source + "-preview.json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(preview.read_text())
+                self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+                self.assertEqual(report["groups"][0]["classification"], "normalize_standalone_pair")
+                result, output = self.run_cli("--apply", source + "-apply.json", "--confirm-local", "--reviewed-report", str(preview))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(output.read_text())
+                self.assertEqual(report["balances_before"], report["balances_after"])
+                self.assertEqual(report["pending_count"], 0)
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 2)
+                self.assertEqual(self.db.execute("SELECT from_account_id FROM transactions WHERE id='standalone-out'").fetchone()[0], target)
+
+    def test_unrelated_bank_card_notes_are_inventoried_without_blocking_yield(self):
+        self.db.executescript("""
+            INSERT INTO accounts(id,name,type) VALUES ('card','Card','credit_card');
+            INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status,recon_status)
+            VALUES ('card-credit',10,'income','card','internal','2026-02-01','Từ Bank chuyển sang','posted','locked');
+        """)
+        result, preview = self.run_cli("--dry-run", "scope-preview.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(preview.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        self.assertEqual(report["scope_exclusions"], [
+            {"id": "card-credit", "account_id": "card", "reason": "outside_yield_scope"},
+        ])
+        result, _ = self.run_cli("--apply", "scope-apply.json", "--confirm-local", "--reviewed-report", str(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.db.execute("SELECT recon_status FROM transactions WHERE id='card-credit'").fetchone()[0], "locked")
+
+    def test_only_unique_authoritative_account_aliases_enable_pairing(self):
+        self.db.executescript("""
+            DELETE FROM transactions;
+            CREATE TABLE IF NOT EXISTS agent_aliases(alias TEXT PRIMARY KEY,target_type TEXT,target_name TEXT);
+            INSERT INTO accounts(id,name,type) VALUES ('other','Other','bank');
+            INSERT INTO agent_aliases(alias,target_type,target_name) VALUES ('pk','account','Pocket');
+            INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status)
+            VALUES ('out',100,'expense','pocket','internal','2026-01-01','Rút PK -> Other','posted'),
+                   ('in',100,'income','other','internal','2026-01-01','Từ PK chuyển sang','posted');
+        """)
+        result, output = self.run_cli("--dry-run", "alias.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        self.db.execute("INSERT INTO agent_aliases(alias,target_type,target_name) VALUES ('PK','account','Bank')")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "ambiguous-alias.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["pending_count"], 0)
+        self.assertEqual(report["blocked_count"], 2)
+        self.assertEqual(report["scope_exclusions"], [])
+
+    def test_standalone_pair_with_same_time_ambiguity_or_lock_stays_blocked(self):
+        self.db.executescript("""
+            DELETE FROM transactions;
+            INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status)
+            VALUES ('out',100,'expense','bank','internal','2026-01-01','Chuyển Bank -> Pocket','posted'),
+                   ('in',100,'income','pocket','internal','2026-01-01','Từ Bank chuyển sang','posted'),
+                   ('other',100,'expense','bank','internal','2026-01-01','Chuyển Bank -> Pocket','posted');
+        """)
+        result, output = self.run_cli("--dry-run", "pair-ambiguity.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["pending_count"], 0)
+        self.db.execute("DELETE FROM transactions WHERE id='other'")
+        self.db.execute("UPDATE transactions SET recon_status='locked' WHERE id='out'")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "pair-locked.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (0, 1))
+        self.assertIn("sealed_leg", report["groups"][0]["blockers"])
+
+    def test_exact_english_pair_preserves_distinct_same_time_expense(self):
+        self.db.executescript("""
+            DELETE FROM transactions;
+            INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status)
+            VALUES ('out',100,'expense','pocket','internal','2026-01-01','Transfer to Bank','posted'),
+                   ('in',100,'income','bank','internal','2026-01-01','Transfer from Pocket','posted'),
+                   ('external',100,'expense','bank','food','2026-01-01','lunch','posted');
+        """)
+        before = self.db.execute("SELECT * FROM transactions WHERE id='external'").fetchone()
+        result, preview = self.run_cli("--dry-run", "same-time-preview.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(preview.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        result, output = self.run_cli("--apply", "same-time-apply.json", "--confirm-local", "--reviewed-report", str(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["balances_before"], report["balances_after"])
+        self.assertEqual(before, self.db.execute("SELECT * FROM transactions WHERE id='external'").fetchone())
+
+    def test_exact_markerless_memo_also_identifies_same_time_external_expense(self):
+        self.set_markerless_fixture()
+        self.db.execute("UPDATE transactions SET occurred_at='2026-01-01' WHERE id LIKE '%000001'")
+        self.db.commit()
+        result, preview = self.run_cli("--dry-run", "same-time-memo-preview.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(preview.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        self.assertEqual(report["groups"][0]["classification"], "normalize_pair_preserve_expense")
 
 
 if __name__ == "__main__":

@@ -45,8 +45,8 @@ def markerless_pairs(db, rows):
                    and row["occurred_at"] == debit["occurred_at"]]
         roots = db.execute(
             """SELECT * FROM transactions WHERE type='expense' AND account_id=? AND amount=?
-               AND ABS((julianday(occurred_at)-julianday(?))*86400-1)<0.001""",
-            (debit["parent_id"], debit["amount"], debit["occurred_at"]),
+               AND (occurred_at=? OR ABS((julianday(occurred_at)-julianday(?))*86400-1)<0.001)""",
+            (debit["parent_id"], debit["amount"], debit["occurred_at"], debit["occurred_at"]),
         ).fetchall()
         for credit in credits:
             for root in roots:
@@ -63,21 +63,105 @@ def markerless_pairs(db, rows):
             for identifier in (debit, credit)}
 
 
-def load_plan(db):
+def account_references(db, accounts):
+    owners = {}
+    for account in accounts:
+        owners.setdefault(account["name"].casefold(), set()).add(account["id"])
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_aliases'").fetchone():
+        for alias in db.execute("SELECT alias,target_name FROM agent_aliases WHERE target_type='account'"):
+            targets = [row["id"] for row in accounts if row["name"].casefold() == alias["target_name"].casefold()]
+            if alias["alias"] and targets:
+                owners.setdefault(alias["alias"].casefold(), set()).update(targets)
+    return owners
+
+
+def candidate_inventory(db):
     rows = [dict(row) for row in db.execute(
         """SELECT t.*, a.parent_id, a.name AS account_name, a.type AS account_type, c.name AS category_name
            FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
            LEFT JOIN categories c ON c.id=t.category_id
            WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
               OR (t.from_account_id IS NULL AND (
-                    t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%'
+                    t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%' OR t.notes LIKE 'Transfer from %'
                     OR (a.parent_id IS NOT NULL AND a.type IN ('bank','savings')
                         AND LOWER(c.name) = 'internal transfer')
                   ))"""
     )]
+    accounts = [dict(row) for row in db.execute("SELECT id,name,type,parent_id FROM accounts")]
+    references = account_references(db, accounts)
+    pocket_ids = {row["id"] for row in accounts if row["parent_id"] and row["type"] in ("bank", "savings")}
+    parent_ids = {row["parent_id"] for row in accounts if row["id"] in pocket_ids}
+    included, excluded = [], []
+    for row in rows:
+        notes = row["notes"] or ""
+        sources = [account for account in accounts
+                   if any(account["id"] in ids and (notes.casefold().startswith(f'từ {name} chuyển sang')
+                                                   or notes.casefold() == f'transfer from {name}')
+                          for name, ids in references.items())]
+        explicit = (row["idempotency_key"] or "").endswith(SUFFIXES) or MARKER.search(notes)
+        unrelated = row["account_id"] not in pocket_ids and (
+            (len(sources) == 1 and sources[0]["id"] not in pocket_ids)
+            or (not sources and row["account_id"] not in parent_ids
+                and not any(name in notes.casefold() for name, ids in references.items() if ids & pocket_ids))
+        )
+        if not explicit and unrelated:
+            excluded.append({"id": row["id"], "reason": "outside_yield_scope", "account_id": row["account_id"]})
+        else:
+            included.append(row)
+    return included, excluded
+
+
+def standalone_pairs(db, rows, reserved):
+    accounts = [dict(row) for row in db.execute("SELECT id,name FROM accounts")]
+    owners = account_references(db, accounts)
+    references = {account["id"]: {name for name, ids in owners.items() if ids == {account["id"]}} for account in accounts}
+    debits = [dict(row) for row in db.execute(
+        """SELECT t.*, a.parent_id, a.name AS account_name, a.type AS account_type, c.name AS category_name
+           FROM transactions t JOIN accounts a ON a.id=t.account_id
+           LEFT JOIN categories c ON c.id=t.category_id
+           WHERE t.type='expense' AND t.from_account_id IS NULL AND t.idempotency_key IS NULL"""
+    )]
+    candidates = []
+    for credit in rows:
+        if credit["type"] != "income" or credit["id"] in reserved:
+            continue
+        for debit in debits:
+            if debit["id"] in reserved or debit["account_id"] == credit["account_id"]:
+                continue
+            if any(row["account_type"] not in ("bank", "savings") or row["idempotency_key"] is not None
+                   or row["from_account_id"] is not None for row in (debit, credit)):
+                continue
+            if not any(row["parent_id"] for row in (debit, credit)):
+                continue
+            outgoing_notes = {note for source in references[debit["account_id"]]
+                              for target in references[credit["account_id"]]
+                              for note in (f'chuyển {source} -> {target}', f'chuyển sang {target}',
+                                           f'rút {source} -> {target}', f'transfer to {target}')}
+            incoming_notes = {note for source in references[debit["account_id"]]
+                              for note in (f'từ {source} chuyển sang', f'transfer from {source}')}
+            if (debit["amount"] == credit["amount"] and debit["amount"] is not None and debit["amount"] > 0
+                    and debit["occurred_at"] == credit["occurred_at"]
+                    and (debit["notes"] or "").casefold() in outgoing_notes
+                    and (credit["notes"] or "").casefold() in incoming_notes
+                    and all(row["status"] == "posted" and not row["not_calculate_balance"]
+                            and (row["category_name"] or "").lower() == "internal transfer" for row in (debit, credit))):
+                candidates.append((debit, credit))
+    counts = {}
+    for pair in candidates:
+        for row in pair:
+            counts[row["id"]] = counts.get(row["id"], 0) + 1
+    return [pair for pair in candidates if all(counts[row["id"]] == 1 for row in pair)]
+
+
+def load_plan(db):
+    rows, _ = candidate_inventory(db)
     matched_legacy = markerless_pairs(db, rows)
+    pairs = standalone_pairs(db, rows, set(matched_legacy))
+    paired_ids = {row["id"] for pair in pairs for row in pair}
     grouped = {}
     for row in rows:
+        if row["id"] in paired_ids:
+            continue
         key = row["idempotency_key"] or ""
         match = MARKER.search(row["notes"] or "")
         if row["id"] in matched_legacy:
@@ -89,6 +173,8 @@ def load_plan(db):
             grouped.setdefault(group, []).append(row)
     output = []
     for root_id, legs in sorted(grouped.items()):
+        if root_id.startswith("unmarked:") and len(legs) == 1 and legs[0]["id"] in grouped:
+            continue
         root = db.execute("SELECT * FROM transactions WHERE id=?", (root_id,)).fetchone()
         root = dict(root) if root else None
         out = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-out")
@@ -163,7 +249,28 @@ def load_plan(db):
                 {"id": incoming[0]["id"], "account_id": incoming[0]["account_id"], "from_account_id": out[0]["account_id"], "idempotency_key": new_key + ":paired"},
             ]
         output.append(entry)
-    return output
+    for debit, credit in pairs:
+        reasons = ["sealed_leg"] if any(row["recon_status"] == "locked" or row["recon_checkpoint_id"]
+                                       for row in (debit, credit)) else []
+        key = "yield-migration:" + debit["id"]
+        if db.execute("SELECT 1 FROM transactions WHERE idempotency_key IN (?,?)", (key, key + ":paired")).fetchone():
+            reasons.append("key_collision")
+        entry = {
+            "root_id": "pair:" + debit["id"], "root_expense_id": None,
+            "legacy_ids": [debit["id"], credit["id"]],
+            "classification": "blocked" if reasons else "normalize_standalone_pair",
+            "blockers": reasons, "new_key": key,
+            "old_legs": [{k: row[k] for k in ("id", "account_id", "from_account_id", "type", "amount", "occurred_at", "idempotency_key")}
+                         for row in (debit, credit)],
+            "row_checksums": {row["id"]: row_digest(row) for row in (debit, credit)},
+        }
+        if not reasons:
+            entry["new_legs"] = [
+                {"id": debit["id"], "account_id": debit["account_id"], "from_account_id": credit["account_id"], "idempotency_key": key},
+                {"id": credit["id"], "account_id": credit["account_id"], "from_account_id": debit["account_id"], "idempotency_key": key + ":paired"},
+            ]
+        output.append(entry)
+    return sorted(output, key=lambda group: group["root_id"])
 
 
 def row_snapshots(db, plan):
@@ -253,6 +360,7 @@ def main():
             plan = load_plan(db)
             schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
             row_count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+        scope_exclusions = candidate_inventory(db)[1]
         if args.apply and any(group["blockers"] for group in plan):
             raise ValueError("blocked groups require review; no migration applied")
         if args.apply:
@@ -287,6 +395,7 @@ def main():
         "projection_note": None if args.apply else "Metadata-only changes are proposed; post-apply balances are not verified.",
         "groups": plan, "pending_count": sum(group["classification"] != "blocked" for group in remaining),
         "blocked_count": sum(group["classification"] == "blocked" for group in remaining),
+        "scope_exclusions": scope_exclusions,
         "apply_available": "local SQLite only",
     }
     try:

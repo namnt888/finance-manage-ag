@@ -130,6 +130,35 @@ test("reviewed libSQL local apply preserves balances and expense; rerun has no p
   finalDb.close();
 });
 
+test("standalone Yield pair migrates without touching unrelated locked bank-card history", t => {
+  const f = fixture(t);
+  const db = new DatabaseSync(f.database);
+  db.exec(`DELETE FROM transactions WHERE id LIKE '%000001';
+    UPDATE transactions SET idempotency_key=NULL;
+    UPDATE transactions SET notes='Chuyển pk -> Bank' WHERE type='expense';
+    UPDATE transactions SET notes='Từ Pocket chuyển sang' WHERE type='income';
+    INSERT INTO agent_aliases(alias,target_type,target_name) VALUES ('PK','account','Pocket');
+    INSERT INTO accounts(id,name,type) VALUES ('card','Card','credit_card');
+    INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,status,recon_status)
+      VALUES ('unrelated',1,'income','card','internal','2026-02-01','Từ Bank chuyển sang','posted','locked');`);
+  db.close();
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const preview = JSON.parse(fs.readFileSync(f.output, "utf8"));
+  assert.equal(preview.pending_count, 1);
+  assert.equal(preview.blocked_count, 0);
+  assert.equal(preview.scope_exclusions[0].id, "unrelated");
+  const applyPath = path.join(f.dir, "standalone-apply.json");
+  const apply = f.runTo(applyPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.equal(apply.status, 0, apply.stderr);
+  const report = JSON.parse(fs.readFileSync(applyPath, "utf8"));
+  assert.deepEqual(report.balances_before, report.balances_after);
+  assert.equal(report.malformed_migrated_group_count, 0);
+  const check = new DatabaseSync(f.database);
+  assert.equal(check.prepare("SELECT recon_status FROM transactions WHERE id='unrelated'").get().recon_status, "locked");
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM transactions WHERE from_account_id IS NOT NULL").get().n, 2);
+  check.close();
+});
+
 for (const mutation of ["changed", "locked"]) {
   test(`libSQL apply rejects ${mutation} data after review`, t => {
     const f = fixture(t);
