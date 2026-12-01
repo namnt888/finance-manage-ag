@@ -37,10 +37,15 @@ test("syncBatchSheet rejects invalid cycle_month without querying DB", async () 
 test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact total_amount", async () => {
   let postedUrl = "";
   let postedBody = null;
+  let itemQuery = null;
+  let itemParams = null;
   const res = await syncBatchSheet(
     {
-      queryPrimary: async () => [
-        {
+      queryPrimary: async (_env, sql, params) => {
+        itemQuery = sql;
+        itemParams = params;
+        return [
+          {
           cluster_name: "VCB Visa Signature",
           cycle_status: "batch_ready",
           payment_due_day: 15,
@@ -52,7 +57,7 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
           item_status: "pending",
           txn_uuid: "",
         },
-        {
+          {
           cluster_name: "Cụm 2 thẻ ACB",
           cycle_status: "completed",
           payment_due_day: 19,
@@ -63,8 +68,9 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
           amount: 11292125,
           item_status: "paid",
           txn_uuid: "uuid-paid-01",
-        },
-      ],
+          },
+        ];
+      },
       fetchApi: async (url, init) => {
         postedUrl = url;
         postedBody = JSON.parse(init.body);
@@ -79,6 +85,7 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
       BATCH_SHEET_SPREADSHEET_URL: "https://docs.google.com/spreadsheets/d/test-batch",
     },
     "2026-12",
+    { cycle_id: "cycle-1", cluster_key: "cluster-1" },
   );
 
   assert.equal(res.status, "ok");
@@ -93,6 +100,9 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
   assert.equal(postedBody.record.records[0].status, "PENDING");
   assert.equal(postedBody.record.records[1].status, "PAID");
   assert.equal(postedBody.record.records[1].txn_uuid, "uuid-paid-01");
+  assert.match(itemQuery, /c\.id = \$2/);
+  assert.match(itemQuery, /c\.cluster_key = \$3/);
+  assert.deepEqual(itemParams.slice(0, 3), ["2026-12", "cycle-1", "cluster-1"]);
 });
 
 test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors bank tab prefix", async () => {
@@ -215,10 +225,11 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
     },
   });
 
-  await handleUpdate({}, { message: { chat: { id: 12345 }, text: "/syncbatch 2026‑12 VIB" } }, {});
+  await handleUpdate({}, { message: { chat: { id: 12345 }, text: "/syncbatch 2026‑12 VIB Sacombank O2" } }, {});
   assert.equal(called.length, 1);
   assert.equal(called[0].cycleMonth, "2026-12");
   assert.equal(called[0].opts.bank, "VIB");
+  assert.equal(called[0].opts.cluster_filter, "sacombank o2");
   assert.match(sent[0], /VIB_2026-12/);
   assert.match(sent[0], /19\.900\.258/);
 });

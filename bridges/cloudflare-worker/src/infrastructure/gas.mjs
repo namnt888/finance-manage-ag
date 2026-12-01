@@ -283,6 +283,24 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     params.push(`%${sourceFilter.toLowerCase()}%`);
     sourceClause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2";
   }
+  const cycleFilter = String(options.cycle_id || "").trim();
+  let cycleClause = "";
+  if (cycleFilter) {
+    params.push(cycleFilter);
+    cycleClause = ` AND c.id = $${params.length}`;
+  }
+  const clusterKey = String(options.cluster_key || "").trim();
+  let clusterKeyClause = "";
+  if (clusterKey) {
+    params.push(clusterKey);
+    clusterKeyClause = ` AND c.cluster_key = $${params.length}`;
+  }
+  const clusterFilter = String(options.cluster_filter || "").trim().toLowerCase();
+  let clusterClause = "";
+  if (clusterFilter) {
+    params.push(`%${clusterFilter}%`);
+    clusterClause = ` AND (LOWER(c.cluster_name) LIKE $${params.length} OR LOWER(card.name) LIKE $${params.length})`;
+  }
   const bankTag = String(options.bank || "").trim().toUpperCase();
   const bankParam = `$${params.length + 1}`;
   params.push(bankTag);
@@ -350,7 +368,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, '')))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
-       AND i.statement_amount > 0${pendingItemClause}${sourceClause}
+       AND i.statement_amount > 0${pendingItemClause}${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
