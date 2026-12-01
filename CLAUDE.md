@@ -2,6 +2,11 @@
 
 Đọc và tuân thủ toàn bộ quy tắc tại [AGENTS.md](AGENTS.md) và danh mục skill mới tại [skills/_INDEX.md](skills/_INDEX.md).
 
+## Sprint 8 Resume State (2026-12-01)
+- Vision/OCR 8A/8B đã live qua `main` build `9c142808...`: bank-agnostic parser, Cloudflare → Gemini hedged fallback, Telegram draft card, category/account/person picker, số dư/STK matching.
+- Phiếu chuyển nội bộ khớp unique STK → `Internal Transfer`; ambiguity hiện picker nguồn/nhận + `📋 Copy lệnh`. Copy/draft không ghi DB.
+- Tiếp theo chỉ làm Phase 8C `balance_snapshot` read-only reconciliation, rồi 8D idempotency/HTTP Shortcuts/E2E. Nguồn chi tiết và resume prompt: [HANDOVER-MEMORY mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) + [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md).
+
 ## ⚠️ Thay Đổi Cấu Trúc `skills/` (Bắt Buộc Biết)
 - Hệ thống **KHÔNG còn dùng** `skills/<tên>/SKILL.md`.
 - Tất cả skill đã được phân nhóm theo domain và đặt tên theo chức năng: `skills/<domain>/<skill-name>.md`:

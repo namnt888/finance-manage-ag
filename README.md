@@ -2,7 +2,7 @@
 
 Hệ thống quản lý tài chính cá nhân, 24 thẻ tín dụng (Cashback Rules & Shared Family Limits), công nợ theo kỳ (`People Debt` + Google Sheets sync), số dư sinh lời (`VPBank Premier / Super Sinh Lời`, `MSB Saving`, `Shinhan`), đầu tư Vàng/Chứng chỉ quỹ, và **Batch Transfer tự động (`MBB`, `VIB`, và bất kỳ ngân hàng nào)** theo kiến trúc **Zero-Code / Agent-First**.
 
-> **Trạng thái 2026-11-25:** Phase 5D chưa hoàn tất: Telegram chưa được xác minh end-to-end, trạng thái Sheet sau timeout chưa rõ và Volunteer/cap còn giới hạn dữ liệu. Trước khi vận hành hoặc tiếp tục phát triển, đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-25--phase-5d-chưa-hoàn-tất) và [trạng thái recovery](plans/cloudflare-worker-modular-refactor/phase-5d-obsidian-volunteer-cashback/DONE.md). Kiểm tra deployment thực tế trước khi dùng contract mới.
+> **Trạng thái 2026-12-01:** Phase 5D vẫn có phần recovery chưa hoàn tất (đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-26--phase-5d-chưa-hoàn-tất)). Sprint 8A/8B Vision Router + Telegram draft intelligence đã live; production build `9c142808...`, Turso connected. Trước khi tiếp tục OCR/Telegram, đọc [handover mục 11](HANDOVER-MEMORY.md#11-handover-2026-12-01--sprint-8-vision-router--telegram-draft-intelligence) và [Sprint 8 PLAN](plans/sprint-8-samsung-vision-router/PLAN.md); việc kế tiếp là Phase 8C `balance_snapshot` read-only reconciliation.
 
 ---
 
@@ -18,7 +18,7 @@ flowchart LR
   end
 
   subgraph Brain["🧠 Markdown Knowledge & Skills"]
-    B1["9 Core Skills\n(skills/<domain>/<skill-name>.md)"]
+    B1["17 Domain Skills\n(skills/<domain>/<skill-name>.md)"]
     B2["24 Card Rules & MCC\n(accounts/cards/*.md)"]
     B3["Universal Batch Engine\n(scripts/batch_xlsx.py)"]
   end
@@ -125,7 +125,7 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 - `accounts/` — Hồ sơ `.md` của [26 thẻ tín dụng](accounts/cards/_INDEX.md), [Ngân hàng](accounts/banks/_INDEX.md), [Số dư sinh lời](accounts/yield-pockets/vpbank-premier.md), và [Vàng & Đầu tư](accounts/wealth/_INDEX.md).
 - `people/` — Hồ sơ công nợ cá nhân ([_INDEX.md](people/_INDEX.md)).
 - `config/` — Từ điển [MCC](config/mcc/mcc-dictionary.md), [Subscriptions](config/subscriptions/active-subscriptions.md), và [Bank Mappings](config/bank-mappings/banks.md).
-- `skills/` — 15 Agent Skills phân nhóm theo domain ([skills/_INDEX.md](skills/_INDEX.md)): `transactions/`, `banking/` (`salary-flow.md`, `services-cron.md`, `batch-transfer.md`, `yield-interest.md`), `debt/`, `cards/`, `reports/`, `wealth/`, và `testing/` ([e2e-db-read-write.md](skills/testing/e2e-db-read-write.md) — bộ test E2E nhiều Pha kiểm tra kết nối Turso & full quyền read/write).
+- `skills/` — 17 Agent Skills phân nhóm theo domain ([skills/_INDEX.md](skills/_INDEX.md)): `transactions/`, `banking/` (`salary-flow.md`, `services-cron.md`, `batch-transfer.md`, `yield-interest.md`), `debt/`, `cards/`, `reports/`, `wealth/`, và `testing/` ([e2e-db-read-write.md](skills/testing/e2e-db-read-write.md) — bộ test E2E nhiều Pha kiểm tra kết nối Turso & full quyền read/write).
 - `dashboards/` — 11 Obsidian DataviewJS Dashboards (`00` → `10`, gồm [09-Volunteer-Cashback.md](dashboards/09-Volunteer-Cashback.md) và [10-Batch-Excel-Exports.md](dashboards/10-Batch-Excel-Exports.md)) + View OOP (`_views/entity_txns.js`, `_views/accounts_cards.js`, `_views/volunteer_cashback.js`, `_views/batch_excel.js`) hỗ trợ **Live DB Sync** (`🔄 Live DB` → `⚡ Live DB (ON)`).
 - `web/` — Obsidian Online Viewer trên Cloudflare Workers Assets (`https://finance-manage-ag.namnt05.workers.dev/`) bảo vệ bằng Auth Gate (`web/worker.js`, `BRIDGE_API_TOKEN`).
 - `bridges/cloudflare-worker/` — Online Bridge (`finance-manage-ag-bridge`) chạy **Turso/libSQL primary**, giữ **Cloudflare D1 read fallback** (`DB_BACKEND=turso|d1|postgres`), Telegram Bot và MCP Streamable HTTP với **47 tools**. Worker đã modular hóa theo `core/`, `infrastructure/`, `ledger/`, `finance/`, `analytics/`, `autopay/`, `mcp/`, `telegram/`, `http/routes/` và `samsung/`; `index.js` chỉ compose/dispatch. Analytics/read operations nằm trong `analytics/*`; Auto-Pay ở `autopay/*`; writes fail-closed qua idempotency + transaction audit. Có `/api/full-snapshot`, `/api/transactions`, guarded admin tools, Learn-by-Me (`agent_aliases`) và provider AI discovery được timeout/sanitize. Ba connector Gemini: Read, Write, Simulator; không dùng connector thứ 4.

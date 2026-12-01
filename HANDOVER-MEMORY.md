@@ -1,9 +1,10 @@
 ---
 doc_type: handover_memory
 project: finance-manage-ag
-updated_at: 2026-11-25
+updated_at: 2026-12-01
 db_migration_commit: d82a8cd
 db_backend: turso
+production_bridge_build: 9c1428088c5143bf463dfc0f5aac3ae36fb61a38
 ---
 
 # 🧠 HANDOVER MEMORY & REPOSITORY SUMMARY (`finance-manage-ag`)
@@ -152,4 +153,53 @@ Các tool diagnostics/admin bổ sung:
 ### Tiếp tục
 
 > Xác minh production build ID/deploy trước; chẩn đoán Telegram end-to-end và rotate secret chỉ khi có quyền, giữ pending updates và không in secret. Đọc Sheet độc lập sau timeout, không gọi GAS trong lượt kiểm chứng. Đối soát cap non-VIB và savings allocation bằng dữ liệu có chứng cứ; chưa biết thì null. Hoàn tất đối chiếu đủ TPBank rules và review Vault upsert trước mọi write. Giữ snapshot ngoài scope. Cập nhật trạng thái theo bằng chứng, không đánh dấu Phase 5D done khi còn blocker.
+
+## 11. Handover 2026-12-01 — Sprint 8 Vision Router + Telegram Draft Intelligence
+
+### Production đã xác minh
+
+- Build production: `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` (`x-finance-build-id` từ MCP `initialize`), backend `turso`, connection `connected`.
+- Sprint 8 hiện production qua PR/merge `#56 → #60`; `main` tại merge `#60` (`9c14280`).
+- Vision Router: Cloudflare Workers AI trước, Gemini/OpenRouter/Mistral fallback; Cloudflare chậm hơn 7s thì hedge Gemini, tối đa 15s/provider và tổng 22s.
+- OCR hai bước trên Workers AI: Vision OCR → text model JSON. Đã xử lý Meta license `agree`, model retired, output dạng `response`/`choices`, Telegram `photo`/image `document`, retry tải file và Markdown escape.
+- Parser không hardcode layout một bank: đọc bill/noti/phiếu chuyển theo nhãn ý nghĩa. Số TK database không đưa vào prompt; STK thấy trong ảnh chỉ được đối chiếu deterministic trong Worker với Live DB `account_number`/`bank_number`.
+- Draft intelligence đã live: auto category theo lịch sử 400 transaction mới nhất, recent account, match balance, chọn người, cho mượn/thu nợ, đảo thu/chi, picker và HMAC approval 5 phút. Không write trước `✅ Ghi DB`.
+- Phiếu chuyển khoản giữa tài khoản nội bộ: khớp duy nhất STK nguồn/nhận → auto suggest `Internal Transfer` (ví dụ `Vcb Salad → Vcb Digi`). Nếu mơ hồ → picker riêng nguồn/nhận + nút `🔄 Tài khoản khác` + `📋 Copy lệnh`; copy command không thay đổi pending approval hoặc Live DB.
+- CI deploy xanh sau sửa fixture date drift (`2026-11-29`); `bridge-upgrade` không còn bị ngày chạy làm vỡ production deploy.
+
+### Kết quả test gần nhất
+
+- 111 test liên quan Vision/Telegram/Draft/Architecture pass.
+- `wrangler deploy --dry-run` pass; MCP `initialize` trả đúng build ID `9c142808...` và bridge version `2026.11.26.1`.
+- Ở các lượt phát triển full suite còn 10 `bridge-upgrade` failure cũ giống clean `main`; CI hiện tại của merge `#60` đã xanh. Không tự gắn kết luận local fail vào regression production.
+
+### Không đổi ở Sprint 8
+
+- Giữ MCP 47 tools và registry fingerprint hiện tại.
+- Không thêm SQL vào `telegram/` hoặc `http/routes/`; mọi Live DB read qua `telegram_reads` dependency.
+- Không log ảnh, data URI, STK, API key. Không để model tính số dư/chênh lệch.
+- `balance_snapshot` vẫn read-only intent; chưa triển khai đối soát app balance với Live DB.
+
+### Việc tiếp theo: Phase 8C → 8D
+
+1. **8C — Balance snapshot read-only reconciliation**
+   - Parse `balance_after` + `account_name/matched_account_id` nhưng không tạo transaction.
+   - Query deterministic Live DB balance; render `Khớp` hoặc `Lệch X ₫`.
+   - Chỉ khi lệch: lấy evidence hẹp (transaction gần nhất sau checkpoint, pending, cùng số tiền trong 7 ngày) và nút `📝 Tạo nháp giao dịch bù`; draft vẫn phải `✅` mới ghi.
+   - Test tuyệt đối: no ledger SQL write, no `Balance Adjustment`, no audit row, no Sheet sync.
+2. **8C.1 — Image idempotency**
+   - Gắn stable `idempotency_key = img:<sha256>` cho draft/confirmed submit; share cùng ảnh không ghi đôi.
+   - Test retry timeout dùng lại cùng key và xác nhận approval fingerprint-bound/versioned.
+3. **8D — HTTP Shortcuts + E2E**
+   - Hoàn thiện `/webhook/samsung` `push_telegram:true`, share/crop/Telegram E2E, approval expiry 5 phút và duplicate image.
+   - Verify `/mcp initialize` build ID = merge SHA; Telegram image real test dùng 1 ảnh giao dịch và 1 balance snapshot.
+4. **8D.1 — Observability/provider resilience**
+   - Giữ model catalog tách rời code; test retired model `5028/5007`, license `5016`, provider timeout và hedged winner.
+   - Không thêm provider/model secret vào docs hoặc Telegram errors.
+
+### Resume prompt cho chat tiếp theo
+
+```text
+Tiếp tục Sprint 8 từ Phase 8C, không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11 và plans/sprint-8-samsung-vision-router/PLAN.md. Main hiện đã có Vision Router, hai-bước OCR/JSON, Telegram draft intelligence và STK → Internal Transfer auto-match (production build 9c142808...). Bắt đầu bằng balance_snapshot read-only reconciliation: query deterministic Live DB, render khớp/lệch/evidence, tuyệt đối không ghi ledger. Làm branch riêng, test no-write + idempotency + architecture, PR/deploy và xác minh x-finance-build-id.
+```
 
