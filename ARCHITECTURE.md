@@ -761,7 +761,7 @@ Khi chạy Batch Transfer, tiền từ `BATCH_CLEARING` ghi nhận **`income` tr
 
 ### 7.2. Thiết Kế Luồng `/batch` Mới (Đọc File Excel Mẫu $\rightarrow$ Tự Điền Tiền $\rightarrow$ Xuất `.xlsx` & Lưu DB)
 
-Thay vì phải vào UI web tạo từng dòng như trước, luồng `/batch` trong repo mới (`skills/batch-transfer/SKILL.md`) hoạt động như sau:
+Thay vì phải vào UI web tạo từng dòng như trước, luồng `/batch` trong repo mới (`skills/banking/batch-transfer/SKILL.md`) hoạt động như sau:
 
 1. **Lưu sẵn File Mẫu Excel trong Repo (`batches/templates/`):**
    - `batches/templates/MBB-Before-05.xlsx` (Gồm các dòng cố định: HDBank EzCard, BIDV Cashback, Techcombank Everyday, MSB Online/mDigi, Shinhan Supreme, VPBank Diamond World...).
@@ -787,7 +787,7 @@ Từ DB hiện tại, bạn đang có **3 cặp Tài khoản Thanh toán $\leftr
    - **`VPBank` $\leftrightarrow$ `Vpbank Premier`:** `threshold: 10,000,000đ`, `daily_rate: 11,709đ/ngày`.
    - **`MSB` $\leftrightarrow$ `MSB Saving`:** `threshold: 10,000,000đ`, `daily_rate: 2,000đ/ngày`.
    - **`Shinhan` $\leftrightarrow$ `Shinhan Premier`:** `threshold: 10,000,000đ`, `daily_rate: 2,000đ/ngày`.
-   - **Cách vận hành với Skill `/interest` (`skills/yield-interest/SKILL.md`):**
+   - **Cách vận hành với Skill `/interest` (`skills/banking/yield-interest/SKILL.md`):**
      - Trên Dashboard Obsidian, số dư của `VPBank` và `Vpbank Premier` được hiển thị cạnh nhau kèm **Tổng số dư hợp nhất (Consolidated Balance)**.
      - Khi bạn gõ `/interest vpbank 15 ngày` (hoặc chụp ảnh màn hình trả lãi ngày trên Samsung), Agent tự tạo giao dịch `income` với ghi chú chuẩn `[Vpbank Premier] Interest [01/11 to 15/11] (15 days)` vào DB.
 2. **Tài khoản Vàng & Đầu tư (`accounts/wealth/`):**
@@ -798,7 +798,7 @@ Từ DB hiện tại, bạn đang có **3 cặp Tài khoản Thanh toán $\leftr
 
 ### 7.4. Thiết Kế Luồng Phân Tích & Báo Cáo Tài Chính Hàng Tháng (`/report`)
 
-Skill `skills/monthly-report/SKILL.md` sẽ biến dữ liệu khô khan trong Neon DB thành một bản **Báo Cáo Tài Chính Cá Nhân (`reports/YYYY-MM-summary.md`)** cực kỳ chi tiết mỗi cuối tháng:
+Skill `skills/reports/monthly-report/SKILL.md` sẽ biến dữ liệu khô khan trong Neon DB thành một bản **Báo Cáo Tài Chính Cá Nhân (`reports/YYYY-MM-summary.md`)** cực kỳ chi tiết mỗi cuối tháng:
 1. **Dòng tiền Thu - Chi Cá Nhân (Personal Cashflow):**
    - Tổng thu nhập (`Salad` lương, thưởng, lãi số dư sinh lời, hoàn tiền thực nhận `cashback_income`).
    - Chi tiêu thực của cá nhân (đã tách bạch hoàn toàn khỏi các khoản quẹt hộ/cho vay của Tuấn, Lâm, Chị Ánh...) chia theo danh mục: Điện (`Power`), Nước (`Water`), Ăn uống, Siêu thị, Mua sắm, Subscriptions (`Youtube`, `iCloud`), Phí ngoại tệ (`foreign_fee`).

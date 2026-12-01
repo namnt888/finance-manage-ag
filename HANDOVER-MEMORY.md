@@ -48,7 +48,7 @@ Production Turso đã đối chiếu parity với D1:
 ## 2. MCP & workflow hiện hành
 
 - Read transaction lịch sử: `get_finance_transactions` với filter account/person/type/category/shop/keyword/date/cycle, sort, default 20, max 100, `next_offset`/`has_more`/`applied_filters`.
-- Research/analytics/audit read-only: xem `skills/reports/research-analytics.md` (14 tool mới, tổng 37).
+- Research/analytics/audit read-only: xem `skills/reports/research-analytics/SKILL.md` (14 tool mới, tổng 37).
 - Read balance/cashback/debt: `get_finance_snapshot` với scope hẹp; `include_debts=false`, `cashback_cycles=1` mặc định.
 - Write ledger: `submit_finance_transaction`, `submit_finance_transactions_batch`, `update_finance_transaction`, `delete_finance_transaction`.
 - Admin config: `get/update_finance_accounts`, cashback rules, people, deploy configs; update luôn `confirm=false` trước và `confirm=true` sau user approval.
@@ -120,7 +120,7 @@ Các tool diagnostics/admin bổ sung:
   - Lệnh 0-token khác: `/balance`, `/debts`, `/today`, `/undo`, `/help`; guard chống typo 1–2 ký tự; Draft-First confirmation (`✅ Ghi DB` / `🔄 Chọn TK khác` / `❌ Huỷ`); tự gắn nút `📎 Copy ID`.
   - Dynamic hourly cron (`0 * * * *` trong `wrangler.toml`): nhắc nhận lương ngày 30 lúc 18:00, tự chuyển `Vcb Salad → Vcb Digi` ngày 01, pre-check số dư `Vcb Digi` trước 1 ngày, hỏi xác nhận trừ tiền Google One (01) / iCloud (18) / YouTube (20) có công tắc ON/OFF.
   - `scripts/batch_xlsx.py` hỗ trợ `--from-autopay-month YYYY-MM` để tự prefill file Excel batch từ Auto-Pay DB; `scripts/neon_cli.py run-services-cron` tự gửi báo cáo kết quả + trạng thái sync Sheet về Telegram.
-  - Tài liệu & bộ test kịch bản: `plans/card-autopay-cycle/PLAN.md`, `plans/phase-2-ui-batch-settings/PLAN.md`, `plans/phase-2-ui-batch-settings/TEST-CASES-AND-SEQUENCE.md`, `skills/banking/card-autopay-cycle.md`.
+  - Tài liệu & bộ test kịch bản: `plans/card-autopay-cycle/PLAN.md`, `plans/phase-2-ui-batch-settings/PLAN.md`, `plans/phase-2-ui-batch-settings/TEST-CASES-AND-SEQUENCE.md`, `skills/banking/card-autopay-cycle/SKILL.md`.
 - **Obsidian Dashboards & UI Polish (`dashboards/`):**
   - `dashboards/08-System-Settings.md`: trang cấu hình tập trung (lịch nhắc, lương, dịch vụ ON/OFF, chọn tài khoản bằng Autocomplete có logo + cảnh báo chưa lưu & nút Huỷ).
   - `dashboards/_views/ui_components.js`: component Searchable Autocomplete (logo bo góc 4px, tô đậm chỉ khi khác mặc định), shared `bindFloatingTooltips` & SVG clear button `×`.

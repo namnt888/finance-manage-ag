@@ -1021,7 +1021,7 @@ class EntityPageView {
         const ym = (monthInput?.value || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7)).trim();
         const moNum = Number(ym.split("-")[1] || 1);
         const noteTag = `Salad T${moNum}`;
-        const promptText = `Ghi nhận lương tháng ${ym} về tài khoản Vcb Salad theo skill \`skills/banking/salary-flow.md\`: amount ${rawAmt} VND (${fmtVND(rawAmt)}), type income, category Salary, note "${noteTag}", sau đó in ra UUID id thật từ Live DB và cập nhật snapshot giúp mình.`;
+        const promptText = `Ghi nhận lương tháng ${ym} về tài khoản Vcb Salad theo skill \`skills/banking/salary-flow/SKILL.md\`: amount ${rawAmt} VND (${fmtVND(rawAmt)}), type income, category Salary, note "${noteTag}", sau đó in ra UUID id thật từ Live DB và cập nhật snapshot giúp mình.`;
         try {
           await navigator.clipboard.writeText(promptText);
           this.toast(`📋 Đã copy Prompt ${noteTag} (${fmtVND(rawAmt)})!`);

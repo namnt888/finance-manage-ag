@@ -11,8 +11,8 @@ triggers:
 
 # Skill: Credit Card Auto-Pay & Batch Deadline Lifecycle (`card-autopay-cycle`)
 
-> 🔗 **Tài liệu Kế hoạch & Thiết kế DB:** Xem [plans/card-autopay-cycle/PLAN.md](../../plans/card-autopay-cycle/PLAN.md)
-> 🔗 **Skill liên quan:** [skills/banking/batch-transfer.md](batch-transfer.md) • [skills/banking/salary-flow.md](salary-flow.md)
+> 🔗 **Tài liệu Kế hoạch & Thiết kế DB:** Xem [plans/card-autopay-cycle/PLAN.md](../../../plans/card-autopay-cycle/PLAN.md)
+> 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../salary-flow/SKILL.md)
 
 ---
 

@@ -5,7 +5,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
-> **Gemini one-file upload:** Đây là master file nên upload vào Saved Info/Instructions. Chi tiết domain vẫn ở `skills/<domain>/<skill-name>.md`; không tạo lại một `SKILL.md` cho từng domain.
+> **Gemini upload:** Đây là master file tổng. Mỗi skill chi tiết nằm ở `skills/<domain>/<skill-name>/SKILL.md`, giữ nguyên tên `SKILL.md` khi upload. Xem [danh mục 17 skill](_INDEX.md) để chọn đúng folder; liên kết không tự nạp file khác vào Gemini.
 
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
@@ -87,7 +87,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
 - `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
 - `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
-- Research/analytics/audit (read-only, see [reports/research-analytics.md](reports/research-analytics.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
+- Research/analytics/audit (read-only, see [reports/research-analytics/SKILL.md](reports/research-analytics/SKILL.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
 - Ledger write tools accept optional `idempotency_key` (repeat = `idempotent_replay=true`, no duplicate) and validate amount/type/account/category. Every transaction insert/update/delete is recorded by DB triggers in `transaction_audit_log`. Writes never go to the D1 fallback.
 - Submit/batch additionally persist nullable transaction-level `idempotency_key` values and reject normalized fingerprint duplicates. A retry after timeout must reuse the same key; do not generate a new key for the same logical action.
 
@@ -124,16 +124,16 @@ Pages (authenticated Online viewer or Obsidian vault): [Yield overview](../dashb
 
 ---
 
-## 3. Domain Workflows (`skills/<domain>/<skill-name>.md`)
+## 3. Domain Workflows (`skills/<domain>/<skill-name>/SKILL.md`)
 - **Transactions (`skills/transactions/`):**
-  - `submit-txn.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
-  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Complete Phase 8Y migration/verification before 8C balance reconciliation; never write from a `balance_snapshot`.
-  - `refund-flow.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
+  - `submit-txn/SKILL.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
+  - `samsung-image-to-txn/SKILL.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Complete Phase 8Y migration/verification before 8C balance reconciliation; never write from a `balance_snapshot`.
+  - `refund-flow/SKILL.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
 - **Banking (`skills/banking/`):**
-  - `salary-flow.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
-  - `services-cron.md` (`Vcb Digi` `0441000804422`): Automated 100% via GitHub Actions (`services-autopay.yml` daily 07:10 VN for `Vcb Salad -> Vcb Digi` + `Bills & Utilities`; `services-member-split.yml` 1st monthly 07:15 VN for `run-services-cron --execute` + Sheet sync).
-  - `batch-transfer.md`: MBB/VIB batch Excel export (`scripts/batch_xlsx.py`).
-  - `yield-interest.md`: Yield Pockets (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`).
-- **Debt (`skills/debt/`):** `repay-debt.md`, `debt-rollover.md`.
-- **Cards (`skills/cards/`):** `card-advisor.md`, `card-rule-fetcher.md`.
-- **Reports & Wealth (`skills/reports/`, `skills/wealth/`):** `monthly-report.md`, `reconcile-statement.md`, `wealth-gold.md`.
+  - `salary-flow/SKILL.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
+  - `services-cron/SKILL.md` (`Vcb Digi` `0441000804422`): Automated 100% via GitHub Actions (`services-autopay.yml` daily 07:10 VN for `Vcb Salad -> Vcb Digi` + `Bills & Utilities`; `services-member-split.yml` 1st monthly 07:15 VN for `run-services-cron --execute` + Sheet sync).
+  - `batch-transfer/SKILL.md`: MBB/VIB batch Excel export (`scripts/batch_xlsx.py`).
+  - `yield-interest/SKILL.md`: Yield Pockets (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`).
+- **Debt (`skills/debt/`):** `repay-debt/SKILL.md`, `debt-rollover/SKILL.md`.
+- **Cards (`skills/cards/`):** `card-advisor/SKILL.md`, `card-rule-fetcher/SKILL.md`.
+- **Reports & Wealth (`skills/reports/`, `skills/wealth/`):** `monthly-report/SKILL.md`, `reconcile-statement/SKILL.md`, `wealth-gold/SKILL.md`.

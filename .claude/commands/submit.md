@@ -4,10 +4,10 @@ description: "Ghi nhận giao dịch tài chính (Chi tiêu, Thu nợ, Cho vay, 
 
 # /submit — Ghi nhận giao dịch tài chính (Chi tiêu, Thu nợ, Cho vay, Chuyển khoản, Rút Hũ Sinh Lời) + Tự động Sync Google Sheet
 
-> 📚 **Skill gốc:** `skills/transactions/submit-txn.md`
+> 📚 **Skill gốc:** `skills/transactions/submit-txn/SKILL.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc hướng dẫn chi tiết tại `skills/transactions/submit-txn.md` và `accounts/banks/_INDEX.md`.
+1. Đọc hướng dẫn chi tiết tại `skills/transactions/submit-txn/SKILL.md` và `accounts/banks/_INDEX.md`.
 2. Lưu ý quy tắc Hũ Sinh Lời (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`): Finance Bridge write path (`submit_finance_transaction` / CLI `submit-txn`) tự động rút hũ về TK gốc (`VPBank`, `MSB`, `Shinhan`) trước khi chuyển đi.
 3. Thực thi lệnh qua CLI chuẩn (tự động đồng bộ Google Sheet & cập nhật Snapshot iPad):
 ```bash

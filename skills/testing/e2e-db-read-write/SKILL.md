@@ -1,3 +1,8 @@
+---
+name: e2e-db-read-write
+description: Verify shared Turso connectivity and approved read/write/update/idempotency/delete workflows with test-only UUID receipts and zero-residual cleanup.
+---
+
 # 🧪 Skill: Multi-Phase E2E DB Read/Write & Shared Connection Verification (`/e2e-test`)
 
 Bộ kịch bản kiểm thử **nhiều Pha (Pha 0 → Pha 6)** dùng chung cho cả **Local Agent** (Antigravity / Claude Code qua `scripts/neon_cli.py` + `scripts/batch_xlsx.py`) và **Remote Agent** (Gemini / ChatGPT qua MCP `/mcp/read` & `/mcp/write`).

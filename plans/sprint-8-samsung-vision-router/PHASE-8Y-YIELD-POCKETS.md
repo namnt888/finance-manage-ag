@@ -73,7 +73,7 @@
 
 - `dashboards/` thêm hoặc cập nhật Yield overview: own balance từng yield, parent bank, tỷ trọng, nạp/rút/lãi theo kỳ, reconciliation delta, transfer history source/destination.
 - Cập nhật `accounts/yield-pockets/` nếu frontmatter/type convention đổi; không hardcode số dư/lãi.
-- Rà soát tối thiểu: `skills/banking/yield-interest.md`, `skills/transactions/submit-txn.md`, `skills/reports/reconcile-statement.md`, `skills/reports/research-analytics.md`, `skills/wealth/wealth-gold.md`, `skills/SKILL.md`, `skills/_INDEX.md`.
+- Rà soát tối thiểu: `skills/banking/yield-interest/SKILL.md`, `skills/transactions/submit-txn/SKILL.md`, `skills/reports/reconcile-statement/SKILL.md`, `skills/reports/research-analytics/SKILL.md`, `skills/wealth/wealth-gold/SKILL.md`, `skills/SKILL.md`, `skills/_INDEX.md`.
 - Rule mới trong skills: Bank ↔ Yield là một transfer chuẩn 2 leg; không ghi `income` thủ công để bù; luôn `confirm=false` trước và không retry write sau MCP timeout >10s.
 
 ## Test & Evidence Requirements

@@ -1,3 +1,8 @@
+---
+name: research-analytics
+description: Research transaction history, aggregated finance analytics and audit evidence through read-only Finance OS MCP tools.
+---
+
 # Research, Analytics & Audit qua MCP (`finance-manage-ag-bridge`)
 
 > Dùng cho Gemini, Claude và ChatGPT khi cần **nghiên cứu lịch sử, phân tích chi tiêu, audit dữ liệu**. Tất cả tool dưới đây **read-only**, aggregation chạy trong database (Turso/libSQL primary), không tải toàn bộ ledger về chat.
