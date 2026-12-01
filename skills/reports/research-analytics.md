@@ -35,6 +35,7 @@ Response: `transactions`, `count`, `total_count`, `limit`, `offset`, `next_offse
 
 - Phân trang: lặp `offset = next_offset` cho tới khi `has_more=false`. Thứ tự ổn định (`sort_by`, rồi `occurred_at`, `created_at`, `id`).
 - Hai thẻ tên gần giống (`ACB Platinum` và `Acb Platinum #mom`) → luôn dùng `exact_match=true` hoặc `account_id`.
+- Với Bank ↔ Yield, xem hai leg `Internal Transfer` cùng source/destination; không đếm khoản chi ngoài legacy là leg chuyển tiền. Dashboard snapshot chỉ chứa một số giao dịch gần nhất toàn hệ thống, không phải lịch sử đầy đủ.
 
 ## 2. Phân tích tổng hợp
 

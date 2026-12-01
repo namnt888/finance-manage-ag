@@ -10,6 +10,7 @@ import { foldVietnameseText } from "../core/text.mjs";
 import { createFinanceDiagnostics } from "./diagnostics.mjs";
 import { createFinanceHealth } from "./health.mjs";
 import { createIndexedSnapshotReads } from "./indexed_reads.mjs";
+import { isYieldPocket } from "../core/accounts.mjs";
 
 export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBackend,
   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {
@@ -322,6 +323,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
       cashbackPromise,
       debtsPromise,
     ]);
+    for (const balance of balances) balance.is_yield_pocket = isYieldPocket(balance);
     const result = { balances, cashback };
     if (debts) result.debts = debts;
     result.cashback_status = await getCashbackStatus(env, acctFilter);

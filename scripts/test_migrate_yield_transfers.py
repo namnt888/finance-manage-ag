@@ -78,6 +78,33 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertEqual(before, self.db.execute("SELECT * FROM transactions ORDER BY id").fetchall())
 
+    def test_strongly_marked_unkeyed_group_is_migrated(self):
+        self.db.execute("UPDATE transactions SET idempotency_key=NULL")
+        self.db.commit()
+        result, preview = self.run_cli("--dry-run", "unkeyed-preview.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(preview.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        result, output = self.run_cli("--apply", "unkeyed-apply.json", "--confirm-local", "--reviewed-report", str(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        applied = json.loads(output.read_text())
+        self.assertEqual(applied["balances_before"], applied["balances_after"])
+        self.assertEqual(applied["pending_count"], 0)
+        rows = self.db.execute("SELECT from_account_id,idempotency_key FROM transactions ORDER BY id").fetchall()
+        self.assertEqual(rows[1][0], "bank")
+        self.assertEqual(rows[2][0], "pocket")
+        self.assertEqual(rows[2][1], rows[1][1] + ":paired")
+
+    def test_unkeyed_group_with_changed_marker_text_is_blocked(self):
+        self.db.execute("UPDATE transactions SET idempotency_key=NULL")
+        self.db.execute("UPDATE transactions SET notes=replace(notes,'Pocket -> Bank','Other -> Bank') WHERE type='expense' AND account_id='pocket'")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "unkeyed-blocked.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        group = json.loads(output.read_text())["groups"][0]
+        self.assertEqual(group["classification"], "blocked")
+        self.assertIn("unverified_keys", group["blockers"])
+
     def test_reviewed_apply_creates_backup_preserves_expense_and_is_idempotent(self):
         result, preview = self.run_cli("--dry-run", "preview.json")
         self.assertEqual(result.returncode, 0, result.stderr)

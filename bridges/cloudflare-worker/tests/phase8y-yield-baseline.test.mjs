@@ -20,12 +20,33 @@ async function fixture(t) {
   t.after(() => { network.restore(); db.close(); });
   const worker = await loadWorker();
   const env = { DB: createD1Binding(db), DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN };
-  return { db, call: (args) => callTool(worker, env, "submit_finance_transaction", args) };
+  return {
+    db,
+    call: (args) => callTool(worker, env, "submit_finance_transaction", args),
+    read: (name, args = {}) => callTool(worker, env, name, args),
+  };
 }
 
 function balance(db, id) {
   return db.prepare("SELECT own_balance, available_balance FROM v_account_available_balance WHERE account_id=?").get(id);
 }
+
+test("yield identity is consistent across context, accounts, and filtered and unfiltered snapshots", async (t) => {
+  const { read } = await fixture(t);
+  const [context, admin, filtered, all] = await Promise.all([
+    read("get_finance_context"),
+    read("get_finance_accounts", { account_name: "Fixture pocket" }),
+    read("get_finance_snapshot", { account_name: "Fixture pocket" }),
+    read("get_finance_snapshot"),
+  ]);
+  assert.equal(context.accounts.find((row) => row.account_name === "Fixture pocket").is_yield_pocket, true);
+  assert.equal(context.accounts.find((row) => row.account_name === "VIB").is_yield_pocket, false);
+  assert.match(context.conventions.yield_withdraw, /transfer/);
+  assert.equal(admin.accounts.find((row) => row.id === pocket).is_yield_pocket, true);
+  assert.equal(filtered.balances.find((row) => row.account_id === pocket).is_yield_pocket, true);
+  assert.equal(all.balances.find((row) => row.account_id === pocket).is_yield_pocket, true);
+  assert.equal(all.balances.find((row) => row.account_id === bank).is_yield_pocket, false);
+});
 
 for (const [source, target] of [["VIB", "Fixture pocket"], ["Fixture pocket", "VIB"]]) {
   test(`bank-yield transfer ${source} to ${target} previews and commits one reciprocal pair`, async (t) => {

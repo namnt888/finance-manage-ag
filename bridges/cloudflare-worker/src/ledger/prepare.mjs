@@ -6,6 +6,7 @@
  */
 import { BridgeError, PublicError } from "../core/errors.mjs";
 import { computeCycleTagJs } from "../core/dates.mjs";
+import { isYieldPocket } from "../core/accounts.mjs";
 import { inferCategoryName } from "./category.mjs";
 
 // Only server-owned templates are executable; a signed preview carries template names and bound values, never SQL.
@@ -110,7 +111,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
     const notes = String(parsed.notes || "Auto-submitted via Online Bridge").trim();
     const statements = [];
 
-    if (execAcct.parent_id && ["bank", "savings"].includes(execAcct.type) && txnType === "expense") {
+    if (isYieldPocket(execAcct) && txnType === "expense") {
       throw new BridgeError("YIELD_WITHDRAWAL_REQUIRED", "Transfer from the yield pocket to its parent first, then preview the external expense separately.");
     }
     if (execAcct.parent_id && execAcct.type !== "credit_card" && txnType === "expense") {

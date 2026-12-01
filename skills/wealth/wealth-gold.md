@@ -13,6 +13,7 @@ triggers:
 
 ## 1. Reference Files & Tables
 - Read `accounts/wealth/_INDEX.md`.
+- Yield pocket có số dư riêng và tổng family chứa bank mẹ; không cộng tổng family với số dư từng hũ vì sẽ đếm trùng. Kiểm tra Live DB thay vì coi snapshot dashboard là hiện thời.
 - Query investment accounts and latest gold prices from Live DB (Turso):
   ```bash
   python3 scripts/neon_cli.py balances --type investment

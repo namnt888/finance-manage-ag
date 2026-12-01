@@ -36,7 +36,7 @@ def balances(db):
 
 def load_plan(db):
     rows = [dict(row) for row in db.execute(
-        """SELECT t.*, a.parent_id, c.name AS category_name
+        """SELECT t.*, a.parent_id, a.name AS account_name, c.name AS category_name
            FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
            LEFT JOIN categories c ON c.id=t.category_id
            WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
@@ -55,8 +55,10 @@ def load_plan(db):
     for root_id, legs in sorted(grouped.items()):
         root = db.execute("SELECT * FROM transactions WHERE id=?", (root_id,)).fetchone()
         root = dict(root) if root else None
-        out = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-out")]
-        incoming = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-in")]
+        out = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-out")
+               or (r["idempotency_key"] is None and r["type"] == "expense")]
+        incoming = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-in")
+                    or (r["idempotency_key"] is None and r["type"] == "income")]
         reasons = []
         if not root or len(legs) != 2 or len(out) != 1 or len(incoming) != 1:
             reasons.append("ambiguous_group")
@@ -71,7 +73,14 @@ def load_plan(db):
             root_category = db.execute("SELECT name FROM categories WHERE id=?", (root["category_id"],)).fetchone()
             if not root_category or root_category["name"].lower() == "internal transfer":
                 reasons.append("unverified_external_expense")
-            if not key or debit["idempotency_key"] != key + SUFFIXES[0] or credit["idempotency_key"] != key + SUFFIXES[1]:
+            keyed = (key and debit["idempotency_key"] == key + SUFFIXES[0]
+                     and credit["idempotency_key"] == key + SUFFIXES[1])
+            unkeyed = (
+                key is None and debit["idempotency_key"] is None and credit["idempotency_key"] is None
+                and debit["notes"] == f'Rút {debit["account_name"]} -> {credit["account_name"]} ({root["notes"]}) [txn:{root["id"]}]'
+                and credit["notes"] == f'Từ {debit["account_name"]} chuyển sang ({root["notes"]}) [txn:{root["id"]}]'
+            )
+            if not keyed and not unkeyed:
                 reasons.append("unverified_keys")
             if (debit["type"] != "expense" or credit["type"] != "income" or root["type"] != "expense"
                     or debit["parent_id"] != credit["account_id"] or root["account_id"] != credit["account_id"]

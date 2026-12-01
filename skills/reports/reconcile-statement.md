@@ -23,6 +23,7 @@ triggers:
    - Flag **Missing in DB** (unrecorded transactions or auto FX/annual fees).
    - Flag **Amount Drift** (FX fee difference or tip).
    - Flag **Duplicate in DB**.
+   - Bank ↔ Yield: đối chiếu hai leg `Internal Transfer` theo nguồn/đích, số tiền và thời gian; khoản chi ngoài legacy là giao dịch riêng, không xóa để ép nhóm còn hai dòng. Nhóm mơ hồ phải review thủ công.
 3. **Propose Fixes:** Present a clean markdown diff table and ask for user confirmation before inserting missing rows via `scripts/neon_cli.py submit-txn`.
 
 ## 4. Reconciliation Checkpoint & Lock
