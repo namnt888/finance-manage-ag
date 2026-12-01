@@ -39,16 +39,20 @@ async function main() {
   const snapshot = path.join(backupDir, `yield-analysis-${crypto.randomUUID()}.sqlite`);
   const intermediate = path.join(backupDir, `yield-preview-${crypto.randomUUID()}.json`);
   let tx, local, client;
+  let stage = "create_local_snapshot";
   try {
     fs.writeFileSync(outputFd, JSON.stringify({ status: "in_progress", message: "No remote write is performed." }));
     fs.closeSync(fs.openSync(snapshot, "wx", 0o600));
     local = new DatabaseSync(snapshot);
     local.exec("PRAGMA foreign_keys=OFF; BEGIN");
     client = createClient({ url, authToken, intMode: "bigint" });
+    stage = "open_read_transaction";
     tx = await withTimeout(client.transaction("read"));
+    stage = "read_source_schema";
     const schema = await withTimeout(tx.execute("SELECT type, name, sql FROM sqlite_master WHERE name IN ('accounts','categories','transactions','v_account_available_balance')"));
     const objects = new Map(schema.rows.map((row) => [String(row.name), row]));
     for (const table of ["accounts", "categories", "transactions"]) {
+      stage = `snapshot_${table}`;
       const object = objects.get(table);
       if (!object || object.type !== "table" || !object.sql || /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(object.sql)) {
         throw new Error("Required source table is missing or unsupported.");
@@ -63,14 +67,17 @@ async function main() {
       for (const row of data.rows) insert.run(...columns.map((column) => row[column]));
     }
     const view = objects.get("v_account_available_balance");
+    stage = "snapshot_balance_view";
     if (!view || view.type !== "view" || !view.sql) throw new Error("Required balance view is missing.");
     local.exec(String(view.sql));
     const sourceVersion = String((await withTimeout(tx.execute("PRAGMA schema_version"))).rows[0].schema_version);
-    await withTimeout(tx.rollback());
+    const readTransaction = tx;
     tx = null;
+    await withTimeout(readTransaction.rollback());
     local.exec("COMMIT");
     local.close();
     local = null;
+    stage = "analyze_snapshot";
     const result = spawnSync("python3", [
       path.join(root, "scripts/migrate_yield_transfers.py"), "--dry-run",
       "--database", snapshot, "--output", intermediate, "--backup-dir", backupDir,
@@ -90,18 +97,29 @@ async function main() {
     fs.writeSync(outputFd, JSON.stringify(manifest, null, 2) + "\n", 0, "utf8");
     fs.fsyncSync(outputFd);
     console.log(JSON.stringify({ report: path.resolve(values.output), pending_count: report.pending_count, blocked_count: report.blocked_count, apply_available: manifest.apply_available }));
+  } catch (error) {
+    const rawCode = typeof error.code === "string" ? error.code : "";
+    const code = /^[A-Z][A-Z0-9_]{0,40}$/.test(rawCode) ? rawCode : "UNCLASSIFIED";
+    const failed = { status: "failed", stage, error_code: code, snapshot: fs.existsSync(snapshot) ? snapshot : null, remote_write_sent: false };
+    fs.ftruncateSync(outputFd, 0);
+    fs.writeSync(outputFd, JSON.stringify(failed, null, 2) + "\n", 0, "utf8");
+    fs.fsyncSync(outputFd);
+    throw new Error(`Read-only preview failed at ${stage} (${code}); see the private report.`);
   } finally {
-    if (tx) await withTimeout(tx.rollback());
-    if (local) local.close();
-    if (client) client.close();
-    fs.closeSync(outputFd);
+    try {
+      if (tx) await withTimeout(tx.rollback());
+    } finally {
+      if (local) local.close();
+      if (client) client.close();
+      fs.closeSync(outputFd);
+    }
   }
 }
 
 main().catch((error) => {
   const known = [
     "Specify --dry-run", "TURSO_DATABASE_URL and TURSO_AUTH_TOKEN", "Use a Turso URL",
-    "backup-dir must", "Required source table", "Required balance view", "Local snapshot analysis failed",
+    "backup-dir must", "Read-only preview failed at ",
   ];
   const message = known.some((prefix) => error.message?.startsWith(prefix))
     ? error.message : "Snapshot preview failed; verify connectivity, permissions, output paths and source schema. No remote write was sent.";

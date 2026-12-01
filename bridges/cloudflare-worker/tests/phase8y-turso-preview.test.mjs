@@ -75,3 +75,17 @@ test("locked source rows remain blocked in the exported preview", t => {
   assert.ok(report.groups[0].blockers.includes("sealed_leg"));
   assert.deepEqual(fs.readFileSync(f.database), before);
 });
+
+test("failed preview records its stage without leaking credentials", t => {
+  const f = fixture(t);
+  const db = new DatabaseSync(f.database);
+  db.exec("DROP VIEW v_account_available_balance");
+  db.close();
+  const result = f.run("--dry-run", "--local-test");
+  assert.notEqual(result.status, 0);
+  const report = JSON.parse(fs.readFileSync(f.output, "utf8"));
+  assert.equal(report.status, "failed");
+  assert.equal(report.stage, "snapshot_balance_view");
+  assert.equal(report.remote_write_sent, false);
+  assert.doesNotMatch(result.stdout + result.stderr + JSON.stringify(report), /fixture-token/);
+});
