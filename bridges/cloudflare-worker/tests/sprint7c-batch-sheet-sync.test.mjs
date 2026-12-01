@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { syncBatchSheet } from "../src/infrastructure/gas.mjs";
 import { createTelegramRouter } from "../src/telegram/router.mjs";
 
@@ -222,14 +223,77 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js writes profile data without rebuilding headers (v28)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v29)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*28/);
+  assert.match(code, /version:\s*29/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
   assert.match(code, /clearContent\(\)/);
   const helper = code.match(/function handleBankTemplateBatchSync[\s\S]*?\n}\n\n\/\*\*/)?.[0] || "";
   assert.doesNotMatch(helper, /clearFormats\(\)|setValues\(\[headers\]\)/);
+  assert.match(helper, /setNumberFormat\("@"\)/);
+  assert.match(code, /getRange\(last - take \+ 1, 1, take, 4\)/);
+});
+
+test("GAS bank template sync appends a new cycle, re-sync updates it, and preserves leading-zero account text", () => {
+  const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
+  const grid = Array.from({ length: 20 }, () => Array(6).fill(""));
+  grid[2] = [1, "014704070009500", "NGUYEN THANH NAM", "Phát triển nhà TP HCM (HDB)", 5941947, "HDBank May"];
+  const textFormats = [];
+  const range = (row, col, numRows, numCols) => ({
+    getDisplayValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols).map(String)),
+    setNumberFormat: (format) => { textFormats.push({ row, col, format }); return range(row, col, numRows, numCols); },
+    setValues: (values) => {
+      values.forEach((rowValues, ri) => {
+        rowValues.forEach((value, ci) => { grid[row - 1 + ri][col - 1 + ci] = value; });
+      });
+      return range(row, col, numRows, numCols);
+    },
+  });
+  const sheet = {
+    getMaxRows: () => 20,
+    getRange: range,
+  };
+  const ss = {
+    getSheetByName: (name) => name === "eMB_BulkPayment" ? sheet : null,
+  };
+  const context = {
+    ContentService: {
+      MimeType: { JSON: "json" },
+      createTextOutput: (text) => ({ text, setMimeType() { return this; } }),
+    },
+  };
+  vm.runInNewContext(code, context);
+  const profile = {
+    sheet_name: "eMB_BulkPayment",
+    data_start_row: 3,
+  };
+  const columns = [
+    { field: "index" }, { field: "bank_number" }, { field: "receiver_name" },
+    { field: "mapped_bank_name" }, { field: "amount" }, { field: "note" },
+  ];
+  const sacombank = {
+    account_number: "060389191959",
+    receiver_name: "NGUYEN THANH NAM",
+    mapped_bank_name: "Sacombank (STB)",
+    amount: 495000,
+    memo: "Sacombank O2 Due 2 Dec2026 by Mbb",
+  };
+  const first = context.handleBankTemplateBatchSync(ss, { cycle_month: "2026-12" }, [sacombank], profile, columns);
+  assert.deepEqual(JSON.parse(first.text), {
+    success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment",
+    cycle_month: "2026-12", count: 1, appended: 1, updated: 0, total_amount: 495000,
+  });
+  assert.equal(grid[3][1], "060389191959");
+  assert.equal(grid[3][0], 2);
+  assert.equal(grid[2][1], "014704070009500");
+  assert.ok(textFormats.some((entry) => entry.row === 4 && entry.col === 2 && entry.format === "@"));
+
+  const second = context.handleBankTemplateBatchSync(ss, { cycle_month: "2026-12" }, [{ ...sacombank, amount: 500000 }], profile, columns);
+  assert.equal(JSON.parse(second.text).appended, 0);
+  assert.equal(JSON.parse(second.text).updated, 1);
+  assert.equal(grid[3][4], 500000);
+  assert.equal(grid[4].filter(Boolean).length, 0, "re-sync must not append a duplicate row");
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);
 });

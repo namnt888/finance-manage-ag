@@ -339,10 +339,15 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      JOIN public.accounts card ON card.id = i.card_account_id
      LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
      LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
-     LEFT JOIN public.bank_mappings bm ON bm.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+     LEFT JOIN public.bank_mappings bm ON
+       NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
+       AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+         OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+         OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%')
      LEFT JOIN public.batch_export_bank_mappings export_map
        ON export_map.export_bank_type = ${bankParam}
-      AND export_map.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+      AND (export_map.bank_code = bm.bank_code
+        OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, '')))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
        AND i.statement_amount > 0${pendingItemClause}${sourceClause}
