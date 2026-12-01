@@ -28,7 +28,7 @@ export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, r
         shops,
         learned_aliases,
         conventions: {
-          internal_transfer: "Use type='transfer' (or expense/income legs), category_name='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
+          internal_transfer: "Use one type='transfer' request with category_name='Internal Transfer' and the source and target accounts; the ledger creates two reciprocal legs.",
           yield_withdraw: "Preview and approve a transfer from the Yield Pocket to its parent, then preview and approve the external expense separately on the paying account.",
           card_repay: "Transfer from Bank (expense) + Income on Credit Card, category_name='Internal Transfer'",
           category_required: "Every transaction MUST have a valid category_name (never NULL)",
