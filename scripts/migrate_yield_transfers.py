@@ -81,7 +81,7 @@ def candidate_inventory(db):
            FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
            LEFT JOIN categories c ON c.id=t.category_id
            WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
-              OR (t.from_account_id IS NULL AND (
+              OR (t.from_account_id IS NULL AND t.status='posted' AND (
                     t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%' OR t.notes LIKE 'Transfer from %'
                     OR (a.parent_id IS NOT NULL AND a.type IN ('bank','savings')
                         AND LOWER(c.name) = 'internal transfer')
@@ -278,6 +278,87 @@ def row_snapshots(db, plan):
     return [dict(db.execute("SELECT * FROM transactions WHERE id=?", (item,)).fetchone()) for item in ids]
 
 
+def resolve_reviewed_groups(db, plan, resolution):
+    if not isinstance(resolution, dict) or set(resolution) != {"defer_group_ids", "withdrawal_only"}:
+        raise ValueError("resolution requires defer_group_ids and withdrawal_only")
+    deferred_ids = resolution["defer_group_ids"]
+    if not isinstance(deferred_ids, list) or not all(isinstance(item, str) for item in deferred_ids) or len(set(deferred_ids)) != len(deferred_ids):
+        raise ValueError("deferred groups must be unique IDs")
+    corrections = resolution["withdrawal_only"]
+    if not isinstance(corrections, list):
+        raise ValueError("withdrawal_only must be an array")
+    by_id = {group["root_id"]: group for group in plan}
+    if any(identifier not in by_id for identifier in deferred_ids):
+        raise ValueError("deferred group is missing or changed")
+    deferred = [by_id.pop(identifier) for identifier in deferred_ids]
+    completed = []
+    seen = set()
+    for correction in corrections:
+        if not isinstance(correction, dict) or set(correction) != {"root_id", "debit_id", "credit_id", "cancelled_at"}:
+            raise ValueError("correction requires the exact root, debit, credit and cancellation timestamp")
+        identifiers = [correction[key] for key in ("root_id", "debit_id", "credit_id")]
+        if not all(isinstance(identifier, str) for identifier in identifiers) or len(set(identifiers)) != 3 or seen.intersection(identifiers):
+            raise ValueError("correction IDs must be distinct and non-overlapping")
+        seen.update(identifiers)
+        timestamp = correction["cancelled_at"]
+        if not isinstance(timestamp, str) or datetime.fromisoformat(timestamp.replace("Z", "+00:00")).utcoffset() is None:
+            raise ValueError("cancellation timestamp must have a timezone")
+        root_id, debit_id, credit_id = identifiers
+        rows = [db.execute("SELECT * FROM transactions WHERE id=?", (identifier,)).fetchone() for identifier in identifiers]
+        if any(row is None for row in rows):
+            raise ValueError("correction row is missing")
+        root, debit, credit = rows
+        key = "yield-migration:" + debit_id
+        root_update = {"status": "cancelled", "cancelled_at": timestamp, "idempotency_key": "yield-correction:" + root_id}
+        if (all(root[field] == value for field, value in root_update.items())
+                and debit["idempotency_key"] == key and credit["idempotency_key"] == key + ":paired"
+                and debit["from_account_id"] == credit["account_id"] and credit["from_account_id"] == debit["account_id"]
+                and root["type"] == debit["type"] == "expense" and credit["type"] == "income"
+                and root["account_id"] == credit["account_id"] and debit["account_id"] != credit["account_id"]
+                and root["amount"] == debit["amount"] == credit["amount"]
+                and root["occurred_at"] == debit["occurred_at"] == credit["occurred_at"]
+                and debit["status"] == credit["status"] == "posted"):
+            completed.append(root_id)
+            continue
+        group = by_id.get(root_id)
+        category = db.execute("SELECT name FROM categories WHERE id=?", (root["category_id"],)).fetchone()
+        if (not group or group["blockers"] != ["unverified_external_expense"]
+                or set(group["legacy_ids"]) != {debit_id, credit_id}
+                or debit["type"] != "expense" or credit["type"] != "income"
+                or not category or category["name"].lower() != "internal transfer"
+                or root["from_account_id"] is not None or root["person_id"] is not None
+                or root["cancelled_at"] is not None):
+            raise ValueError("correction is not an unlocked, uniquely verified duplicate withdrawal root")
+        names = {row["id"]: row["name"] for row in db.execute("SELECT id,name FROM accounts WHERE id IN (?,?)", (debit["account_id"], credit["account_id"]))}
+        group.update(classification="correct_withdrawal_only_duplicate_root", blockers=[], root_update=root_update,
+                     new_legs=[
+                         {"id": debit_id, "account_id": debit["account_id"], "from_account_id": credit["account_id"],
+                          "idempotency_key": key, "notes": f'Rút {names[debit["account_id"]]} -> {names[credit["account_id"]]}'},
+                         {"id": credit_id, "account_id": credit["account_id"], "from_account_id": debit["account_id"],
+                          "idempotency_key": key + ":paired", "notes": f'Từ {names[debit["account_id"]]} chuyển sang'},
+                     ])
+    if seen.intersection(identifier for group in deferred for identifier in [group["root_expense_id"], *group["legacy_ids"]]):
+        raise ValueError("a correction overlaps deferred history")
+    return list(by_id.values()), deferred, completed
+
+
+def project_balances(db, plan):
+    projection = sqlite3.connect(":memory:")
+    projection.row_factory = sqlite3.Row
+    try:
+        db.backup(projection)
+        for group in plan:
+            if group["blockers"]:
+                continue
+            if group.get("root_update"):
+                update = group["root_update"]
+                projection.execute("UPDATE transactions SET status=?,cancelled_at=?,idempotency_key=? WHERE id=?",
+                                   (update["status"], update["cancelled_at"], update["idempotency_key"], group["root_expense_id"]))
+        return balances(projection)
+    finally:
+        projection.close()
+
+
 def create_backup(db, directory):
     path = directory / f"yield-backup-{uuid4()}.sqlite"
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -309,7 +390,11 @@ def main():
     parser.add_argument("--backup-dir", required=True, help="Existing private backup directory")
     parser.add_argument("--confirm-local", action="store_true", help="Allow local SQLite apply; never targets Turso")
     parser.add_argument("--reviewed-report", help="Previously reviewed dry-run report for this database")
+    parser.add_argument("--resolution-file", help="Reviewed deferred IDs and exact withdrawal-only corrections; dry-run analysis only")
     args = parser.parse_args()
+    if args.resolution_file and args.apply:
+        parser.error("reviewed resolutions apply only through the guarded libSQL adapter")
+    resolution = json.loads(Path(args.resolution_file).read_text()) if args.resolution_file else None
     database = Path(args.database).resolve(strict=True)
     backup_dir = Path(args.backup_dir).resolve(strict=True)
     if not database.is_file() or not backup_dir.is_dir():
@@ -361,6 +446,10 @@ def main():
             schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
             row_count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
         scope_exclusions = candidate_inventory(db)[1]
+        deferred, completed = [], []
+        if resolution is not None:
+            plan, deferred, completed = resolve_reviewed_groups(db, plan, resolution)
+        expected_balances = project_balances(db, plan) if resolution is not None else before
         if args.apply and any(group["blockers"] for group in plan):
             raise ValueError("blocked groups require review; no migration applied")
         if args.apply:
@@ -392,10 +481,12 @@ def main():
         "backup": backup_info,
         "balances_before": before,
         "balances_after": after,
-        "projection_note": None if args.apply else "Metadata-only changes are proposed; post-apply balances are not verified.",
+        "projection_note": None if args.apply else "Projected balances are not post-apply verification; reviewed root cancellations, if present, are separate data corrections.",
         "groups": plan, "pending_count": sum(group["classification"] != "blocked" for group in remaining),
         "blocked_count": sum(group["classification"] == "blocked" for group in remaining),
         "scope_exclusions": scope_exclusions,
+        "deferred_groups": deferred, "completed_corrections": completed,
+        "expected_balances": expected_balances,
         "apply_available": "local SQLite only",
     }
     try:

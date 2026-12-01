@@ -21,6 +21,7 @@ async function main() {
     output: { type: "string" }, "backup-dir": { type: "string" },
     "local-test": { type: "boolean" }, "confirm-local": { type: "boolean" },
     "confirm-production": { type: "boolean" }, "reviewed-report": { type: "string" },
+    "resolution-file": { type: "string" },
   } });
   if (Boolean(values["dry-run"]) === Boolean(values.apply) || !values.output || !values["backup-dir"]) {
     throw new Error("Specify exactly one of --dry-run or --apply, plus --output and --backup-dir.");
@@ -46,6 +47,7 @@ async function main() {
     throw new Error("backup-dir must be a private directory (mode 0700 or stricter).");
   }
   const reviewed = values["reviewed-report"] ? JSON.parse(fs.readFileSync(values["reviewed-report"], "utf8")) : null;
+  const resolutionHash = values["resolution-file"] ? sha256(fs.readFileSync(values["resolution-file"])) : null;
   const outputFd = fs.openSync(values.output, "wx", 0o600);
   const snapshot = path.join(backupDir, `yield-analysis-${crypto.randomUUID()}.sqlite`);
   const intermediate = path.join(backupDir, `yield-preview-${crypto.randomUUID()}.json`);
@@ -99,8 +101,12 @@ async function main() {
     const result = spawnSync("python3", [
       path.join(root, "scripts/migrate_yield_transfers.py"), "--dry-run",
       "--database", snapshot, "--output", intermediate, "--backup-dir", backupDir,
+      ...(values["resolution-file"] ? ["--resolution-file", values["resolution-file"]] : []),
     ], { cwd: root, encoding: "utf8" });
     if (result.status !== 0) throw new Error("Local snapshot analysis failed; inspect schema compatibility before proceeding.");
+    if (values["resolution-file"] && sha256(fs.readFileSync(values["resolution-file"])) !== resolutionHash) {
+      throw new Error("Resolution file changed during analysis.");
+    }
     const report = JSON.parse(fs.readFileSync(intermediate, "utf8"));
     fs.unlinkSync(intermediate);
     manifest = {
@@ -109,6 +115,7 @@ async function main() {
       source_fingerprint: sha256(url),
       source_schema_version: sourceVersion,
       tool_sha256: sha256(fs.readFileSync(scriptPath)),
+      resolution_sha256: resolutionHash,
       analysis_snapshot: { path: snapshot, sha256: sha256(fs.readFileSync(snapshot)), row_counts: rowCounts,
         purpose: "affected tables only; not a full restore backup" },
       apply_available: "requires matching reviewed preview and explicit confirmation",
@@ -130,10 +137,14 @@ async function main() {
       || reviewed.source_schema_version !== manifest.source_schema_version
       || reviewed.commit !== manifest.commit || reviewed.script_sha256 !== manifest.script_sha256
       || reviewed.tool_sha256 !== manifest.tool_sha256
+      || reviewed.resolution_sha256 !== manifest.resolution_sha256
       || reviewed.analysis_snapshot?.sha256 !== manifest.analysis_snapshot.sha256
       || sha256(fs.readFileSync(reviewed.analysis_snapshot.path)) !== reviewed.analysis_snapshot.sha256
       || JSON.stringify(reviewed.groups) !== JSON.stringify(manifest.groups)
       || JSON.stringify(reviewed.balances_before) !== JSON.stringify(manifest.balances_before)
+      || JSON.stringify(reviewed.expected_balances) !== JSON.stringify(manifest.expected_balances)
+      || JSON.stringify(reviewed.deferred_groups) !== JSON.stringify(manifest.deferred_groups)
+      || JSON.stringify(reviewed.completed_corrections) !== JSON.stringify(manifest.completed_corrections)
       || report.blocked_count !== 0) {
       throw new Error("Reviewed preview is stale, incomplete or blocked.");
     }
@@ -143,30 +154,43 @@ async function main() {
     const backup = new DatabaseSync(snapshot, { readOnly: true });
     try {
       for (const group of report.groups) {
+        if (group.root_update) {
+          stage = "cancel_reviewed_duplicate_root";
+          writeStarted = true;
+          const result = await withTimeout(tx.execute({
+            sql: "UPDATE transactions SET status=?,cancelled_at=?,idempotency_key=? WHERE id=? AND status='posted' AND cancelled_at IS NULL AND COALESCE(recon_status,'unreconciled')<>'locked' AND recon_checkpoint_id IS NULL",
+            args: [group.root_update.status, group.root_update.cancelled_at, group.root_update.idempotency_key, group.root_expense_id],
+          }));
+          if (result.rowsAffected !== 1) throw new Error("A correction root changed or became sealed.");
+        }
         for (const leg of group.new_legs) {
           stage = "update_legs";
           writeStarted = true;
           const result = await withTimeout(tx.execute({
-            sql: "UPDATE transactions SET from_account_id=?, idempotency_key=? WHERE id=? AND COALESCE(recon_status,'unreconciled')<>'locked' AND recon_checkpoint_id IS NULL",
-            args: [leg.from_account_id, leg.idempotency_key, leg.id],
+            sql: `UPDATE transactions SET from_account_id=?, idempotency_key=?${leg.notes !== undefined ? ",notes=?" : ""} WHERE id=? AND COALESCE(recon_status,'unreconciled')<>'locked' AND recon_checkpoint_id IS NULL`,
+            args: [leg.from_account_id, leg.idempotency_key, ...(leg.notes !== undefined ? [leg.notes] : []), leg.id],
           }));
           if (result.rowsAffected !== 1) throw new Error("A transaction changed or became sealed.");
         }
       }
       stage = "verify_rows";
-      const getBefore = backup.prepare("SELECT * FROM transactions WHERE id=?");
+      const getBefore = backup.prepare("SELECT * FROM transactions ORDER BY id");
       getBefore.setReadBigInts(true);
       const serialize = (row) => JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))), (_, value) =>
         typeof value === "bigint" ? `${value}n` : value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value);
+      const beforeRows = getBefore.all();
+      const afterRows = (await withTimeout(tx.execute("SELECT * FROM transactions ORDER BY id"))).rows;
+      const updates = new Map();
       for (const group of report.groups) {
-        for (const id of [group.root_expense_id, ...group.legacy_ids].filter(Boolean)) {
-          const oldRow = getBefore.get(id);
-          const newRow = (await withTimeout(tx.execute({ sql: "SELECT * FROM transactions WHERE id=?", args: [id] }))).rows[0];
-          const leg = group.new_legs.find((item) => item.id === id);
-          if (!oldRow || !newRow) throw new Error("A reviewed transaction is missing.");
-          const expected = { ...oldRow, ...(leg ? { from_account_id: leg.from_account_id, idempotency_key: leg.idempotency_key } : {}) };
-          if (serialize(expected) !== serialize(newRow)) throw new Error("A reviewed transaction changed unexpectedly.");
+        if (group.root_update) updates.set(group.root_expense_id, group.root_update);
+        for (const leg of group.new_legs) {
+          updates.set(leg.id, { from_account_id: leg.from_account_id, idempotency_key: leg.idempotency_key,
+            ...(leg.notes !== undefined ? { notes: leg.notes } : {}) });
         }
+      }
+      if (beforeRows.length !== afterRows.length || beforeRows.some((row, i) =>
+        serialize({ ...row, ...updates.get(row.id) }) !== serialize(afterRows[i]))) {
+        throw new Error("Transaction rows differ from the exact reviewed changes.");
       }
     } finally {
       backup.close();
@@ -180,7 +204,7 @@ async function main() {
       return number;
     };
     const after = Object.fromEntries(balances.map((row) => [row.account_id, { own: asNumber(row.own_balance), family: asNumber(row.available_balance) }]));
-    if (JSON.stringify(after) !== JSON.stringify(report.balances_before)) throw new Error("Account or family balance invariant failed.");
+    if (JSON.stringify(after) !== JSON.stringify(report.expected_balances)) throw new Error("Reviewed account or family balance projection failed.");
     const keys = report.groups.map((group) => group.new_key);
     let malformedCount = 0;
     if (keys.length) {

@@ -41,6 +41,106 @@ function fixture(t) {
   return { dir, database, output, run, runTo };
 }
 
+function withdrawalResolution(f) {
+  const db = new DatabaseSync(f.database);
+  db.exec(`UPDATE transactions SET category_id='internal',notes='Rút Pocket -> Bank' WHERE id LIKE '%000001';
+    UPDATE transactions SET notes=replace(notes,'lunch','Rút Pocket -> Bank') WHERE id NOT LIKE '%000001';
+    INSERT INTO transactions(id,amount,type,account_id,category_id,occurred_at,notes,recon_status)
+      VALUES ('old-unknown',1,'income','pocket','internal','2025-01-01','unverified old income','locked');`);
+  db.close();
+  const resolution = path.join(f.dir, "resolution.json");
+  fs.writeFileSync(resolution, JSON.stringify({
+    defer_group_ids: ["unmarked:old-unknown"],
+    withdrawal_only: [{ root_id: "e8000000-0000-4000-8000-000000000001",
+      debit_id: "e8000000-0000-4000-8000-000000000002",
+      credit_id: "e8000000-0000-4000-8000-000000000003", cancelled_at: "2026-12-01T10:57:39Z" }],
+  }));
+  return resolution;
+}
+
+test("reviewed withdrawal correction cancels only the duplicate root, preserves UUIDs and deferred history, and replays", t => {
+  const f = fixture(t);
+  const resolution = withdrawalResolution(f);
+  const before = new DatabaseSync(f.database);
+  const deferred = before.prepare("SELECT * FROM transactions WHERE id='old-unknown'").get();
+  before.close();
+  assert.equal(f.run("--dry-run", "--local-test", "--resolution-file", resolution).status, 0);
+  const preview = JSON.parse(fs.readFileSync(f.output, "utf8"));
+  assert.equal(preview.pending_count, 1);
+  assert.equal(preview.blocked_count, 0);
+  assert.equal(preview.deferred_groups.length, 1);
+  assert.equal(preview.expected_balances.bank.family - preview.balances_before.bank.family, 100);
+  const target = path.join(f.dir, "correction-apply.json");
+  const result = f.runTo(target, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output,
+    "--resolution-file", resolution);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(fs.readFileSync(target, "utf8"));
+  assert.deepEqual(report.balances_after, preview.expected_balances);
+  const check = new DatabaseSync(f.database);
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, 4);
+  assert.equal(check.prepare("SELECT status FROM transactions WHERE id LIKE '%000001'").get().status, "cancelled");
+  assert.deepEqual(check.prepare("SELECT * FROM transactions WHERE id='old-unknown'").get(), deferred);
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM transactions WHERE from_account_id IS NOT NULL AND notes LIKE '%[txn:%'").get().n, 0);
+  check.close();
+  const replay = path.join(f.dir, "correction-replay.json");
+  assert.equal(f.runTo(replay, "--dry-run", "--local-test", "--resolution-file", resolution).status, 0);
+  const replayReport = JSON.parse(fs.readFileSync(replay, "utf8"));
+  assert.equal(replayReport.pending_count, 0);
+  assert.equal(replayReport.blocked_count, 0);
+  assert.equal(replayReport.completed_corrections.length, 1);
+  assert.equal(replayReport.deferred_groups.length, 1);
+});
+
+test("withdrawal correction cannot override locks or reclassify a genuine expense", t => {
+  for (const change of ["recon_status='locked'", "category_id='food'"]) {
+    const f = fixture(t);
+    const resolution = withdrawalResolution(f);
+    const db = new DatabaseSync(f.database);
+    db.exec(`UPDATE transactions SET ${change} WHERE id LIKE '%000001'`);
+    db.close();
+    const before = fs.readFileSync(f.database);
+    assert.notEqual(f.run("--dry-run", "--local-test", "--resolution-file", resolution).status, 0);
+    assert.deepEqual(fs.readFileSync(f.database), before);
+  }
+});
+
+test("changed resolution or forged correction balance rejects apply before updates", t => {
+  for (const mutateResolution of [true, false]) {
+    const f = fixture(t);
+    const resolution = withdrawalResolution(f);
+    assert.equal(f.run("--dry-run", "--local-test", "--resolution-file", resolution).status, 0);
+    if (mutateResolution) fs.appendFileSync(resolution, "\n");
+    else {
+      const report = JSON.parse(fs.readFileSync(f.output, "utf8"));
+      report.expected_balances.bank.own += 1;
+      fs.writeFileSync(f.output, JSON.stringify(report));
+    }
+    const before = fs.readFileSync(f.database);
+    const result = f.runTo(path.join(f.dir, "reject-apply.json"), "--apply", "--local-test", "--confirm-local",
+      "--reviewed-report", f.output, "--resolution-file", resolution);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(fs.readFileSync(f.database), before);
+  }
+});
+
+test("post-update invariant failure rolls back root cancellation and transfer linkage together", t => {
+  const f = fixture(t);
+  const resolution = withdrawalResolution(f);
+  const db = new DatabaseSync(f.database);
+  db.exec(`CREATE TRIGGER tamper_correction AFTER UPDATE OF from_account_id ON transactions
+    WHEN NEW.id LIKE '%000002' BEGIN UPDATE transactions SET amount=amount+1 WHERE id=NEW.id; END;`);
+  db.close();
+  assert.equal(f.run("--dry-run", "--local-test", "--resolution-file", resolution).status, 0);
+  const result = f.runTo(path.join(f.dir, "rolled-back.json"), "--apply", "--local-test", "--confirm-local",
+    "--reviewed-report", f.output, "--resolution-file", resolution);
+  assert.notEqual(result.status, 0);
+  const check = new DatabaseSync(f.database);
+  assert.equal(check.prepare("SELECT status FROM transactions WHERE id LIKE '%000001'").get().status, "posted");
+  assert.equal(check.prepare("SELECT from_account_id FROM transactions WHERE id LIKE '%000002'").get().from_account_id, null);
+  assert.equal(check.prepare("SELECT amount FROM transactions WHERE id LIKE '%000002'").get().amount, 100);
+  check.close();
+});
+
 test("libSQL read transaction exports a private analysis snapshot without mutating its source", t => {
   const f = fixture(t);
   const before = fs.readFileSync(f.database);
