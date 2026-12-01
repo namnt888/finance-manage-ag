@@ -1,10 +1,9 @@
 /**
  * Purpose: Query pending Auto-Pay batch items for MBB/VIB export and dispatch GitHub Actions .xlsx generation.
- * Owns: dispatchBatchExport (live Turso total calculation + workflow_dispatch).
+ * Owns: dispatchBatchExport (profile validation, live Turso snapshot fingerprint + workflow_dispatch).
  * Dependencies: Injected queryNeon, config, and fetchApi.
- * Invariants: Read-only against Turso; never embeds Excel binary libraries in Worker.
+ * Invariants: Read-only against Turso; profile/template is version-pinned; never embeds Excel binaries in Worker.
  */
-const ALLOWED_BANKS = new Set(["MBB", "VIB"]);
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const WORKFLOW_FILE = "export-batch-xlsx.yml";
 
@@ -12,12 +11,22 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
   async function dispatchBatchExport(env, { bank, cycle_month, source_bank = "", send_telegram = true }) {
     const bankCode = String(bank || "").trim().toUpperCase();
     const cycleMonth = String(cycle_month || "").trim();
-    if (!ALLOWED_BANKS.has(bankCode)) {
-      return { ok: false, status: 400, error: "bank must be MBB or VIB" };
-    }
     if (!MONTH_RE.test(cycleMonth)) {
       return { ok: false, status: 400, error: "cycle_month must use YYYY-MM format" };
     }
+
+    const profiles = await queryNeon(
+      env,
+      `SELECT bank_type, template_path, template_sha256, profile_version, note_template
+       FROM public.batch_export_profiles
+       WHERE bank_type = $1 AND is_active = TRUE
+       LIMIT 1`,
+      [bankCode],
+    );
+    if (!profiles.length) {
+      return { ok: false, status: 400, error: `No active batch export profile for ${bankCode || "(missing bank)"}` };
+    }
+    const profile = profiles[0];
 
     const params = [cycleMonth];
     const sourceFilter = String(source_bank || "").trim();
@@ -28,7 +37,8 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
     }
     const rows = await queryNeon(
       env,
-      `SELECT i.statement_amount AS amount, c.cluster_name, card.name AS card_name, sb.name AS source_bank_name
+      `SELECT i.id AS item_id, i.statement_amount AS amount,
+              c.cluster_name, card.name AS card_name, sb.name AS source_bank_name
        FROM public.card_autopay_items i
        JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
        JOIN public.accounts card ON card.id = i.card_account_id
@@ -70,6 +80,8 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
             bank: bankCode,
             cycle_month: cycleMonth,
             source_bank: sourceFilter,
+            profile_version: String(profile.profile_version),
+            batch_fingerprint: await fingerprintRows(rows),
             send_telegram: String(send_telegram !== false),
           },
         }),
@@ -85,6 +97,9 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
         status: "dispatched",
         workflow: WORKFLOW_FILE,
         bank: bankCode,
+        profile_version: Number(profile.profile_version),
+        template_path: profile.template_path,
+        template_sha256: profile.template_sha256,
         cycle_month: cycleMonth,
         source_bank: sourceFilter || null,
         item_count: rows.length,
@@ -95,4 +110,11 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
   }
 
   return { dispatchBatchExport };
+}
+
+async function fingerprintRows(rows) {
+  const payload = rows.map((row) => [String(row.item_id), Math.round(Number(row.amount || 0))]);
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

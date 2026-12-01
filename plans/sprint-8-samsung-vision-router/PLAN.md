@@ -116,6 +116,9 @@ sequenceDiagram
 - **8C đã merge/deploy:** Telegram đối soát chỉ đọc, evidence giới hạn và nháp cần approval; không tự gán chênh lệch family cho một tài khoản. `push_telegram` và idempotency xuyên HTTP/Telegram hỗ trợ cùng bytes. HTTP preview từ chối URL ảnh từ xa với `IMAGE_BASE64_REQUIRED`; client cần gửi `image_base64` hoặc data URI. Không bảo đảm chống trùng ảnh đã crop/nén lại. Production E2E ảnh thật là 8D và chưa được xác minh.
 
 ### Phase 8D — Capture → Crop → Share + E2E (⏳ after 8C)
+- [x] Batch export profile: Turso lưu bank/template checksum/version/column schema; local/Gemini/Telegram dùng cùng profile, template gốc MBB/VIB không rebuild.
+- [x] Bank-specific Sheet preview dùng đúng thứ tự 6 cột profile; export job fail nếu amount/item fingerprint hoặc template profile version đổi.
+- [ ] Apply migration `12_add_batch_export_profiles` production và cấu hình GAS deploy ID/URL sau khi user cung cấp; chưa deploy Apps Script v27.
 - [ ] Luồng chính Telegram: share ảnh → preview → `✅` một lần, share lại cùng ảnh → duplicate replay.
 - [ ] HTTP Shortcuts/MacroDroid share target → `POST /webhook/samsung` (`image_base64` + `push_telegram:true`) → Telegram draft/đối soát.
 - [ ] Test real production: 1 bill transaction, 1 internal transfer, 1 balance snapshot khớp, 1 lệch.

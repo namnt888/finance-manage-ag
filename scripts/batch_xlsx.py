@@ -20,6 +20,7 @@ Capabilities:
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -222,8 +223,86 @@ def inspect_xlsx(xlsx_path):
         return report
 
 
-def resolve_schema(bank_type, custom_template=None):
+def fetch_export_profile(bank_type, profile_version=None):
+    params = [bank_type.upper()]
+    version_clause = ""
+    if profile_version is not None:
+        params.append(int(profile_version))
+        version_clause = " AND profile_version = $2"
+    try:
+        rows = db_query(
+            f"""
+            SELECT bank_type, template_path, template_sha256, profile_version,
+                   target_sheet_xml, header_row, start_row, bank_name_field,
+                   columns_json, note_template, is_active
+            FROM public.batch_export_profiles
+            WHERE bank_type = $1 AND is_active = TRUE{version_clause}
+            LIMIT 1
+            """,
+            params,
+        )
+    except RuntimeError as exc:
+        if "batch_export_profiles" not in str(exc).lower():
+            raise
+        return None
+    return rows[0] if rows else None
+
+
+def schema_from_profile(profile):
+    relative_template = str(profile.get("template_path") or "").strip()
+    if not relative_template:
+        raise RuntimeError("Export profile template_path is required")
+    template_file = os.path.realpath(os.path.join(REPO_ROOT, relative_template))
+    repo_root = os.path.realpath(REPO_ROOT)
+    if os.path.commonpath([repo_root, template_file]) != repo_root:
+        raise RuntimeError("Export profile template_path escapes the repository")
+    if not os.path.exists(template_file):
+        raise FileNotFoundError(f"Profile template file not found: {relative_template}")
+    with open(template_file, "rb") as f:
+        actual_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+    expected_sha256 = str(profile.get("template_sha256") or "").lower()
+    if actual_sha256 != expected_sha256:
+        raise RuntimeError(
+            f"Template checksum mismatch for {profile.get('bank_type')}: "
+            f"expected {expected_sha256}, actual {actual_sha256}"
+        )
+    raw_columns = profile.get("columns_json") or []
+    try:
+        columns = json.loads(raw_columns) if isinstance(raw_columns, str) else raw_columns
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Invalid columns_json for {profile.get('bank_type')}") from exc
+    if not isinstance(columns, list):
+        raise RuntimeError(f"Invalid columns_json for {profile.get('bank_type')}: expected array")
+    required_fields = {"index", "bank_number", "receiver_name", "mapped_bank_name", "amount", "note"}
+    actual_fields = {str(col.get("field")) for col in columns if isinstance(col, dict)}
+    if len(columns) != len(required_fields) or actual_fields != required_fields:
+        raise RuntimeError(
+            f"Invalid export profile fields for {profile.get('bank_type')}: "
+            f"expected {sorted(required_fields)}, got {sorted(actual_fields)}"
+        )
+    return {
+        "bank_type": str(profile["bank_type"]).upper(),
+        "profile_version": int(profile["profile_version"]),
+        "template_file": template_file,
+        "template_sha256": actual_sha256,
+        "target_sheet_xml": profile["target_sheet_xml"],
+        "header_row": int(profile["header_row"]),
+        "start_row": int(profile["start_row"]),
+        "bank_name_field": profile["bank_name_field"],
+        "row_spans": f"1:{len(columns)}",
+        "columns": columns,
+        "note_template": profile.get("note_template"),
+    }
+
+
+def resolve_schema(bank_type, custom_template=None, profile_version=None):
     bt = bank_type.upper()
+    if not custom_template:
+        profile = fetch_export_profile(bt, profile_version=profile_version)
+        if profile:
+            return schema_from_profile(profile)
+        if profile_version is not None:
+            raise RuntimeError(f"No active export profile version {profile_version} for {bt}")
     if bt in BUILTIN_SCHEMAS and not custom_template:
         return copy.deepcopy(BUILTIN_SCHEMAS[bt])
     tpl_path = custom_template or os.path.join(REPO_ROOT, "batches", "templates", f"{bt.lower()}.xlsx")
@@ -262,13 +341,26 @@ def load_bank_lookup_from_markdown(bank_name_field):
     return lookup
 
 
-def fetch_bank_lookup_map(bank_name_field):
+def fetch_bank_lookup_map(bank_name_field, export_bank_type=None):
     """Load bank_code/short_name/aliases -> target bank name from Live DB (Turso), falling back to banks.md."""
     lookup = {}
     try:
-        rows = db_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases FROM public.bank_mappings")
+        if export_bank_type:
+            rows = db_query(
+                """
+                SELECT bm.bank_code, bm.short_name, bm.mbb_name, bm.vib_name, bm.aliases,
+                       bem.display_name AS export_display_name
+                FROM public.bank_mappings bm
+                LEFT JOIN public.batch_export_bank_mappings bem
+                  ON bem.export_bank_type = $1 AND bem.bank_code = bm.bank_code
+                ORDER BY bm.bank_code
+                """,
+                [export_bank_type.upper()],
+            )
+        else:
+            rows = db_query("SELECT bank_code, short_name, mbb_name, vib_name, aliases, NULL AS export_display_name FROM public.bank_mappings")
         for r in rows:
-            target_val = r.get(bank_name_field) or r.get("mbb_name") or r.get("short_name")
+            target_val = r.get("export_display_name") or r.get(bank_name_field) or r.get("mbb_name") or r.get("short_name")
             if not target_val:
                 continue
             for key in [r.get("bank_code"), r.get("short_name")]:
@@ -299,15 +391,24 @@ def fetch_autopay_items(cycle_month, source_bank=None):
         bank_clause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2"
     rows = db_query(
         f"""
-        SELECT i.statement_amount AS amount,
+        WITH latest_destination AS (
+            SELECT bi.target_account_id, bi.cleared_account_id,
+                   ROW_NUMBER() OVER (PARTITION BY bi.target_account_id ORDER BY bi.created_at DESC, bi.id DESC) AS rn
+            FROM public.batch_items bi
+            WHERE bi.target_account_id IS NOT NULL
+        )
+        SELECT i.id AS item_id, i.statement_amount AS amount,
                c.cluster_name, c.cycle_month,
                card.name AS card_name, card.receiver_name AS card_receiver,
-               card.account_number AS card_acc_num, card.bank_number AS card_bank_num,
-               card.bank_receive AS card_bank_code,
-               sb.name AS bank_name, sb.receiver_name AS bank_receiver, sb.account_number AS bank_acc_num
+               COALESCE(dest.receiver_name, card.receiver_name) AS receiver_name,
+               COALESCE(dest.account_number, dest.bank_number, card.bank_number, card.account_number, '') AS receiver_account_number,
+               COALESCE(dest.bank_receive, card.bank_receive, '') AS receiver_bank_code,
+               sb.name AS source_bank_name
         FROM public.card_autopay_items i
         JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
         JOIN public.accounts card ON card.id = i.card_account_id
+        LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
+        LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
         LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
         WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'{bank_clause}
         ORDER BY c.payment_due_day ASC, card.name ASC
@@ -317,13 +418,26 @@ def fetch_autopay_items(cycle_month, source_bank=None):
     items = []
     for r in rows:
         items.append({
-            "receiver_name": r.get("bank_receiver") or r.get("card_receiver") or "NGUYEN THANH NAM",
-            "bank_number": r.get("bank_acc_num") or r.get("card_bank_num") or r.get("card_acc_num") or "",
-            "bank_code": r.get("card_bank_code") or (r.get("bank_name") or r.get("card_name") or "").split()[0].upper(),
+            "item_id": r.get("item_id") or "",
+            "receiver_name": r.get("receiver_name") or "NGUYEN THANH NAM",
+            "bank_number": r.get("receiver_account_number") or "",
+            "bank_code": r.get("receiver_bank_code") or "",
             "amount": int(round(float(r.get("amount") or 0))),
-            "note": f"Batch {cycle_month} {r.get('card_name')}",
+            "card_name": r.get("card_name") or "",
+            "cycle_month": cycle_month,
+            "note": "",
         })
     return items
+
+
+def batch_fingerprint(items):
+    payload = [
+        [str(item.get("item_id") or ""), int(round(float(item.get("amount") or 0)))]
+        for item in items
+        if int(round(float(item.get("amount") or 0))) > 0
+    ]
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
@@ -366,14 +480,21 @@ def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
     return batch_meta, items
 
 
-def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
+def generate_batch_xlsx(bank_type, items, output_path, custom_template=None, profile_version=None):
     """Clone template .xlsx, clear dummy rows >= start_row, and write batch items preserving styles."""
-    schema = resolve_schema(bank_type, custom_template=custom_template)
+    schema = resolve_schema(bank_type, custom_template=custom_template, profile_version=profile_version)
+    original_count = len(items)
+    items = [item for item in items if int(round(float(item.get("amount") or 0))) > 0]
+    if not items:
+        raise RuntimeError("No positive-amount batch items to export; zero/missing amounts were omitted")
     tpl_path = schema["template_file"]
     if not os.path.exists(tpl_path):
         raise FileNotFoundError(f"Template file not found: {tpl_path}")
 
-    bank_lookup = fetch_bank_lookup_map(schema.get("bank_name_field", "mbb_name"))
+    bank_lookup = fetch_bank_lookup_map(
+        schema.get("bank_name_field", "mbb_name"),
+        export_bank_type=bank_type,
+    )
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
@@ -440,7 +561,7 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
                 "bank_number": str(item.get("bank_number") or item.get("account_default_number") or ""),
                 "mapped_bank_name": mapped_bank,
                 "amount": int(round(float(item.get("amount") or 0))),
-                "note": item.get("note") or f"{item.get('target_account_name') or 'Batch Transfer'}",
+                "note": item.get("note") or render_batch_note(schema, item),
             }
 
             for col_cfg in schema["columns"]:
@@ -486,14 +607,34 @@ def generate_batch_xlsx(bank_type, items, output_path, custom_template=None):
                 else:
                     zout.writestr(item_info, zin.read(fname))
 
+    with open(tpl_path, "rb") as template_file:
+        template_sha256 = hashlib.file_digest(template_file, "sha256").hexdigest()
     return {
         "status": "ok",
         "bank_type": bank_type.upper(),
         "template_used": tpl_path,
+        "template_sha256": template_sha256,
+        "profile_version": schema.get("profile_version"),
         "output_file": os.path.abspath(output_path),
         "rows_written": len(items),
         "total_amount": sum(int(round(float(i.get("amount") or 0))) for i in items),
+        "zero_amount_items_skipped": original_count - len(items),
     }
+
+
+def render_batch_note(schema, item):
+    template = str(schema.get("note_template") or "").strip()
+    values = {
+        "bank_type": schema.get("bank_type") or "",
+        "cycle_month": item.get("cycle_month") or "",
+        "card_name": item.get("card_name") or item.get("target_account_name") or "Batch Transfer",
+    }
+    if not template:
+        return f"Batch {values['cycle_month']} {values['card_name']}".strip()
+    try:
+        return template.format(**values)
+    except KeyError as exc:
+        raise RuntimeError(f"Unsupported batch note template placeholder: {exc.args[0]}") from exc
 
 
 def create_period_batch(period_slug, bank_type, items_override=None, save_db=True):
@@ -679,6 +820,8 @@ def main():
     p_gen.add_argument("--latest-batch", action="store_true", help="Load latest batch for --bank from Live DB (Turso)")
     p_gen.add_argument("--from-autopay-month", help="Pre-fill Excel batch directly from card_autopay_cycles/items for YYYY-MM")
     p_gen.add_argument("--source-bank", default=None, help="Optional source bank name filter when using --from-autopay-month (e.g. MBB, VIB)")
+    p_gen.add_argument("--profile-version", type=int, help="Require a specific active export profile version from Turso")
+    p_gen.add_argument("--expected-fingerprint", help="Fail if live positive item IDs/amounts changed since dispatch")
     p_gen.add_argument("--items-json", help="JSON string or path to .json file of batch items")
     p_gen.add_argument("--output", help="Output .xlsx path (default: batches/exports/<BANK>_<TIMESTAMP>.xlsx)")
 
@@ -688,11 +831,40 @@ def main():
     p_period.add_argument("--items-json", default=None, help="Optional JSON override of items")
     p_period.add_argument("--no-db", action="store_true", help="Generate Excel & MD only without inserting into Live DB (Turso)")
 
+    p_validate = sub.add_parser("validate-profiles", help="Validate all active bank export profiles against local templates")
+    p_validate.add_argument("--bank", help="Validate one bank profile only")
+
     args = parser.parse_args()
 
     if args.cmd == "inspect":
         res = inspect_xlsx(args.xlsx_path)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "validate-profiles":
+        rows = db_query(
+            """
+            SELECT bank_type, template_path, template_sha256, profile_version,
+                   target_sheet_xml, header_row, start_row, bank_name_field,
+                   columns_json, note_template, is_active
+            FROM public.batch_export_profiles
+            WHERE is_active = TRUE
+            ORDER BY bank_type
+            """
+        )
+        if args.bank:
+            rows = [row for row in rows if str(row.get("bank_type")).upper() == args.bank.upper()]
+        if not rows:
+            raise RuntimeError("No active export profiles found")
+        profiles = []
+        for row in rows:
+            schema = schema_from_profile(row)
+            profiles.append({
+                "bank_type": schema["bank_type"],
+                "profile_version": schema["profile_version"],
+                "template_file": schema["template_file"],
+                "template_sha256": schema["template_sha256"],
+                "columns": schema["columns"],
+            })
+        print(json.dumps({"status": "ok", "profiles": profiles}, ensure_ascii=False, indent=2))
     elif args.cmd == "create-period":
         override = None
         if args.items_json:
@@ -710,10 +882,15 @@ def main():
             items = fetch_autopay_items(args.from_autopay_month, source_bank=args.source_bank)
             if not items:
                 raise SystemExit(f"No pending card_autopay_items found for month {args.from_autopay_month}")
+            actual_fingerprint = batch_fingerprint(items)
+            if args.expected_fingerprint and actual_fingerprint != args.expected_fingerprint:
+                raise SystemExit("Batch fingerprint changed between dispatch and export")
         elif args.batch_id or args.latest_batch:
             _, items = fetch_batch_items_from_neon(batch_id=args.batch_id, bank_type=args.bank)
         else:
             raise SystemExit("Must provide --items-json, --batch-id, --latest-batch, or --from-autopay-month")
+        if args.expected_fingerprint and not args.from_autopay_month:
+            raise SystemExit("--expected-fingerprint requires --from-autopay-month")
 
         out_path = args.output or os.path.join(
             REPO_ROOT,
@@ -721,7 +898,13 @@ def main():
             "exports",
             f"{args.bank.upper()}_Batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
         )
-        result = generate_batch_xlsx(args.bank, items, out_path, custom_template=args.template)
+        result = generate_batch_xlsx(
+            args.bank,
+            items,
+            out_path,
+            custom_template=args.template,
+            profile_version=args.profile_version,
+        )
         print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

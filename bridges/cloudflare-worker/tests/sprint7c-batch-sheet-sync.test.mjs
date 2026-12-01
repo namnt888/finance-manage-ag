@@ -105,6 +105,22 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             spreadsheet_url: "https://docs.google.com/spreadsheets/d/from-db",
           }];
         }
+        if (sql.includes("batch_export_profiles")) {
+          return [{
+            bank_type: "VIB",
+            profile_version: 1,
+            template_path: "batches/templates/vib.xlsx",
+            template_sha256: "e259d06",
+            columns_json: JSON.stringify([
+              { field: "index", header: "STT" },
+              { field: "receiver_name", header: "Tên người nhận" },
+              { field: "bank_number", header: "Số tài khoản nhận" },
+              { field: "amount", header: "Số tiền chuyển" },
+              { field: "note", header: "Nội dung giao dịch" },
+              { field: "mapped_bank_name", header: "Tên ngân hàng nhận" },
+            ]),
+          }];
+        }
         return [
           {
             cluster_name: "Cụm 4 thẻ VIB",
@@ -112,8 +128,10 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             payment_due_day: 21,
             source_bank_name: "VIB",
             card_name: "Vib Max",
+              receiver_name: "NGUYEN THANH NAM",
             account_number: "99887766",
-            bank_name: "VIB",
+              bank_code: "VIB",
+              mapped_bank_name: "Ngan hang Quoc Te (VIB)",
             amount: 5000000,
             item_status: "pending",
             txn_uuid: "",
@@ -134,6 +152,8 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(res.target_tab, "VIB_2026-12");
   assert.equal(res.spreadsheet_url, "https://docs.google.com/spreadsheets/d/from-db");
   assert.equal(postedBody.record.records[0].status, "FUNDED");
+  assert.equal(postedBody.record.export_profile.profile_version, 1);
+  assert.equal(postedBody.record.records[0].receiver_name, "NGUYEN THANH NAM");
 });
 
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
@@ -175,10 +195,11 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js defines handleBatchSync and routes BATCH_SYNC action (v26)", () => {
+test("GAS Code.js defines profile-aware handleBatchSync and routes BATCH_SYNC action (v27)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*26/);
+  assert.match(code, /version:\s*27/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
+  assert.match(code, /profileColumns/);
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);
 });

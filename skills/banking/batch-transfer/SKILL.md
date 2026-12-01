@@ -19,6 +19,14 @@ triggers:
 
 ## 2. Workflows
 
+### Export Profile Contract (local + Gemini + Telegram)
+- Mỗi `bank_type` chỉ có **một profile active** trong `batch_export_profiles`: template path, SHA-256, version, sheet/dòng bắt đầu, thứ tự cột và note template.
+- Agent local chịu trách nhiệm thêm template vào `batches/templates/`, chạy `inspect`, cập nhật migration/profile và `validate-profiles`. Gemini/Telegram chỉ gọi service; không đọc workbook hay tự map cột.
+- Worker resolve `target_account_id`/owner rồi preview đủ 6 trường. `DIRECT_CARD_PAY` dùng thông tin thẻ nhận; `LINKED_BANK_WAIT_DEBIT` dùng account liên kết từ lịch sử batch. Không bao giờ dùng source bank làm người/STK thụ hưởng.
+- Chỉ item `amount > 0`, chưa paid mới được xuất. Profile checksum hoặc fingerprint item thay đổi giữa dispatch và export thì job fail-closed, không gửi file.
+- Google Sheet `BATCH_SYNC` với bank cụ thể dùng đúng headers/thứ tự profile; file upload ngân hàng vẫn luôn được clone 100% từ `.xlsx` template bởi `batch_xlsx.py`.
+- Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi thêm `export_bank: "MBB"|"VIB"|<profile>` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, Worker lưu batch, sync Sheet rồi dispatch export; thiếu URL/config/file profile thì batch DB vẫn an toàn và export/Sheet báo lỗi riêng.
+
 ### A. Generate Batch Excel from User Prompt (`/batch`)
 When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:
 1. **Option 1 — From JSON items (Quick Fill):**
@@ -34,6 +42,11 @@ When the user provides a list of cards/amounts or asks to export a batch for `MB
    python3 scripts/batch_xlsx.py generate --bank MBB --latest-batch
    ```
 
+3. **Validate profile/template parity before deploy:**
+   ```bash
+   python3 scripts/batch_xlsx.py validate-profiles
+   ```
+
 ### B. Onboard a Brand-New Bank Excel Template (Any Structure)
 If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb.xlsx`) with a completely different layout:
 1. Run the zero-dependency inspector:
@@ -41,4 +54,4 @@ If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb
    python3 scripts/batch_xlsx.py inspect batches/templates/<new_bank>.xlsx
    ```
 2. Review the auto-detected `header_row`, `start_row`, `existing_sample_rows`, and `columns` (`index`, `bank_number`, `receiver_name`, `mapped_bank_name`, `amount`, `note`).
-3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md` and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.
+3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md`, create a new `batch_export_profiles` migration row, and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.

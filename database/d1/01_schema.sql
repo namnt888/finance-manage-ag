@@ -241,6 +241,29 @@ CREATE TABLE IF NOT EXISTS bank_mappings (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS batch_export_profiles (
+  bank_type TEXT PRIMARY KEY,
+  template_path TEXT NOT NULL,
+  template_sha256 TEXT NOT NULL,
+  profile_version INTEGER NOT NULL DEFAULT 1,
+  target_sheet_xml TEXT NOT NULL,
+  header_row INTEGER NOT NULL,
+  start_row INTEGER NOT NULL,
+  bank_name_field TEXT NOT NULL,
+  columns_json TEXT NOT NULL,
+  note_template TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS batch_export_bank_mappings (
+  export_bank_type TEXT NOT NULL,
+  bank_code TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (export_bank_type, bank_code)
+);
+
 CREATE TABLE IF NOT EXISTS deploy_configs (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL,

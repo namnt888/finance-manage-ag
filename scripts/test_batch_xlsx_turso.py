@@ -86,7 +86,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
 
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql"):
             p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
             with open(p, "r", encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -123,6 +123,8 @@ class BatchXlsxTursoTest(unittest.TestCase):
             self.assertEqual(len(vib_items), 1)
             self.assertEqual(vib_items[0]["amount"], 15000000)
             self.assertEqual(vib_items[0]["bank_code"], "TCB")
+            self.assertEqual(vib_items[0]["bank_number"], "555666")
+            self.assertEqual(vib_items[0]["receiver_name"], "NGUYEN THANH NAM")
 
             all_items = batch_xlsx.fetch_autopay_items("2026-12")
             self.assertEqual(len(all_items), 2)
@@ -141,6 +143,39 @@ class BatchXlsxTursoTest(unittest.TestCase):
                             cell = sheet.find(f".//m:c[@r='{column}{first_row}']/m:v", ns)
                             self.assertIsNotNone(cell)
                             self.assertEqual(int(cell.text), expected)
+
+    def test_batch_profile_checksum_and_zero_amount_filtering(self):
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql"):
+            with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel), "r", encoding="utf-8") as f:
+                con.executescript(f.read())
+        with open(os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", "12_add_batch_export_profiles.sql"), "r", encoding="utf-8") as f:
+            con.executescript(f.read())
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM batch_export_profiles").fetchone()[0], 2)
+        self.assertGreater(
+            con.execute("SELECT COUNT(*) FROM batch_export_bank_mappings WHERE export_bank_type = 'MBB'").fetchone()[0],
+            1,
+        )
+
+        def sqlite_run_sql(sql, params=None):
+            cur = con.execute(sql.replace("public.", "").replace("$1", "?").replace("$2", "?"), params or [])
+            return {"backend": "turso", "rows": [dict(r) for r in cur.fetchall()] if cur.description else []}
+
+        with mock.patch.object(neon_cli, "run_sql", side_effect=sqlite_run_sql):
+            profile = batch_xlsx.resolve_schema("MBB")
+            self.assertEqual(profile["profile_version"], 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "filtered.xlsx")
+                result = batch_xlsx.generate_batch_xlsx("MBB", [
+                    {"bank_number": "123", "receiver_name": "A", "bank_code": "MB", "amount": 0, "note": "skip"},
+                    {"bank_number": "456", "receiver_name": "B", "bank_code": "MB", "amount": 200000, "note": "keep"},
+                ], out)
+                self.assertEqual(result["rows_written"], 1)
+                self.assertEqual(result["zero_amount_items_skipped"], 1)
+            con.execute("UPDATE batch_export_profiles SET template_sha256 = 'bad' WHERE bank_type = 'MBB'")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                batch_xlsx.resolve_schema("MBB")
 
 
 if __name__ == "__main__":

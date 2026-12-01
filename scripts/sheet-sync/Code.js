@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 26, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 27, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -550,13 +550,25 @@ function handleBatchSync(ss, record) {
   var cycleMonth = String((record && (record.cycle_month || record.cycle_tag)) || "Unknown").trim();
   var tabName = String((record && (record.target_sheet_tab || record.target_tab)) || ("Batch_" + cycleMonth)).trim();
   var items = (record && Array.isArray(record.records)) ? record.records : [];
+  var profile = record && record.export_profile;
+  var profileColumns = [];
+  if (profile && profile.columns_json) {
+    try {
+      var parsedColumns = Array.isArray(profile.columns_json)
+        ? profile.columns_json
+        : JSON.parse(String(profile.columns_json));
+      if (Array.isArray(parsedColumns)) profileColumns = parsedColumns;
+    } catch (_) {
+      throw new Error("Invalid batch export profile columns_json");
+    }
+  }
 
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) {
     sheet = ss.insertSheet(tabName);
   }
 
-  var headers = [
+  var genericHeaders = [
     "STT",
     "Cụm thẻ",
     "Bank nguồn",
@@ -568,6 +580,9 @@ function handleBatchSync(ss, record) {
     "Trạng thái",
     "UUID giao dịch"
   ];
+  var headers = profileColumns.length > 0
+    ? profileColumns.map(function (column) { return column.header || column.field; })
+    : genericHeaders;
   var numCols = headers.length;
   var maxRows = Math.max(items.length + 5, 30);
   sheet.clearContents();
@@ -587,6 +602,17 @@ function handleBatchSync(ss, record) {
   var rows = items.map(function (item, idx) {
     var amt = Math.round(Number(item.amount || 0));
     totalAmount += amt;
+    var values = {
+      index: idx + 1,
+      receiver_name: item.receiver_name || "",
+      bank_number: item.account_number ? "'" + String(item.account_number) : "",
+      mapped_bank_name: item.mapped_bank_name || item.mbb_bank_name || item.vib_bank_name || item.bank_name || "",
+      amount: amt,
+      note: item.memo || ""
+    };
+    if (profileColumns.length > 0) {
+      return profileColumns.map(function (column) { return values[column.field] || ""; });
+    }
     return [
       idx + 1,
       item.cluster_name || "",
@@ -606,36 +632,51 @@ function handleBatchSync(ss, record) {
     sheet.getRange(2, 1, rows.length, numCols)
       .setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
     sheet.getRange(2, 1, rows.length, 1).setHorizontalAlignment("center");
-    sheet.getRange(2, 7, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
-    sheet.getRange(2, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
+    var bankAmountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
+    if (!bankAmountCol) bankAmountCol = 7;
+    sheet.getRange(2, bankAmountCol, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+    if (profileColumns.length === 0) {
+      sheet.getRange(2, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
+    }
   }
 
   // Summary total row
   var summaryRow = rows.length + 2;
-  var sumFormula = rows.length > 0 ? ("=SUM(G2:G" + (rows.length + 1) + ")") : "=0";
+  var amountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
+  if (!amountCol) amountCol = 7;
+  var amountLetter = String.fromCharCode(64 + amountCol);
+  var sumFormula = rows.length > 0 ? ("=SUM(" + amountLetter + "2:" + amountLetter + (rows.length + 1) + ")") : "=0";
+  var summaryValues = Array(numCols).fill("");
+  summaryValues[0] = "";
+  summaryValues[1] = "TỔNG CỘNG (" + cycleMonth + ")";
+  summaryValues[Math.min(3, numCols - 1)] = rows.length + " lệnh";
+  summaryValues[amountCol - 1] = sumFormula;
   sheet.getRange(summaryRow, 1, 1, numCols)
-    .setValues([["", "TỔNG CỘNG (" + cycleMonth + ")", "", rows.length + " lệnh", "", "", sumFormula, "", "", ""]])
+    .setValues([summaryValues])
     .setFontWeight("bold")
     .setFontSize(11)
     .setBackground("#f1f5f9")
     .setBorder(true, true, true, true, false, false, "#334155", SpreadsheetApp.BorderStyle.SOLID);
-  sheet.getRange(summaryRow, 7).setNumberFormat("#,##0").setHorizontalAlignment("right");
+  sheet.getRange(summaryRow, amountCol).setNumberFormat("#,##0").setHorizontalAlignment("right");
 
-  // Status conditional formatting on A2:J<maxRows>
-  var dataRange = sheet.getRange(2, 1, Math.max(rows.length, 1), numCols);
-  var cfRules = [
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$I2="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$I2="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$I2="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
-    SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$I2="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
-  ];
-  sheet.setConditionalFormatRules(cfRules);
+  if (profileColumns.length === 0) {
+    var dataRange = sheet.getRange(2, 1, Math.max(rows.length, 1), numCols);
+    var cfRules = [
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=$I2="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=$I2="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=$I2="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=$I2="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
+    ];
+    sheet.setConditionalFormatRules(cfRules);
+  }
 
-  var widths = [48, 170, 120, 170, 150, 140, 130, 240, 95, 260];
+  var widths = profileColumns.length > 0
+    ? profileColumns.map(function (column) { return column.field === "note" ? 260 : (column.field === "amount" ? 130 : 170); })
+    : [48, 170, 120, 170, 150, 140, 130, 240, 95, 260];
   for (var c = 0; c < widths.length; c++) {
     sheet.setColumnWidth(c + 1, widths[c]);
   }
