@@ -18,6 +18,14 @@ function createBatchFixture() {
     VALUES
       ('it-1', 'cy-1', 'c-tcb', 8608133, 'pending'),
       ('it-2', 'cy-1', 'c-vcb', 11292125, 'pending');
+    INSERT INTO batch_export_profiles (
+      bank_type, template_path, template_sha256, profile_version, target_sheet_xml,
+      header_row, start_row, bank_name_field, columns_json, is_active
+    ) VALUES (
+      'VIB', 'batches/templates/vib.xlsx',
+      'e259d06bf55ee233371c56ee054e18a4381309a8899351a5cb9de03694356f35',
+      1, 'xl/worksheets/sheet1.xml', 4, 5, 'vib_name', '[]', 1
+    );
   `);
   return {
     db,
@@ -68,6 +76,8 @@ test("POST /api/batch-export validates token/args, computes live total_amount an
     assert.match(dispatched[0].url, /workflows\/export-batch-xlsx\.yml\/dispatches$/);
     assert.equal(dispatched[0].body.inputs.bank, "VIB");
     assert.equal(dispatched[0].body.inputs.cycle_month, "2026-12");
+    assert.equal(dispatched[0].body.inputs.profile_version, "1");
+    assert.match(dispatched[0].body.inputs.batch_fingerprint, /^[0-9a-f]{64}$/);
   } finally {
     globalThis.fetch = origFetch;
   }

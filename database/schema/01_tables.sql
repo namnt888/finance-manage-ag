@@ -315,6 +315,29 @@ CREATE TABLE IF NOT EXISTS public.batch_settings (
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.batch_export_profiles (
+  bank_type TEXT PRIMARY KEY,
+  template_path TEXT NOT NULL,
+  template_sha256 TEXT NOT NULL,
+  profile_version INTEGER NOT NULL DEFAULT 1,
+  target_sheet_xml TEXT NOT NULL,
+  header_row INTEGER NOT NULL,
+  start_row INTEGER NOT NULL,
+  bank_name_field TEXT NOT NULL,
+  columns_json JSONB NOT NULL,
+  note_template TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.batch_export_bank_mappings (
+  export_bank_type TEXT NOT NULL,
+  bank_code TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (export_bank_type, bank_code)
+);
+
 -- 17. bank_mappings
 CREATE TABLE IF NOT EXISTS public.bank_mappings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

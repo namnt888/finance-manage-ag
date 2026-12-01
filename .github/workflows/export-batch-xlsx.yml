@@ -4,13 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       bank:
-        description: "Ngân hàng xuất mẫu Excel (MBB hoặc VIB)"
+        description: "Bank export profile đã đăng ký trong Turso (ví dụ MBB hoặc VIB)"
         required: true
         default: "VIB"
-        type: choice
-        options:
-          - VIB
-          - MBB
+        type: string
       cycle_month:
         description: "Kỳ Auto-Pay YYYY-MM (ví dụ: 2026-12)"
         required: true
@@ -25,6 +22,16 @@ on:
         required: false
         default: true
         type: boolean
+      profile_version:
+        description: "Version profile đã được Worker preview/dispatch"
+        required: false
+        default: ""
+        type: string
+      batch_fingerprint:
+        description: "SHA-256 của item IDs + amount để fail nếu dữ liệu thay đổi"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -60,12 +67,20 @@ jobs:
           BANK_CODE: ${{ inputs.bank }}
           CYCLE_MONTH: ${{ inputs.cycle_month }}
           SOURCE_BANK: ${{ inputs.source_bank }}
+          PROFILE_VERSION: ${{ inputs.profile_version }}
+          BATCH_FINGERPRINT: ${{ inputs.batch_fingerprint }}
         run: |
           mkdir -p batches/exports
           OUT_FILE="batches/exports/${BANK_CODE}_Batch_${CYCLE_MONTH}.xlsx"
           ARGS=(--bank "$BANK_CODE" --from-autopay-month "$CYCLE_MONTH" --output "$OUT_FILE")
           if [ -n "$SOURCE_BANK" ]; then
             ARGS+=(--source-bank "$SOURCE_BANK")
+          fi
+          if [ -n "$PROFILE_VERSION" ]; then
+            ARGS+=(--profile-version "$PROFILE_VERSION")
+          fi
+          if [ -n "$BATCH_FINGERPRINT" ]; then
+            ARGS+=(--expected-fingerprint "$BATCH_FINGERPRINT")
           fi
           RESULT_JSON=$(python3 scripts/batch_xlsx.py generate "${ARGS[@]}")
           echo "$RESULT_JSON"

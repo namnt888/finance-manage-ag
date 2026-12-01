@@ -15,7 +15,7 @@ Cloudflare Worker đóng vai trò **Zero-VPS Online Bridge** miễn phí (100,00
 
 **Samsung:** Worker cần secret riêng `SAMSUNG_DRAFT_SIGNING_KEY` (ngẫu nhiên, ít nhất 32 ký tự); không dùng `BRIDGE_API_TOKEN` để ký và không đưa khóa ký vào shortcut. Gửi thông báo để nhận preview. Sau khi người dùng duyệt, gửi `{"confirm":true,"confirmation_token":"<token từ preview>"}` trong 5 phút. Không ghi log token vì token có chứa dữ liệu giao dịch.
 
-**Branch 8C, chưa deploy:** HTTP preview ảnh nhận `image_base64` hoặc `image_url` là data URI; URL ảnh từ xa bị từ chối với `IMAGE_BASE64_REQUIRED`, nên client cũ phải chuyển sang gửi bytes. Với `push_telegram: true`, dùng `image_base64`; ảnh giống hệt về bytes chia sẻ key chống trùng với Telegram, nhưng ảnh crop/nén lại không được bảo đảm. Preview/token đã cấp trước deploy vẫn có thể được xác nhận đến khi hết hạn 5 phút.
+**8C đã deploy, E2E ảnh thật chờ 8D:** HTTP preview ảnh nhận `image_base64` hoặc `image_url` là data URI; URL ảnh từ xa bị từ chối với `IMAGE_BASE64_REQUIRED`, nên client cũ phải chuyển sang gửi bytes. Với `push_telegram: true`, dùng `image_base64`; ảnh giống hệt về bytes chia sẻ key chống trùng với Telegram, nhưng ảnh crop/nén lại không được bảo đảm. Preview/token đã cấp trước deploy vẫn có thể được xác nhận đến khi hết hạn 5 phút.
 
 ### Bước 1: Đăng nhập & Deploy lên Cloudflare (Chỉ 2 phút trên Mac)
 Mở Terminal tại thư mục dự án và chạy:

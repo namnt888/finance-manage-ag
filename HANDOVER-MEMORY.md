@@ -4,7 +4,7 @@ project: finance-manage-ag
 updated_at: 2026-12-01
 db_migration_commit: d82a8cd
 db_backend: turso
-production_bridge_build: 9c1428088c5143bf463dfc0f5aac3ae36fb61a38
+production_bridge_build: 221f9fa729ac9a81ca0a1affd21b64ba81ea82c1
 ---
 
 # 🧠 HANDOVER MEMORY & REPOSITORY SUMMARY (`finance-manage-ag`)
@@ -15,7 +15,7 @@ Tài liệu onboarding hiện hành cho kiến trúc Zero-Code / Agent-First Fin
 
 Đọc theo thứ tự trước khi sửa code hoặc vận hành:
 
-1. **Mục 10 bên dưới** — trạng thái Phase 5D recovery, blockers và bằng chứng mới nhất.
+1. **Mục 10 và 12 bên dưới** — Phase 5D recovery và trạng thái Sprint 8 mới nhất.
 2. [README.md](README.md) — kiến trúc Turso/libSQL, Worker Bridge, Obsidian/Web UI và CLI.
 2. [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md) — invariant Zero-Code, ledger, token và xác nhận admin.
 3. [ARCHITECTURE.md](ARCHITECTURE.md) — dùng phần **Current Production Architecture** ở đầu làm source of truth; các phần sau là historical RFC.
@@ -213,4 +213,11 @@ Các tool diagnostics/admin bổ sung:
 ```text
 Tiếp tục Sprint 8 từ Phase 8C, không làm lại 8A/8B/8Y. Đọc AGENTS.md, CLAUDE.md, HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và release status trong PHASE-8Y-YIELD-POCKETS.md. Bridge production build 162e32792fb296ea4e488a821f0b4f780c72d0f2, Turso primary không fallback, 47 tools/fingerprint fnv1a-729ebfd6; kiểm tra lại trước khi kết luận. 8Y đã merge/deploy và apply 30 cặp trong phạm vi được duyệt; ba sự kiện lịch sử deferred giữ nguyên, không chạy lại migration. Tạo branch từ main; làm balance_snapshot read-only với own/family semantics, diff deterministic/evidence hẹp và stable image idempotency. Không ghi ledger/audit/Sheet/Balance Adjustment từ ảnh số dư; draft riêng vẫn cần preview/approval. Verify architecture, idempotency/expiry/no-write tests, PR/deploy và build ID; 8D E2E làm sau 8C. MBB/VIB engine/templates đã có, không rebuild.
 ```
+
+## 12. Handover 2026-12-01 — 8C deployed, 8D underway
+
+- User duyệt merge [#67](https://github.com/namnt888/finance-manage-ag/pull/67); [deploy run](https://github.com/namnt888/finance-manage-ag/actions/runs/46660311862) xác nhận build `221f9fa729ac9a81ca0a1affd21b64ba81ea82c1`, Turso primary không fallback, 47 tools/fingerprint `fnv1a-729ebfd6`. Hai bước migration optional đều skipped.
+- 8C: ảnh số dư chỉ đối soát read-only, own/family không đoán; lệch có evidence và draft riêng cần approval. Chống trùng bằng hash bytes sau decode, không bảo đảm ảnh crop/nén lại. HTTP từ chối URL ảnh từ xa; `push_telegram` nhận `image_base64`.
+- E2E ảnh thực trên production và share target trên điện thoại chưa xác minh; không tự ghi giao dịch thật để test. Phase 8Y giữ ba ngoại lệ deferred, không apply lại migration.
+- Bộ upload Gemini: [master 8 file](skills/finance-os-gemini-upload/SKILL.md), tạo từ 17 nguồn bằng `python3 scripts/build_gemini_upload.py`; upload cả bộ vào cùng Gem và chỉ `@` master. MBB/VIB template/engine đã có, không rebuild.
 

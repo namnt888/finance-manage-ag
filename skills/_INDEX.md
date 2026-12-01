@@ -2,7 +2,9 @@
 
 17 skill nghiệp vụ được phân nhóm tại `skills/<domain>/<skill-name>/SKILL.md`: tên nghiệp vụ nằm ở folder, file luôn có tên chính xác **`SKILL.md`** để upload Gemini.
 
-**Gemini — một điểm vào cho mỗi chat:** Upload sẵn [SKILL.md tổng](SKILL.md) và cả 17 file bên dưới vào Knowledge của cùng Gem. Khi mở chat, chỉ `@` master (`name: finance-manage-ag`); master chọn và đọc skill theo trường `name` duy nhất (chính là tên folder, ví dụ `name: yield-interest`), không yêu cầu `@` tất cả file một lần.
+**Upload tối đa 10 file:** dùng [bộ Gemini 8 file](finance-os-gemini-upload/SKILL.md), gồm master và 7 bundle theo domain; upload cả 8 vào cùng Gem và chỉ `@` master `name: finance-os-gemini-upload`. Tạo lại sau khi sửa nguồn bằng `python3 scripts/build_gemini_upload.py`; kiểm tra drift bằng `python3 scripts/build_gemini_upload.py --check`. Không trộn bộ này với bộ legacy bên dưới.
+
+**Bộ legacy 18 file:** Upload sẵn [SKILL.md tổng](SKILL.md) và cả 17 file bên dưới vào Knowledge của cùng Gem. Khi mở chat, chỉ `@` master (`name: finance-manage-ag`); master chọn và đọc skill theo trường `name` duy nhất (chính là tên folder, ví dụ `name: yield-interest`), không yêu cầu `@` tất cả file một lần.
 
 Tên hiển thị Gemini có thể tự đổi vì mọi file đều tên `SKILL.md`; selector `name` bên trong nội dung vẫn giữ nguyên. [Routing registry của master](SKILL.md#3-domain-routing-registry) bao phủ đủ 17 skill, gồm Auto-Pay, research và testing. Khi cập nhật, thay đúng skill trong Knowledge và bỏ bản cũ; sửa repo không tự đồng bộ sang Gemini.
 
@@ -14,7 +16,7 @@ Link không tự attach/nạp file. Chat chỉ truy cập được skill nếu n
 | Skill | Mục đích | Trigger / CLI |
 |---|---|---|
 | [submit-txn/SKILL.md](transactions/submit-txn/SKILL.md) | Ghi giao dịch thu/chi/chuyển khoản chuẩn hoá, bắt buộc `category_id` & trả UUID receipt | `/submit` · `neon_cli.py submit-txn` / `submit-batch` |
-| [samsung-image-to-txn/SKILL.md](transactions/samsung-image-to-txn/SKILL.md) | OCR ảnh bill/chuyển khoản đa ngân hàng qua Vision Router; live STK match + Telegram draft (không ghi trước ✅). 8C balance reconciliation còn tiếp | `/image-txn` · Telegram Bot · `neon_cli.py submit-txn` |
+| [samsung-image-to-txn/SKILL.md](transactions/samsung-image-to-txn/SKILL.md) | OCR ảnh, Telegram draft và 8C đối soát số dư read-only đã deploy; E2E ảnh thật chờ 8D | `/image-txn` · Telegram Bot · `neon_cli.py submit-txn` |
 | [refund-flow/SKILL.md](transactions/refund-flow/SKILL.md) | Ghi nhận & đối soát hoàn tiền (`Refund` / chờ hoàn) | `/refund` · `neon_cli.py submit-txn` |
 
 ## 2. Ngân Hàng, Lương & Dịch Vụ (`banking/`)

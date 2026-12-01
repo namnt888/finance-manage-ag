@@ -5,6 +5,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
+> **Gemini upload ≤10 file:** dùng bộ mới [finance-os-gemini-upload/SKILL.md](finance-os-gemini-upload/SKILL.md) gồm 1 master + 7 bundle. File này vẫn là master cho bộ legacy 18 file; không trộn hai bộ trong cùng Gem.
+
 > **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 17 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.
 
 ## 0. Skill Router — Đọc Trước Khi Thực Hiện
@@ -158,4 +160,4 @@ Mỗi selector dưới đây khớp chính xác trường `name` trong một ski
 | `/wealth`, `/gold`, vàng/quỹ/tài sản | `name: wealth-gold` | [wealth/wealth-gold/SKILL.md](wealth/wealth-gold/SKILL.md) |
 | `/e2e-test`, kiểm thử kết nối/quyền DB | `name: e2e-db-read-write` | [testing/e2e-db-read-write/SKILL.md](testing/e2e-db-read-write/SKILL.md) |
 
-Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C đang ở branch thử nghiệm, chưa live. Chỉ hash cùng bytes ảnh mới được bảo đảm chống trùng; ảnh crop/nén lại cần kiểm tra giao dịch cũ trước khi xác nhận.
+Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C đã deploy nhưng E2E ảnh thật còn chờ 8D. Chỉ hash cùng bytes ảnh mới được bảo đảm chống trùng; ảnh crop/nén lại cần kiểm tra giao dịch cũ trước khi xác nhận.

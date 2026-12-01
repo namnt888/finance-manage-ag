@@ -261,23 +261,55 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     params.push(`%${sourceFilter.toLowerCase()}%`);
     sourceClause = " AND LOWER(COALESCE(sb.name, '')) LIKE $2";
   }
+  const bankTag = String(options.bank || "").trim().toUpperCase();
+  const bankParam = `$${params.length + 1}`;
+  params.push(bankTag);
+  let exportProfile = null;
+  if (bankTag) {
+    const profileRows = await queryPrimary(
+      env,
+      `SELECT bank_type, profile_version, template_path, template_sha256, columns_json, note_template
+       FROM public.batch_export_profiles
+       WHERE bank_type = $1 AND is_active = TRUE
+       LIMIT 1`,
+      [bankTag],
+    );
+    if (!profileRows.length) {
+      return { status: "error", error: "BATCH_EXPORT_PROFILE_NOT_FOUND", bank: bankTag };
+    }
+    exportProfile = profileRows[0];
+  }
 
   const rows = await queryPrimary(
     env,
-    `SELECT
+    `WITH latest_destination AS (
+       SELECT bi.target_account_id, bi.cleared_account_id,
+              ROW_NUMBER() OVER (PARTITION BY bi.target_account_id ORDER BY bi.created_at DESC, bi.id DESC) AS rn
+       FROM public.batch_items bi
+       WHERE bi.target_account_id IS NOT NULL
+     )
+     SELECT
        c.cluster_name,
        c.status AS cycle_status,
        c.payment_due_day,
        COALESCE(sb.name, '') AS source_bank_name,
        card.name AS card_name,
-       COALESCE(NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
-       COALESCE(card.bank_receive, '') AS bank_name,
+       COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
+       COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''), NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
+       COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_code,
+       COALESCE(export_map.display_name, bm.mbb_name, bm.short_name, COALESCE(dest.bank_receive, card.bank_receive, '')) AS mapped_bank_name,
        i.statement_amount AS amount,
        i.status AS item_status,
        COALESCE(i.bank_out_txn_id, i.card_in_txn_id, '') AS txn_uuid
      FROM public.card_autopay_items i
      JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
      JOIN public.accounts card ON card.id = i.card_account_id
+     LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
+     LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
+     LEFT JOIN public.bank_mappings bm ON bm.bank_code = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+     LEFT JOIN public.batch_export_bank_mappings export_map
+       ON export_map.export_bank_type = ${bankParam}
+      AND export_map.bank_code = bm.bank_code
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
        AND i.statement_amount > 0${sourceClause}
@@ -295,16 +327,21 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cluster_name: r.cluster_name || "",
       source_bank_name: r.source_bank_name || "",
       card_name: r.card_name || "",
+      receiver_name: r.receiver_name || "",
       account_number: r.account_number || "",
-      bank_name: r.bank_name || "",
+      bank_name: r.bank_code || "",
+      mapped_bank_name: r.mapped_bank_name || "",
       amount: Math.round(Number(r.amount || 0)),
-      memo: `Thanh toan the ${r.card_name || ""} ky ${month}`.trim(),
+      memo: formatBatchNote(exportProfile?.note_template, {
+        bank_type: bankTag,
+        cycle_month: month,
+        card_name: r.card_name || "",
+      }),
       status: sheetStatus,
       txn_uuid: r.txn_uuid || "",
     };
   });
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
-  const bankTag = String(options.bank || "").trim().toUpperCase();
   const targetTab = String(options.target_sheet_tab || (bankTag ? `${bankTag}_${month}` : `Batch_${month}`));
   const gasTimeoutMs = gasSyncTimeoutMs(env);
 
@@ -320,7 +357,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           cycle_tag: month,
           target_sheet_tab: targetTab,
           target_tab: targetTab,
+          export_bank: bankTag,
           total_amount: totalAmount,
+          export_profile: exportProfile,
           records,
         },
       }),
@@ -363,5 +402,11 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_BATCH_SYNC_FAILED",
     };
   }
+}
+
+function formatBatchNote(template, values) {
+  const raw = String(template || "").trim();
+  if (!raw) return `Batch ${values.cycle_month || ""} ${values.card_name || ""}`.trim();
+  return raw.replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(values, key) ? String(values[key]) : match);
 }
 

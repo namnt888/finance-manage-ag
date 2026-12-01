@@ -125,5 +125,14 @@ Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` c
 3. **Agent thực thi:**
    - Chạy `python3 scripts/batch_xlsx.py inspect batches/templates/tcb.xlsx`
    - Đọc kết quả tự động nhận diện Header Row, Start Row, Style ID của từng cột và danh sách tên ngân hàng trong sheet phụ.
-   - Lưu cấu hình vào `batch_settings.export_config` trên Live DB (Turso) và thêm block YAML vào `_TEMPLATE_SCHEMAS.md`.
+   - Lưu profile version/checksum/config cột vào `batch_export_profiles` bằng migration; không lưu binary `.xlsx` trong DB. Thêm block YAML vào `_TEMPLATE_SCHEMAS.md`.
+   - Tạo/cập nhật mapping tên ngân hàng theo chính tên dropdown của template. Chạy `python3 scripts/batch_xlsx.py validate-profiles` trước deploy.
    - Từ thời điểm đó, lệnh `/batch TCB` hoạt động tự động 100% như MBB và VIB!
+
+## 4. Parity giữa Sheet, Local và Bank Upload
+
+1. Repo giữ template gốc `.xlsx`; profile Turso lưu SHA-256 và schema cột.
+2. `BATCH_SYNC` tạo tab theo `BANK_YYYY-MM` bằng cùng thứ tự/header profile để người dùng review.
+3. File upload ngân hàng được `batch_xlsx.py` clone từ template gốc; Sheet không phải nguồn file.
+4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Job fail nếu data/profile thay đổi.
+5. Khi GAS URL/spreadsheet được cung cấp, chỉ cập nhật `BATCH_SHEET_GAS_URL` hoặc `deploy_configs(type='batch_sync')`; không hardcode trong code.

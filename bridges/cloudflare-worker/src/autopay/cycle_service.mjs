@@ -142,6 +142,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     if (!parsed.success) throw new PublicError(`VALIDATION_ERROR: ${formatZodIssues(parsed.error)}`);
     const input = parsed.data;
     const cycleMonth = input.due_date?.slice(0, 7) || input.cycle_month || getVnDateParts().cycleMonth;
+    const exportBank = String(input.export_bank || input.batch_bank || "").trim().toUpperCase() || null;
     const clusters = await resolver.discoverCardClusters(env, cycleMonth);
 
     const rootCardName = String(input.account_name || input.card_name || "").trim();
@@ -247,6 +248,8 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
         bank_own_balance: matchedCluster.bank_own_balance,
         exact_shortfall: exactShortfall,
         rounded_shortfall: roundedShortfall,
+        ...(exportBank ? { export_plan: { bank: exportBank, cycle_month: cycleMonth, status: "after_confirm" } } : {}),
+        ...(exportBank ? { export_plan: { bank: exportBank, cycle_month: cycleMonth, status: "queued" } } : {}),
         items: fullClusterItems,
         warning: "No data changed. Review items (all cluster cards included), then repeat with confirm=true.",
       };
