@@ -2,7 +2,11 @@
 
 17 skill nghiệp vụ được phân nhóm tại `skills/<domain>/<skill-name>/SKILL.md`: tên nghiệp vụ nằm ở folder, file luôn có tên chính xác **`SKILL.md`** để upload Gemini.
 
-Chọn file `SKILL.md` trong folder nghiệp vụ bên dưới, hoặc [SKILL.md tổng](SKILL.md) nếu muốn một file tổng hợp. Link không tự nạp nội dung skill khác vào Gemini; giữ bản tổng để tra các quy tắc chung (preview/approval, UUID, idempotency, secrets).
+**Gemini — một điểm vào cho mỗi chat:** Upload sẵn [SKILL.md tổng](SKILL.md) và cả 17 file bên dưới vào Knowledge của cùng Gem. Khi mở chat, chỉ `@` master (`name: finance-manage-ag`); master chọn và đọc skill theo trường `name` duy nhất (chính là tên folder, ví dụ `name: yield-interest`), không yêu cầu `@` tất cả file một lần.
+
+Tên hiển thị Gemini có thể tự đổi vì mọi file đều tên `SKILL.md`; selector `name` bên trong nội dung vẫn giữ nguyên. [Routing registry của master](SKILL.md#3-domain-routing-registry) bao phủ đủ 17 skill, gồm Auto-Pay, research và testing. Khi cập nhật, thay đúng skill trong Knowledge và bỏ bản cũ; sửa repo không tự đồng bộ sang Gemini.
+
+Link không tự attach/nạp file. Chat chỉ truy cập được skill nếu nguồn Knowledge/file thực sự được cấp cho nó; upload ở chat khác không đảm bảo khả dụng. Nếu thiếu/mơ hồ một skill, chỉ bổ sung/thay thế skill đó, không cần `@` lại cả bộ. Các quy tắc chung (preview/approval, UUID, idempotency, secrets) của master luôn áp dụng.
 
 ---
 

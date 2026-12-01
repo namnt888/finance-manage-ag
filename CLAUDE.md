@@ -18,7 +18,8 @@
   - `skills/reports/`: `monthly-report/SKILL.md`, `reconcile-statement/SKILL.md`, `research-analytics/SKILL.md`
   - `skills/wealth/`: `wealth-gold/SKILL.md`
   - `skills/testing/`: `e2e-db-read-write/SKILL.md` *(bộ test E2E nhiều Pha kiểm tra kết nối dùng chung Turso & full quyền read/write)*
-- File tổng [skills/SKILL.md](skills/SKILL.md) vẫn giữ cho một lần upload; [skills/_INDEX.md](skills/_INDEX.md) liệt kê đủ 17 skill để chọn file theo nghiệp vụ.
+- File tổng [skills/SKILL.md](skills/SKILL.md) là router duy nhất cần `@` mỗi chat Gemini; upload sẵn master + 17 skill vào Knowledge của cùng Gem. Router tìm skill bằng trường `name` duy nhất, không dựa vào tên `SKILL.md` trùng nhau hay yêu cầu `@` toàn bộ.
+- [skills/_INDEX.md](skills/_INDEX.md) liệt kê đủ 17 skill. Link không tự nạp tài liệu; khi cập nhật phải thay đúng file Knowledge, bỏ bản cũ và giữ `name`. Nếu một skill không truy cập được, chỉ yêu cầu bổ sung skill đó.
 
 ## 🔒 Quy Tắc Chống Bịa, Chống Lặp & Fast-Path
 1. Khi reconnect MCP, gọi `get_finance_health`/`ping` để xác nhận backend/tool list (**47 tools** trên legacy connector tại lần kiểm tra gần nhất; xác minh deployment thực tế) và `get_finance_database_status` để biết DB thực tế phục vụ. Với Gemini ưu tiên `/mcp/read` (`finance_read`) và `/mcp/write` (`finance_write`), mỗi connector chỉ 1 action. Research/analytics/audit: xem [skills/reports/research-analytics/SKILL.md](skills/reports/research-analytics/SKILL.md); retry write sau timeout phải dùng lại cùng `idempotency_key`. Trước khi submit giao dịch, gọi **1 lần** `get_finance_context` (MCP) hoặc `python3 scripts/neon_cli.py context` (CLI) để lấy đủ `accounts`, `people`, `categories`, `shops`.

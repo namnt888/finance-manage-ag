@@ -5,7 +5,17 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
-> **Gemini upload:** Đây là master file tổng. Mỗi skill chi tiết nằm ở `skills/<domain>/<skill-name>/SKILL.md`, giữ nguyên tên `SKILL.md` khi upload. Xem [danh mục 17 skill](_INDEX.md) để chọn đúng folder; liên kết không tự nạp file khác vào Gemini.
+> **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 17 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.
+
+## 0. Skill Router — Đọc Trước Khi Thực Hiện
+
+1. Xác định ý định và chọn skill trong bảng **Domain Routing Registry** ở mục 3. Tìm và đọc đầy đủ tài liệu đã upload bằng selector chính xác, ví dụ `name: yield-interest`. Tên hiển thị do Gemini tự đổi không phải định danh ổn định; không đoán file từ thứ tự upload hoặc hậu tố `(1)`, `(2)`.
+2. Khi đọc được skill phù hợp trong Knowledge, tự chuyển sang workflow đó; **không yêu cầu user `@` thêm từng skill**, không nạp cả 17 skill cho mọi câu hỏi. Chỉ đọc thêm skill liên quan khi tác vụ thực sự cần nhiều nghiệp vụ.
+3. Xác minh `name` của tài liệu khớp selector trước khi dùng. Áp dụng invariants/approval của master xuyên suốt; skill con không được bỏ qua chúng. Dùng lại context/health đã lấy trong cùng lượt, không lặp ping/context/Sheet sync chỉ vì đổi skill.
+4. Link repo trong bảng là đường dẫn tham chiếu, **không tự attach hay tải nội dung vào Gemini**. File chỉ upload ở chat khác không mặc nhiên khả dụng. Nếu không truy xuất được nội dung skill cần thiết, hoặc có nhiều bản khác nhau mà chưa xác định được bản hiện hành, báo đúng skill còn thiếu/mơ hồ và chỉ yêu cầu bổ sung/thay thế tài liệu đó; không bịa rằng đã đọc hay thực hiện workflow chuyên biệt.
+5. Upload Knowledge là bước thiết lập một lần; mỗi chat sau chỉ `@` master nếu cùng nguồn Knowledge còn truy cập được. Khi cập nhật repo, thay bản skill tương ứng trong Knowledge và bỏ bản cũ; giữ nguyên trường `name`. Master không tự đồng bộ file mới từ GitHub và không biết tên hiển thị riêng do Gemini gán.
+
+Ví dụ: hỏi rút hũ → tìm `name: yield-interest`; hỏi đối soát sao kê → `name: reconcile-statement`; hỏi xuất MBB/VIB → `name: batch-transfer`. Đây là định tuyến tài liệu, không phải lệnh MCP hay quyền ghi DB.
 
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
@@ -42,7 +52,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Preview write first; top-level `confirm=true` only after explicit approval.
    - Submit/batch writes are strict dry-run by default. Omitted/false `confirm` returns `confirmation_required` and must not be treated as a saved transaction.
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
-   - Bank ↔ Yield: preview one `transfer` / `Internal Transfer` with source and target; it produces two reciprocal legs. A real external expense is separate; never add a compensating income. See the standalone Yield workflow below. If MCP exceeds 10 seconds, stop; never retry the write using a new key.
+   - Bank ↔ Yield: preview one `transfer` / `Internal Transfer` with source and target; it produces two reciprocal legs. A real external expense is separate; never add a compensating income. Read the routed `yield-interest` skill and the Yield safety summary below. If MCP exceeds 10 seconds, stop; never retry the write using a new key.
 8. **Obsidian & Volunteer Cashback:**
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
    - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
@@ -107,9 +117,9 @@ The operation names below are payload names inside `finance_read.operations[].na
 - Google Sheets is a projection. Never write cells directly; submit to Turso first and then call `sync_person_sheet` once for the person/cycle.
 - Direct formatting/formula changes belong in `scripts/sheet-sync/Code.js`, not Gemini.
 
-### Yield Pockets — Standalone Gemini Workflow
+### Yield Pockets — Safety Summary (`name: yield-interest`)
 
-This section is self-contained for a one-file Gemini upload. A Yield pocket keeps its own ledger account and `parent_id`; `is_yield_pocket=true` is derived from a bank/savings child. `type: yield_pocket` in Markdown is vault metadata, not a DB transaction/account enum to submit.
+These baseline safeguards supplement, not replace, the full `yield-interest` document selected by the router. A Yield pocket keeps its own ledger account and `parent_id`; `is_yield_pocket=true` is derived from a bank/savings child. `type: yield_pocket` in Markdown is vault metadata, not a DB transaction/account enum to submit.
 
 1. Reconnect read-only with `get_finance_health` and `get_finance_database_status`; if fallback is active, report stale-read mode and do not write. Use context once for exact source/target/category names. Read balances with a narrowly filtered `get_finance_snapshot`; never sum balances yourself.
 2. Deposit or withdraw with **one** `submit_finance_transaction` operation: `type=transfer`, `category_name=Internal Transfer`, actual source `account_name`, actual destination `target_account_name`, positive `amount`, `occurred_at`, and one stable `idempotency_key`. Preview with top-level `confirm=false`, show source/destination and the two planned ledger legs, then confirm the same payload/key only after approval. Do not send the two stored legs yourself.
@@ -124,16 +134,28 @@ Pages (authenticated Online viewer or Obsidian vault): [Yield overview](../dashb
 
 ---
 
-## 3. Domain Workflows (`skills/<domain>/<skill-name>/SKILL.md`)
-- **Transactions (`skills/transactions/`):**
-  - `submit-txn/SKILL.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
-  - `samsung-image-to-txn/SKILL.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Complete Phase 8Y migration/verification before 8C balance reconciliation; never write from a `balance_snapshot`.
-  - `refund-flow/SKILL.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
-- **Banking (`skills/banking/`):**
-  - `salary-flow/SKILL.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
-  - `services-cron/SKILL.md` (`Vcb Digi` `0441000804422`): Automated 100% via GitHub Actions (`services-autopay.yml` daily 07:10 VN for `Vcb Salad -> Vcb Digi` + `Bills & Utilities`; `services-member-split.yml` 1st monthly 07:15 VN for `run-services-cron --execute` + Sheet sync).
-  - `batch-transfer/SKILL.md`: MBB/VIB batch Excel export (`scripts/batch_xlsx.py`).
-  - `yield-interest/SKILL.md`: Yield Pockets (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`).
-- **Debt (`skills/debt/`):** `repay-debt/SKILL.md`, `debt-rollover/SKILL.md`.
-- **Cards (`skills/cards/`):** `card-advisor/SKILL.md`, `card-rule-fetcher/SKILL.md`.
-- **Reports & Wealth (`skills/reports/`, `skills/wealth/`):** `monthly-report/SKILL.md`, `reconcile-statement/SKILL.md`, `wealth-gold/SKILL.md`.
+## 3. Domain Routing Registry
+
+Mỗi selector dưới đây khớp chính xác trường `name` trong một skill đã upload. Dùng selector để tìm nội dung trong Knowledge; cột file repo dùng để kiểm tra/cập nhật đúng bản, không phải yêu cầu user `@` lại.
+
+| Ý định / trigger | Selector tài liệu duy nhất | File nguồn trong repo |
+|---|---|---|
+| `/submit`, thu/chi/chuyển khoản, cho mượn | `name: submit-txn` | [transactions/submit-txn/SKILL.md](transactions/submit-txn/SKILL.md) |
+| `/image-txn`, ảnh bank/VietQR, OCR giao dịch | `name: samsung-image-to-txn` | [transactions/samsung-image-to-txn/SKILL.md](transactions/samsung-image-to-txn/SKILL.md) |
+| `/refund`, hoàn tiền/chờ hoàn | `name: refund-flow` | [transactions/refund-flow/SKILL.md](transactions/refund-flow/SKILL.md) |
+| `/salary`, Vcb Salad, nhận lương/trả VCB Visa | `name: salary-flow` | [banking/salary-flow/SKILL.md](banking/salary-flow/SKILL.md) |
+| `/services-cron`, Vcb Digi, dịch vụ monthly | `name: services-cron` | [banking/services-cron/SKILL.md](banking/services-cron/SKILL.md) |
+| `/batch`, xuất Excel MBB/VIB | `name: batch-transfer` | [banking/batch-transfer/SKILL.md](banking/batch-transfer/SKILL.md) |
+| `/autopay`, chu kỳ thanh toán cụm thẻ | `name: card-autopay-cycle` | [banking/card-autopay-cycle/SKILL.md](banking/card-autopay-cycle/SKILL.md) |
+| `/interest`, hũ sinh lời, nạp/rút Bank ↔ Yield | `name: yield-interest` | [banking/yield-interest/SKILL.md](banking/yield-interest/SKILL.md) |
+| `/repay`, thu/tất toán nợ theo người/kỳ | `name: repay-debt` | [debt/repay-debt/SKILL.md](debt/repay-debt/SKILL.md) |
+| `/rollover`, chuyển kỳ công nợ | `name: debt-rollover` | [debt/debt-rollover/SKILL.md](debt/debt-rollover/SKILL.md) |
+| `/advisor`, chọn thẻ, cashback/min-spend/cap | `name: card-advisor` | [cards/card-advisor/SKILL.md](cards/card-advisor/SKILL.md) |
+| `/card-rule`, tra/cập nhật quy tắc thẻ | `name: card-rule-fetcher` | [cards/card-rule-fetcher/SKILL.md](cards/card-rule-fetcher/SKILL.md) |
+| `/report`, báo cáo tài chính tháng | `name: monthly-report` | [reports/monthly-report/SKILL.md](reports/monthly-report/SKILL.md) |
+| `/reconcile`, đối soát sao kê | `name: reconcile-statement` | [reports/reconcile-statement/SKILL.md](reports/reconcile-statement/SKILL.md) |
+| `/research`, analytics/audit/lịch sử, tra cứu DB read-only | `name: research-analytics` | [reports/research-analytics/SKILL.md](reports/research-analytics/SKILL.md) |
+| `/wealth`, `/gold`, vàng/quỹ/tài sản | `name: wealth-gold` | [wealth/wealth-gold/SKILL.md](wealth/wealth-gold/SKILL.md) |
+| `/e2e-test`, kiểm thử kết nối/quyền DB | `name: e2e-db-read-write` | [testing/e2e-db-read-write/SKILL.md](testing/e2e-db-read-write/SKILL.md) |
+
+Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C chỉ bắt đầu sau 8Y.
