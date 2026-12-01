@@ -143,6 +143,11 @@ class BatchXlsxTursoTest(unittest.TestCase):
                             cell = sheet.find(f".//m:c[@r='{column}{first_row}']/m:v", ns)
                             self.assertIsNotNone(cell)
                             self.assertEqual(int(cell.text), expected)
+            con.execute(
+                "INSERT INTO transactions (id, account_id, type, amount, status, occurred_at) VALUES (?, ?, 'income', ?, 'posted', ?)",
+                ("manual-repay", "c-tcb", 15000000, "2026-12-02T10:00:00+07:00"),
+            )
+            self.assertEqual(batch_xlsx.fetch_autopay_items("2026-12", source_bank="VIB"), [])
 
     def test_batch_profile_checksum_and_zero_amount_filtering(self):
         con = sqlite3.connect(":memory:")

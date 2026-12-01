@@ -44,7 +44,7 @@ function createBatchFixture() {
 }
 
 test("POST /api/batch-export validates token/args, computes live total_amount and dispatches GitHub workflow", async () => {
-  const { env } = createBatchFixture();
+  const { db, env } = createBatchFixture();
   const dispatched = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
@@ -78,6 +78,18 @@ test("POST /api/batch-export validates token/args, computes live total_amount an
     assert.equal(dispatched[0].body.inputs.cycle_month, "2026-12");
     assert.equal(dispatched[0].body.inputs.profile_version, "1");
     assert.match(dispatched[0].body.inputs.batch_fingerprint, /^[0-9a-f]{64}$/);
+
+    db.exec(`INSERT INTO transactions (id, account_id, type, amount, status, occurred_at)
+      VALUES ('manual-repay-tcb', 'c-tcb', 'income', 8608133, 'posted', '2026-12-02T10:00:00+07:00')`);
+    const afterManualPayment = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ bank: "VIB", cycle_month: "2026-12", send_telegram: true }),
+    }), env);
+    assert.equal(afterManualPayment.status, 202);
+    const afterBody = await afterManualPayment.json();
+    assert.equal(afterBody.item_count, 1);
+    assert.equal(afterBody.total_amount, 11292125);
   } finally {
     globalThis.fetch = origFetch;
   }

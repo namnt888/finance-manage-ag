@@ -410,7 +410,18 @@ def fetch_autopay_items(cycle_month, source_bank=None):
         LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
         LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
         LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
-        WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'{bank_clause}
+        WHERE c.cycle_month = $1
+          AND i.statement_amount > 0
+          AND i.status != 'paid'
+          AND (
+            SELECT COALESCE(SUM(t.amount), 0)
+            FROM public.transactions t
+            WHERE t.account_id = i.card_account_id
+              AND t.status = 'posted'
+              AND t.type = 'income'
+              AND substr(t.occurred_at, 1, 7) = c.cycle_month
+          ) < i.statement_amount
+          {bank_clause}
         ORDER BY c.payment_due_day ASC, card.name ASC
         """,
         params,
@@ -473,6 +484,8 @@ def fetch_batch_items_from_neon(batch_id=None, bank_type=None):
         FROM public.batch_items bi
         LEFT JOIN public.accounts a ON a.id = bi.target_account_id
         WHERE bi.batch_id = $1
+          AND bi.amount > 0
+          AND LOWER(COALESCE(bi.status, 'pending')) NOT IN ('paid', 'confirmed', 'completed', 'cancelled')
         ORDER BY bi.created_at ASC, bi.id ASC
         """,
         [batch_id],
