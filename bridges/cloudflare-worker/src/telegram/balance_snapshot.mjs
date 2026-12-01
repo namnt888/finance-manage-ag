@@ -65,7 +65,7 @@ export async function reconcileBalanceSnapshot(env, { parsed, catalog, text, rea
   if (evidence.recent.length) lines.push(`• Gần nhất${evidence.checkpointAt ? " sau checkpoint" : ""}: ${summarize(evidence.recent)}`);
   if (evidence.pending.length) lines.push(`• Pending: ${summarize(evidence.pending)}`);
   if (evidence.matching.length) lines.push(`• Cùng số tiền trong 7 ngày: ${summarize(evidence.matching)}`);
-  lines.push("_Chưa xác định nguyên nhân; Live DB không thay đổi._");
+  lines.push("_Chưa xác định nguyên nhân; kiểm tra cashback, phí hoặc lãi chưa ghi. Live DB không thay đổi._");
   const id = crypto.randomUUID();
   return {
     text: lines.join("\n"),

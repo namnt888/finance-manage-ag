@@ -158,4 +158,4 @@ Mỗi selector dưới đây khớp chính xác trường `name` trong một ski
 | `/wealth`, `/gold`, vàng/quỹ/tài sản | `name: wealth-gold` | [wealth/wealth-gold/SKILL.md](wealth/wealth-gold/SKILL.md) |
 | `/e2e-test`, kiểm thử kết nối/quyền DB | `name: e2e-db-read-write` | [testing/e2e-db-read-write/SKILL.md](testing/e2e-db-read-write/SKILL.md) |
 
-Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C chỉ bắt đầu sau 8Y.
+Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C đang ở branch thử nghiệm, chưa live. Chỉ hash cùng bytes ảnh mới được bảo đảm chống trùng; ảnh crop/nén lại cần kiểm tra giao dịch cũ trước khi xác nhận.
