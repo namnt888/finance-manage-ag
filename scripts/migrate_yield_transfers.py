@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Review and normalize strongly identified legacy yield transfers in a local SQLite database."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+from uuid import uuid4
+
+
+MARKER = re.compile(r"\[txn:([0-9a-fA-F-]{36})\]$")
+SUFFIXES = (":yield-out", ":yield-in")
+
+
+def row_digest(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def file_digest(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def balances(db):
+    rows = db.execute(
+        "SELECT account_id, own_balance, available_balance FROM v_account_available_balance ORDER BY account_id"
+    ).fetchall()
+    return {row["account_id"]: {"own": row["own_balance"], "family": row["available_balance"]} for row in rows}
+
+
+def load_plan(db):
+    rows = [dict(row) for row in db.execute(
+        """SELECT t.*, a.parent_id, c.name AS category_name
+           FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
+           LEFT JOIN categories c ON c.id=t.category_id
+           WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
+              OR (t.from_account_id IS NULL AND (t.notes LIKE 'Rút % -> %' OR t.notes LIKE 'Từ % chuyển sang%'))"""
+    )]
+    grouped = {}
+    for row in rows:
+        key = row["idempotency_key"] or ""
+        match = MARKER.search(row["notes"] or "")
+        if not (key.endswith(SUFFIXES) or match):
+            grouped.setdefault("unmarked:" + row["id"], []).append(row)
+        else:
+            group = match.group(1).lower() if match else "unmarked:" + row["id"]
+            grouped.setdefault(group, []).append(row)
+    output = []
+    for root_id, legs in sorted(grouped.items()):
+        root = db.execute("SELECT * FROM transactions WHERE id=?", (root_id,)).fetchone()
+        root = dict(root) if root else None
+        out = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-out")]
+        incoming = [r for r in legs if (r["idempotency_key"] or "").endswith(":yield-in")]
+        reasons = []
+        if not root or len(legs) != 2 or len(out) != 1 or len(incoming) != 1:
+            reasons.append("ambiguous_group")
+        if root and (root["recon_status"] == "locked" or root["recon_checkpoint_id"]):
+            reasons.append("sealed_root")
+        if any(r["recon_status"] == "locked" or r["recon_checkpoint_id"] for r in legs):
+            reasons.append("sealed_leg")
+        new_key = None
+        if root and len(legs) == 2 and len(out) == 1 and len(incoming) == 1:
+            debit, credit = out[0], incoming[0]
+            key = root["idempotency_key"]
+            root_category = db.execute("SELECT name FROM categories WHERE id=?", (root["category_id"],)).fetchone()
+            if not root_category or root_category["name"].lower() == "internal transfer":
+                reasons.append("unverified_external_expense")
+            if not key or debit["idempotency_key"] != key + SUFFIXES[0] or credit["idempotency_key"] != key + SUFFIXES[1]:
+                reasons.append("unverified_keys")
+            if (debit["type"] != "expense" or credit["type"] != "income" or root["type"] != "expense"
+                    or debit["parent_id"] != credit["account_id"] or root["account_id"] != credit["account_id"]
+                    or debit["amount"] is None or debit["amount"] <= 0
+                    or debit["amount"] != credit["amount"] or root["amount"] != debit["amount"]
+                    or debit["occurred_at"] != credit["occurred_at"] or root["occurred_at"] != debit["occurred_at"]
+                    or any(r["status"] != "posted" or r["not_calculate_balance"] for r in (root, debit, credit))
+                    or any((r["category_name"] or "").lower() != "internal transfer" for r in (debit, credit))
+                    or debit["from_account_id"] is not None or credit["from_account_id"] is not None):
+                reasons.append("unexpected_topology")
+            nearby = db.execute(
+                """SELECT COUNT(*) FROM transactions WHERE amount=? AND occurred_at=?
+                   AND account_id IN (?,?) AND id NOT IN (?,?,?) AND status='posted'""",
+                (debit["amount"], debit["occurred_at"], debit["account_id"], credit["account_id"],
+                 root["id"], debit["id"], credit["id"]),
+            ).fetchone()[0]
+            if nearby:
+                reasons.append("ambiguous_same_time_amount")
+            new_key = "yield-migration:" + debit["id"]
+            if db.execute("SELECT 1 FROM transactions WHERE idempotency_key IN (?,?)", (new_key, new_key + ":paired")).fetchone():
+                reasons.append("key_collision")
+        entry = {
+            "root_id": root_id, "legacy_ids": [row["id"] for row in legs],
+            "classification": "blocked" if reasons else "normalize_pair_preserve_expense",
+            "blockers": reasons, "new_key": new_key,
+            "old_legs": [{k: row[k] for k in ("id", "account_id", "from_account_id", "type", "amount", "occurred_at", "idempotency_key")} for row in legs],
+            "root_expense_id": root["id"] if root else None,
+            "row_checksums": {row["id"]: row_digest(row) for row in legs},
+        }
+        if root:
+            entry["row_checksums"][root["id"]] = row_digest(root)
+        if not reasons:
+            entry["new_legs"] = [
+                {"id": out[0]["id"], "account_id": out[0]["account_id"], "from_account_id": incoming[0]["account_id"], "idempotency_key": new_key},
+                {"id": incoming[0]["id"], "account_id": incoming[0]["account_id"], "from_account_id": out[0]["account_id"], "idempotency_key": new_key + ":paired"},
+            ]
+        output.append(entry)
+    return output
+
+
+def row_snapshots(db, plan):
+    ids = sorted({item for group in plan for item in [group["root_expense_id"], *group["legacy_ids"]] if item})
+    return [dict(db.execute("SELECT * FROM transactions WHERE id=?", (item,)).fetchone()) for item in ids]
+
+
+def create_backup(db, directory):
+    path = directory / f"yield-backup-{uuid4()}.sqlite"
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    backup = sqlite3.connect(path)
+    try:
+        db.backup(backup)
+    finally:
+        backup.close()
+    return path, file_digest(path)
+
+
+def update_output(file, value):
+    file.seek(0)
+    json.dump(value, file, ensure_ascii=False, indent=2)
+    file.write("\n")
+    file.truncate()
+    file.flush()
+    os.fsync(file.fileno())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    parser.add_argument("--database", required=True, help="Local SQLite fixture/dev database path; remote databases are not supported")
+    parser.add_argument("--output", required=True, help="New report file, never overwritten")
+    parser.add_argument("--backup-dir", required=True, help="Existing private backup directory")
+    parser.add_argument("--confirm-local", action="store_true", help="Allow local SQLite apply; never targets Turso")
+    parser.add_argument("--reviewed-report", help="Previously reviewed dry-run report for this database")
+    args = parser.parse_args()
+    database = Path(args.database).resolve(strict=True)
+    backup_dir = Path(args.backup_dir).resolve(strict=True)
+    if not database.is_file() or not backup_dir.is_dir():
+        parser.error("database must be a local file and backup-dir an existing directory")
+    if args.apply and (not args.confirm_local or not args.reviewed_report):
+        parser.error("local apply requires --confirm-local and --reviewed-report; Turso is not supported")
+    if (args.confirm_local or args.reviewed_report) and not args.apply:
+        parser.error("--confirm-local and --reviewed-report require --apply")
+    commit = subprocess.run(
+        ["git", "-C", str(Path(__file__).resolve().parent.parent), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    script_sha256 = file_digest(Path(__file__).resolve())
+    reviewed = json.loads(Path(args.reviewed_report).read_text()) if args.reviewed_report else None
+    fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    output = os.fdopen(fd, "w", encoding="utf-8")
+    update_output(output, {"status": "in_progress", "message": "Check the database and backup before retrying."})
+    db = sqlite3.connect(f"{database.as_uri()}?mode={'rw' if args.apply else 'ro'}", uri=True)
+    db.row_factory = sqlite3.Row
+    backup_info = {"status": "not_created", "reason": "dry-run only", "directory": str(backup_dir)}
+    try:
+        if args.apply:
+            backup_path, checksum = create_backup(db, backup_dir)
+            backup_info = {"status": "created", "path": str(backup_path), "sha256": checksum}
+            update_output(output, {"status": "backup_created", "backup": backup_info, "message": "Check the database before retrying."})
+            backup = sqlite3.connect(f"{backup_path.as_uri()}?mode=ro", uri=True)
+            backup.row_factory = sqlite3.Row
+            try:
+                before = balances(backup)
+                plan = load_plan(backup)
+                snapshots = row_snapshots(backup, plan)
+            finally:
+                backup.close()
+            db.execute("BEGIN IMMEDIATE")
+            schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
+            row_count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+            if before != balances(db) or plan != load_plan(db) or snapshots != row_snapshots(db, plan):
+                raise ValueError("database changed after backup; no migration applied")
+            if (reviewed.get("mode") != "dry-run" or reviewed.get("commit") != commit
+                    or reviewed.get("database") != str(database) or reviewed.get("script_sha256") != script_sha256
+                    or reviewed.get("schema_version") != schema_version
+                    or reviewed.get("transaction_row_count") != row_count
+                    or reviewed.get("groups") != plan or reviewed.get("balances_before") != before):
+                raise ValueError("database differs from reviewed dry-run; no migration applied")
+        else:
+            db.execute("BEGIN")
+            before = balances(db)
+            plan = load_plan(db)
+            schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
+            row_count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+        if args.apply and any(group["blockers"] for group in plan):
+            raise ValueError("blocked groups require review; no migration applied")
+        if args.apply:
+            for group in plan:
+                for leg in group["new_legs"]:
+                    result = db.execute(
+                        "UPDATE transactions SET from_account_id=?, idempotency_key=? WHERE id=? AND COALESCE(recon_status,'unreconciled')<>'locked' AND recon_checkpoint_id IS NULL",
+                        (leg["from_account_id"], leg["idempotency_key"], leg["id"]),
+                    )
+                    if result.rowcount != 1:
+                        raise ValueError("migration row changed or became sealed; no migration applied")
+            after = balances(db)
+            if before != after:
+                raise ValueError("balance invariant failed; no migration applied")
+            remaining = load_plan(db)
+            if remaining:
+                raise ValueError("migration left unresolved groups; no migration applied")
+            db.commit()
+        else:
+            after = before
+            remaining = plan
+            db.rollback()
+    finally:
+        db.close()
+    report = {
+        "mode": "apply-local" if args.apply else "dry-run", "created_at": datetime.now(timezone.utc).isoformat(),
+        "commit": commit, "script_sha256": script_sha256, "database": str(database), "build": None, "schema_version": schema_version,
+        "transaction_row_count": row_count,
+        "backup": backup_info,
+        "balances_before": before,
+        "balances_after": after,
+        "projection_note": None if args.apply else "Metadata-only changes are proposed; post-apply balances are not verified.",
+        "groups": plan, "pending_count": sum(group["classification"] != "blocked" for group in remaining),
+        "blocked_count": sum(group["classification"] == "blocked" for group in remaining),
+        "apply_available": "local SQLite only",
+    }
+    try:
+        update_output(output, report)
+    except OSError as error:
+        if args.apply:
+            raise RuntimeError("local migration committed but report writing failed; inspect DB and backup before retrying") from error
+        raise
+    output.close()
+    print(json.dumps({"report": args.output, "pending_count": report["pending_count"], "blocked_count": report["blocked_count"], "apply_available": "local SQLite only"}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"migration failed: {error}", file=sys.stderr)
+        sys.exit(1)

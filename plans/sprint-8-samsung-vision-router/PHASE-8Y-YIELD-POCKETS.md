@@ -20,6 +20,7 @@
 
 ## Current State To Respect
 
+- Nhóm legacy phát sinh từ chi tiêu ngoài gồm **cặp rút hũ và một khoản chi thật riêng**; không được xóa khoản chi để ép cả nhóm còn hai dòng. Chuẩn hóa cặp chuyển khoản thành đúng hai leg, giữ UUID và khoản chi ngoài; nhóm không đủ chứng cứ phải blocked.
 - `accounts.parent_id` đã biểu diễn quan hệ hũ con; hiện code thường suy ra yield pocket từ account có `parent_id` và `type IN ('bank','savings')`.
 - Các account markdown yield hiện nằm trong `accounts/yield-pockets/` và mang frontmatter `type: yield_pocket` nhưng đây là UI/vault notation, chưa phải DB enum chuẩn.
 - `ledger/prepare.mjs` đang có legacy special case: submit `expense` vào account con có `parent_id` thì tự tạo helper legs `:yield-out` + `:yield-in`, sau đó còn tiếp tục chuẩn bị giao dịch gốc. Đây là vùng nguy cơ extra leg/counterparty sai.
@@ -27,6 +28,12 @@
 - `mutation_guard.mjs`, `delete.mjs`, `duplicate_guard.mjs`, `reviewed-mutations.test.mjs` đã có guard legacy markers `:yield-out`, `:yield-in`, `:paired`, notes `[txn:...]` và locked transaction policy. Migration phải giữ hoặc nâng cấp guard, không bỏ qua.
 - `get_finance_snapshot`, indexed reads, account summaries và dashboard đã aggregate family/pocket qua `parent_id`; không được làm `available_balance` tăng/giảm gấp đôi.
 - Reconciliation checkpoints/`sealed` là guard bắt buộc. Row đã khóa không được update/delete trước review + `override_lock=true` rõ ràng theo luồng hiện hữu.
+
+### Prototype local (chưa production-ready)
+
+- `scripts/migrate_yield_transfers.py` chỉ nhận file SQLite local và mới xử lý nhóm có marker UUID cùng cặp key `:yield-out`/`:yield-in` khớp root. Các marker thiếu hoặc không khớp, số liệu mơ hồ và giao dịch locked bị chặn; không xem danh sách này là kiểm kê đầy đủ dữ liệu production.
+- `--dry-run --database <fixture.sqlite> --output <new-report.json> --backup-dir <private-dir>` không sửa DB. Local apply cần `--apply --confirm-local --reviewed-report <new-report.json>` cùng các tham số database/output/backup-dir, sau khi xem report. Script tạo backup SQLite và kiểm tra checksum/snapshot trước khi đổi metadata liên kết; không xóa khoản chi.
+- **Chỉ dùng fixture/dev DB:** chưa hỗ trợ Turso, chưa kiểm tra parity mọi kiểu legacy, chưa có migration production, schema model, Worker, dashboard/skills hay kiểm thử E2E đầy đủ. Không dùng prototype để ghi dữ liệu tài chính thật hoặc coi Phase 8Y là hoàn tất.
 
 ## Batch Template Status (Already Exists; Do Not Rebuild)
 
