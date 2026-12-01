@@ -158,8 +158,8 @@ Các tool diagnostics/admin bổ sung:
 
 ### Production đã xác minh
 
-- Build production: `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` (`x-finance-build-id` từ MCP `initialize`), backend `turso`, connection `connected`.
-- Sprint 8 hiện production qua PR/merge `#56 → #60`; `main` tại merge `#60` (`9c14280`).
+- Build Bridge production: `162e32792fb296ea4e488a821f0b4f780c72d0f2` (`x-finance-build-id` từ live MCP sau apply), backend `turso`, không fallback. MCP giữ **47 tools**, fingerprint **`fnv1a-729ebfd6`**.
+- Sprint 8A/8B đã live qua `#56 → #60`; Phase 8Y được merge/deploy qua [#64](https://github.com/namnt888/finance-manage-ag/pull/64). Viewer private phát hành riêng qua [#65](https://github.com/namnt888/finance-manage-ag/pull/65), không đổi build Bridge khi chỉ deploy viewer/docs.
 - Vision Router: Cloudflare Workers AI trước, Gemini/OpenRouter/Mistral fallback; Cloudflare chậm hơn 7s thì hedge Gemini, tối đa 15s/provider và tổng 22s.
 - OCR hai bước trên Workers AI: Vision OCR → text model JSON. Đã xử lý Meta license `agree`, model retired, output dạng `response`/`choices`, Telegram `photo`/image `document`, retry tải file và Markdown escape.
 - Parser không hardcode layout một bank: đọc bill/noti/phiếu chuyển theo nhãn ý nghĩa. Số TK database không đưa vào prompt; STK thấy trong ảnh chỉ được đối chiếu deterministic trong Worker với Live DB `account_number`/`bank_number`.
@@ -167,11 +167,21 @@ Các tool diagnostics/admin bổ sung:
 - Phiếu chuyển khoản giữa tài khoản nội bộ: khớp duy nhất STK nguồn/nhận → auto suggest `Internal Transfer` (ví dụ `Vcb Salad → Vcb Digi`). Nếu mơ hồ → picker riêng nguồn/nhận + nút `🔄 Tài khoản khác` + `📋 Copy lệnh`; copy command không thay đổi pending approval hoặc Live DB.
 - CI deploy xanh sau sửa fixture date drift (`2026-11-29`); `bridge-upgrade` không còn bị ngày chạy làm vỡ production deploy.
 
+### Phase 8Y đã phát hành — đúng phạm vi được duyệt
+
+- Model dùng role tính từ `parent_id` + `bank/savings`, không đổi DB enum/schema; Bank ↔ Yield tạo đúng hai leg `Internal Transfer` reciprocal, không tạo expense/helper dư hoặc income bù. Chi thật bên ngoài là giao dịch riêng.
+- User đã duyệt merge và ghi production sau review riêng. Full SQL backup được khôi phục local: **23 bảng, 3 trigger**, schema/counts/integrity/FK và own/family balances khớp; backup, UUID manifest và receipts giữ private ngoài git.
+- Đã apply **29 nhóm chuẩn hóa trung tính số dư + 1 correction chỉ rút hũ ngày 21/11**: 30 cặp canonical, 61 row update, không insert/delete transaction row. Root dư được hủy mềm, giữ UUID/audit; correction dùng balance projection đã duyệt, không bỏ invariant.
+- Postcheck bằng DB: **0 pending**, một correction đã hoàn tất; kiểm tra trong transaction apply báo **0 malformed**. Live MCP xác nhận backend/build và balances; sealed rows và **3 sự kiện cũ deferred giữ nguyên/chưa đối soát**. Không gọi đây là hoàn tất toàn bộ đối soát lịch sử; không apply lại migration hay tự sửa ba ngoại lệ.
+- Viewer private đã deploy và smoke pass: thiếu auth trả 401 cho HTML/snapshot, có auth đọc được master Gemini và cả ba trang Yield. [Run phát hành viewer](https://github.com/namnt888/finance-manage-ag/actions/runs/46635124056). Không bật public Pages.
+- Đăng nhập [viewer](https://finance-manage-ag.namnt05.workers.dev/) trước, rồi mở [Yield overview](https://finance-manage-ag.namnt05.workers.dev/#dashboards/04-Yield-Pockets), [VPBank Premier](https://finance-manage-ag.namnt05.workers.dev/#accounts/yield-pockets/vpbank-premier), [MSB Saving](https://finance-manage-ag.namnt05.workers.dev/#accounts/yield-pockets/msb-saving), [Shinhan Premier](https://finance-manage-ag.namnt05.workers.dev/#accounts/yield-pockets/shinhan-premier). Số dư phải lấy Live DB; thống kê snapshot có giới hạn, không phải báo cáo lịch sử đầy đủ.
+- Gemini: [master](skills/SKILL.md) là file duy nhất cần `@` mỗi chat; master + **17** skill `skills/<domain>/<skill-name>/SKILL.md` phải được upload sẵn vào Knowledge của cùng Gem. Route bằng frontmatter `name` duy nhất; repo không tự cập nhật Knowledge đã upload. MBB/VIB templates và engine đã có, không triển khai lại.
+
 ### Kết quả test gần nhất
 
-- 111 test liên quan Vision/Telegram/Draft/Architecture pass.
-- `wrangler deploy --dry-run` pass; MCP `initialize` trả đúng build ID `9c142808...` và bridge version `2026.11.26.1`.
-- Ở các lượt phát triển full suite còn 10 `bridge-upgrade` failure cũ giống clean `main`; CI hiện tại của merge `#60` đã xanh. Không tự gắn kết luận local fail vào regression production.
+- Local Worker **420 pass**, loại đúng một test fallback do cổng 8792 đang bị chiếm; Python migration **20 pass**. Có tests correction/replay, sealed/genuine expense rejection, tampered resolution/balances và rollback atomic khi postcondition sai.
+- PR/main CI xanh, architecture và contract giữ nguyên; [Bridge deploy + production MCP smoke](https://github.com/namnt888/finance-manage-ag/actions/runs/46633281614) pass. Build/primary/no-fallback và số dư correction đã được kiểm tra lại qua live facade.
+- Private viewer Wrangler dry-run và live auth/content smoke pass. Lần smoke đầu gặp 401 sau khi set secret; kiểm tra độc lập sau đó trả 200, rerun deployment thành công. Không có retry financial write.
 
 ### Không đổi ở Sprint 8
 
@@ -180,17 +190,12 @@ Các tool diagnostics/admin bổ sung:
 - Không log ảnh, data URI, STK, API key. Không để model tính số dư/chênh lệch.
 - `balance_snapshot` vẫn read-only intent; chưa triển khai đối soát app balance với Live DB.
 
-### Việc tiếp theo: Phase 8Y (P0) → 8C → 8D
-
-0. **8Y — Yield Pocket Accounts + Historical Migration (ưu tiên trước 8C)**
-   - Task/prompt đầy đủ: [PHASE-8Y-YIELD-POCKETS.md](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md).
-   - Phải chuẩn hóa bank ↔ yield thành đúng 2 leg, giữ compatibility current `parent_id`/`bank|savings`, dry-run + backup trước apply, sealed-row guard, dashboard/skills.
-   - Chỉ hoàn tất 8Y mới reconcile ảnh balance ở 8C; nếu family balance còn lệch thì 8C sẽ so sánh sai.
-   - Batch template MBB/VIB **đã có** (`batches/templates/`, `scripts/batch_xlsx.py`, `_TEMPLATE_SCHEMAS.md`); 8Y không tạo lại engine/template.
+### Việc tiếp theo: Phase 8C → 8D (8Y đã hoàn tất phạm vi được duyệt)
 
 1. **8C — Balance snapshot read-only reconciliation**
+   - Bắt đầu tại [Sprint 8 PLAN, Phase 8C](plans/sprint-8-samsung-vision-router/PLAN.md#phase-8c--balance-snapshot-read-only--image-draft-idempotency-after-8y), tạo branch riêng từ `main`; không làm lại 8A/8B/8Y hoặc chạy lại apply.
    - Parse `balance_after` + `account_name/matched_account_id` nhưng không tạo transaction.
-   - Query deterministic Live DB balance; render `Khớp` hoặc `Lệch X ₫`.
+   - Query deterministic Live DB balance theo đúng account và semantics own/family; render `Khớp` hoặc `Lệch X ₫`. Ba ngoại lệ cũ không được coi là đã reconcile hay tự tạo opening adjustment.
    - Chỉ khi lệch: lấy evidence hẹp (transaction gần nhất sau checkpoint, pending, cùng số tiền trong 7 ngày) và nút `📝 Tạo nháp giao dịch bù`; draft vẫn phải `✅` mới ghi.
    - Test tuyệt đối: no ledger SQL write, no `Balance Adjustment`, no audit row, no Sheet sync.
 2. **8C.1 — Image idempotency**
@@ -206,6 +211,6 @@ Các tool diagnostics/admin bổ sung:
 ### Resume prompt cho chat tiếp theo
 
 ```text
-Tiếp tục Sprint 8 từ Phase 8Y (P0, trước 8C), không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và PHASE-8Y-YIELD-POCKETS.md. Production hiện có Vision Router, Telegram draft intelligence và STK → Internal Transfer auto-match. Phase 8Y chuẩn hóa Yield Pocket account + legacy bank↔yield migration đúng 2 leg, bắt buộc dry-run/backup/sealed guard/dashboard/skills. Không apply Turso trong lượt code đầu. Sau 8Y mới tiếp tục 8C balance_snapshot read-only; xác minh no-write, architecture, PR/deploy và x-finance-build-id.
+Tiếp tục Sprint 8 từ Phase 8C, không làm lại 8A/8B/8Y. Đọc AGENTS.md, CLAUDE.md, HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và release status trong PHASE-8Y-YIELD-POCKETS.md. Bridge production build 162e32792fb296ea4e488a821f0b4f780c72d0f2, Turso primary không fallback, 47 tools/fingerprint fnv1a-729ebfd6; kiểm tra lại trước khi kết luận. 8Y đã merge/deploy và apply 30 cặp trong phạm vi được duyệt; ba sự kiện lịch sử deferred giữ nguyên, không chạy lại migration. Tạo branch từ main; làm balance_snapshot read-only với own/family semantics, diff deterministic/evidence hẹp và stable image idempotency. Không ghi ledger/audit/Sheet/Balance Adjustment từ ảnh số dư; draft riêng vẫn cần preview/approval. Verify architecture, idempotency/expiry/no-write tests, PR/deploy và build ID; 8D E2E làm sau 8C. MBB/VIB engine/templates đã có, không rebuild.
 ```
 
