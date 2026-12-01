@@ -7,7 +7,11 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { SCHEMA_FILE } from "./helpers/d1.mjs";
+import { SCHEMA_FILE, createD1Binding } from "./helpers/d1.mjs";
+import { createLedgerService } from "../src/ledger/service.mjs";
+import { queryPrimary, executeSqlTransaction } from "../src/infrastructure/database/repository.mjs";
+import { runIdempotent } from "../src/analytics/index.mjs";
+import { runSubmissionPipeline } from "../src/submission_pipeline.mjs";
 
 const script = new URL("../scripts/migrate_yield_turso.mjs", import.meta.url);
 
@@ -203,4 +207,32 @@ test("libSQL apply rolls back if a trigger alters the external expense", t => {
   const check = new DatabaseSync(f.database);
   assert.equal(check.prepare("SELECT notes FROM transactions WHERE id='e8000000-0000-4000-8000-000000000001'").get().notes, "lunch");
   check.close();
+});
+
+test("migrated markerless legacy group retains linked update/delete safeguards", async t => {
+  const f = fixture(t);
+  const db = new DatabaseSync(f.database);
+  db.exec(`UPDATE transactions SET notes='Rút Pocket -> Bank (lunch)', idempotency_key=NULL WHERE id LIKE '%000002';
+    UPDATE transactions SET notes='Từ Pocket chuyển sang (lunch)', idempotency_key=NULL WHERE id LIKE '%000003';
+    UPDATE transactions SET occurred_at='2026-01-01T00:00:01Z' WHERE id LIKE '%000001'`);
+  db.close();
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const apply = f.runTo(path.join(f.dir, "legacy-apply.json"), "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.equal(apply.status, 0, apply.stderr);
+  const migrated = new DatabaseSync(f.database);
+  t.after(() => migrated.close());
+  const env = { DB: createD1Binding(migrated), DB_BACKEND: "d1" };
+  const ledger = createLedgerService({
+    queryPrimary, queryNeon: queryPrimary, executeSqlTransaction, runIdempotent, runSubmissionPipeline,
+    getDbBackend: () => "d1", normalizeOccurredAt: (s) => s, foldVietnameseText: (s) => s.toLowerCase(),
+    clock: { now: () => 1, todayVietnam: () => "2026-01-01" },
+  });
+  const ids = ["e8000000-0000-4000-8000-000000000001", "e8000000-0000-4000-8000-000000000002",
+    "e8000000-0000-4000-8000-000000000003"];
+  for (const id of ids) {
+    await assert.rejects(ledger.previewUpdate(env, { txn_id: id, changes: { notes: "changed" } }), /LINKED_TRANSACTION|LEGACY_YIELD/);
+    await assert.rejects(ledger.previewDelete(env, { txn_id: id }), /LINKED_TRANSACTION|LEGACY_YIELD/);
+  }
+  const preview = await ledger.previewDelete(env, { txn_ids: ids });
+  assert.equal(preview.status, "confirmation_required");
 });

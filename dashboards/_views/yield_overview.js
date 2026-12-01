@@ -10,7 +10,7 @@ try {
   const pockets = snap.balances.filter((row) => row.is_yield_pocket === true || row.is_yield_pocket === 1);
   const pocketIds = new Set(pockets.map((row) => String(row.account_id)));
   dv.paragraph(`Snapshot: ${snap.generated_at || "không rõ thời điểm"}; không phải truy vấn Live DB trực tiếp.`);
-  dv.table(["Hũ", "Bank mẹ", "Số dư riêng", "Tổng family", "Tỷ trọng", "Mốc đối soát"], pockets.map((row) => {
+  dv.table(["Hũ", "Bank mẹ", "Số dư riêng", "Tổng family", "Tỷ trọng", "Mốc đối soát", "Δ đối soát"], pockets.map((row) => {
     const own = amount(row.own_balance);
     const family = amount(row.available_balance);
     const checkpoint = row.last_reconciliation;
@@ -21,6 +21,7 @@ try {
       family === null ? "Không có dữ liệu" : fmt(family),
       own === null || family === null || family <= 0 ? "—" : `${(own / family * 100).toFixed(2)}%`,
       checkpoint ? `${checkpoint.checkpoint_at} · số dư riêng đã xác nhận: ${amount(checkpoint.verified_own_balance) === null ? "không có" : fmt(checkpoint.verified_own_balance)}` : "Chưa có",
+      "Chưa xác định",
     ];
   }));
   dv.paragraph("Chênh lệch đối soát cần số dư ngân hàng tại cùng thời điểm; snapshot không đủ dữ liệu để xác nhận chênh lệch.");
@@ -32,20 +33,32 @@ try {
     !row.not_calculate_balance && amount(row.amount) !== null
   );
   const periods = new Map();
-  for (const row of transfers) {
+  const summaryFor = (row) => {
     const month = String(row.ngay || "").slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    if (!/^\d{4}-\d{2}$/.test(month)) return null;
     const key = `${row.account_id}|${month}`;
-    const summary = periods.get(key) || { account: row.account_name, month, deposit: 0, withdrawal: 0 };
+    if (!periods.has(key)) periods.set(key, { account: row.account_name, month, deposit: 0, withdrawal: 0, interest: 0, otherIncome: 0 });
+    return periods.get(key);
+  };
+  for (const row of transfers) {
+    const summary = summaryFor(row);
+    if (!summary) continue;
     if (row.type === "income") summary.deposit += Number(row.amount);
     else summary.withdrawal += Number(row.amount);
-    periods.set(key, summary);
   }
-  dv.header(2, "Nạp/rút trong snapshot theo kỳ (có thể chưa đủ)");
-  dv.paragraph(`Chỉ gồm leg có thông tin tài khoản đối tác trong ${snap.recent_txns.length} giao dịch gần nhất của snapshot toàn hệ thống; chưa kiểm chứng leg đối ứng, không dùng như tổng kỳ đầy đủ. Lãi chưa thể tách đáng tin cậy khỏi thu nhập khác.`);
-  dv.table(["Hũ", "Kỳ", "Nạp", "Rút"], [...periods.values()]
+  for (const row of snap.recent_txns) {
+    if (!pocketIds.has(String(row.account_id)) || row.type !== "income" || row.not_calculate_balance ||
+        String(row.category_name || "").toLowerCase() === "internal transfer" || amount(row.amount) === null) continue;
+    const summary = summaryFor(row);
+    if (!summary) continue;
+    if (String(row.subtype || "").trim().toLowerCase() === "interest") summary.interest += Number(row.amount);
+    else summary.otherIncome += Number(row.amount);
+  }
+  dv.header(2, "Nạp/rút/lãi trong snapshot theo kỳ (có thể chưa đủ)");
+  dv.paragraph(`Chỉ gồm ${snap.recent_txns.length} giao dịch gần nhất của snapshot toàn hệ thống; leg chuyển khoản chưa kiểm chứng đối ứng. Lãi chỉ gồm income ghi subtype=interest; thu khác có thể chứa lãi cũ chưa phân loại. Không dùng như tổng kỳ đầy đủ.`);
+  dv.table(["Hũ", "Kỳ", "Nạp", "Rút", "Lãi có phân loại", "Thu khác/chưa phân loại"], [...periods.values()]
     .sort((a, b) => b.month.localeCompare(a.month) || a.account.localeCompare(b.account))
-    .map((row) => [row.account, row.month, fmt(row.deposit), fmt(row.withdrawal)]));
+    .map((row) => [row.account, row.month, fmt(row.deposit), fmt(row.withdrawal), fmt(row.interest), fmt(row.otherIncome)]));
   dv.header(2, "Lịch sử chuyển khoản gần đây");
   dv.table(["Ngày", "Nguồn", "Đích", "Số tiền", "UUID"], transfers.map((row) => {
     const counterpart = row.target_account_name || accounts.get(String(row.from_account_id))?.account_name || `ID ${row.from_account_id}`;

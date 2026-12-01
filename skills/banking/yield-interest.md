@@ -26,14 +26,7 @@ if the pocket must be withdrawn first, preview and approve the transfer and the
 expense separately. For MCP timeouts over 10 seconds, stop instead of retrying a
 write with a new idempotency key.
 
-1. **Interest Paid to Account (`income`):**
-   ```bash
-   python3 scripts/neon_cli.py submit-txn \
-     --amount 45000 \
-     --type income \
-     --account "VPBank" \
-     --note "Lãi Super Sinh Lời VPBank tháng 11"
-   ```
+1. **Interest Paid to Account (`income`):** When the user confirms an actual interest payout, preview `submit_finance_transaction` with `type=income`, `subtype=interest`, `category_name=Other Income`, the account actually credited, and `confirm=false`. Use a stable idempotency key and confirm only after approval. `subtype=interest` identifies new interest payouts for the Yield dashboard; existing unclassified income is not automatically reclassified.
 2. **Check Consolidated vs Standalone Pocket Balances:**
    ```bash
    python3 scripts/neon_cli.py balances --type bank

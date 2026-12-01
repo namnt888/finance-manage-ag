@@ -144,6 +144,18 @@ test("withdrawal and real external expense are reviewed separately without chang
   assert.equal(balance(db, bank).available_balance, familyBefore - 125);
 });
 
+test("confirmed interest income retains its explicit subtype for reporting", async (t) => {
+  const { db, call } = await fixture(t);
+  const request = {
+    account_name: "Fixture pocket", type: "income", subtype: "interest", category_name: "Uncategorized",
+    amount: 25, notes: "interest fixture", occurred_at: "2026-06-01T10:00:00Z",
+    idempotency_key: "phase8y-interest-fixture",
+  };
+  assert.equal((await call({ ...request, confirm: false })).ledger_insert_count, 1);
+  const receipt = await call({ ...request, confirm: true });
+  assert.equal(db.prepare("SELECT subtype FROM transactions WHERE id=?").get(receipt.id).subtype, "interest");
+});
+
 test("old signed yield-helper previews cannot be committed", () => {
   for (const kind of ["yield_out", "yield_in"]) {
     assert.throws(() => unpackPrepared({ legs: [{ kind, params: [] }] }), /old yield workflow/);

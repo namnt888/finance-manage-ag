@@ -34,6 +34,35 @@ def balances(db):
     return {row["account_id"]: {"own": row["own_balance"], "family": row["available_balance"]} for row in rows}
 
 
+def markerless_pairs(db, rows):
+    candidates = []
+    unmarked = [row for row in rows if row["idempotency_key"] is None and not MARKER.search(row["notes"] or "")]
+    for debit in unmarked:
+        if debit["type"] != "expense" or debit["account_type"] not in ("bank", "savings") or not debit["parent_id"]:
+            continue
+        credits = [row for row in unmarked if row["type"] == "income" and row["account_id"] == debit["parent_id"]
+                   and row["account_type"] == "bank" and row["amount"] == debit["amount"]
+                   and row["occurred_at"] == debit["occurred_at"]]
+        roots = db.execute(
+            """SELECT * FROM transactions WHERE type='expense' AND account_id=? AND amount=?
+               AND ABS((julianday(occurred_at)-julianday(?))*86400-1)<0.001""",
+            (debit["parent_id"], debit["amount"], debit["occurred_at"]),
+        ).fetchall()
+        for credit in credits:
+            for root in roots:
+                memo = f' ({root["notes"]})' if root["notes"] is not None else ""
+                if (debit["notes"] == f'Rút {debit["account_name"]} -> {credit["account_name"]}{memo}'
+                        and credit["notes"] == f'Từ {debit["account_name"]} chuyển sang{memo}'):
+                    candidates.append((debit["id"], credit["id"], root["id"]))
+    counts = {}
+    for candidate in candidates:
+        for identifier in candidate:
+            counts[identifier] = counts.get(identifier, 0) + 1
+    return {identifier: root for debit, credit, root in candidates
+            if all(counts[identifier] == 1 for identifier in (debit, credit, root))
+            for identifier in (debit, credit)}
+
+
 def load_plan(db):
     rows = [dict(row) for row in db.execute(
         """SELECT t.*, a.parent_id, a.name AS account_name, a.type AS account_type, c.name AS category_name
@@ -46,11 +75,14 @@ def load_plan(db):
                         AND LOWER(c.name) = 'internal transfer')
                   ))"""
     )]
+    matched_legacy = markerless_pairs(db, rows)
     grouped = {}
     for row in rows:
         key = row["idempotency_key"] or ""
         match = MARKER.search(row["notes"] or "")
-        if not (key.endswith(SUFFIXES) or match):
+        if row["id"] in matched_legacy:
+            grouped.setdefault(matched_legacy[row["id"]], []).append(row)
+        elif not (key.endswith(SUFFIXES) or match):
             grouped.setdefault("unmarked:" + row["id"], []).append(row)
         else:
             group = match.group(1).lower() if match else "unmarked:" + row["id"]
@@ -84,22 +116,30 @@ def load_plan(db):
                 and debit["notes"] == f'Rút {debit["account_name"]} -> {credit["account_name"]} ({root["notes"]}) [txn:{root["id"]}]'
                 and credit["notes"] == f'Từ {debit["account_name"]} chuyển sang ({root["notes"]}) [txn:{root["id"]}]'
             )
-            if not keyed and not unkeyed:
+            memo = f' ({root["notes"]})' if root["notes"] is not None else ""
+            markerless = (
+                matched_legacy.get(debit["id"]) == root["id"]
+                and matched_legacy.get(credit["id"]) == root["id"]
+                and debit["notes"] == f'Rút {debit["account_name"]} -> {credit["account_name"]}{memo}'
+                and credit["notes"] == f'Từ {debit["account_name"]} chuyển sang{memo}'
+            )
+            if not keyed and not unkeyed and not markerless:
                 reasons.append("unverified_keys")
             if (debit["type"] != "expense" or credit["type"] != "income" or root["type"] != "expense"
                     or debit["account_type"] not in ("bank", "savings") or credit["account_type"] != "bank"
                     or debit["parent_id"] != credit["account_id"] or root["account_id"] != credit["account_id"]
                     or debit["amount"] is None or debit["amount"] <= 0
                     or debit["amount"] != credit["amount"] or root["amount"] != debit["amount"]
-                    or debit["occurred_at"] != credit["occurred_at"] or root["occurred_at"] != debit["occurred_at"]
+                    or debit["occurred_at"] != credit["occurred_at"]
+                    or (not markerless and root["occurred_at"] != debit["occurred_at"])
                     or any(r["status"] != "posted" or r["not_calculate_balance"] for r in (root, debit, credit))
                     or any((r["category_name"] or "").lower() != "internal transfer" for r in (debit, credit))
                     or debit["from_account_id"] is not None or credit["from_account_id"] is not None):
                 reasons.append("unexpected_topology")
             nearby = db.execute(
-                """SELECT COUNT(*) FROM transactions WHERE amount=? AND occurred_at=?
+                """SELECT COUNT(*) FROM transactions WHERE amount=? AND occurred_at IN (?,?)
                    AND account_id IN (?,?) AND id NOT IN (?,?,?) AND status='posted'""",
-                (debit["amount"], debit["occurred_at"], debit["account_id"], credit["account_id"],
+                (debit["amount"], debit["occurred_at"], root["occurred_at"], debit["account_id"], credit["account_id"],
                  root["id"], debit["id"], credit["id"]),
             ).fetchone()[0]
             if nearby:

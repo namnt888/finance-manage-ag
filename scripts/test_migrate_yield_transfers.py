@@ -114,6 +114,42 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertEqual(group["classification"], "blocked")
         self.assertIn("unexpected_topology", group["blockers"])
 
+    def set_markerless_fixture(self):
+        self.db.execute("""UPDATE transactions SET notes='Rút Pocket -> Bank (lunch)', idempotency_key=NULL
+                           WHERE id LIKE '%000002'""")
+        self.db.execute("""UPDATE transactions SET notes='Từ Pocket chuyển sang (lunch)', idempotency_key=NULL
+                           WHERE id LIKE '%000003'""")
+        self.db.execute("UPDATE transactions SET occurred_at='2026-01-01T00:00:01Z' WHERE id LIKE '%000001'")
+        self.db.commit()
+
+    def test_exact_unmarked_legacy_group_is_migrated(self):
+        self.set_markerless_fixture()
+        result, preview = self.run_cli("--dry-run", "markerless-preview.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(preview.read_text())
+        self.assertEqual((report["pending_count"], report["blocked_count"]), (1, 0))
+        result, output = self.run_cli("--apply", "markerless-apply.json", "--confirm-local", "--reviewed-report", str(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["balances_before"], report["balances_after"])
+        self.assertEqual(report["pending_count"], 0)
+        rows = self.db.execute("SELECT id,from_account_id FROM transactions ORDER BY id").fetchall()
+        self.assertEqual(rows[0][1], None)
+        self.assertEqual(rows[1][1], "bank")
+        self.assertEqual(rows[2][1], "pocket")
+
+    def test_ambiguous_markerless_roots_are_not_guessed(self):
+        self.set_markerless_fixture()
+        self.db.execute("""INSERT INTO transactions(id,amount,final_price,type,account_id,category_id,occurred_at,notes,status)
+            VALUES ('other-root',100,100,'expense','bank','food','2026-01-01T00:00:01Z','lunch','posted')""")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "ambiguous-markerless.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["pending_count"], 0)
+        self.assertEqual(report["blocked_count"], 2)
+        self.assertTrue(all(group["classification"] == "blocked" for group in report["groups"]))
+
     def test_reviewed_apply_creates_backup_preserves_expense_and_is_idempotent(self):
         result, preview = self.run_cli("--dry-run", "preview.json")
         self.assertEqual(result.returncode, 0, result.stderr)

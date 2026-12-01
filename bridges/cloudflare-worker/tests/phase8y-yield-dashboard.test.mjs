@@ -29,15 +29,17 @@ test("yield dashboard shows separate and family balances and only explicit trans
       { id: "out", account_id: "pocket", account_name: "Pocket", from_account_id: "bank", category_name: "Internal Transfer", type: "expense", amount: 30, ngay: "2026-11-03" },
       { id: "legacy", account_id: "pocket", account_name: "Pocket", category_name: "Internal Transfer", type: "expense", amount: 20, ngay: "2026-11-04" },
       { id: "interest", account_id: "pocket", account_name: "Pocket", category_name: "Other Income", type: "income", amount: 10, ngay: "2026-11-05" },
+      { id: "interest-tagged", account_id: "pocket", account_name: "Pocket", category_name: "Other Income", type: "income", subtype: "interest", amount: 5, ngay: "2026-11-06" },
     ],
   });
   assert.deepEqual(result.tables[0].rows[0].slice(0, 5), ["Pocket", "Bank", "400 ₫", "1.000 ₫", "40.00%"]);
   assert.equal(result.tables[0].rows[1][2], "Không có dữ liệu");
   assert.equal(result.tables[0].rows[1][4], "—");
-  assert.deepEqual(result.tables[1].rows, [["Pocket", "2026-11", "100 ₫", "30 ₫"]]);
+  assert.equal(result.tables[0].rows[0][6], "Chưa xác định");
+  assert.deepEqual(result.tables[1].rows, [["Pocket", "2026-11", "100 ₫", "30 ₫", "5 ₫", "10 ₫"]]);
   assert.deepEqual(result.tables[2].rows.map((row) => row.slice(1, 3)), [["Bank", "Pocket"], ["Pocket", "Bank"]]);
-  assert.match(result.paragraphs.join("\n"), /4 giao dịch gần nhất/);
-  assert.match(result.paragraphs.join("\n"), /Lãi chưa thể tách/);
+  assert.match(result.paragraphs.join("\n"), /5 giao dịch gần nhất/);
+  assert.match(result.paragraphs.join("\n"), /có thể chứa lãi cũ chưa phân loại/);
 });
 
 test("yield dashboard reports an invalid snapshot rather than displaying zero balances", async () => {
