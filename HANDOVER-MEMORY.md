@@ -156,10 +156,12 @@ Các tool diagnostics/admin bổ sung:
 
 ## 11. Handover 2026-12-01 — Sprint 8 Vision Router + Telegram Draft Intelligence
 
-### Production đã xác minh
+### Production — bằng chứng gần nhất
 
-- Build production: `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` (`x-finance-build-id` từ MCP `initialize`), backend `turso`, connection `connected`.
-- Sprint 8 hiện production qua PR/merge `#56 → #60`; `main` tại merge `#60` (`9c14280`).
+- Lần xác minh production trước đó: build `9c1428088c5143bf463dfc0f5aac3ae36fb61a38` (`x-finance-build-id` từ MCP `initialize`), backend `turso`, connection `connected`.
+- Sprint 8 được ghi nhận production qua PR/merge `#56 → #60`. Sau đó `main` tiến tới merge #62 (`917b324aaed6e1f656bd79cb37dc32c4afc7c820`), gồm các thay đổi tài liệu #61–#62; không suy ra build Worker đổi theo `main`.
+- Kiểm tra lại 2026-12-01: workflow Deploy Finance Bridge cho `9c14280` đã thành công, gồm bước verify production Turso. Yêu cầu MCP read-only trong lượt refresh trả HTTP error, nên **build/backend hiện tại chưa được xác minh lại**; giá trị trên là bằng chứng lịch sử, không khẳng định trạng thái hiện tại.
+- Workflow `export-batch-xlsx.yml` trên `main` tại `917b324` báo failure, không có job trong metadata; nguyên nhân chưa xác minh. Sprint 7 vẫn ghi nhận PAT/GAS là cấu hình pending, không kết luận đó là nguyên nhân của failure này.
 - Vision Router: Cloudflare Workers AI trước, Gemini/OpenRouter/Mistral fallback; Cloudflare chậm hơn 7s thì hedge Gemini, tối đa 15s/provider và tổng 22s.
 - OCR hai bước trên Workers AI: Vision OCR → text model JSON. Đã xử lý Meta license `agree`, model retired, output dạng `response`/`choices`, Telegram `photo`/image `document`, retry tải file và Markdown escape.
 - Parser không hardcode layout một bank: đọc bill/noti/phiếu chuyển theo nhãn ý nghĩa. Số TK database không đưa vào prompt; STK thấy trong ảnh chỉ được đối chiếu deterministic trong Worker với Live DB `account_number`/`bank_number`.
@@ -206,6 +208,6 @@ Các tool diagnostics/admin bổ sung:
 ### Resume prompt cho chat tiếp theo
 
 ```text
-Tiếp tục Sprint 8 từ Phase 8Y (P0, trước 8C), không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và PHASE-8Y-YIELD-POCKETS.md. Production hiện có Vision Router, Telegram draft intelligence và STK → Internal Transfer auto-match. Phase 8Y chuẩn hóa Yield Pocket account + legacy bank↔yield migration đúng 2 leg, bắt buộc dry-run/backup/sealed guard/dashboard/skills. Không apply Turso trong lượt code đầu. Sau 8Y mới tiếp tục 8C balance_snapshot read-only; xác minh no-write, architecture, PR/deploy và x-finance-build-id.
+Tiếp tục Sprint 8 từ Phase 8Y (P0, trước 8C), không làm lại 8A/8B. Đọc HANDOVER-MEMORY.md mục 11, plans/sprint-8-samsung-vision-router/PLAN.md và PHASE-8Y-YIELD-POCKETS.md. Lần xác minh production trước đó có Vision Router, Telegram draft intelligence và STK → Internal Transfer auto-match; kiểm tra lại build/backend trước thao tác live. Phase 8Y chuẩn hóa Yield Pocket account + legacy bank↔yield migration đúng 2 leg, bắt buộc dry-run/backup/sealed guard/dashboard/skills. Không apply Turso trong lượt code đầu. Sau 8Y mới tiếp tục 8C balance_snapshot read-only; xác minh no-write, architecture, PR/deploy và x-finance-build-id.
 ```
 
