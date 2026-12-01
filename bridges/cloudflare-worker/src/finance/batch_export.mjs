@@ -43,7 +43,15 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
        JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
        JOIN public.accounts card ON card.id = i.card_account_id
        LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
-       WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status != 'paid'${sourceClause}
+       WHERE c.cycle_month = $1
+         AND i.statement_amount > 0
+         AND i.status != 'paid'
+         AND (SELECT COALESCE(SUM(t.amount), 0)
+              FROM public.transactions t
+              WHERE t.account_id = i.card_account_id
+                AND t.status = 'posted'
+                AND t.type = 'income'
+                AND substr(t.occurred_at, 1, 7) = c.cycle_month) < i.statement_amount${sourceClause}
        ORDER BY c.payment_due_day ASC, card.name ASC`,
       params,
     );
