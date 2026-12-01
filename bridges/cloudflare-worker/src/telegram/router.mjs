@@ -346,7 +346,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         if (agentOut.pendingAction) {
           approval = await TG_APPROVAL.issue(env, chatId, agentOut.pendingAction);
           agentOut.text = reviewedTransferText(agentOut.text, approval);
-          if (approval.type !== "submit_draft") {
+          if (approval.type !== "submit_draft" && approval.type !== "balance_snapshot") {
             const prefix = Object.keys(approvalPrefixes).find((k) => approvalPrefixes[k] === approval.type);
             agentOut.replyMarkup = approvalButtons(prefix, approval.id, "✅ Xác nhận");
           }

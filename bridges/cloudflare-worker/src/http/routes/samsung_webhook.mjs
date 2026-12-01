@@ -7,8 +7,9 @@
 import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "../../samsung/draft.mjs";
 import { normalizeOccurredAt } from "../../core/dates.mjs";
 import { jsonResponse } from "../../mcp/protocol.mjs";
+import { imageIdempotencyKey } from "../../core/image_hash.mjs";
 
-export function createSamsungWebhook({ LEDGER, parseWithMistral, config }) {
+export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTelegramImage, reads }) {
   /** Requires a matching bridge token; preview calls AI with a 10s timeout, and confirmed signed plans delegate to ledger. */
   return async function handleSamsungWebhook(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
@@ -31,6 +32,29 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config }) {
       const inserted = await LEDGER.submitBound(env, { ...parsed, confirm: true }, verified.plan);
       return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
     }
+    if (body.push_telegram === true) {
+      const result = await pushTelegramImage(env, body);
+      return jsonResponse(result, result.error_code ? 400 : 200, cors);
+    }
+    if ((body.image_base64 != null && typeof body.image_base64 !== "string") ||
+        (body.image_url != null && typeof body.image_url !== "string")) {
+      return jsonResponse({ error_code: "INVALID_IMAGE_DATA" }, 400, cors);
+    }
+    if (body.image_base64 && body.image_url) return jsonResponse({ error_code: "AMBIGUOUS_IMAGE_INPUT" }, 400, cors);
+    const inlineImage = body.image_base64
+      ? (body.image_base64.startsWith("data:") ? body.image_base64 : `data:image/jpeg;base64,${body.image_base64}`)
+      : (typeof body.image_url === "string" && body.image_url.startsWith("data:") ? body.image_url : null);
+    let imageKey = null;
+    if (inlineImage) {
+      try {
+        imageKey = await imageIdempotencyKey(inlineImage);
+      } catch {
+        return jsonResponse({ error_code: "INVALID_IMAGE_DATA" }, 400, cors);
+      }
+      const previous = await reads.getImageReceipt(env, imageKey);
+      if (previous?.state === "completed") return jsonResponse({ status: "duplicate", inserted: previous.response }, 200, cors);
+      if (previous) return jsonResponse({ error_code: "IDEMPOTENCY_IN_PROGRESS" }, 409, cors);
+    }
     const parsed = await parseWithMistral(env, {
       text: body.text || body.notification_text,
       imageBase64: body.image_base64,
@@ -39,7 +63,7 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config }) {
     if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
     delete parsed.confirm;
     parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
-    parsed.idempotency_key = `samsung-draft:${crypto.randomUUID()}`;
+    parsed.idempotency_key = imageKey || `samsung-draft:${crypto.randomUUID()}`;
     const { preview: inserted, plan } = await LEDGER.prepareBoundSubmit(env, parsed);
     if (plan.result.type === "transfer" && (Number(parsed.cashback_share_fixed || 0) !== 0 ||
         Number(parsed.cashback_share_percent || 0) !== 0 || plan.result.final_price !== plan.result.amount)) {

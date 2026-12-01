@@ -5,7 +5,7 @@
  * Invariants: Only an authenticated current, fingerprint-bound approval may reach a confirmed ledger write.
  */
 import { approvalTools } from "./approvals.mjs";
-import { publicTelegramError } from "../core/errors.mjs";
+import { PublicError, publicTelegramError } from "../core/errors.mjs";
 import { formatDeleteResultMessage, extractWriteReceipts, formatCompactWriteSummary } from "./formatters.mjs";
 import { buildDraftPreviewResult, approvalPrefixes, reviewedTransferText, approvalButtons } from "./drafts.mjs";
 import { createDraftEnrichment } from "./draft_enrichment.mjs";
@@ -39,6 +39,42 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
         await TG_APPROVAL.replace(env, chatId, pending);
         return await editTgText(env, chatId, msgId, "❎ Đã huỷ thao tác. DB không thay đổi.");
       }
+      if (action === "bal_draft") {
+        const row = await reads.getSnapshotBalance(env, pending.accountId);
+        const rawBalance = pending.family ? row?.available_balance : row?.own_balance;
+        if (rawBalance == null || !Number.isSafeInteger(Number(rawBalance)) || Number(rawBalance) !== pending.balance ||
+            row.type !== pending.accountType || (row.parent_id || null) !== pending.parentId ||
+            Boolean(Number(row.has_children)) !== pending.hasChildren) {
+          throw new PublicError("Số dư đã thay đổi; hãy đối soát lại ảnh trước khi tạo nháp.");
+        }
+        if (pending.family && (pending.parentId || pending.hasChildren)) {
+          throw new PublicError("Chênh lệch tổng family chưa xác định tài khoản gây lệch; hãy đối soát số dư riêng trước.");
+        }
+        if (row.parent_id && ["bank", "savings"].includes(row.type) && pending.gap < 0) {
+          throw new PublicError("Với hũ sinh lời, hãy xem trước chuyển khoản về bank rồi nhập chi ngoài riêng.");
+        }
+        const catalog = await reads.getAgentCatalog(env);
+        const candidates = (catalog.categories || [])
+          .filter((category) => category.name && !/^(?:uncategorized|balance adjustment)$/i.test(category.name))
+          .slice(0, 10);
+        if (!candidates.length) throw new PublicError("Không tải được category; không thể tạo nháp.");
+        const preview = buildDraftPreviewResult({
+          draft: {
+            account_name: row.account_name, amount: Math.abs(pending.gap),
+            type: pending.gap > 0 ? "income" : "expense",
+            notes: "Nháp đối soát ảnh: cần xác minh nguyên nhân",
+          },
+          pickKind: "category", candidates, needsAccountChoice: true,
+          footer: "_⚠️ Chọn category và kiểm tra chứng từ; chưa ghi DB._",
+        });
+        preview.pendingAction.snapshotReview = {
+          accountId: pending.accountId, accountType: pending.accountType, parentId: pending.parentId,
+          hasChildren: pending.hasChildren, family: pending.family, balance: pending.balance,
+        };
+        const issued = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
+        await TG_APPROVAL.replace(env, chatId, pending, issued);
+        return await editTgText(env, chatId, msgId, preview.text, preview.replyMarkup);
+      }
       if (action === "draft_copy") {
         const draft = pending.draft || {};
         const from = draft.account_name || pending.hints?.transferNumbers?.source || "<TK nguồn>";
@@ -56,6 +92,8 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
           needsAccountChoice: !next.draft.account_name || (next.draft.type === "transfer" && !next.draft.target_account_name),
           footer: "_⚡ Fast-Path (0 token)_",
         });
+        if (pending.imageKey) preview.pendingAction.imageKey = pending.imageKey;
+        if (pending.snapshotReview) preview.pendingAction.snapshotReview = pending.snapshotReview;
         const issued = await TG_APPROVAL.issue(env, chatId, preview.pendingAction);
         const text = reviewedTransferText(preview.text, issued);
         await TG_APPROVAL.replace(env, chatId, pending, issued);

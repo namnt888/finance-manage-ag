@@ -5,6 +5,9 @@ import { test } from "node:test";
 import { createD1Binding, createSchemaDatabase, ledgerWrites } from "./helpers/d1.mjs";
 import { installFetchRecorder, isProviderCall, isTelegramCall, telegramRoute } from "./helpers/network.mjs";
 import { loadWorker, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
+import { imageIdempotencyKey } from "../src/core/image_hash.mjs";
+import { createTelegramReads } from "../src/finance/telegram_reads.mjs";
+import { translatePgToSqlite } from "../src/sql_compat.mjs";
 
 const seed = fs.readFileSync(new URL("./fixtures/phase1-telegram-seed.sql", import.meta.url), "utf8");
 const chat = 424242;
@@ -48,7 +51,13 @@ async function setup(t, draftFor) {
     while (pending.length) await Promise.all(pending.splice(0));
     assert.equal(response.status, 200);
   };
-  const shareImage = () => send({ message: { message_id: 78, chat: { id: chat }, photo: [{ file_id: "f", file_size: png.length }] } });
+  const shareImage = (caption = "") => send({ message: { message_id: 78, chat: { id: chat }, caption, photo: [{ file_id: "f", file_size: png.length }] } });
+  const postSamsung = async (body) => worker.fetch(new Request(`${TEST_ORIGIN}/webhook/samsung`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+    body: JSON.stringify(body),
+  }), env, { waitUntil: () => {} });
+  const pushImage = (body = {}) => postSamsung({ push_telegram: true, image_base64: `data:image/png;base64,${Buffer.from(png).toString("base64")}`, ...body });
   const press = (data) => send({ callback_query: { id: "cb", data, message: { message_id: 77, chat: { id: chat } } } });
   const last = () => {
     const calls = network.calls.filter((call) => isTelegramCall(call) && call.body)
@@ -59,7 +68,10 @@ async function setup(t, draftFor) {
   const find = (prefix) => last().reply_markup.inline_keyboard.flat().find((button) => button.callback_data?.startsWith(prefix));
   const pressButton = (prefix, suffix = "") => press(`${find(prefix).callback_data.split(":").slice(0, 2).join(":")}${suffix}`);
   const txns = () => db.prepare("SELECT * FROM transactions WHERE amount = 18000").all();
-  return { db, DB, send, shareImage, press, last, find, pressButton, txns, available };
+  const lastText = () => network.calls.filter((call) => isTelegramCall(call) && call.body)
+    .map((call) => ({ method: new URL(call.url).pathname.split("/").pop(), ...JSON.parse(call.body) }))
+    .filter((payload) => ["sendMessage", "editMessageText"].includes(payload.method)).at(-1)?.text;
+  return { db, DB, network, send, shareImage, pushImage, postSamsung, press, last, lastText, find, pressButton, txns, available };
 }
 
 const notification = (available) => ({
@@ -169,4 +181,205 @@ test("a stale or forged edit button cannot change a draft or reach the ledger", 
   assert.equal(flow.db.prepare("SELECT pending_action FROM telegram_sessions").get().pending_action, before);
   assert.deepEqual(flow.txns(), []);
   assert.ok(ledgerWrites(flow.DB).every((entry) => !/INSERT\s+INTO\s+transactions/i.test(entry.sql)));
+});
+
+test("the same image retains its key through editing and replays its receipt without another write or provider call", async (t) => {
+  const flow = await setup(t, notification);
+  await flow.shareImage();
+  await flow.pressButton("draft_pick_cat:");
+  await flow.press(flow.find("draft_cat:").callback_data);
+  const pending = JSON.parse(flow.db.prepare("SELECT pending_action FROM telegram_sessions").get().pending_action);
+  assert.match(pending.imageKey, /^img:[0-9a-f]{64}$/);
+  assert.equal(pending.draft.idempotency_key, pending.imageKey);
+  assert.ok(!JSON.stringify(pending).includes("data:image/"));
+  await flow.pressButton("draft_ok:");
+  const [first] = flow.txns();
+  assert.equal(first.idempotency_key, pending.imageKey);
+  const calls = flow.network.calls.filter(isProviderCall).length;
+  await flow.shareImage();
+  assert.match(flow.lastText(), /đã được ghi trước đó/);
+  assert.ok(flow.lastText().includes(first.id));
+  assert.equal(flow.txns().length, 1);
+  assert.equal(flow.network.calls.filter(isProviderCall).length, calls);
+});
+
+test("balance-only image compares a verified exact account without ledger, audit or sheet writes", async (t) => {
+  const flow = await setup(t, (available) => ({
+    kind: "balance_snapshot", matched_account_id: "f1000000-0000-4000-8000-000000000001",
+    account_name: "VIB", balance_after: available("VIB"), confidence: 0.95,
+  }));
+  await flow.shareImage();
+  assert.match(flow.lastText(), /Khớp số dư/);
+  assert.match(flow.lastText(), /số dư riêng/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  assert.equal(flow.network.calls.filter((call) => call.host.endsWith(".fixture")).length, 0);
+});
+
+test("mismatch evidence and correction draft stay read-only until category selection and explicit confirmation", async (t) => {
+  const flow = await setup(t, (available) => ({
+    kind: "balance_snapshot", matched_account_id: "f1000000-0000-4000-8000-000000000001",
+    account_name: "VIB", balance_after: available("VIB") - 18000, confidence: 0.95,
+  }));
+  await flow.shareImage();
+  assert.match(flow.lastText(), /Lệch số dư/);
+  assert.ok(flow.find("bal_draft:"));
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  await flow.press(flow.find("bal_draft:").callback_data);
+  assert.match(flow.last().text, /Chọn category/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  const category = flow.last().reply_markup.inline_keyboard.flat().find((button) => /Food & Dining/.test(button.text));
+  await flow.press(category.callback_data);
+  assert.match(flow.last().text, /Xác nhận ghi giao dịch/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  await flow.pressButton("draft_ok:");
+  assert.equal(flow.txns().length, 1);
+});
+
+test("snapshot fails closed for ambiguous family scope", async (t) => {
+  const flow = await setup(t, () => ({
+    kind: "balance_snapshot", matched_account_id: "f1000000-0000-4000-8000-000000000001",
+    account_name: "VIB", balance_after: 8000000, confidence: 0.95,
+  }));
+  flow.db.exec(`INSERT INTO accounts (id, name, type, initial_balance, is_active, parent_id)
+    VALUES ('pocket-snapshot', 'Fixture Pocket', 'savings', 2000, 1, 'f1000000-0000-4000-8000-000000000001')`);
+  await flow.shareImage();
+  assert.match(flow.lastText(), /riêng.*tổng gồm hũ/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  await flow.shareImage("số dư riêng");
+  assert.match(flow.lastText(), /Khớp số dư/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+  await flow.shareImage("tổng gồm hũ");
+  assert.match(flow.lastText(), /Lệch số dư/);
+  await flow.press(flow.find("bal_draft:").callback_data);
+  assert.match(flow.lastText(), /chưa xác định tài khoản gây lệch/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("snapshot rejects a missing balance rather than treating it as zero", async (t) => {
+  const flow = await setup(t, () => ({
+    kind: "balance_snapshot", account_name: "VIB", balance_after: null, confidence: 0.95,
+  }));
+  await flow.shareImage();
+  assert.match(flow.lastText(), /Không đọc được/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("snapshot rejects conflicting account identities", async (t) => {
+  const flow = await setup(t, () => ({
+    kind: "balance_snapshot", account_name: "VIB Online 2in1",
+    matched_account_id: "f1000000-0000-4000-8000-000000000001", balance_after: 8000000, confidence: 0.95,
+  }));
+  await flow.shareImage();
+  assert.match(flow.lastText(), /chưa xác định duy nhất/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("a stale balance snapshot cannot create a correction draft", async (t) => {
+  const flow = await setup(t, (available) => ({
+    kind: "balance_snapshot", account_name: "VIB", balance_after: available("VIB") - 18000, confidence: 0.95,
+  }));
+  await flow.shareImage();
+  const callback = flow.find("bal_draft:").callback_data;
+  flow.db.prepare("UPDATE accounts SET initial_balance = initial_balance + 1 WHERE name = ?").run("VIB");
+  await flow.press(callback);
+  assert.match(flow.lastText(), /Số dư đã thay đổi/);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("a balance change after correction preview prevents confirmation", async (t) => {
+  const flow = await setup(t, (available) => ({
+    kind: "balance_snapshot", account_name: "VIB", balance_after: available("VIB") - 18000, confidence: 0.95,
+  }));
+  await flow.shareImage();
+  await flow.press(flow.find("bal_draft:").callback_data);
+  const category = flow.last().reply_markup.inline_keyboard.flat().find((button) => /Food & Dining/.test(button.text));
+  await flow.press(category.callback_data);
+  const confirm = flow.find("draft_ok:").callback_data;
+  flow.db.prepare("UPDATE accounts SET initial_balance = initial_balance + 1 WHERE name = ?").run("VIB");
+  await flow.press(confirm);
+  assert.match(flow.lastText(), /hết hạn|đã thay đổi/i);
+  assert.deepEqual(flow.txns(), []);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("a processing image key blocks another parse or write", async (t) => {
+  const flow = await setup(t, notification);
+  const data = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+  const key = await imageIdempotencyKey(data);
+  assert.equal(key, await imageIdempotencyKey(data.replace("image/png", "image/jpeg")));
+  flow.db.prepare("INSERT INTO finance_idempotency (operation, idempotency_key, state) VALUES (?, ?, ?)")
+    .run("submit_finance_transaction", key, "processing");
+  await flow.shareImage();
+  assert.match(flow.lastText(), /đang được xử lý hoặc chưa rõ kết quả/);
+  assert.equal(flow.network.calls.filter(isProviderCall).length, 0);
+  assert.deepEqual(flow.txns(), []);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("HTTP image push uses Telegram approval and shares image idempotency across transports", async (t) => {
+  const flow = await setup(t, notification);
+  const response = await flow.pushImage();
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, "sent");
+  assert.ok(flow.find("draft_ok:"));
+  assert.deepEqual(flow.txns(), []);
+  await flow.pressButton("draft_ok:");
+  assert.equal(flow.txns().length, 1);
+  const providerCalls = flow.network.calls.filter(isProviderCall).length;
+  await flow.shareImage();
+  assert.match(flow.lastText(), /đã được ghi trước đó/);
+  const replay = await flow.pushImage({ push_telegram: false });
+  assert.equal((await replay.json()).status, "duplicate");
+  assert.equal(flow.network.calls.filter(isProviderCall).length, providerCalls);
+  assert.equal(flow.txns().length, 1);
+});
+
+test("HTTP image push refuses remote URLs without fetching them", async (t) => {
+  const flow = await setup(t, notification);
+  const response = await flow.pushImage({ image_url: "https://example.test/receipt.png" });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error_code, "IMAGE_BASE64_REQUIRED");
+  assert.equal(flow.network.calls.filter(isProviderCall).length, 0);
+  assert.deepEqual(ledgerWrites(flow.DB), []);
+});
+
+test("HTTP signed image confirmation is replayed by Telegram without a second write", async (t) => {
+  const flow = await setup(t, (available) => ({ ...notification(available), account_name: "VIB" }));
+  const preview = await (await flow.pushImage({ push_telegram: false })).json();
+  assert.match(preview.parsed.idempotency_key, /^img:[0-9a-f]{64}$/);
+  assert.deepEqual(flow.txns(), []);
+  const response = await flow.postSamsung({ confirm: true, parsed: preview.parsed, confirmation_token: preview.confirmation_token });
+  assert.equal(response.status, 200);
+  assert.equal(flow.txns().length, 1);
+  const providerCalls = flow.network.calls.filter(isProviderCall).length;
+  await flow.shareImage();
+  assert.match(flow.lastText(), /đã được ghi trước đó/);
+  assert.equal(flow.network.calls.filter(isProviderCall).length, providerCalls);
+  assert.equal(flow.txns().length, 1);
+});
+
+test("snapshot evidence respects cluster checkpoint, offsets, status and the seven-day window", async (t) => {
+  const flow = await setup(t, notification);
+  const accountId = flow.db.prepare("SELECT id FROM accounts WHERE name = ?").get("VIB").id;
+  const checkpointMs = Date.now() - 3 * 86400_000;
+  const checkpoint = new Date(checkpointMs).toISOString();
+  flow.db.prepare("INSERT INTO reconciliation_checkpoints (id, account_id, cluster_key, checkpoint_at, reconciled_by) VALUES (?, ?, ?, ?, ?)")
+    .run("checkpoint", accountId, `account:${accountId}`, checkpoint, "fixture");
+  const insert = flow.db.prepare("INSERT INTO transactions (id, account_id, type, amount, status, occurred_at) VALUES (?, ?, 'expense', ?, ?, ?)");
+  insert.run("after", accountId, 18001, "posted", new Date(checkpointMs + 86400_000).toISOString());
+  insert.run("before-offset", accountId, 18001, "posted", new Date(checkpointMs + 6 * 3600_000).toISOString().replace("Z", "+07:00"));
+  insert.run("too-old", accountId, 18001, "posted", new Date(Date.now() - 8 * 86400_000).toISOString());
+  insert.run("future", accountId, 18001, "posted", new Date(Date.now() + 86400_000).toISOString());
+  insert.run("pending", accountId, 18001, "pending", new Date().toISOString());
+  const queryPrimary = async (_env, sql, params) => {
+    const translated = translatePgToSqlite(sql, params);
+    return flow.db.prepare(translated.sql).all(...translated.params);
+  };
+  const reads = createTelegramReads({ queryPrimary });
+  const evidence = await reads.getSnapshotEvidence({}, { accountId, rootId: accountId, accountType: "bank", family: false, gap: 18001 });
+  assert.equal(evidence.checkpointAt, checkpoint);
+  assert.ok(evidence.recent.some((row) => row.id === "after"));
+  assert.ok(!evidence.recent.some((row) => row.id === "before-offset"));
+  assert.ok(evidence.pending.some((row) => row.id === "pending"));
+  assert.deepEqual(evidence.matching.map((row) => row.id).sort(), ["after", "before-offset"]);
 });

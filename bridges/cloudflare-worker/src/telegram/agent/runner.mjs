@@ -5,11 +5,13 @@
  * Invariants: Ledger calls are unconfirmed previews; provider failure is rendered by the caller without raw payloads.
  */
 import { foldVietnameseText } from "../../core/text.mjs";
+import { imageIdempotencyKey } from "../../core/image_hash.mjs";
 import { PublicError, publicErrorMessage } from "../../core/errors.mjs";
 import { compactToolOutputForTelegram, extractRateLimitRemaining, formatTelegramTelemetryFooter,
   extractWriteReceipts, formatCompactWriteSummary } from "../formatters.mjs";
 import { sanitizeTelegramTxnDraft, buildDraftPreviewResult } from "../drafts.mjs";
 import { createDraftEnrichment } from "../draft_enrichment.mjs";
+import { reconcileBalanceSnapshot } from "../balance_snapshot.mjs";
 import { createTelegramToolSelection, needsToolGrounding } from "./tool_selection.mjs";
 import { requestTelegramProvider } from "./provider_client.mjs";
 
@@ -212,21 +214,30 @@ export function createTelegramAgent({ BRIDGE_TOOLS, LEDGER, executeBridgeTool, b
     return { text: `⚠️ Đã vượt quá số vòng gọi tool (${provider.name}).`, pendingAction, replyMarkup };
   }
 
-  async function runTelegramAgent(env, { text, imageUrl, history = [], onStage = null }) {
+  async function runTelegramAgent(env, { text, imageUrl, imageKey: suppliedImageKey = null, history = [], onStage = null }) {
     const deadline = Date.now() + 22000;
     const catalog = await reads.getAgentCatalog(env);
     const { aliases, accounts, people, categories } = catalog;
     if (imageUrl && typeof parseImageDraft === "function") {
+      const imageKey = suppliedImageKey || await imageIdempotencyKey(imageUrl);
+      const previous = await reads.getImageReceipt(env, imageKey);
+      if (previous?.state === "completed") {
+        const receipts = extractWriteReceipts("submit_finance_transaction", {}, previous.response);
+        return { text: `ℹ️ Ảnh này đã được ghi trước đó; không ghi lại.\n${formatCompactWriteSummary(receipts)}`, pendingAction: null, replyMarkup: null };
+      }
+      if (previous) throw new PublicError("Ảnh này đang được xử lý hoặc chưa rõ kết quả. Kiểm tra giao dịch trước khi thử lại; không ghi thêm.");
       const parsed = await parseImageDraft(env, { text, imageUrl, catalog });
       if (parsed?.kind === "balance_snapshot") {
-        throw new PublicError("Đây là ảnh số dư. Bản đối soát read-only của Phase 8C chưa bật; Live DB không thay đổi.");
+        return reconcileBalanceSnapshot(env, { parsed, catalog, text, reads });
       }
       const view = await enrichment.enrichImageDraft(env, { parsed, catalog, text });
-      return buildDraftPreviewResult({
+      const preview = buildDraftPreviewResult({
         draft: view.draft, hints: view.hints, pickKind: view.pickKind, candidates: view.candidates,
         accountCandidates: view.accountCandidates, needsAccountChoice: view.needsAccountChoice,
         footer: "_🤖 Vision Router · Chưa ghi DB_",
       });
+      preview.pendingAction.imageKey = imageKey;
+      return preview;
     }
     const providers = await buildTelegramProviderList(env, Boolean(imageUrl));
     if (!providers.length) {
