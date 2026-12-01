@@ -4,10 +4,10 @@ description: "Quản lý Hũ Sinh Lời (Vpbank Premier, MSB Saving, Shinhan Pre
 
 # /interest — Quản lý Hũ Sinh Lời (Vpbank Premier, MSB Saving, Shinhan Premier) & đối chiếu lãi
 
-> 📚 **Skill gốc:** `skills/yield-interest/SKILL.md`
+> 📚 **Skill gốc:** `skills/banking/yield-interest/SKILL.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc `skills/yield-interest/SKILL.md` và các file trong `accounts/yield-pockets/`.
+1. Đọc `skills/banking/yield-interest/SKILL.md` và các file trong `accounts/yield-pockets/`.
 2. Kiểm tra số dư riêng (`own_balance`) và số dư hợp nhất (`available_balance`) của các TK có Hũ Sinh Lời:
 ```bash
 python3 scripts/neon_cli.py balances --type bank

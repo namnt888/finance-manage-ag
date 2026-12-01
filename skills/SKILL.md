@@ -5,7 +5,17 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
-> **Gemini one-file upload:** Đây là master file nên upload vào Saved Info/Instructions. Chi tiết domain vẫn ở `skills/<domain>/<skill-name>.md`; không tạo lại một `SKILL.md` cho từng domain.
+> **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 17 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.
+
+## 0. Skill Router — Đọc Trước Khi Thực Hiện
+
+1. Xác định ý định và chọn skill trong bảng **Domain Routing Registry** ở mục 3. Tìm và đọc đầy đủ tài liệu đã upload bằng selector chính xác, ví dụ `name: yield-interest`. Tên hiển thị do Gemini tự đổi không phải định danh ổn định; không đoán file từ thứ tự upload hoặc hậu tố `(1)`, `(2)`.
+2. Khi đọc được skill phù hợp trong Knowledge, tự chuyển sang workflow đó; **không yêu cầu user `@` thêm từng skill**, không nạp cả 17 skill cho mọi câu hỏi. Chỉ đọc thêm skill liên quan khi tác vụ thực sự cần nhiều nghiệp vụ.
+3. Xác minh `name` của tài liệu khớp selector trước khi dùng. Áp dụng invariants/approval của master xuyên suốt; skill con không được bỏ qua chúng. Dùng lại context/health đã lấy trong cùng lượt, không lặp ping/context/Sheet sync chỉ vì đổi skill.
+4. Link repo trong bảng là đường dẫn tham chiếu, **không tự attach hay tải nội dung vào Gemini**. File chỉ upload ở chat khác không mặc nhiên khả dụng. Nếu không truy xuất được nội dung skill cần thiết, hoặc có nhiều bản khác nhau mà chưa xác định được bản hiện hành, báo đúng skill còn thiếu/mơ hồ và chỉ yêu cầu bổ sung/thay thế tài liệu đó; không bịa rằng đã đọc hay thực hiện workflow chuyên biệt.
+5. Upload Knowledge là bước thiết lập một lần; mỗi chat sau chỉ `@` master nếu cùng nguồn Knowledge còn truy cập được. Khi cập nhật repo, thay bản skill tương ứng trong Knowledge và bỏ bản cũ; giữ nguyên trường `name`. Master không tự đồng bộ file mới từ GitHub và không biết tên hiển thị riêng do Gemini gán.
+
+Ví dụ: hỏi rút hũ → tìm `name: yield-interest`; hỏi đối soát sao kê → `name: reconcile-statement`; hỏi xuất MBB/VIB → `name: batch-transfer`. Đây là định tuyến tài liệu, không phải lệnh MCP hay quyền ghi DB.
 
 ## 1. Core Invariants (Bắt Buộc Tuân Thủ)
 1. **Zero-Hallucination & Mandatory UUID Receipt:**
@@ -42,6 +52,7 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
    - Preview write first; top-level `confirm=true` only after explicit approval.
    - Submit/batch writes are strict dry-run by default. Omitted/false `confirm` returns `confirmation_required` and must not be treated as a saved transaction.
    - Reusing a matching transaction fingerprint returns the original UUID with `DUPLICATE_TRANSACTION_SKIPPED`; never print it as a new insert. `allow_duplicate=true` requires explicit approval.
+   - Bank ↔ Yield: preview one `transfer` / `Internal Transfer` with source and target; it produces two reciprocal legs. A real external expense is separate; never add a compensating income. Read the routed `yield-interest` skill and the Yield safety summary below. If MCP exceeds 10 seconds, stop; never retry the write using a new key.
 8. **Obsidian & Volunteer Cashback:**
    - `upsert_obsidian_markdown_page` writes only allowlisted vault `.md` paths through GitHub. Preview with `confirm=false`; commit with top-level `confirm=true`.
    - For installment transactions, non-VIB real cashback is `0`. A VIB transaction's real cashback is unknown (`null`) unless supported by a recorded transaction-level real entry; never use a card-cycle award for each transaction.
@@ -67,10 +78,10 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `get_finance_context()`: 1-shot load of active accounts, people, categories, shops, `learned_aliases`, and conventions.
 - `get_finance_snapshot(account_name?, person_name?, cycle_tag?, include_debts=false, cashback_cycles=1)`: Compact live balances and latest cashback cycle. Debts are omitted unless `include_debts=true` or `person_name` is provided.
 - `get_finance_transactions(account_name?, account_id?, exact_match=false, type?, category_name?, person_name?, shop_source?, keyword?, start_date|from_date?, end_date|to_date?, cycle_tag?, sort_by=occurred_at, sort_order|order=desc, limit=20 (max 100), offset=0)`: Paginated transaction research. Returns `total_count`, `has_more`, `next_offset`, `applied_filters`, `served_by`, amount/final-price difference explanation and future-date warnings.
-- `submit_finance_transaction(...)`: Single txn submit (auto-routes Yield Pockets like `Vpbank Premier` → `VPBank`, auto-syncs Google Sheet if `person_name` is set). Requires preview then top-level `confirm=true`; duplicate fingerprint and `idempotency_key` guards are always active unless `allow_duplicate=true` is explicitly approved.
+- `submit_finance_transaction(...)`: Single txn submit; auto-syncs Google Sheet if `person_name` is set. Transfer between Bank and Yield explicitly; do not rely on automatic expense routing. Requires preview then top-level `confirm=true`; duplicate fingerprint and `idempotency_key` guards are always active unless `allow_duplicate=true` is explicitly approved.
 - `submit_finance_transactions_batch(transactions, sync_sheet)`: Batch submit 2+ txns in one call. Requires preview/approval and returns `inserted_count` plus `duplicate_skipped_count` for mixed retry outcomes.
 - `update_finance_transaction(txn_id, type?, subtype?, target_account_name?, to_account_id?, linked_account_id?, occurred_at?, notes?, shop_source?, amount?, category_name?, is_sync_sheet?)`: Partially update any existing transaction in-place (supports converting `expense` → `transfer`, linking target account/card into `from_account_id` so UI renders `🔄 Transfer` + `➡️ To [Card]`, updating/clearing `subtype`, fixing `occurred_at`, toggling `is_sync_sheet`). Auto-syncs Google Sheet and returns `before`, `after`, `updated_account`, and `updated_target_account`.
-- `delete_finance_transaction(txn_id, confirm)`: `confirm=false` returns backup; `confirm=true` deletes (+ cascades yield-withdraw legs) & syncs Sheet.
+- `delete_finance_transaction(...)`: Preview with top-level `confirm=false`; review the full linked group and locked-row policy before approval. Never assume deleting one Yield leg will safely cascade; incomplete linked groups are rejected.
 - `sync_person_sheet(person_name, cycle_tag)`: Manual `FULL_SYNC` to Person Google Sheet. On `finance_write`, preview with top-level `confirm=false`, then execute once with `confirm=true` after approval. Never retry a timed-out sync in the same turn.
 - `save_learned_alias(alias, target_name, target_type)`: On `finance_write`, preview with top-level `confirm=false` and save only after approval with `confirm=true`.
 - `seal_account_reconciliation(...)`: Verify a Live DB account/shared card family balance, create a checkpoint, and lock posted transactions through `as_of_at`. Preview first with `confirm=false`; locked rows require explicit `override_lock=true` to mutate.
@@ -86,7 +97,7 @@ The operation names below are payload names inside `finance_read.operations[].na
 - `get_finance_people(...)` / `update_finance_person(...)`: Read or update allowlisted person and Sheet-sync metadata.
 - `get_finance_deploy_configs(...)` / `update_finance_deploy_config(...)`: Read or update allowlisted GAS/Sheet deployment metadata.
 - `get_finance_admin_audit(...)`: Read approved configuration change history (`before`, `after`, reason, actor).
-- Research/analytics/audit (read-only, see [reports/research-analytics.md](reports/research-analytics.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
+- Research/analytics/audit (read-only, see [reports/research-analytics/SKILL.md](reports/research-analytics/SKILL.md)): `ping`, `get_finance_database_status`, `get_finance_statistics`, `get_finance_categories`, `get_finance_shops`, `get_finance_aliases`, `get_finance_reconciliation`, `get_finance_audit_logs`, `get_finance_monthly_summary`, `get_finance_category_summary`, `get_finance_account_summary`, `get_finance_person_debts`, `get_finance_cashback_summary`, `get_finance_spending_trends`.
 - Ledger write tools accept optional `idempotency_key` (repeat = `idempotent_replay=true`, no duplicate) and validate amount/type/account/category. Every transaction insert/update/delete is recorded by DB triggers in `transaction_audit_log`. Writes never go to the D1 fallback.
 - Submit/batch additionally persist nullable transaction-level `idempotency_key` values and reject normalized fingerprint duplicates. A retry after timeout must reuse the same key; do not generate a new key for the same logical action.
 
@@ -106,18 +117,45 @@ The operation names below are payload names inside `finance_read.operations[].na
 - Google Sheets is a projection. Never write cells directly; submit to Turso first and then call `sync_person_sheet` once for the person/cycle.
 - Direct formatting/formula changes belong in `scripts/sheet-sync/Code.js`, not Gemini.
 
+### Yield Pockets — Safety Summary (`name: yield-interest`)
+
+These baseline safeguards supplement, not replace, the full `yield-interest` document selected by the router. A Yield pocket keeps its own ledger account and `parent_id`; `is_yield_pocket=true` is derived from a bank/savings child. `type: yield_pocket` in Markdown is vault metadata, not a DB transaction/account enum to submit.
+
+1. Reconnect read-only with `get_finance_health` and `get_finance_database_status`; if fallback is active, report stale-read mode and do not write. Use context once for exact source/target/category names. Read balances with a narrowly filtered `get_finance_snapshot`; never sum balances yourself.
+2. Deposit or withdraw with **one** `submit_finance_transaction` operation: `type=transfer`, `category_name=Internal Transfer`, actual source `account_name`, actual destination `target_account_name`, positive `amount`, `occurred_at`, and one stable `idempotency_key`. Preview with top-level `confirm=false`, show source/destination and the two planned ledger legs, then confirm the same payload/key only after approval. Do not send the two stored legs yourself.
+3. Stored legs are source `expense` and destination `income`, with reciprocal `from_account_id` and keys `root` / `root:paired`. This is one internal transfer, not external spending or earned income; it must not change family total.
+4. A real external expense belongs to the account that paid. When funds must leave the pocket first, preview/approve the withdrawal, then preview/approve the external expense separately. Never submit an expense directly to the Yield pocket or add a balancing `income`.
+5. Only confirmed bank interest is `type=income`, `subtype=interest`, `category_name=Other Income`, on the account actually credited. Preview/approval and stable keys still apply. Historical unclassified income is not automatically interest.
+6. Preserve legacy external expenses and UUIDs. Ambiguous or sealed history is blocked, not guessed or unlocked. Migration is an operator procedure, not a Gemini ledger command: require reviewed dry-run, backup/checksum, account/family invariants and separate production approval. A code PR or dashboard alone is not proof of migration.
+7. After an approved write, show the real UUID(s) and updated account values returned by the tool. A timeout over 10 seconds means stop; no new-key retry. Sheet sync is at most once per person/cycle.
+8. Yield overview and account pages use a limited snapshot. Period deposits/withdrawals/interest may be incomplete; unknown reconciliation delta stays unknown. Do not treat unclassified income, a truncated transaction list or missing values as verified zero.
+
+Pages (authenticated Online viewer or Obsidian vault): [Yield overview](../dashboards/04-Yield-Pockets.md), [Vpbank Premier](../accounts/yield-pockets/vpbank-premier.md), [MSB Saving](../accounts/yield-pockets/msb-saving.md), [Shinhan Premier](../accounts/yield-pockets/shinhan-premier.md). Page links do not certify deployment or migration status.
+
 ---
 
-## 3. Domain Workflows (`skills/<domain>/<skill-name>.md`)
-- **Transactions (`skills/transactions/`):**
-  - `submit-txn.md`: Standard submit, lending/repayment, `is_sync_sheet=false` for same-day borrow+repay.
-  - `samsung-image-to-txn.md`: Parse bank/VietQR screenshots into Telegram drafts. Sprint 8A/8B is live (hedged vision providers, bank-agnostic OCR, balance/category/person/account pickers, STK → Internal Transfer). Continue from 8C balance reconciliation; never write from a `balance_snapshot`.
-  - `refund-flow.md`: `posted` ↔ `waiting_refund` ↔ `refunded` (`sync_person_sheet` filters `WHERE status = 'posted'`, so `waiting_refund` is automatically excluded from Sheet).
-- **Banking (`skills/banking/`):**
-  - `salary-flow.md` (`Vcb Salad` `9389191959`): Monthly salary (`Salary`, `"Salad T<m>"`) → pay `VCB Visa Signature` (2-leg `Internal Transfer`) → distribute to `Vcb Digi` / `VPBank`.
-  - `services-cron.md` (`Vcb Digi` `0441000804422`): Automated 100% via GitHub Actions (`services-autopay.yml` daily 07:10 VN for `Vcb Salad -> Vcb Digi` + `Bills & Utilities`; `services-member-split.yml` 1st monthly 07:15 VN for `run-services-cron --execute` + Sheet sync).
-  - `batch-transfer.md`: MBB/VIB batch Excel export (`scripts/batch_xlsx.py`).
-  - `yield-interest.md`: Yield Pockets (`Vpbank Premier`, `MSB Saving`, `Shinhan Premier`).
-- **Debt (`skills/debt/`):** `repay-debt.md`, `debt-rollover.md`.
-- **Cards (`skills/cards/`):** `card-advisor.md`, `card-rule-fetcher.md`.
-- **Reports & Wealth (`skills/reports/`, `skills/wealth/`):** `monthly-report.md`, `reconcile-statement.md`, `wealth-gold.md`.
+## 3. Domain Routing Registry
+
+Mỗi selector dưới đây khớp chính xác trường `name` trong một skill đã upload. Dùng selector để tìm nội dung trong Knowledge; cột file repo dùng để kiểm tra/cập nhật đúng bản, không phải yêu cầu user `@` lại.
+
+| Ý định / trigger | Selector tài liệu duy nhất | File nguồn trong repo |
+|---|---|---|
+| `/submit`, thu/chi/chuyển khoản, cho mượn | `name: submit-txn` | [transactions/submit-txn/SKILL.md](transactions/submit-txn/SKILL.md) |
+| `/image-txn`, ảnh bank/VietQR, OCR giao dịch | `name: samsung-image-to-txn` | [transactions/samsung-image-to-txn/SKILL.md](transactions/samsung-image-to-txn/SKILL.md) |
+| `/refund`, hoàn tiền/chờ hoàn | `name: refund-flow` | [transactions/refund-flow/SKILL.md](transactions/refund-flow/SKILL.md) |
+| `/salary`, Vcb Salad, nhận lương/trả VCB Visa | `name: salary-flow` | [banking/salary-flow/SKILL.md](banking/salary-flow/SKILL.md) |
+| `/services-cron`, Vcb Digi, dịch vụ monthly | `name: services-cron` | [banking/services-cron/SKILL.md](banking/services-cron/SKILL.md) |
+| `/batch`, xuất Excel MBB/VIB | `name: batch-transfer` | [banking/batch-transfer/SKILL.md](banking/batch-transfer/SKILL.md) |
+| `/autopay`, chu kỳ thanh toán cụm thẻ | `name: card-autopay-cycle` | [banking/card-autopay-cycle/SKILL.md](banking/card-autopay-cycle/SKILL.md) |
+| `/interest`, hũ sinh lời, nạp/rút Bank ↔ Yield | `name: yield-interest` | [banking/yield-interest/SKILL.md](banking/yield-interest/SKILL.md) |
+| `/repay`, thu/tất toán nợ theo người/kỳ | `name: repay-debt` | [debt/repay-debt/SKILL.md](debt/repay-debt/SKILL.md) |
+| `/rollover`, chuyển kỳ công nợ | `name: debt-rollover` | [debt/debt-rollover/SKILL.md](debt/debt-rollover/SKILL.md) |
+| `/advisor`, chọn thẻ, cashback/min-spend/cap | `name: card-advisor` | [cards/card-advisor/SKILL.md](cards/card-advisor/SKILL.md) |
+| `/card-rule`, tra/cập nhật quy tắc thẻ | `name: card-rule-fetcher` | [cards/card-rule-fetcher/SKILL.md](cards/card-rule-fetcher/SKILL.md) |
+| `/report`, báo cáo tài chính tháng | `name: monthly-report` | [reports/monthly-report/SKILL.md](reports/monthly-report/SKILL.md) |
+| `/reconcile`, đối soát sao kê | `name: reconcile-statement` | [reports/reconcile-statement/SKILL.md](reports/reconcile-statement/SKILL.md) |
+| `/research`, analytics/audit/lịch sử, tra cứu DB read-only | `name: research-analytics` | [reports/research-analytics/SKILL.md](reports/research-analytics/SKILL.md) |
+| `/wealth`, `/gold`, vàng/quỹ/tài sản | `name: wealth-gold` | [wealth/wealth-gold/SKILL.md](wealth/wealth-gold/SKILL.md) |
+| `/e2e-test`, kiểm thử kết nối/quyền DB | `name: e2e-db-read-write` | [testing/e2e-db-read-write/SKILL.md](testing/e2e-db-read-write/SKILL.md) |
+
+Không chạy `/e2e-test`, cron hay write chỉ vì tài liệu có trong Knowledge. Skill được chọn không thay thế yêu cầu preview/approval. Với ảnh số dư, giữ `balance_snapshot` read-only; 8C chỉ bắt đầu sau 8Y.

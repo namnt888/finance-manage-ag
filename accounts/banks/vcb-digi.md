@@ -19,7 +19,7 @@ linked_credit_cards: []
 2. **Chia công nợ đầu tháng (ngày 01):** chạy `python3 scripts/neon_cli.py run-services-cron --execute` để tự động tạo các dòng `expense` (`subtype = lent`) trên `Vcb Digi` cho từng thành viên trong `public.subscriptions` (bỏ qua slot còn `prepaid_until`), tịnh tiến `next_due +1 tháng` và sync Google Sheet.
 3. **Thanh toán thực tế cho Apple / Google:** khi bank bị trừ tiền thật -> ghi `expense` trên `Vcb Digi`, `category = Bills & Utilities`, `person = NULL`, `notes = "Thanh toán YouTube / iCloud / Google One"` (tách biệt với bước chia nợ `lent`).
 
-> Chi tiết lệnh & cron: xem [[skills/banking/services-cron|skills/banking/services-cron.md]].
+> Chi tiết lệnh & cron: xem [[skills/banking/services-cron|skills/banking/services-cron/SKILL.md]].
 
 ```dataviewjs
 const code = await app.vault.adapter.read("dashboards/_views/entity_txns.js");

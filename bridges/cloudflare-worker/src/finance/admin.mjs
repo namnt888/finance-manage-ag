@@ -6,6 +6,7 @@
  */
 import { parseJsonObject } from "../core/text.mjs";
 import { PublicError } from "../core/errors.mjs";
+import { isYieldPocket } from "../core/accounts.mjs";
 
 export function createFinanceAdmin({ queryNeon, clampLimit }) {
   const ADMIN_RESOURCE_CONFIG = {
@@ -251,6 +252,9 @@ export function createFinanceAdmin({ queryNeon, clampLimit }) {
      ORDER BY t.id LIMIT $${params.length}`,
       params
     );
+    if (resource === "account") {
+      for (const row of rows) row.is_yield_pocket = isYieldPocket(row);
+    }
     return { count: rows.length, [resource + "s"]: rows };
   }
 

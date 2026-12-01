@@ -4,10 +4,10 @@ description: "Chạy luồng Batch Transfer thanh toán thẻ tín dụng & xu�
 
 # /batch — Chạy luồng Batch Transfer thanh toán thẻ tín dụng & xuất file Excel MBB / VIB
 
-> 📚 **Skill gốc:** `skills/banking/batch-transfer.md`
+> 📚 **Skill gốc:** `skills/banking/batch-transfer/SKILL.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc hướng dẫn tại `skills/banking/batch-transfer.md`, `accounts/banks/_INDEX.md` và `batches/templates/_TEMPLATE_SCHEMAS.md`.
+1. Đọc hướng dẫn tại `skills/banking/batch-transfer/SKILL.md`, `accounts/banks/_INDEX.md` và `batches/templates/_TEMPLATE_SCHEMAS.md`.
 2. Kiểm tra danh sách thẻ đến hạn và các khoản chờ trích nợ tự động:
 ```bash
 python3 scripts/neon_cli.py pending-batches

@@ -5,6 +5,7 @@
  * Invariants: No transport dependency; operation names and existing confirmation policies are unchanged.
  */
 import { BridgeError, PublicError } from "../core/errors.mjs";
+import { isYieldPocket } from "../core/accounts.mjs";
 
 export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, reads, reconciliation, admin }) {
   const { getFinanceHealth, getFinanceStatement, getFinanceCreditPayCoverage, getFinanceDataQuality,
@@ -14,21 +15,21 @@ export function createLegacyDispatcher({ queryNeon, syncPersonSheetFromWorker, r
   async function executeLegacyTool(env, toolName, args = {}) {
     if (toolName === "get_finance_context") {
       const [accounts, people, categories, shops, learned_aliases] = await Promise.all([
-        queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
+        queryNeon(env, `SELECT v.account_name, v.type, v.account_number, v.billing_day, v.own_balance, v.available_balance, a.parent_id, pa.name AS parent_account_name FROM public.v_account_available_balance v JOIN public.accounts a ON a.id = v.account_id LEFT JOIN public.accounts pa ON pa.id = a.parent_id WHERE v.is_active = true ORDER BY v.type, v.account_name`),
         queryNeon(env, "SELECT name, label FROM public.people ORDER BY name"),
         queryNeon(env, "SELECT id, name, code FROM public.categories ORDER BY name"),
         queryNeon(env, "SELECT id, name FROM public.shops ORDER BY name"),
         queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
       ]);
       return {
-        accounts,
+        accounts: accounts.map((account) => ({ ...account, is_yield_pocket: isYieldPocket(account) })),
         people,
         categories,
         shops,
         learned_aliases,
         conventions: {
-          internal_transfer: "Use type='transfer' (or expense/income legs), category_name='Internal Transfer', notes='Chuyển <Src> -> <Dst>'",
-          yield_withdraw: "Submit expense on Yield Pocket (e.g. 'Vpbank Premier') -> RPC auto-creates 2 legs ('Rút ... -> ...' & 'Từ ... chuyển sang')",
+          internal_transfer: "Use one type='transfer' request with category_name='Internal Transfer' and the source and target accounts; the ledger creates two reciprocal legs.",
+          yield_withdraw: "Preview and approve a transfer from the Yield Pocket to its parent, then preview and approve the external expense separately on the paying account.",
           card_repay: "Transfer from Bank (expense) + Income on Credit Card, category_name='Internal Transfer'",
           category_required: "Every transaction MUST have a valid category_name (never NULL)",
         },

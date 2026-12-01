@@ -119,7 +119,7 @@ sequenceDiagram
 - [ ] Test real production: 1 bill transaction, 1 internal transfer, 1 balance snapshot khớp, 1 lệch.
 - [ ] Test approval expired, stale callback, same-image retry, provider timeout/retired/license, ambiguous STK và copy command.
 - [ ] Verify architecture budgets, `tool_count = 47`, fingerprint giữ nguyên, `x-finance-build-id` = merge SHA.
-- [ ] Cập nhật `skills/transactions/samsung-image-to-txn.md`, HANDOVER và release checklist sau khi E2E pass.
+- [ ] Cập nhật `skills/transactions/samsung-image-to-txn/SKILL.md`, HANDOVER và release checklist sau khi E2E pass.
 
 ## 3. Bất biến (không được phá)
 - Không ghi DB khi chưa có `✅` hoặc `confirm=true` + token ký.

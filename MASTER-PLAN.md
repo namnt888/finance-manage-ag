@@ -19,7 +19,7 @@ overall_progress: 100%
 >   1. **Gom 4 Phân Khu Vào 1 Màn Hình Duy Nhất ([00-Command-Center.md](dashboards/00-Command-Center.md)):** Có thanh chuyển Tab (`🤝 Công Nợ`, `💳 24 Thẻ & Cashback`, `🧾 Sổ Giao Dịch`, `🏦 Batch & Tài Sản`), **Dropdown Filters (`<select>`)**, ô tìm kiếm tức thì và chế độ **Gộp theo Người (`<details>` accordion)** siêu gọn gàng.
 >   2. **Instant Vault Snapshot (`0ms`, Offline-Ready trên iPad/iOS):** Đọc từ [neon_snapshot.json](dashboards/_data/neon_snapshot.json) (không cần sync `.env.local` lên iPad/iOS, an toàn bảo mật 100%).
 >   3. **Alternate Standalone Web UI (`/ui` PWA):** Tích hợp sẵn trong [bridges/cloudflare-worker/src/index.js](bridges/cloudflare-worker/src/index.js).
-> - **Auto-Discovery Rule 100% Thẻ Tín Dụng (`rcgv.vn`):** Công cụ [rcgv_card_rules.py](scripts/rcgv_card_rules.py) + Skill [card-rule-fetcher](skills/cards/card-rule-fetcher.md) đã tự động bóc tách và điền hoàn chỉnh toàn bộ **26/26 file thẻ tín dụng** trong `accounts/cards/*.md`!
+> - **Auto-Discovery Rule 100% Thẻ Tín Dụng (`rcgv.vn`):** Công cụ [rcgv_card_rules.py](scripts/rcgv_card_rules.py) + Skill [card-rule-fetcher](skills/cards/card-rule-fetcher/SKILL.md) đã tự động bóc tách và điền hoàn chỉnh toàn bộ **26/26 file thẻ tín dụng** trong `accounts/cards/*.md`!
 
 ---
 

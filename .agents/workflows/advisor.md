@@ -4,10 +4,10 @@ description: "Tư vấn chọn thẻ quẹt tối ưu Cashback & kiểm tra hạ
 
 # /advisor — Tư vấn chọn thẻ quẹt tối ưu Cashback & kiểm tra hạn mức Min-Spend / Cap còn lại
 
-> 📚 **Skill gốc:** `skills/card-advisor/SKILL.md`
+> 📚 **Skill gốc:** `skills/cards/card-advisor/SKILL.md`
 
 ## Quy trình thực thi chuẩn
-1. Đọc `skills/card-advisor/SKILL.md` và `accounts/cards/_INDEX.md`.
+1. Đọc `skills/cards/card-advisor/SKILL.md` và `accounts/cards/_INDEX.md`.
 2. Chạy lệnh kiểm tra tiến độ chi tiêu & Cap hoàn tiền thực tế của các thẻ trong kỳ:
 ```bash
 python3 scripts/neon_cli.py cashback

@@ -42,6 +42,37 @@ function fixture(t) {
   };
 }
 
+test("legacy yield plans cannot commit but completed signed requests still replay", async t => {
+  const f = fixture(t);
+  const args = { ...transfer, idempotency_key: "phase8y-signed-replay", confirm: true };
+  const plan = await f.plan(args);
+  const receipt = await f.service.submitBound(f.env, args, plan);
+  const legacyPlan = { ...plan, preparation_version: undefined, legs: [{ ...plan.legs[0], kind: "yield_out" }] };
+  const replay = await f.service.submitBound(f.env, args, legacyPlan);
+  assert.equal(replay.id, receipt.id);
+  assert.equal(replay.idempotent_replay, true);
+
+  const newArgs = { ...transfer, idempotency_key: "phase8y-signed-uncommitted", confirm: true };
+  const newPlan = await f.plan(newArgs);
+  const oldPlan = { ...newPlan, preparation_version: undefined, legs: [{ ...newPlan.legs[0], kind: "yield_in" }] };
+  const count = f.count();
+  await assert.rejects(f.service.submitBound(f.env, newArgs, oldPlan), /old yield workflow/);
+  assert.equal(f.count(), count);
+  assert.equal(f.claim(newArgs.idempotency_key), undefined);
+});
+
+test("non-yield child account retains its existing signed expense workflow", async t => {
+  const f = fixture(t);
+  f.db.prepare("INSERT INTO accounts(id,name,parent_id,type) VALUES ('investment-child','Investment child',?,'investment')").run(account);
+  const args = { ...sample, account_name: "Investment child", idempotency_key: "phase8y-non-yield", confirm: true };
+  const plan = await f.plan(args);
+  assert.equal(plan.legs.length, 3);
+  const before = f.count();
+  const receipt = await f.service.submitBound(f.env, args, plan);
+  assert.ok(receipt.id);
+  assert.equal(f.count(), before + 3);
+});
+
 for (const mixed of [false, true]) {
   test(`transaction-local duplicate receipt survives deletion immediately after ${mixed ? "mixed batch" : "single"} commit`, async t => {
     const f = fixture(t);
@@ -177,9 +208,9 @@ for (const [description, table, id, item] of [
   ["person", "people", "p", { ...transfer, person_name: "Person" }],
   ["shop", "shops", "shop", { ...sample, shop_source: "Shop" }],
   ["category", "categories", "650df87e-4c0a-447a-b7a9-34d258862a51", sample],
-  ["helper category", "categories", "xfer", { ...sample, account_name: "Pot" }],
-  ["yield pocket", "accounts", "pocket", { ...sample, account_name: "Pot" }],
-  ["yield parent", "accounts", account, { ...sample, account_name: "Pot" }],
+  ["yield category", "categories", "xfer", { ...sample, account_name: "Pot", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" }],
+  ["yield pocket", "accounts", "pocket", { ...sample, account_name: "Pot", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" }],
+  ["yield parent", "accounts", account, { ...sample, account_name: "Pot", type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" }],
 ]) {
   test(`missing frozen ${description} aborts all legs and releases claim`, async t => {
     const f = fixture(t), key = "frozen-reference";
@@ -206,7 +237,8 @@ for (const [description, table, id, item] of [
 
 test("bound batch uses reviewed IDs for receipt attachment, account/debt rollups and one GAS per person/cycle", async t => {
   const f = fixture(t), trx = { ...transfer, person_name: "Person", debt_cycle_tag: "2026-01" };
-  const expense = { ...sample, notes: "withdraw", person_name: "Person", debt_cycle_tag: "2026-01", account_name: "Pot" };
+  const expense = { ...sample, notes: "withdraw", person_name: "Person", debt_cycle_tag: "2026-01", account_name: "Pot",
+    type: "transfer", target_account_name: "VIB", category_name: "Internal Transfer" };
   const unknown = { ...sample, notes: "unresolved", person_name: "Unknown" };
   const items = [trx, expense, unknown], plans = await Promise.all(items.map(f.plan));
   f.db.exec(`UPDATE accounts SET name=name || ' renamed' WHERE id IN ('${account}','${target}','pocket');
@@ -217,7 +249,7 @@ test("bound batch uses reviewed IDs for receipt attachment, account/debt rollups
       ('bad','other','people_sync','https://wrong.fixture/sync'),('bad2','new','people_sync','https://wrong.fixture/sync');`);
   const receipt = await f.service.submitBoundBatch(f.env, { confirm: true, transactions: items, idempotency_key: "rename-batch" }, plans);
   const [a, b, c] = receipt.results.map(r => r.transaction);
-  assert.deepEqual([a.updated_account.account_id, a.updated_target_account.account_id, b.updated_account.account_id], [account, target, account]);
+  assert.deepEqual([a.updated_account.account_id, a.updated_target_account.account_id, b.updated_account.account_id], [account, target, "pocket"]);
   assert.deepEqual(new Set(receipt.updated_accounts.map(r => r.account_id)), new Set([account, target, "pocket"]));
   assert.deepEqual([a.updated_debt.person_id, b.updated_debt.person_id, c.updated_debt], ["p", "p", null]);
   assert.equal(receipt.updated_debts.length, 1);

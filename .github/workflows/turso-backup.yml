@@ -33,7 +33,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: finance-manage-ag-turso-${{ github.run_id }}
-          path: /tmp/finance-manage-ag-turso-backup.sql
+          path: |
+            /tmp/finance-manage-ag-turso-backup.sql
+            /tmp/finance-manage-ag-turso-backup.sql.manifest.json
           if-no-files-found: error
           retention-days: 14
           compression-level: 9
