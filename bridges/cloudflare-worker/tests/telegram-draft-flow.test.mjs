@@ -348,6 +348,9 @@ test("image keys hash decoded bytes independently of MIME and base64 padding", a
   assert.equal(await imageIdempotencyKey(`data:image/png;base64,${encoded}`), expected);
   assert.equal(await imageIdempotencyKey(`data:image/jpeg;base64,${encoded.replace(/=+$/, "")}`), expected);
   assert.equal((await canonicalImageData(`data:image/jpeg;base64,${encoded}`)).dataUri, `data:image/png;base64,${encoded}`);
+  const changed = Buffer.from(bytes);
+  changed[changed.length - 1] ^= 1;
+  assert.notEqual(await imageIdempotencyKey(`data:image/png;base64,${changed.toString("base64")}`), expected);
   await assert.rejects(canonicalImageData("data:image/png;base64,YWJj"), /Invalid image data/);
 });
 
