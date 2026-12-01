@@ -36,7 +36,7 @@ def balances(db):
 
 def load_plan(db):
     rows = [dict(row) for row in db.execute(
-        """SELECT t.*, a.parent_id, a.name AS account_name, c.name AS category_name
+        """SELECT t.*, a.parent_id, a.name AS account_name, a.type AS account_type, c.name AS category_name
            FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id
            LEFT JOIN categories c ON c.id=t.category_id
            WHERE t.idempotency_key LIKE '%:yield-out' OR t.idempotency_key LIKE '%:yield-in'
@@ -87,6 +87,7 @@ def load_plan(db):
             if not keyed and not unkeyed:
                 reasons.append("unverified_keys")
             if (debit["type"] != "expense" or credit["type"] != "income" or root["type"] != "expense"
+                    or debit["account_type"] not in ("bank", "savings") or credit["account_type"] != "bank"
                     or debit["parent_id"] != credit["account_id"] or root["account_id"] != credit["account_id"]
                     or debit["amount"] is None or debit["amount"] <= 0
                     or debit["amount"] != credit["amount"] or root["amount"] != debit["amount"]

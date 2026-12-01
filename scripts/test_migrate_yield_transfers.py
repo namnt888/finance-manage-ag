@@ -105,6 +105,15 @@ class YieldMigrationTests(unittest.TestCase):
         self.assertEqual(group["classification"], "blocked")
         self.assertIn("unverified_keys", group["blockers"])
 
+    def test_non_yield_child_group_is_blocked(self):
+        self.db.execute("UPDATE accounts SET type='investment' WHERE id='pocket'")
+        self.db.commit()
+        result, output = self.run_cli("--dry-run", "non-yield.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        group = json.loads(output.read_text())["groups"][0]
+        self.assertEqual(group["classification"], "blocked")
+        self.assertIn("unexpected_topology", group["blockers"])
+
     def test_reviewed_apply_creates_backup_preserves_expense_and_is_idempotent(self):
         result, preview = self.run_cli("--dry-run", "preview.json")
         self.assertEqual(result.returncode, 0, result.stderr)

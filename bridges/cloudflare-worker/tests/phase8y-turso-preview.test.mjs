@@ -3,12 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { SCHEMA_FILE } from "./helpers/d1.mjs";
 
-const script = new URL("../scripts/yield_turso_preview.mjs", import.meta.url);
+const script = new URL("../scripts/migrate_yield_turso.mjs", import.meta.url);
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yield-preview-test-"));
@@ -31,8 +32,9 @@ function fixture(t) {
   db.close();
   const output = path.join(dir, "preview.json");
   const env = { ...process.env, TURSO_DATABASE_URL: pathToFileURL(database).href, TURSO_AUTH_TOKEN: "fixture-token" };
-  const run = (...args) => spawnSync(process.execPath, [script.pathname, ...args, "--output", output, "--backup-dir", dir], { env, encoding: "utf8" });
-  return { dir, database, output, run };
+  const runTo = (target, ...args) => spawnSync(process.execPath, [script.pathname, ...args, "--output", target, "--backup-dir", dir], { env, encoding: "utf8" });
+  const run = (...args) => runTo(output, ...args);
+  return { dir, database, output, run, runTo };
 }
 
 test("libSQL read transaction exports a private analysis snapshot without mutating its source", t => {
@@ -52,7 +54,7 @@ test("libSQL read transaction exports a private analysis snapshot without mutati
   assert.doesNotMatch(result.stdout + result.stderr + JSON.stringify(report), /fixture-token/);
 });
 
-test("remote preview rejects apply and file URLs without explicit local-test", t => {
+test("apply requires explicit local approval and file URLs require local-test", t => {
   const f = fixture(t);
   const before = fs.readFileSync(f.database);
   assert.notEqual(f.run("--apply", "--local-test").status, 0);
@@ -86,6 +88,119 @@ test("failed preview records its stage without leaking credentials", t => {
   const report = JSON.parse(fs.readFileSync(f.output, "utf8"));
   assert.equal(report.status, "failed");
   assert.equal(report.stage, "snapshot_balance_view");
-  assert.equal(report.remote_write_sent, false);
+  assert.equal(report.outcome, "no_transaction_updates");
   assert.doesNotMatch(result.stdout + result.stderr + JSON.stringify(report), /fixture-token/);
+});
+
+test("reviewed libSQL local apply preserves balances and expense; rerun has no pending groups", t => {
+  const f = fixture(t);
+  const preview = f.run("--dry-run", "--local-test");
+  assert.equal(preview.status, 0, preview.stderr);
+  const applyPath = path.join(f.dir, "apply.json");
+  const apply = f.runTo(applyPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.equal(apply.status, 0, apply.stderr);
+  const report = JSON.parse(fs.readFileSync(applyPath, "utf8"));
+  assert.equal(report.status, "applied");
+  assert.deepEqual(report.balances_before, report.balances_after);
+  assert.equal(report.pending_count, 0);
+  assert.equal(report.backup.row_counts.transactions, 3);
+  assert.equal(createHash("sha256").update(fs.readFileSync(report.backup.path)).digest("hex"), report.backup.sha256);
+  const db = new DatabaseSync(f.database);
+  const rows = db.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all();
+  db.close();
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].idempotency_key, "request-key");
+  assert.equal(rows[1].from_account_id, "bank");
+  assert.equal(rows[2].from_account_id, "pocket");
+  assert.equal(rows[2].idempotency_key, rows[1].idempotency_key + ":paired");
+  const replayPath = path.join(f.dir, "replay.json");
+  const replay = f.runTo(replayPath, "--dry-run", "--local-test");
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(replayPath, "utf8")).pending_count, 0);
+  const staleReplay = f.runTo(path.join(f.dir, "stale-replay.json"), "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.notEqual(staleReplay.status, 0);
+  const emptyApply = f.runTo(path.join(f.dir, "empty-apply.json"), "--apply", "--local-test", "--confirm-local", "--reviewed-report", replayPath);
+  assert.equal(emptyApply.status, 0, emptyApply.stderr);
+  const finalDb = new DatabaseSync(f.database);
+  assert.deepEqual(finalDb.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all(), rows);
+  finalDb.close();
+});
+
+for (const mutation of ["changed", "locked"]) {
+  test(`libSQL apply rejects ${mutation} data after review`, t => {
+    const f = fixture(t);
+    assert.equal(f.run("--dry-run", "--local-test").status, 0);
+    const db = new DatabaseSync(f.database);
+    db.exec(mutation === "locked"
+      ? "UPDATE transactions SET recon_status='locked' WHERE id='e8000000-0000-4000-8000-000000000002'"
+      : "UPDATE transactions SET notes='changed' WHERE id='e8000000-0000-4000-8000-000000000001'");
+    const before = db.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all();
+    db.close();
+    const applyPath = path.join(f.dir, "stale.json");
+    const apply = f.runTo(applyPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+    assert.notEqual(apply.status, 0);
+    const report = JSON.parse(fs.readFileSync(applyPath, "utf8"));
+    assert.equal(report.stage, "verify_review");
+    assert.equal(report.outcome, "no_transaction_updates");
+    const check = new DatabaseSync(f.database);
+    assert.deepEqual(check.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all(), before);
+    check.close();
+  });
+}
+
+test("libSQL apply rolls back both legs if a later update fails", t => {
+  const f = fixture(t);
+  const db = new DatabaseSync(f.database);
+  db.exec(`CREATE TRIGGER reject_second BEFORE UPDATE ON transactions
+    WHEN NEW.id='e8000000-0000-4000-8000-000000000003'
+    BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`);
+  const before = db.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all();
+  db.close();
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const applyPath = path.join(f.dir, "failure.json");
+  const apply = f.runTo(applyPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.notEqual(apply.status, 0);
+  const report = JSON.parse(fs.readFileSync(applyPath, "utf8"));
+  assert.equal(report.stage, "update_legs");
+  assert.equal(report.outcome, "unknown_reconcile_before_retry");
+  assert.ok(report.backup.sha256);
+  const check = new DatabaseSync(f.database);
+  assert.deepEqual(check.prepare("SELECT id,from_account_id,idempotency_key FROM transactions ORDER BY id").all(), before);
+  check.close();
+});
+
+test("libSQL apply refuses a modified reviewed snapshot and a blocked preview", t => {
+  const f = fixture(t);
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const report = JSON.parse(fs.readFileSync(f.output, "utf8"));
+  fs.appendFileSync(report.analysis_snapshot.path, "changed");
+  const tampered = f.runTo(path.join(f.dir, "tampered.json"), "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.notEqual(tampered.status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, "tampered.json"), "utf8")).stage, "verify_review");
+
+  const db = new DatabaseSync(f.database);
+  db.exec("UPDATE transactions SET recon_status='locked' WHERE id='e8000000-0000-4000-8000-000000000002'");
+  db.close();
+  const blockedPath = path.join(f.dir, "blocked-preview.json");
+  assert.equal(f.runTo(blockedPath, "--dry-run", "--local-test").status, 0);
+  const blocked = f.runTo(path.join(f.dir, "blocked-apply.json"), "--apply", "--local-test", "--confirm-local", "--reviewed-report", blockedPath);
+  assert.notEqual(blocked.status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, "blocked-apply.json"), "utf8")).outcome, "no_transaction_updates");
+});
+
+test("libSQL apply rolls back if a trigger alters the external expense", t => {
+  const f = fixture(t);
+  const db = new DatabaseSync(f.database);
+  db.exec(`CREATE TRIGGER alter_root AFTER UPDATE ON transactions
+    WHEN NEW.id='e8000000-0000-4000-8000-000000000002'
+    BEGIN UPDATE transactions SET notes='unexpected' WHERE id='e8000000-0000-4000-8000-000000000001'; END`);
+  db.close();
+  assert.equal(f.run("--dry-run", "--local-test").status, 0);
+  const failedPath = path.join(f.dir, "trigger-apply.json");
+  const apply = f.runTo(failedPath, "--apply", "--local-test", "--confirm-local", "--reviewed-report", f.output);
+  assert.notEqual(apply.status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(failedPath, "utf8")).stage, "verify_rows");
+  const check = new DatabaseSync(f.database);
+  assert.equal(check.prepare("SELECT notes FROM transactions WHERE id='e8000000-0000-4000-8000-000000000001'").get().notes, "lunch");
+  check.close();
 });
