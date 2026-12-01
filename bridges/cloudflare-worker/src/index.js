@@ -27,6 +27,7 @@ import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
 import { createTelegramAgent } from "./telegram/agent/runner.mjs";
+import { createTelegramImagePush } from "./telegram/image_push.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
 import { publicErrorMessage } from "./core/errors.mjs";
 import { createBridgeObserver } from "./core/observability.mjs";
@@ -102,7 +103,7 @@ const CREATE_FINANCE = createFinanceCreateTools({
   },
 });
 const TG_APPROVAL = createTelegramApprovals({
-  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt, config,
+  ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt, config, reads: telegramReads,
   validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
   onAutopayCommitted: (env, m) => OBSERVE.watch(syncBatchSheetFromWorker(env, m), { route: "autopay", operation: "batch_sheet_sync", phase: "post_commit" }),
 });
@@ -179,8 +180,8 @@ const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
 const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
 const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config, visionRouter });
-const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: parseSamsungDraft });
-
+const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: parseSamsungDraft, reads: telegramReads,
+  pushTelegramImage: createTelegramImagePush({ config, runTelegramAgent, loadTgSession, saveTgSession, sendTgText, approvals: TG_APPROVAL }) });
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);

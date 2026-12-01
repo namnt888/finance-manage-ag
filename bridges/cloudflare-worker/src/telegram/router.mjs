@@ -6,6 +6,7 @@
  */
 import { approvalTools } from "./approvals.mjs";
 import { PublicError, publicTelegramError } from "../core/errors.mjs";
+import { detectImageMime } from "../core/image_hash.mjs";
 import { fmtVnd } from "./formatters.mjs";
 import { approvalButtons, approvalPrefixes, cascadePreviewText, reviewedTransferText } from "./drafts.mjs";
 
@@ -98,14 +99,11 @@ async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
       tail = bytes.slice(complete);
     }
     if (tail.length) encoded.push(btoa(String.fromCharCode(...tail)));
-    const jpeg = signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
-    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => signature[i] === v);
-    const webp = [0x52, 0x49, 0x46, 0x46].every((v, i) => signature[i] === v)
-      && [0x57, 0x45, 0x42, 0x50].every((v, i) => signature[i + 8] === v);
-    if (!jpeg && !png && !webp) {
+    const mime = detectImageMime(signature);
+    if (!mime) {
       throw new PublicError("Ảnh Telegram không phải JPEG/PNG/WebP. Hãy gửi lại ảnh đã nén dưới dạng Ảnh/Photo.");
     }
-    return `data:image/${jpeg ? "jpeg" : png ? "png" : "webp"};base64,${encoded.join("")}`;
+    return `data:image/${mime};base64,${encoded.join("")}`;
   } catch (error) {
     if (error instanceof PublicError) throw error;
     throw photoStageError("decode");
@@ -346,7 +344,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         if (agentOut.pendingAction) {
           approval = await TG_APPROVAL.issue(env, chatId, agentOut.pendingAction);
           agentOut.text = reviewedTransferText(agentOut.text, approval);
-          if (approval.type !== "submit_draft") {
+          if (approval.type !== "submit_draft" && approval.type !== "balance_snapshot") {
             const prefix = Object.keys(approvalPrefixes).find((k) => approvalPrefixes[k] === approval.type);
             agentOut.replyMarkup = approvalButtons(prefix, approval.id, "✅ Xác nhận");
           }

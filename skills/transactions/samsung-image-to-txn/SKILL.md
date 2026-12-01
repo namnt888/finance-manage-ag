@@ -28,11 +28,13 @@ triggers:
 - Không submit dù `confidence >= 0.9` nếu chưa có nút `✅ Ghi DB` hoặc request xác nhận ký hợp lệ.
 - Khi submit, dùng `LEDGER.submitBound`/CLI tương ứng; receipt bắt buộc có UUID thật và balance card từ DB.
 - Phase 8C sẽ gắn `idempotency_key = img:<sha256>` cho ảnh ổn định. Trước khi phase đó live, không hứa same-image replay; mỗi thao tác submit vẫn phải dùng cùng idempotency key nếu retry sau timeout.
+- Branch 8C đang thử hash bytes ảnh Telegram sau fetch và ảnh base64 HTTP; ảnh bị nén/crop lại có thể tạo key khác. HTTP preview từ chối URL ảnh từ xa (`IMAGE_BASE64_REQUIRED`); gửi `image_base64` hoặc data URI, và `push_telegram` chỉ nhận `image_base64`. Chưa deploy production.
 
 ## 4. Ảnh Số Dư — Phase 8C (chưa live)
 - Hiện tại ảnh `balance_snapshot` được nhận diện nhưng Telegram báo luồng read-only đối soát chưa bật; không coi là đã đối soát.
 - Khi 8C live: Bridge tính deterministic `diff = số dư app - Live DB`; model không được tính.
 - Không tự tạo `Balance Adjustment`, không ghi ledger/audit/Sheet. Lệch chỉ hiện evidence + nút nháp giao dịch bù; nháp vẫn cần `✅` mới ghi.
+- Branch 8C đang thử đối soát Telegram: cần chọn rõ số dư riêng/tổng khi có hũ; lệch tổng family không tự quy vào một tài khoản. Đây chưa phải contract production.
 
 ## 5. Bảo Mật
 - Không log ảnh, base64/data URI, API key, số thẻ hoặc STK.

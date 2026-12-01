@@ -30,7 +30,15 @@ async function fingerprint(secret, record) {
   return base64UrlEncode(await crypto.subtle.sign("HMAC", key, encode(`telegram-approval-v1:${stableStringify(record)}`)));
 }
 
-export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config, onAutopayCommitted }) {
+export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config, onAutopayCommitted, reads }) {
+  async function checkSnapshot(env, review) {
+    if (!review) return;
+    const row = await reads.getSnapshotBalance(env, review.accountId);
+    const value = review.family ? row?.available_balance : row?.own_balance;
+    if (value == null || !Number.isSafeInteger(Number(value)) || Number(value) !== review.balance ||
+        row.type !== review.accountType || (row.parent_id || null) !== review.parentId ||
+        Boolean(Number(row.has_children)) !== review.hasChildren) throw stale();
+  }
   /** Construct only from a server preview. No DML or GAS; fresh ID for every revised picker/decision. */
   async function issue(env, chatId, action) {
     const id = action.id || crypto.randomUUID(); // draft renderer already generates a fresh UUID
@@ -40,9 +48,12 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
       if (!record.mutationReview || record.reviewed.missing_ids?.length) throw stale();
     }
     if (record.type === "submit_draft" && !record.awaitingAccountChoice) {
-      record.draft = { ...record.draft, occurred_at: normalizeOccurredAt(record.draft.occurred_at), idempotency_key: record.reminderKey || `telegram-draft:${id}` };
+      await checkSnapshot(env, record.snapshotReview);
+      if (record.imageKey && !/^img:[0-9a-f]{64}$/.test(record.imageKey)) throw stale();
+      record.draft = { ...record.draft, occurred_at: normalizeOccurredAt(record.draft.occurred_at), idempotency_key: record.imageKey || record.reminderKey || `telegram-draft:${id}` };
       await validate(env, approvalTools.submit_draft, record.draft);
       const { plan, preview } = await ledger.prepareBoundSubmit(env, record.draft);
+      if (record.snapshotReview && plan.summary_targets.source !== record.snapshotReview.accountId) throw stale();
       record.plan = plan;
       record.reviewed = preview;
     }
@@ -83,6 +94,7 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
     const key = `telegram-draft:${pending.id}`;
     if (pending.type === "submit_draft") {
       if (pending.awaitingAccountChoice || !pending.plan) throw stale();
+      await checkSnapshot(env, pending.snapshotReview);
       await replace(env, chatId, pending);
       return ledger.submitBound(env, { ...pending.draft, confirm: true }, pending.plan);
     }

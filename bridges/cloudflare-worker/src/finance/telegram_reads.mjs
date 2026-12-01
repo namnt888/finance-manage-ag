@@ -207,6 +207,53 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
+  /** Read an image's existing write receipt from the primary without claiming a key. */
+  async function getImageReceipt(env, key) {
+    const [row] = await queryPrimary(env,
+      "SELECT state, response_json FROM public.finance_idempotency WHERE operation = $1 AND idempotency_key = $2 LIMIT 1",
+      ["submit_finance_transaction", key]);
+    if (!row) return null;
+    if (row.state !== "completed") return { state: row.state };
+    const stored = typeof row.response_json === "string" ? JSON.parse(row.response_json) : row.response_json;
+    if (!stored?.response?.id) throw new Error("Stored image receipt is incomplete");
+    return { state: "completed", response: stored.response };
+  }
+
+  /** Fetch the exact account balance from primary; missing and null values remain unknown. */
+  async function getSnapshotBalance(env, accountId) {
+    const [row] = await queryPrimary(env,
+      `SELECT v.account_id, v.account_name, v.type, v.parent_id, v.own_balance, v.available_balance,
+              EXISTS (SELECT 1 FROM public.accounts c WHERE c.parent_id = v.account_id) AS has_children
+       FROM public.v_account_available_balance v
+       WHERE v.account_id = $1 AND v.is_active = 1`,
+      [accountId]);
+    return row || null;
+  }
+
+  /** Restricted evidence for the selected account or family; no ledger mutation. */
+  async function getSnapshotEvidence(env, { accountId, rootId, accountType, family, gap }) {
+    const accountScope = family ? "(a.id = $1 OR a.parent_id = $1)" : "a.id = $1";
+    const scopedId = family ? rootId : accountId;
+    const checkpoints = await queryPrimary(env,
+      `SELECT checkpoint_at FROM public.reconciliation_checkpoints WHERE cluster_key = $1
+       ORDER BY julianday(checkpoint_at) DESC LIMIT 1`,
+      [`${accountType === "credit_card" ? "credit-card" : "account"}:${rootId}`]);
+    const checkpointAt = checkpoints[0]?.checkpoint_at || null;
+    const now = new Date().toISOString();
+    const since = new Date(Date.now() - 7 * 86400_000).toISOString();
+    const select = `SELECT t.id, t.type, t.amount, t.status, t.occurred_at, a.name AS account_name
+      FROM public.transactions t JOIN public.accounts a ON a.id = t.account_id WHERE ${accountScope}`;
+    const [recent, pending, matching] = await Promise.all([
+      queryPrimary(env, `${select} AND t.status = 'posted' AND ($2 IS NULL OR julianday(t.occurred_at) > julianday($2))
+        ORDER BY julianday(t.occurred_at) DESC LIMIT 3`, [scopedId, checkpointAt]),
+      queryPrimary(env, `${select} AND t.status = 'pending' ORDER BY julianday(t.occurred_at) DESC LIMIT 3`, [scopedId]),
+      queryPrimary(env, `${select} AND t.status = 'posted' AND t.amount = $2
+        AND julianday(t.occurred_at) >= julianday($3) AND julianday(t.occurred_at) <= julianday($4)
+        ORDER BY julianday(t.occurred_at) DESC LIMIT 3`, [scopedId, Math.abs(gap), since, now]),
+    ]);
+    return { checkpointAt, recent, pending, matching };
+  }
+
   async function getAgentCatalog(env) {
     const [aliases, accounts, people, categories] = await Promise.all([
       queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
@@ -221,5 +268,6 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     getBalanceTrace, listActiveAccounts, getBalances, listAccountCandidates, getOpenDebts,
     getRecentTransactions, getLatestTransaction, getTransactionLog, getAgentCatalog,
     listAccountBalances, resolveAccountNumbers, suggestCategory, listRecentCategories, listRecentPeople,
+    getImageReceipt, getSnapshotBalance, getSnapshotEvidence,
   };
 }

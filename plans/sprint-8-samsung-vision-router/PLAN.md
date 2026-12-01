@@ -106,13 +106,14 @@ sequenceDiagram
 
 ### Phase 8C — Balance snapshot read-only + image draft idempotency (after 8Y)
 - **Ảnh giao dịch đã xong 8B:** giữ preview, picker và HMAC approval. Thêm stable `idempotency_key = img:<sha256(canonical normalized image)>`; cùng ảnh/share lại không ghi đôi.
-- [ ] `sha256` phải dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Same logical retry giữ cùng key.
+- [ ] `sha256` phải dùng ảnh đã fetch ở Telegram; không lưu ảnh/base64 vào session/log. Same logical retry giữ cùng key. **Branch 8C:** representation được chuẩn hóa là bytes sau giải mã base64, không phụ thuộc MIME/padding; chỉ nhận diện bytes giống hệt, không nhận diện ảnh crop/nén lại.
 - **Ảnh số dư (`balance_snapshot`)** → **chỉ đối soát, không bao giờ ghi ledger**:
   - Chọn đúng account, phân biệt số dư riêng hũ/bank với family available; ngoại lệ lịch sử chưa đối soát phải được giữ là unresolved, không tự mở/đóng checkpoint hoặc tạo adjustment.
   - Bridge tính `diff = số dư app − Live DB` (deterministic, không để LLM tính).
   - `diff = 0` → `✅ Khớp số dư Vcb Digi: 546.827 ₫`.
   - `diff ≠ 0` → `⚠️ Lệch X ₫` + **gợi ý** (read-only): giao dịch gần nhất sau checkpoint đối soát, giao dịch `pending`/chưa post, các khoản cùng số tiền `|diff|` trong 7 ngày, cashback/phí/lãi chưa ghi. Kèm nút `📝 Nháp giao dịch bù` → mở preview `confirm=false` bình thường (vẫn phải `✅` mới ghi).
 - `/webhook/samsung` (HTTP) vẫn giữ luồng `confirm=true + confirmation_token` cho client cũ; thêm tuỳ chọn `push_telegram: true` để đẩy preview về Telegram.
+- **Trạng thái branch, chưa live:** Telegram đã có đối soát chỉ đọc, evidence giới hạn và nháp cần approval; không tự gán chênh lệch family cho một tài khoản. `push_telegram` và idempotency xuyên HTTP/Telegram hỗ trợ cùng bytes. HTTP preview từ chối URL ảnh từ xa với `IMAGE_BASE64_REQUIRED` để không bypass dedupe; client cần gửi `image_base64` hoặc data URI. Token preview cũ vẫn có hiệu lực tối đa 5 phút sau deploy. Chưa có bảo đảm chống trùng ảnh đã biến đổi pixel/recompression và chưa production E2E; không coi 8C đã hoàn tất hoặc deploy.
 
 ### Phase 8D — Capture → Crop → Share + E2E (⏳ after 8C)
 - [ ] Luồng chính Telegram: share ảnh → preview → `✅` một lần, share lại cùng ảnh → duplicate replay.
