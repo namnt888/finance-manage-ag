@@ -159,6 +159,79 @@ test("update_finance_transaction updates[] commits batch atomically with one ded
   assert.equal(db.prepare("SELECT amount FROM transactions WHERE id = ?").get(TXN_2).amount, 80000);
 });
 
+test("update_finance_deploy_config honors confirm=true inside arguments when top-level confirm is omitted", async () => {
+  const { db, env } = createFastpathFixture();
+  const confirmed = await callWriteWithCtx(env, {
+    operation: "update_finance_deploy_config",
+    arguments: {
+      config_id: "cfg-thao",
+      changes: { config_json: { banks: ["MBB", "TCB"] } },
+      reason: "Enable TCB in the MBB batch Sheet profile",
+      confirm: true,
+    },
+  }, []);
+  assert.equal(confirmed.preview_only, false);
+  assert.equal(confirmed.result.status, "updated");
+  assert.deepEqual(JSON.parse(db.prepare("SELECT config_json FROM deploy_configs WHERE id='cfg-thao'").get().config_json), {
+    banks: ["MBB", "TCB"],
+  });
+});
+
+test("upsert_card_autopay_batch waits for confirmed MBB/VIB Sheet sync and returns the result to Gemini", async (t) => {
+  const db = createSchemaDatabase();
+  db.exec(`
+    INSERT INTO accounts (id,name,type,is_active,payment_due_day,account_number,receiver_name,bank_receive)
+    VALUES
+      ('bank-vib','VIB','bank',1,NULL,'111222','NGUYEN THANH NAM','VIB'),
+      ('card-vib','VIB Online 2in1','credit_card',1,5,'111222','NGUYEN THANH NAM','VIB');
+    INSERT INTO bank_mappings (bank_code,short_name,mbb_name,vib_name,aliases)
+    VALUES ('VIB','VIB','Quốc tế (VIB)','Ngan hang Quoc Te (VIB)','[\"VIB\"]');
+    INSERT INTO batch_export_bank_mappings (export_bank_type,bank_code,display_name)
+    VALUES ('VIB','VIB','Ngan hang Quoc Te (VIB)');
+    INSERT INTO batch_export_profiles (
+      bank_type,template_path,template_sha256,profile_version,target_sheet_xml,header_row,start_row,bank_name_field,columns_json,note_template,is_active
+    ) VALUES (
+      'VIB','batches/templates/vib.xlsx','test',1,'xl/worksheets/sheet1.xml',4,5,'vib_name',
+      '[{\"field\":\"index\",\"header\":\"STT\"},{\"field\":\"receiver_name\",\"header\":\"Tên người nhận\"},{\"field\":\"bank_number\",\"header\":\"Số tài khoản nhận\"},{\"field\":\"amount\",\"header\":\"Số tiền chuyển\"},{\"field\":\"note\",\"header\":\"Nội dung giao dịch\"},{\"field\":\"mapped_bank_name\",\"header\":\"Tên ngân hàng nhận\"}]',
+      '{card_name} {cycle_month}',1
+    );
+    INSERT INTO batch_export_sheet_profiles (bank_type,sheet_name,data_start_row)
+    VALUES ('VIB','Chuyển tiền nhanh 247',5);
+    INSERT INTO deploy_configs (id,type,sheet_url,spreadsheet_url,config_json,updated_at)
+    VALUES (
+      'batch-vib','batch_sync','https://script.google.com/macros/s/test-vib/exec',
+      'https://docs.google.com/spreadsheets/d/test-vib/edit',
+      '{\"banks\":[\"VIB\"]}',datetime('now')
+    );
+  `);
+  const env = { DB: createD1Binding(db), DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body || "{}") });
+    return Response.json({ success: true, status: "ok", count: 1, action: "batch_sync" });
+  });
+
+  const tasks = [];
+  const result = await callWriteWithCtx(env, {
+    operation: "upsert_card_autopay_batch",
+    confirm: true,
+    arguments: {
+      cycle_month: "2026-12",
+      account_name: "VIB Online 2in1",
+      amount: 1500000,
+      export_bank: "VIB",
+      sync_sheet: true,
+    },
+  }, tasks);
+
+  assert.equal(result.preview_only, false);
+  assert.equal(result.result.status, "saved");
+  assert.equal(result.result.sheet_sync.status, "ok");
+  assert.equal(result.result.sheet_sync_complete, true);
+  assert.equal(calls.filter((call) => call.url.includes("script.google.com")).length, 1);
+  assert.equal(calls.find((call) => call.url.includes("script.google.com")).body.type, "BATCH_SYNC");
+});
+
 test("simulator slow_timeout aborts at MCP_TOOL_TIMEOUT_MS and write_guard_reject stays read-only", async () => {
   const { env, binding } = createFastpathFixture();
   env.MCP_TOOL_TIMEOUT_MS = "60";
