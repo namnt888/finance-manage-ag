@@ -260,5 +260,21 @@ export function createCycleResolver({ queryPrimary }) {
     return { displayLabel: `Từ ${anchorIsoDate}`, clusters: merged };
   }
 
-  return { discoverCardClusters, discoverUpcomingClusters };
+  async function discoverStaleExportCycles(env, exportBank, beforeMonth) {
+    const bank = String(exportBank || "").trim().toUpperCase();
+    if (!bank || !/^\d{4}-\d{2}$/.test(String(beforeMonth || ""))) return [];
+    return await queryPrimary(
+      env,
+      `SELECT id, cycle_month, cluster_name, due_date, status, total_amount
+       FROM public.card_autopay_cycles
+       WHERE export_bank = $1
+         AND cycle_month < $2
+         AND status NOT IN ('completed', 'archived', 'skipped_zero')
+         AND total_amount > 0
+       ORDER BY cycle_month ASC, due_date ASC, cluster_name ASC`,
+      [bank, beforeMonth],
+    );
+  }
+
+  return { discoverCardClusters, discoverUpcomingClusters, discoverStaleExportCycles };
 }
