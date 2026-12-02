@@ -169,7 +169,25 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
     }), { route: "mcp", operation: "batch_export_dispatch", phase: "post_commit" }));
   }
 
-  return { dispatchBatchExport, scheduleAutopayExport };
+  async function finalizeAutopay(env, args, out, ctx, observer, syncBatchSheet) {
+    const bank = String(args?.export_bank || args?.batch_bank || out?.export_bank || "").trim().toUpperCase();
+    if (bank && typeof syncBatchSheet === "function") {
+      const sheetSync = observer.watch(syncBatchSheet(env, out.cycle_month, {
+        bank, cycle_id: out.cycle_id, cluster_key: out.cluster_key,
+      }), { route: "mcp", operation: "batch_sheet_sync", phase: "post_commit" });
+      if (args.sync_sheet !== false) {
+        out.sheet_sync = await sheetSync;
+        out.sheet_sync_complete = true;
+      } else if (ctx?.waitUntil) {
+        out.sheet_sync = { status: "queued", bank, cycle_id: out.cycle_id };
+        ctx.waitUntil(sheetSync);
+      }
+    }
+    scheduleAutopayExport(env, args, out, ctx, observer);
+    return out;
+  }
+
+  return { dispatchBatchExport, scheduleAutopayExport, finalizeAutopay };
 }
 
 async function fingerprintRows(rows) {

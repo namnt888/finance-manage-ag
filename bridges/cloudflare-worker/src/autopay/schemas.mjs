@@ -20,6 +20,8 @@ export const upsertBatchSchema = z.object({
   source_account_name: z.string().trim().min(1).optional().nullable(),
   source_account: z.string().trim().min(1).optional().nullable(),
   source_bank_id: z.string().trim().min(1).optional().nullable(),
+  export_bank: z.string().trim().min(1).max(32).optional().nullable(),
+  sync_sheet: z.boolean().optional(),
   statement_amount: z.number().finite().min(0).optional(),
   amount: z.number().finite().min(0).optional(),
   items: z.array(z.object({
@@ -95,6 +97,8 @@ export const AUTOPAY_TOOL_DEFINITIONS = [
         source_account_name: { type: ["string", "null"], description: "Alias of source_bank_name" },
         source_account: { type: ["string", "null"], description: "Alias of source_bank_name/source_account_name" },
         source_bank_id: { type: ["string", "null"], description: "Optional source bank UUID" },
+        export_bank: { type: ["string", "null"], description: "Bank batch template/profile to sync/export (MBB or VIB). Existing cycle export_bank is reused when omitted." },
+        sync_sheet: { type: "boolean", default: true, description: "After confirm=true, wait for one scoped batch Sheet sync and return its result. Set false only to queue the sync in background." },
         statement_amount: { type: "number", minimum: 0, description: "Single-card shorthand amount" },
         amount: { type: "number", minimum: 0, description: "Alias of single-card statement_amount" },
         items: {
@@ -109,6 +113,7 @@ export const AUTOPAY_TOOL_DEFINITIONS = [
               card_account_id: { type: "string" },
               amount: { type: "number", minimum: 0 },
               statement_amount: { type: "number", minimum: 0 },
+              note: { type: "string", description: "Optional item/batch note hint" },
             },
           },
         },

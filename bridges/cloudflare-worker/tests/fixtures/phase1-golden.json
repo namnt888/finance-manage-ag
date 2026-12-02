@@ -1294,7 +1294,7 @@
         "registry_fingerprint": "fnv1a-729ebfd6"
       },
       "tool_count": 47,
-      "tools_sha256": "690603d51273081385b331d465999b1e72c4bc4cb4acae04944c0668fc40ae4d",
+      "tools_sha256": "dc4b74d31f778c543245d752962e55d641a70eed9fcd7d1b566b5429e76d5391",
       "tools": [
         [
           "upsert_obsidian_markdown_page",
@@ -1426,7 +1426,7 @@
         ],
         [
           "upsert_card_autopay_batch",
-          "669a32c9a6fb7480"
+          "df1f01969172e224"
         ],
         [
           "ping",

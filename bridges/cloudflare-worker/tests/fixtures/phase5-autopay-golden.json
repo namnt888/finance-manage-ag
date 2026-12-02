@@ -102,6 +102,18 @@
               ],
               "description": "Optional source bank UUID"
             },
+            "export_bank": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Bank batch template/profile to sync/export (MBB or VIB). Existing cycle export_bank is reused when omitted."
+            },
+            "sync_sheet": {
+              "type": "boolean",
+              "default": true,
+              "description": "After confirm=true, wait for one scoped batch Sheet sync and return its result. Set false only to queue the sync in background."
+            },
             "statement_amount": {
               "type": "number",
               "minimum": 0,
@@ -135,6 +147,10 @@
                   "statement_amount": {
                     "type": "number",
                     "minimum": 0
+                  },
+                  "note": {
+                    "type": "string",
+                    "description": "Optional item/batch note hint"
                   }
                 }
               }

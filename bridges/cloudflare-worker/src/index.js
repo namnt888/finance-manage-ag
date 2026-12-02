@@ -188,8 +188,7 @@ async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (AUTOPAY_CYCLE.handlers[toolName]) {
     const out = await AUTOPAY_CYCLE.handlers[toolName](env, args);
     if (toolName === "upsert_card_autopay_batch" && out?.status === "saved" && out.cycle_month && ctx?.waitUntil) {
-      ctx.waitUntil(OBSERVE.watch(syncBatchSheetFromWorker(env, out.cycle_month, { bank: String(args?.export_bank || args?.batch_bank || out.export_bank || "").trim().toUpperCase(), cycle_id: out.cycle_id, cluster_key: out.cluster_key }), { route: "mcp", operation: "batch_sheet_sync", phase: "post_commit" }));
-      batchExportService.scheduleAutopayExport(env, args, out, ctx, OBSERVE);
+      await batchExportService.finalizeAutopay(env, args, out, ctx, OBSERVE, syncBatchSheetFromWorker);
     }
     return out;
   }

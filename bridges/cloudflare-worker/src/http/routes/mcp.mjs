@@ -223,8 +223,9 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
         throw new BridgeError("VALIDATION_ERROR", `Write connector does not allow operation: ${operation || "<missing>"}`);
       }
       const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
-      if (args.confirm === true) operationArgs.confirm = true;
-      else operationArgs.confirm = false;
+      const hasTopLevelConfirm = Object.prototype.hasOwnProperty.call(args, "confirm");
+      if (hasTopLevelConfirm) operationArgs.confirm = args.confirm === true;
+      else operationArgs.confirm = operationArgs.confirm === true;
       if (ASYNC_SHEET_LEDGER_OPS.has(operation) && operationArgs.async_sheet_sync === undefined && ctx && typeof ctx.waitUntil === "function") {
         operationArgs.async_sheet_sync = true;
       }
