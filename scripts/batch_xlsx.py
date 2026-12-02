@@ -418,8 +418,9 @@ def fetch_autopay_items(cycle_month, source_bank=None):
               OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
               OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
           OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
-            AND LENGTH(TRIM(COALESCE(bm.short_name, ''))) >= 4
-            AND LOWER(card.name) LIKE '%' || LOWER(bm.short_name) || '%')
+            AND NULLIF(TRIM(bm.short_name), '') IS NOT NULL
+            AND (LOWER(card.name) = LOWER(bm.short_name)
+              OR LOWER(card.name) LIKE LOWER(bm.short_name) || ' %'))
         LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
         WHERE c.cycle_month = $1
           AND i.statement_amount > 0

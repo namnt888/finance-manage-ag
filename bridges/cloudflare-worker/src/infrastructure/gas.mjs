@@ -359,8 +359,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
            OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
            OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
        OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
-         AND LENGTH(TRIM(COALESCE(bm.short_name, ''))) >= 4
-         AND LOWER(card.name) LIKE '%' || LOWER(bm.short_name) || '%')
+         AND NULLIF(TRIM(bm.short_name), '') IS NOT NULL
+         AND (LOWER(card.name) = LOWER(bm.short_name)
+           OR LOWER(card.name) LIKE LOWER(bm.short_name) || ' %'))
      LEFT JOIN public.batch_export_bank_mappings export_map
        ON export_map.export_bank_type = ${bankParam}
       AND (export_map.bank_code = bm.bank_code
