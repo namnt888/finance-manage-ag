@@ -147,8 +147,9 @@ export function parseVndInput(raw) {
   return null;
 }
 
-export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMING") {
-  if (!clusters.length) {
+export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMING", options = {}) {
+  const staleRows = Array.isArray(options.staleRows) ? options.staleRows : [];
+  if (!clusters.length && !staleRows.length) {
     return {
       text: `ℹ️ Không tìm thấy cụm thẻ nào có \`payment_due_day\` trong kỳ \`${displayLabel}\`.`,
       replyMarkup: null,
@@ -177,10 +178,13 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
   const shortageCount = clusters.filter((c) => Number(c.exact_shortfall || 0) > 0
     && !["completed", "archived", "skipped_zero"].includes(c.status)).length;
   const oldCount = clusters.filter((c) => c.status === "archived"
-    || (c.status === "missing_batch" && c.due_date < today)).length;
+    || (c.status === "missing_batch" && c.due_date < today)).length
+    + (Array.isArray(options.staleRows) ? options.staleRows.length : 0);
   const activeMissing = counts.missing - clusters.filter((c) => c.status === "missing_batch" && c.due_date < today).length;
   const paidAmount = clusters.filter((c) => c.status === "completed")
     .reduce((sum, c) => sum + Number(c.total_amount || 0), 0);
+  const paidRows = clusters.filter((c) => c.status === "completed");
+  const staleTotal = staleRows.reduce((sum, row) => sum + Number(row.total_amount || 0), 0);
 
   const text = [
     `💳 *Auto-Pay Dashboard — ${displayLabel}*`,
@@ -190,6 +194,13 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     `• ✅ Đã paid: *${counts.done}* cụm (*${fmtVnd(paidAmount)}*) | 🗄️ Cũ/gỡ: *${oldCount}*`,
     `• Đủ tiền chờ 17h: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | Archived: *${counts.archived}*`,
     `💰 Tổng Batch chờ trả: *${fmtVnd(totalPendingAmt)}*`,
+    ...(paidRows.length ? [
+      `✅ Đã paid: ${paidRows.map((row) => `${row.cluster_name} (${fmtVnd(row.total_amount)})`).join("; ")}`,
+    ] : []),
+    ...(staleRows.length ? [
+      `🗄️ *Còn trên Sheet, ngoài kỳ hiện tại:* *${fmtVnd(staleTotal)}*`,
+      ...staleRows.map((row) => `• ${row.cluster_name} — ${row.cycle_month}: ${fmtVnd(row.total_amount)} — cần gỡ hoặc xử lý`),
+    ] : []),
     ``,
     `👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*`,
   ].join("\n");
@@ -691,14 +702,17 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
           || matchesClusterFilter(cluster.source_bank_name || "", f)
           || cluster.cards.some((card) => matchesClusterFilter(card.card_name, f)))
       : clusters;
-    return { clusters, discovered, filter: f, cycleMonth, clusterFilter, exportBank: bank };
+    const staleRows = bank
+      ? await resolver.discoverStaleExportCycles(env, bank, cycleMonth || getVnDateParts().cycleMonth)
+      : [];
+    return { clusters, discovered, filter: f, cycleMonth, clusterFilter, exportBank: bank, staleRows };
   }
 
   /** /autopay and /batch fast path: overview card (or a single cluster detail when the filter matches one). Read-only. */
   async function formatAutopayOverviewCard(env, cycleMonth = null, options = {}) {
     const { rejectUnknown = false } = options || {};
-    const { clusters, discovered, filter: f, clusterFilter, exportBank } = await resolveAutopayOverview(env, cycleMonth, options);
-    if (!clusters.length) {
+    const { clusters, discovered, filter: f, clusterFilter, exportBank, staleRows } = await resolveAutopayOverview(env, cycleMonth, options);
+    if (!clusters.length && !staleRows.length) {
       if (rejectUnknown) return false;
       return {
         text: exportBank
@@ -713,7 +727,7 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
       return formatClusterDetailCard(cluster, { missingCycleIndex, navScope: cycleMonth || "UPCOMING" });
     }
     const label = exportBank ? `${discovered.displayLabel} • Batch ${exportBank}` : discovered.displayLabel;
-    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING");
+    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING", { staleRows });
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {

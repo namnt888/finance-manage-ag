@@ -234,6 +234,13 @@ test("/batch YYYY-MM MBB lists the saved month dashboard instead of treating MBB
     );
     INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status)
     VALUES ('export-mbb-vcb-item', 'export-mbb-vcb', 'f1000000-0000-4000-8000-000000000007', 495000, 'pending');
+    INSERT INTO card_autopay_cycles (
+      id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date,
+      status, total_amount, export_bank
+    ) VALUES (
+      'export-mbb-hdb-old', '2026-05', 'stale-hdb', 'HDBank EzCard #Rei', NULL, 5, '2026-05-05',
+      'batch_ready', 5941947, 'MBB'
+    );
   `);
   await sendUpdate(env, textUpdate("/batch 2026-12 MBB"));
   const traffic = telegramTraffic(network.calls);
@@ -241,6 +248,8 @@ test("/batch YYYY-MM MBB lists the saved month dashboard instead of treating MBB
   assert.match(reply.text, /Auto-Pay Dashboard — 2026-12 • Batch MBB/);
   assert.match(reply.text, /Tổng: \*1 cụm thẻ/);
   assert.match(reply.text, /495\.000/);
+  assert.match(reply.text, /Còn trên Sheet, ngoài kỳ hiện tại/);
+  assert.match(reply.text, /HDBank EzCard #Rei — 2026-05: 5\.941\.947 ₫/);
   assert.doesNotMatch(reply.text, /Không tìm thấy cụm Auto-Pay/);
   assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
 });
