@@ -145,3 +145,43 @@ test("Telegram /exportbatch 0-token command dispatches export-batch-xlsx.yml and
     globalThis.fetch = origFetch;
   }
 });
+
+test("POST /api/batch-export infers MSB from card name when bank_receive is absent", async () => {
+  const { db, env } = createBatchFixture();
+  db.exec(`
+    INSERT INTO accounts (id,name,type,is_active,payment_due_day,account_number,receiver_name,bank_receive)
+    VALUES
+      ('b-mbb','MBB','bank',1,NULL,'333444','NGUYEN THANH NAM','MBB'),
+      ('c-msb','MSB mDigi - Rei','credit_card',1,5,'04201012971663','NGUYEN THANH NAM',NULL);
+    INSERT INTO bank_mappings (bank_code,short_name,mbb_name,vib_name,aliases)
+    VALUES ('MSB','MSB','Hàng hải (MSB)','MSB','[\"MSB\",\"MSB mDigi\"]');
+    INSERT INTO batch_export_bank_mappings (export_bank_type,bank_code,display_name)
+    VALUES ('MBB','MSB','Hàng hải (MSB)');
+    INSERT INTO batch_export_profiles (
+      bank_type,template_path,template_sha256,profile_version,target_sheet_xml,
+      header_row,start_row,bank_name_field,columns_json,is_active
+    ) VALUES ('MBB','batches/templates/mbb.xlsx','test-mbb',1,'xl/worksheets/sheet1.xml',2,3,'mbb_name','[]',1);
+    INSERT INTO card_autopay_cycles (id,cycle_month,cluster_key,cluster_name,source_bank_id,payment_due_day,due_date,status,total_amount)
+    VALUES ('cy-msb','2026-12','msb-cluster','Cụm 2 thẻ MSB','b-mbb',5,'2026-12-05','batch_ready',547560);
+    INSERT INTO card_autopay_items (id,cycle_id,card_account_id,statement_amount,status)
+    VALUES ('it-msb','cy-msb','c-msb',547560,'pending');
+  `);
+  const dispatched = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    dispatched.push({ url: String(url), body: JSON.parse(init.body || "{}") });
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const response = await worker.fetch(new Request(`${TEST_ORIGIN}/api/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": TEST_TOKEN },
+      body: JSON.stringify({ bank: "MBB", cycle_month: "2026-12", source_bank: "MBB" }),
+    }), env);
+    assert.equal(response.status, 202);
+    assert.equal((await response.json()).total_amount, 547560);
+    assert.equal(dispatched.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

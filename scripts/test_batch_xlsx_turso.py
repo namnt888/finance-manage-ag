@@ -86,7 +86,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
 
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql", "17_normalize_techcombank_batch_mapping.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql", "17_normalize_techcombank_batch_mapping.sql", "18_normalize_msb_batch_mapping.sql"):
             p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
             with open(p, "r", encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -148,6 +148,19 @@ class BatchXlsxTursoTest(unittest.TestCase):
                 ("manual-repay", "c-tcb", 15000000, "2026-12-02T10:00:00+07:00"),
             )
             self.assertEqual(batch_xlsx.fetch_autopay_items("2026-12", source_bank="VIB"), [])
+            con.executescript("""
+                INSERT INTO accounts (id, name, type, is_active, account_number, receiver_name, bank_receive)
+                VALUES ('c-msb', 'MSB mDigi - Rei', 'credit_card', 1, '04201012971663', 'NGUYEN THANH NAM', NULL);
+                INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
+                VALUES ('cy-msb', '2026-12', 'msb-cluster', 'Cụm 2 thẻ MSB', 'b-mbb', 5, '2026-12-05', 'batch_ready', 547560);
+                INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status)
+                VALUES ('it-msb', 'cy-msb', 'c-msb', 547560, 'pending');
+            """)
+            msb_items = batch_xlsx.fetch_autopay_items("2026-12", source_bank="MBB")
+            msb = next(item for item in msb_items if item["card_name"] == "MSB mDigi - Rei")
+            self.assertEqual(msb["bank_code"], "MSB")
+            self.assertEqual(msb["bank_number"], "04201012971663")
+            self.assertEqual(msb["amount"], 547560)
 
     def test_batch_profile_checksum_and_zero_amount_filtering(self):
         con = sqlite3.connect(":memory:")
