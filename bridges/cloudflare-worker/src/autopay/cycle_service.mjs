@@ -244,6 +244,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
         cluster_name: matchedCluster.cluster_name,
         due_date: matchedCluster.due_date,
         source_bank_name: sourceBankName,
+        ...(exportBank ? { export_bank: exportBank } : {}),
         total_amount: totalAmount,
         bank_own_balance: matchedCluster.bank_own_balance,
         exact_shortfall: exactShortfall,
@@ -258,9 +259,21 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     await assertPrimaryWritable(env);
     await ensureAutopayTables(env);
     const cycleId = matchedCluster.cycle_id || crypto.randomUUID();
-    const statements = [
-      {
-        sql: `INSERT INTO public.card_autopay_cycles
+    const cycleSql = exportBank
+      ? `INSERT INTO public.card_autopay_cycles
+                (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, export_bank, updated_at)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, 'batch_ready', $8, $9, $10, datetime('now'))
+              ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET
+                cluster_name = excluded.cluster_name,
+                source_bank_id = excluded.source_bank_id,
+                payment_due_day = excluded.payment_due_day,
+                due_date = excluded.due_date,
+                total_amount = excluded.total_amount,
+                status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
+                notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
+                export_bank = excluded.export_bank,
+                updated_at = datetime('now')`
+      : `INSERT INTO public.card_autopay_cycles
                 (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at)
               VALUES ($1, $2, $3, $4, $5, $6, $7, 'batch_ready', $8, $9, datetime('now'))
               ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET
@@ -271,7 +284,10 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
                 total_amount = excluded.total_amount,
                 status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
                 notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
-                updated_at = datetime('now')`,
+                updated_at = datetime('now')`;
+    const statements = [
+      {
+        sql: cycleSql,
         params: [
           cycleId,
           cycleMonth,
@@ -282,6 +298,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
           matchedCluster.due_date,
           totalAmount,
           input.notes || null,
+          ...(exportBank ? [exportBank] : []),
         ],
       },
     ];
@@ -320,6 +337,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
       cluster_name: matchedCluster.cluster_name,
       due_date: matchedCluster.due_date,
       source_bank_name: sourceBankName,
+      ...(exportBank || matchedCluster.export_bank ? { export_bank: exportBank || matchedCluster.export_bank } : {}),
       total_amount: totalAmount,
       exact_shortfall: exactShortfall,
       rounded_shortfall: roundedShortfall,

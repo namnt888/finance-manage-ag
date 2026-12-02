@@ -266,3 +266,22 @@ test("Auto-Pay transcript covers the required behaviours", () => {
     assert.ok(byStep.get(name).writes.every((w) => /CREATE TABLE IF NOT EXISTS|INSERT OR IGNORE INTO public\.card_autopay_cycles/.test(w.sql)), name);
   }
 });
+
+test("Auto-Pay batch persists its selected export bank for month dashboards", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12",
+    account_name: "VCB Visa Signature",
+    amount: 495000,
+    export_bank: "MBB",
+    confirm: true,
+  });
+  assert.equal(saved.export_bank, "MBB");
+  assert.equal(
+    f.db.prepare("SELECT export_bank FROM card_autopay_cycles WHERE id=?").get(saved.cycle_id).export_bank,
+    "MBB",
+  );
+  const overview = await f.tools.formatAutopayOverviewCard(f.env, "2026-12", { exportBank: "MBB" });
+  assert.match(overview.text, /Batch MBB/);
+  assert.match(overview.text, /495\.000/);
+});

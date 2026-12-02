@@ -222,9 +222,25 @@ test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Si
 });
 
 test("/batch YYYY-MM MBB lists the saved month dashboard instead of treating MBB as a cluster", async () => {
-  const traffic = await runDeterministicCommand("/batch 2026-12 MBB");
+  const { env, db } = createFixtureEnv();
+  db.exec(`
+    INSERT INTO card_autopay_cycles (
+      id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date,
+      status, total_amount, export_bank
+    ) VALUES (
+      'export-mbb-vcb', '2026-12', 'f1000000-0000-4000-8000-000000000006_DUE15',
+      'VCB Visa Signature', 'f1000000-0000-4000-8000-000000000006', 15, '2026-12-15',
+      'batch_ready', 495000, 'MBB'
+    );
+    INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status)
+    VALUES ('export-mbb-vcb-item', 'export-mbb-vcb', 'f1000000-0000-4000-8000-000000000007', 495000, 'pending');
+  `);
+  await sendUpdate(env, textUpdate("/batch 2026-12 MBB"));
+  const traffic = telegramTraffic(network.calls);
   const reply = traffic.find((entry) => entry.method === "sendMessage");
-  assert.match(reply.text, /Auto-Pay Dashboard — 2026-12/);
+  assert.match(reply.text, /Auto-Pay Dashboard — 2026-12 • Batch MBB/);
+  assert.match(reply.text, /Tổng: \*1 cụm thẻ/);
+  assert.match(reply.text, /495\.000/);
   assert.doesNotMatch(reply.text, /Không tìm thấy cụm Auto-Pay/);
   assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
 });
