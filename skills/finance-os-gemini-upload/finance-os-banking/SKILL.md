@@ -33,6 +33,7 @@ Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp 
 - Trạng thái batch là append-only: cycle `batch_ready → funded_ready → completed`; item `pending/skipped → paid`. Không xóa row đã trả. Khi confirm Auto-Pay, item giữ `bank_out_txn_id` + `card_in_txn_id`; lần export sau chỉ lấy item chưa paid. Khoản card trả thủ công đủ kỳ cũng bị loại bằng `income posted` dù item lịch sử còn là `pending`.
 - Nếu `account_name` mơ hồ (ví dụ HDBank có `#Rei` và `#mom`), hỏi đúng owner. Nếu đích thiếu `receiver_name`, `account_number`/`bank_number` hoặc `bank_receive`, trả `BATCH_DESTINATION_INCOMPLETE` kèm field thiếu; không mặc định tên/STK/bank. Prompt mẫu Gemini: `Preview batch MBB cho HDBank EzCard #Rei kỳ 2026-05, amount 400000, export_bank MBB`; sau preview mới được confirm.
 - Telegram chấp nhận cả dấu gạch ASCII/Unicode trong kỳ (`2026-05`, `2026‑05`). `/syncbatch YYYY-MM MBB [tên thẻ/cụm]` đi fast-path 0-token; auto-sync sau confirm luôn scope đúng `cycle_id` + `cluster_key`, không quét card pending của cycle khác trong cùng tháng.
+- `/batch YYYY-MM MBB` hoặc `/batch YYYY-MM VIB` trả dashboard tháng; `MBB/VIB` là template export, không phải tên cluster nên bị loại khỏi filter. Có thể thêm tên sau cùng, ví dụ `/batch 2026-12 MBB Sacombank O2`.
 
 ### A. Generate Batch Excel from User Prompt (`/batch`)
 When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:

@@ -221,6 +221,14 @@ test("/batch vcb visa resolves from_due_date 2026-11-23 to the 2026-12-15 VCB Si
   expectGolden("telegram.batch_vcb_visa", traffic);
 });
 
+test("/batch YYYY-MM MBB lists the saved month dashboard instead of treating MBB as a cluster", async () => {
+  const traffic = await runDeterministicCommand("/batch 2026-12 MBB");
+  const reply = traffic.find((entry) => entry.method === "sendMessage");
+  assert.match(reply.text, /Auto-Pay Dashboard — 2026-12/);
+  assert.doesNotMatch(reply.text, /Không tìm thấy cụm Auto-Pay/);
+  assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+});
+
 test("natural Auto-Pay batch prompt stays deterministic and opens the advertised cluster", async () => {
   const traffic = await runDeterministicCommand("Lưu batch VCB Visa Signature kỳ 2026-12");
   const reply = traffic.find((entry) => entry.method === "sendMessage");
