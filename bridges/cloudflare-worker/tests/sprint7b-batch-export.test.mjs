@@ -10,7 +10,7 @@ function createBatchFixture() {
     INSERT INTO accounts (id, name, type, is_active, account_number, receiver_name, bank_receive)
     VALUES
       ('b-vib', 'VIB', 'bank', 1, '111222', 'NGUYEN THANH NAM', 'VIB'),
-      ('c-tcb', 'TCB Everyday', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', 'TCB'),
+      ('c-tcb', 'Techcombank Everyday #Rei', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', NULL),
       ('c-vcb', 'VCB Signature', 'credit_card', 1, '777888', 'NGUYEN THANH NAM', 'VCB');
     INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
     VALUES ('cy-1', '2026-12', 'vib-cluster', 'Cụm VIB', 'b-vib', 21, '2026-12-21', 'batch_ready', 19900258);
@@ -29,6 +29,8 @@ function createBatchFixture() {
     INSERT INTO batch_export_bank_mappings (export_bank_type, bank_code, display_name) VALUES
       ('VIB', 'TCB', 'Ngan hang Ky thuong Viet Nam (Techcombank)'),
       ('VIB', 'VCB', 'Ngan hang Ngoai thuong Viet Nam (Vietcombank)');
+    INSERT INTO bank_mappings (bank_code, short_name, mbb_name, vib_name, aliases)
+    VALUES ('TCB', 'Techcombank', 'Kỹ Thương (TCB)', 'Ngan hang Ky thuong Viet Nam (Techcombank)', '[\"Techcombank\",\"TCB\"]');
   `);
   return {
     db,

@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 29, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 30, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -703,16 +703,39 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   if (startRow < 2) throw new Error("Invalid batch template data_start_row");
 
   var rowCount = Math.max(sheet.getMaxRows() - startRow + 1, 1);
-  var existing = sheet.getRange(startRow, 1, rowCount, columns.length).getDisplayValues();
+  var displayValues = sheet.getRange(startRow, 1, rowCount, columns.length).getDisplayValues();
+  var rawValues = sheet.getRange(startRow, 1, rowCount, columns.length).getValues();
   var bankNumberCol = columns.findIndex(function (column) { return column.field === "bank_number"; }) + 1;
   var noteCol = columns.findIndex(function (column) { return column.field === "note"; }) + 1;
   if (!bankNumberCol || !noteCol) throw new Error("Batch template lacks bank_number/note columns");
   var rowByKey = {};
   var lastUsedRow = startRow - 1;
-  for (var r = 0; r < existing.length; r++) {
-    var hasData = existing[r].some(function (value) { return String(value || "").trim() !== ""; });
+  var removeKeys = {};
+  (record.remove_records || []).forEach(function (item) {
+    var key = bankBatchKey(item.account_number, item.memo);
+    if (key) removeKeys[key] = true;
+  });
+  var remaining = [];
+  for (var r = 0; r < displayValues.length; r++) {
+    var hasData = displayValues[r].some(function (value) { return String(value || "").trim() !== ""; });
+    var existingKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
+    if (hasData && removeKeys[existingKey]) continue;
+    if (hasData) remaining.push(rawValues[r].slice());
+  }
+  if (Object.keys(removeKeys).length > 0) {
+    sheet.getRange(startRow, 1, rowCount, columns.length).clearContent();
+    remaining.forEach(function (row, idx) {
+      row[0] = idx + 1;
+      sheet.getRange(startRow + idx, 1, 1, columns.length).setValues([row]);
+    });
+    displayValues = sheet.getRange(startRow, 1, rowCount, columns.length).getDisplayValues();
+    rowByKey = {};
+    lastUsedRow = startRow - 1;
+  }
+  for (var r = 0; r < displayValues.length; r++) {
+    var hasData = displayValues[r].some(function (value) { return String(value || "").trim() !== ""; });
     if (hasData) lastUsedRow = startRow + r;
-    var existingKey = bankBatchKey(existing[r][bankNumberCol - 1], existing[r][noteCol - 1]);
+    var existingKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
     if (existingKey) rowByKey[existingKey] = startRow + r;
   }
 
@@ -751,6 +774,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     tab: sheetName,
     cycle_month: String(record.cycle_month || record.cycle_tag || ""),
     count: items.length,
+    removed: Object.keys(removeKeys).length,
     appended: appended,
     updated: updated,
     total_amount: totalAmount

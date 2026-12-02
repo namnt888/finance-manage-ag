@@ -86,7 +86,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
 
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
-        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql"):
+        for rel in ("01_schema.sql", "11_add_bank_mappings.sql", "12_add_batch_export_profiles.sql", "13_add_batch_sheet_profiles.sql", "14_add_sacombank_batch_mapping.sql", "17_normalize_techcombank_batch_mapping.sql"):
             p = os.path.join(batch_xlsx.REPO_ROOT, "database", "d1", rel)
             with open(p, "r", encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -97,7 +97,7 @@ class BatchXlsxTursoTest(unittest.TestCase):
             VALUES
               ('b-vib', 'VIB', 'bank', 1, '111222', 'NGUYEN THANH NAM', 'VIB'),
               ('b-mbb', 'MBB', 'bank', 1, '333444', 'NGUYEN THANH NAM', 'MBB'),
-              ('c-tcb', 'TCB Everyday', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', 'TCB'),
+              ('c-tcb', 'Techcombank Everyday #Rei', 'credit_card', 1, '555666', 'NGUYEN THANH NAM', NULL),
               ('c-vcb', 'VCB Signature', 'credit_card', 1, '777888', 'NGUYEN THANH NAM', 'VCB');
             INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount)
             VALUES

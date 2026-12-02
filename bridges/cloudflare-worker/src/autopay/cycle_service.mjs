@@ -269,7 +269,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
                 payment_due_day = excluded.payment_due_day,
                 due_date = excluded.due_date,
                 total_amount = excluded.total_amount,
-                status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
+                status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END,
                 notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
                 export_bank = excluded.export_bank,
                 updated_at = datetime('now')`
@@ -282,7 +282,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
                 payment_due_day = excluded.payment_due_day,
                 due_date = excluded.due_date,
                 total_amount = excluded.total_amount,
-                status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END,
+                status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END,
                 notes = COALESCE(excluded.notes, card_autopay_cycles.notes),
                 updated_at = datetime('now')`;
     const statements = [
@@ -317,7 +317,8 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
               VALUES ($1, $2, $3, $4, $5)
               ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET
                 statement_amount = excluded.statement_amount,
-                status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END`,
+                status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived')
+                  THEN card_autopay_items.status ELSE excluded.status END`,
         params: [
           crypto.randomUUID(),
           effectiveCycleId,
@@ -350,6 +351,177 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     return queryPrimary(env, "SELECT * FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1", [cycleId]);
   }
 
+  async function previewSettlement(env, cycleId, action) {
+    const cycle = (await getCycleRows(env, cycleId))[0];
+    if (!cycle) throw new PublicError("Không tìm thấy cycle Auto-Pay.");
+    const normalizedAction = String(action || "").trim().toLowerCase();
+    if (!["mark_paid", "remove"].includes(normalizedAction)) throw new PublicError("Settlement action must be mark_paid or remove.");
+    const items = await queryPrimary(
+      env,
+      `SELECT i.id, i.card_account_id, i.statement_amount, i.status, i.bank_out_txn_id, i.card_in_txn_id,
+              a.name AS card_name
+       FROM public.card_autopay_items i
+       JOIN public.accounts a ON a.id = i.card_account_id
+       WHERE i.cycle_id = $1
+       ORDER BY i.id`,
+      [cycleId],
+    );
+    const selected = items.filter((item) => {
+      const status = String(item.status || "").toLowerCase();
+      return Number(item.statement_amount || 0) > 0
+        && (normalizedAction === "remove" ? status !== "archived" : !["paid", "manual_paid", "archived"].includes(status));
+    });
+    if (!selected.length) {
+      return {
+        status: "nothing_to_settle",
+        cycle: { id: cycle.id, cycle_month: cycle.cycle_month, cluster_name: cycle.cluster_name, status: cycle.status },
+        action: normalizedAction,
+        items: [],
+      };
+    }
+    return {
+      status: "confirmation_required",
+      action: normalizedAction,
+      cycle: { id: cycle.id, cycle_month: cycle.cycle_month, cluster_name: cycle.cluster_name, status: cycle.status },
+      items: selected,
+      ledger_writes: 0,
+    };
+  }
+
+  async function settleItems(env, { cycleId, action, note = "", referenceTxnId = null, confirm = false }) {
+    const preview = await previewSettlement(env, cycleId, action);
+    if (!confirm) return preview;
+    if (preview.status !== "confirmation_required") return preview;
+    await assertPrimaryWritable(env);
+    const status = action === "mark_paid" ? "manual_paid" : "archived";
+    const settlementSource = action === "mark_paid" ? "manual_confirmed" : "removed";
+    const statements = preview.items.map((item) => ({
+      sql: `UPDATE public.card_autopay_items
+            SET status = $1,
+                settlement_source = $2,
+                settled_amount = CASE WHEN $1 = 'manual_paid' THEN statement_amount ELSE settled_amount END,
+                settled_at = CASE WHEN $1 = 'manual_paid' THEN datetime('now') ELSE settled_at END,
+                settlement_note = $3,
+                reference_txn_id = $4,
+                archived_at = CASE WHEN $1 = 'archived' THEN datetime('now') ELSE archived_at END
+            WHERE id = $5`,
+      params: [status, settlementSource, String(note || "").trim() || null, referenceTxnId || null, item.id],
+    }));
+    const after = preview.items.map((item) => ({
+      ...item,
+      status,
+      settlement_source: settlementSource,
+      settlement_note: String(note || "").trim() || null,
+      reference_txn_id: referenceTxnId || null,
+    }));
+    statements.push({
+      sql: `UPDATE public.card_autopay_cycles
+            SET status = CASE
+                  WHEN EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped'))
+                    THEN card_autopay_cycles.status
+                  WHEN EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND status IN ('paid', 'manual_paid'))
+                    THEN 'completed'
+                  ELSE 'archived'
+                END,
+                completed_at = CASE WHEN EXISTS (
+                  SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('paid', 'manual_paid')
+                ) AND NOT EXISTS (
+                  SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped')
+                ) THEN COALESCE(completed_at, datetime('now')) ELSE completed_at END,
+                archived_at = CASE WHEN $2 = 'remove' AND NOT EXISTS (
+                  SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped', 'paid', 'manual_paid')
+                ) THEN COALESCE(archived_at, datetime('now')) ELSE archived_at END,
+                archive_note = CASE WHEN $2 = 'remove' THEN $3 ELSE archive_note END,
+                updated_at = datetime('now')
+            WHERE id = $1`,
+      params: [cycleId, action, String(note || "").trim() || null],
+    });
+    statements.push({
+      sql: `INSERT INTO public.admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor)
+            VALUES ($1, 'card_autopay_cycle', $2, $3, $4, $5, $6, 'telegram')`,
+      params: [
+        crypto.randomUUID(),
+        cycleId,
+        action,
+        JSON.stringify(preview.items),
+        JSON.stringify(after),
+        String(note || "").trim() || null,
+      ],
+    });
+    await executeSqlTransaction(env, statements);
+    return {
+      status: "settled",
+      action,
+      cycle_id: cycleId,
+      items: after,
+      ledger_writes: 0,
+      audit: true,
+    };
+  }
+
+  async function reconcileManualPayments(env, cycleMonth) {
+    const matches = await queryPrimary(
+      env,
+      `SELECT i.id, i.cycle_id, i.statement_amount, i.status,
+              COALESCE(SUM(t.amount), 0) AS paid_in_month,
+              (SELECT t2.id FROM public.transactions t2
+               WHERE t2.account_id = i.card_account_id
+                 AND t2.status = 'posted' AND t2.type = 'income'
+                 AND substr(t2.occurred_at, 1, 7) = c.cycle_month
+               ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1) AS reference_txn_id
+       FROM public.card_autopay_items i
+       JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+       JOIN public.transactions t
+         ON t.account_id = i.card_account_id
+        AND t.status = 'posted' AND t.type = 'income'
+        AND substr(t.occurred_at, 1, 7) = c.cycle_month
+       WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status = 'pending'
+       GROUP BY i.id, i.cycle_id, i.statement_amount, i.status, i.card_account_id, c.cycle_month
+       HAVING COALESCE(SUM(t.amount), 0) >= i.statement_amount`,
+      [cycleMonth],
+    );
+    if (!matches.length) return { cycle_month: cycleMonth, settled_count: 0, cycle_ids: [] };
+    const cycleIds = [...new Set(matches.map((row) => row.cycle_id))];
+    const statements = matches.map((row) => ({
+      sql: `UPDATE public.card_autopay_items
+            SET status = 'manual_paid', settlement_source = 'ledger_match',
+                settled_amount = statement_amount, settled_at = datetime('now'),
+                settlement_note = 'Tự nhận diện từ income posted trong kỳ',
+                reference_txn_id = $1
+            WHERE id = $2 AND status = 'pending'`,
+      params: [row.reference_txn_id || null, row.id],
+    }));
+    for (const cycleId of cycleIds) {
+      statements.push({
+        sql: `UPDATE public.card_autopay_cycles
+              SET status = CASE WHEN EXISTS (
+                    SELECT 1 FROM public.card_autopay_items
+                    WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped')
+                  ) THEN status ELSE 'completed' END,
+                  completed_at = CASE WHEN EXISTS (
+                    SELECT 1 FROM public.card_autopay_items
+                    WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped')
+                  ) THEN completed_at ELSE COALESCE(completed_at, datetime('now')) END,
+                  updated_at = datetime('now')
+              WHERE id = $1`,
+        params: [cycleId],
+      });
+    }
+    statements.push({
+      sql: `INSERT INTO public.admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor)
+            VALUES ($1, 'card_autopay_items', $2, 'ledger_match_mark_paid', $3, $4, $5, 'cron')`,
+      params: [
+        crypto.randomUUID(),
+        cycleMonth,
+        JSON.stringify(matches),
+        JSON.stringify(matches.map((row) => ({ ...row, status: "manual_paid", settlement_source: "ledger_match" }))),
+        `matched ${matches.length} external-paid items`,
+      ],
+    });
+    await executeSqlTransaction(env, statements);
+    return { cycle_month: cycleMonth, settled_count: matches.length, cycle_ids: cycleIds };
+  }
+
   /** Telegram "Đã đủ tiền": absolute status=funded_ready; repeat clicks only refresh the timestamps. */
   async function markFunded(env, cycleId) {
     await executeSqlTransaction(env, [{
@@ -377,6 +549,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
 
   return {
     ensureAutopayTables, ensureCycleRow, handleGetCycles, handleUpsertBatch,
-    getCycleRows, markFunded, markSkippedZero, recordNotifiedStage,
+    getCycleRows, previewSettlement, settleItems, reconcileManualPayments,
+    markFunded, markSkippedZero, recordNotifiedStage,
   };
 }

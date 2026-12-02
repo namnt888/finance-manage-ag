@@ -405,17 +405,25 @@ def fetch_autopay_items(cycle_month, source_bank=None):
                card.name AS card_name, card.receiver_name AS card_receiver,
                COALESCE(dest.receiver_name, card.receiver_name) AS receiver_name,
                COALESCE(dest.account_number, dest.bank_number, card.bank_number, card.account_number, '') AS receiver_account_number,
-               COALESCE(dest.bank_receive, card.bank_receive, '') AS receiver_bank_code,
+               COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '') AS receiver_bank_code,
                sb.name AS source_bank_name
         FROM public.card_autopay_items i
         JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
         JOIN public.accounts card ON card.id = i.card_account_id
         LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
         LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
+        LEFT JOIN public.bank_mappings bm ON
+          (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
+            AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+              OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+              OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
+          OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
+            AND LENGTH(TRIM(COALESCE(bm.short_name, ''))) >= 4
+            AND LOWER(card.name) LIKE '%' || LOWER(bm.short_name) || '%')
         LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
         WHERE c.cycle_month = $1
           AND i.statement_amount > 0
-          AND i.status != 'paid'
+          AND i.status NOT IN ('paid', 'manual_paid', 'archived')
           AND (
             SELECT COALESCE(SUM(t.amount), 0)
             FROM public.transactions t

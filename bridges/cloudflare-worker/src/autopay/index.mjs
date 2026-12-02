@@ -26,13 +26,14 @@ export function createAutopayCycleTools({
   executeSqlTransaction,
   assertPrimaryWritable,
   previewPayment,
+  syncBatchSheet,
   sendTgText,
   editTgText,
 }) {
   const resolver = createCycleResolver({ queryPrimary });
   const cycles = createCycleService({ queryPrimary, executeSqlTransaction, assertPrimaryWritable, resolver });
-  const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, sendTgText, editTgText });
-  const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles });
+  const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, syncBatchSheet, sendTgText, editTgText });
+  const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet });
 
   return {
     tools: AUTOPAY_TOOL_DEFINITIONS,

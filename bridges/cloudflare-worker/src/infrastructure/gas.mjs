@@ -304,15 +304,6 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   const bankTag = String(options.bank || "").trim().toUpperCase();
   const bankParam = `$${params.length + 1}`;
   params.push(bankTag);
-  const pendingItemClause = bankTag
-    ? ` AND i.status != 'paid'
-        AND (SELECT COALESCE(SUM(t.amount), 0)
-             FROM public.transactions t
-             WHERE t.account_id = i.card_account_id
-               AND t.status = 'posted'
-               AND t.type = 'income'
-               AND substr(t.occurred_at, 1, 7) = c.cycle_month) < i.statement_amount`
-    : "";
   let exportProfile = null;
   if (bankTag) {
     const profileRows = await queryPrimary(
@@ -347,10 +338,15 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        card.name AS card_name,
        COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
        COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''), NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
-       COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_code,
+       COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '') AS bank_code,
        COALESCE(export_map.display_name, bm.mbb_name, bm.short_name, COALESCE(dest.bank_receive, card.bank_receive, '')) AS mapped_bank_name,
        i.statement_amount AS amount,
        i.status AS item_status,
+       COALESCE((SELECT SUM(t.amount)
+                 FROM public.transactions t
+                 WHERE t.account_id = i.card_account_id
+                   AND t.status = 'posted' AND t.type = 'income'
+                   AND substr(t.occurred_at, 1, 7) = c.cycle_month), 0) AS paid_in_month,
        COALESCE(i.bank_out_txn_id, i.card_in_txn_id, '') AS txn_uuid
      FROM public.card_autopay_items i
      JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
@@ -358,22 +354,25 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
      LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
      LEFT JOIN public.bank_mappings bm ON
-       NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
-       AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
-         OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
-         OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%')
+       (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
+         AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+           OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+           OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
+       OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
+         AND LENGTH(TRIM(COALESCE(bm.short_name, ''))) >= 4
+         AND LOWER(card.name) LIKE '%' || LOWER(bm.short_name) || '%')
      LEFT JOIN public.batch_export_bank_mappings export_map
        ON export_map.export_bank_type = ${bankParam}
       AND (export_map.bank_code = bm.bank_code
-        OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, '')))
+        OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '')))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
-       AND i.statement_amount > 0${pendingItemClause}${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
+       AND i.statement_amount > 0${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
 
-  const records = rows.map((r) => {
+  const mappedRows = rows.map((r) => {
     const itemStatus = String(r.item_status || "").toLowerCase();
     const cycleStatus = String(r.cycle_status || "").toLowerCase();
     const sheetStatus = (itemStatus === "paid" || cycleStatus === "completed")
@@ -397,9 +396,17 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         card_name: r.card_name || "",
       }),
       status: sheetStatus,
+      paid_in_month: Math.round(Number(r.paid_in_month || 0)),
+      item_status: String(r.item_status || "").toLowerCase(),
       txn_uuid: r.txn_uuid || "",
     };
   });
+  const records = exportProfile
+    ? mappedRows.filter((row) => row.item_status === "pending" && row.paid_in_month < row.amount)
+    : mappedRows;
+  const removeRecords = exportProfile
+    ? mappedRows.filter((row) => row.item_status !== "pending" || row.paid_in_month >= row.amount)
+    : [];
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
   const incomplete = records.flatMap((row) => {
     const missing = ["receiver_name", "account_number", "mapped_bank_name"].filter((field) => !String(row[field] || "").trim());
@@ -427,6 +434,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           total_amount: totalAmount,
           export_profile: exportProfile,
           records,
+          remove_records: removeRecords,
         },
       }),
       redirect: "follow",
@@ -443,6 +451,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         cycle_month: month,
         target_tab: targetTab,
         count: records.length,
+        removed_count: removeRecords.length,
         total_amount: totalAmount,
         http_status: gasRes.status,
         error: "GAS_BATCH_SYNC_FAILED",
@@ -453,6 +462,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cycle_month: month,
       target_tab: targetTab,
       count: Number.isSafeInteger(gasJson.count) ? gasJson.count : records.length,
+      removed_count: Number.isSafeInteger(gasJson.removed) ? gasJson.removed : removeRecords.length,
       total_amount: totalAmount,
       spreadsheet_url: spreadsheetUrl,
     };
@@ -463,6 +473,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cycle_month: month,
       target_tab: targetTab,
       count: records.length,
+      removed_count: removeRecords.length,
       total_amount: totalAmount,
       timeout_ms: gasTimeoutMs,
       error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_BATCH_SYNC_FAILED",

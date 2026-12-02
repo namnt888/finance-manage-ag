@@ -35,6 +35,8 @@ Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp 
 - Telegram chấp nhận cả dấu gạch ASCII/Unicode trong kỳ (`2026-05`, `2026‑05`). `/syncbatch YYYY-MM MBB [tên thẻ/cụm]` đi fast-path 0-token; auto-sync sau confirm luôn scope đúng `cycle_id` + `cluster_key`, không quét card pending của cycle khác trong cùng tháng.
 - `/batch YYYY-MM MBB` hoặc `/batch YYYY-MM VIB` trả dashboard tháng; `MBB/VIB` là template export, không phải tên cluster nên bị loại khỏi filter. Có thể thêm tên sau cùng, ví dụ `/batch 2026-12 MBB Sacombank O2`.
 - `export_bank` được lưu trên `card_autopay_cycles`. Dashboard `/batch YYYY-MM MBB` chỉ tính cycle đã gắn MBB, nên `84tr`/18 cụm toàn hệ thống không được trộn với Sheet MBB.
+- `Mark Paid` và `Remove` là thao tác metadata append-only: không tạo/sửa ledger transaction. Mark Paid ghi `manual_paid`, note/reference, settled amount/time + audit; Remove ghi `archived` + audit, sau đó gửi cùng idempotency key lên GAS để gỡ đúng row.
+- Cron 08h/17h đối chiếu `posted income` theo card+kỳ; đủ `statement_amount` thì persist `manual_paid` với `settlement_source=ledger_match`, không chờ user bấm lại. Dùng `/batch YYYY-MM MBB <tên cụm>` để xem/tác động đúng cycle.
 
 ### A. Generate Batch Excel from User Prompt (`/batch`)
 When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:

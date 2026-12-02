@@ -412,6 +412,8 @@ def generate_vault_snapshot():
         LEFT JOIN public.accounts src ON src.id = b.source_account_id
         LEFT JOIN public.accounts tgt ON tgt.id = bi.target_account_id
         LEFT JOIN public.accounts clr ON clr.id = bi.cleared_account_id
+        WHERE bi.amount > 0
+          AND LOWER(COALESCE(bi.status, 'pending')) IN ('pending', 'draft', 'ready')
         ORDER BY bi.created_at DESC
         LIMIT 150
     """).get("rows", [])

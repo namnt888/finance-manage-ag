@@ -150,6 +150,21 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             item_status: "pending",
             txn_uuid: "",
           },
+          {
+            cluster_name: "Cụm 4 thẻ VIB",
+            cycle_status: "completed",
+            payment_due_day: 21,
+            source_bank_name: "VIB",
+            card_name: "Vib Max Paid",
+            receiver_name: "NGUYEN THANH NAM",
+            account_number: "99887767",
+            bank_code: "VIB",
+            mapped_bank_name: "Ngan hang Quoc Te (VIB)",
+            amount: 1000000,
+            item_status: "manual_paid",
+            paid_in_month: 0,
+            txn_uuid: "",
+          },
         ];
       },
       fetchApi: async (_url, init) => {
@@ -169,6 +184,9 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(postedBody.record.export_profile.profile_version, 1);
   assert.equal(postedBody.record.records[0].receiver_name, "NGUYEN THANH NAM");
   assert.equal(postedBody.record.records[0].memo, "Vib Max After 20 Dec2026 by Vib");
+  assert.equal(postedBody.record.remove_records.length, 1);
+  assert.equal(postedBody.record.remove_records[0].account_number, "99887767");
+  assert.equal(res.removed_count, 1);
 });
 
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
@@ -234,9 +252,9 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js writes profile data without rebuilding headers (v29)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v30)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*29/);
+  assert.match(code, /version:\s*30/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
   assert.match(code, /clearContent\(\)/);
@@ -253,6 +271,11 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   const textFormats = [];
   const range = (row, col, numRows, numCols) => ({
     getDisplayValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols).map(String)),
+    getValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols)),
+    clearContent: () => {
+      for (let r = 0; r < numRows; r++) for (let c = 0; c < numCols; c++) grid[row - 1 + r][col - 1 + c] = "";
+      return range(row, col, numRows, numCols);
+    },
     setNumberFormat: (format) => { textFormats.push({ row, col, format }); return range(row, col, numRows, numCols); },
     setValues: (values) => {
       values.forEach((rowValues, ri) => {
@@ -293,7 +316,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   const first = context.handleBankTemplateBatchSync(ss, { cycle_month: "2026-12" }, [sacombank], profile, columns);
   assert.deepEqual(JSON.parse(first.text), {
     success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment",
-    cycle_month: "2026-12", count: 1, appended: 1, updated: 0, total_amount: 495000,
+    cycle_month: "2026-12", count: 1, appended: 1, updated: 0, removed: 0, total_amount: 495000,
   });
   assert.equal(grid[3][1], "060389191959");
   assert.equal(grid[3][0], 2);
@@ -305,6 +328,20 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   assert.equal(JSON.parse(second.text).updated, 1);
   assert.equal(grid[3][4], 500000);
   assert.equal(grid[4].filter(Boolean).length, 0, "re-sync must not append a duplicate row");
+
+  const removed = context.handleBankTemplateBatchSync(
+    ss,
+    {
+      cycle_month: "2026-05",
+      remove_records: [{ account_number: "014704070009500", memo: "HDBank May" }],
+    },
+    [],
+    profile,
+    columns,
+  );
+  assert.equal(JSON.parse(removed.text).removed, 1);
+  assert.equal(grid[2][1], "060389191959");
+  assert.equal(grid[3].filter(Boolean).length, 0);
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);
 });
