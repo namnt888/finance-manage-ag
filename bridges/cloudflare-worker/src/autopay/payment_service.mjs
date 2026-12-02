@@ -15,7 +15,9 @@ const itemSelect = `SELECT i.id,i.card_account_id,i.statement_amount,i.status,i.
   ${paidInMonth("i.card_account_id", "c.cycle_month")} AS paid_in_month
   FROM public.card_autopay_items i JOIN public.card_autopay_cycles c ON c.id=i.cycle_id
   JOIN public.accounts a ON a.id=i.card_account_id WHERE i.cycle_id=$1 ORDER BY i.id`;
-const alreadyCovered = i => i.statement_amount <= 0 || i.bank_out_txn_id || i.status === "paid" || i.paid_in_month >= i.statement_amount;
+const alreadyCovered = i => i.statement_amount <= 0 || i.bank_out_txn_id
+  || ["paid", "manual_paid", "archived"].includes(i.status)
+  || i.paid_in_month >= i.statement_amount;
 
 export async function readAutopayPayment(queryPrimary, env, cycleId) {
   const [cycles, items] = await Promise.all([queryPrimary(env, cycleSelect, [cycleId]), queryPrimary(env, itemSelect, [cycleId])]);

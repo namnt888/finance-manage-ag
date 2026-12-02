@@ -11,7 +11,7 @@
 import { addDaysIso, getVnDateParts } from "./cycle_resolver.mjs";
 import { format17hConfirmMessage, formatFundingCheckMessage, formatPreConditionMessage } from "./telegram.mjs";
 
-export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles }) {
+export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet }) {
   async function resolveDefaultChatId(env) {
     const configuredChatId = config.telegramChatId(env);
     if (configuredChatId) return String(configuredChatId).trim();
@@ -43,6 +43,18 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
       tomorrowIso.slice(0, 7),
       in10DaysIso.slice(0, 7),
     ]));
+    const reconciledCycleIds = new Set();
+    for (const month of targetMonths) {
+      const result = await cycles.reconcileManualPayments(env, month);
+      for (const cycleId of result.cycle_ids || []) reconciledCycleIds.add(cycleId);
+    }
+    if (typeof syncBatchSheet === "function") {
+      for (const cycleId of reconciledCycleIds) {
+        const rows = await cycles.getCycleRows(env, cycleId);
+        const cycle = rows[0];
+        if (cycle?.export_bank) await syncBatchSheet(env, cycle.cycle_month, { bank: cycle.export_bank, cycle_id: cycle.id });
+      }
+    }
 
     const allClusters = [];
     for (const m of targetMonths) {

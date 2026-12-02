@@ -302,6 +302,8 @@ CREATE TABLE IF NOT EXISTS card_autopay_cycles (
   completed_at TEXT,
   last_notified_stage TEXT,
   export_bank TEXT,
+  archived_at TEXT,
+  archive_note TEXT,
   notes TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now')),
@@ -316,6 +318,12 @@ CREATE TABLE IF NOT EXISTS card_autopay_items (
   status TEXT NOT NULL DEFAULT 'pending',
   bank_out_txn_id TEXT,
   card_in_txn_id TEXT,
+  settlement_source TEXT,
+  settled_amount REAL,
+  settled_at TEXT,
+  settlement_note TEXT,
+  reference_txn_id TEXT,
+  archived_at TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   UNIQUE(cycle_id, card_account_id)
 );

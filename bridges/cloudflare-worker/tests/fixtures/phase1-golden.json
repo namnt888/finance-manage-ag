@@ -1623,7 +1623,7 @@
   "telegram.autopay": [
     {
       "method": "sendMessage",
-      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *2 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *2* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *0* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*\n\n_⚡ Fast-Path (0 token • Nms)_",
+      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *2 cụm thẻ sắp tới hạn*\n• ⏳ Batch chờ xử lý: *2* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• Đủ tiền chờ 17h: *0* | ⚪ Không nợ: *0* | Archived: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*\n\n_⚡ Fast-Path (0 token • Nms)_",
       "reply_markup": {
         "inline_keyboard": [
           [

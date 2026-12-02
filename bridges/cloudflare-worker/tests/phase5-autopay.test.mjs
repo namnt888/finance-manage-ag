@@ -285,3 +285,103 @@ test("Auto-Pay batch persists its selected export bank for month dashboards", as
   assert.match(overview.text, /Batch MBB/);
   assert.match(overview.text, /495\.000/);
 });
+
+test("Auto-Pay reconciles a manually posted card income as paid without adding ledger transactions", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12",
+    account_name: "VCB Visa Signature",
+    amount: 250000,
+    export_bank: "MBB",
+    confirm: true,
+  });
+  f.db.prepare("INSERT INTO transactions (id, type, account_id, amount, status, occurred_at) VALUES (?, 'income', ?, ?, 'posted', ?)")
+    .run("external-card-pay", "acc-vcb-sig", 250000, "2026-12-15T09:00:00+07:00");
+  const before = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  const result = await f.tools.runAutopayCron(f.env, { stage: "17h", now: at("2026-12-15T17:00:00+07:00") });
+  const after = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  assert.equal(result.status, "ok");
+  assert.equal(after, before);
+  assert.equal(
+    f.db.prepare("SELECT status, settlement_source FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status,
+    "manual_paid",
+  );
+  assert.equal(
+    f.db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(saved.cycle_id).status,
+    "completed",
+  );
+});
+
+test("Telegram Mark Paid action supports review, reference note and confirmation", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12",
+    account_name: "VCB Visa Signature",
+    amount: 495000,
+    export_bank: "MBB",
+    confirm: true,
+  });
+  const callbacks = { chatId: CHAT, msgId: 99, loadTgSession: f.session.loadTgSession, saveTgSession: f.session.saveTgSession };
+  const before = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`,
+  });
+  assert.equal((await f.session.loadTgSession(f.env, CHAT)).pending_action.type, "autopay_settlement");
+  await f.tools.handleAutopayTextInput(f.env, {
+    chatId: CHAT,
+    text: "CK lẻ ref QA-123",
+    session: await f.session.loadTgSession(f.env, CHAT),
+    saveTgSession: f.session.saveTgSession,
+  });
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_confirm:mark_paid:${saved.cycle_id}`,
+  });
+  const item = f.db.prepare("SELECT status, settlement_note FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id);
+  assert.equal(item.status, "manual_paid");
+  assert.equal(item.settlement_note, "CK lẻ ref QA-123");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 1);
+
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_preview:remove:${saved.cycle_id}`,
+  });
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_confirm:remove:${saved.cycle_id}`,
+  });
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "archived");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 2);
+});
+
+test("Telegram Remove archives a stale batch item with audit and no ledger write", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2027-01",
+    account_name: "VCB Visa Signature",
+    amount: 100000,
+    export_bank: "MBB",
+    confirm: true,
+  });
+  const callbacks = { chatId: CHAT, msgId: 100, loadTgSession: f.session.loadTgSession, saveTgSession: f.session.saveTgSession };
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_preview:remove:${saved.cycle_id}`,
+  });
+  await f.tools.handleAutopayTextInput(f.env, {
+    chatId: CHAT,
+    text: "Batch cũ nhập nhầm kỳ",
+    session: await f.session.loadTgSession(f.env, CHAT),
+    saveTgSession: f.session.saveTgSession,
+  });
+  const before = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  await f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_confirm:remove:${saved.cycle_id}`,
+  });
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "archived");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 1);
+});

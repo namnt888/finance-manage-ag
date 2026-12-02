@@ -1531,7 +1531,7 @@
         "params": []
       },
       {
-        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
         "params": [
           "<uuid:1>",
           "2026-12",
@@ -1545,7 +1545,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:2>",
           "<uuid:1>",
@@ -1555,7 +1555,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:3>",
           "<uuid:1>",
@@ -1565,7 +1565,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:4>",
           "<uuid:1>",
@@ -1615,7 +1615,7 @@
     "reads": 8,
     "writes": [
       {
-        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
         "params": [
           "<uuid:1>",
           "2026-12",
@@ -1629,7 +1629,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:5>",
           "<uuid:1>",
@@ -1639,7 +1639,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:6>",
           "<uuid:1>",
@@ -1649,7 +1649,7 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
           "<uuid:7>",
           "<uuid:1>",
@@ -1755,12 +1755,37 @@
         }
       ]
     },
-    "reads": 14,
+    "reads": 16,
     "writes": [
+      {
+        "sql": "UPDATE card_autopay_items SET status = 'manual_paid', settlement_source = 'ledger_match', settled_amount = statement_amount, settled_at = datetime('now'), settlement_note = 'Tự nhận diện từ income posted trong kỳ', reference_txn_id = ? WHERE id = ? AND status = 'pending'",
+        "params": [
+          "txn-paid-super",
+          "<uuid:3>"
+        ]
+      },
+      {
+        "sql": "UPDATE card_autopay_cycles SET status = CASE WHEN EXISTS ( SELECT 1 FROM card_autopay_items WHERE cycle_id = ? AND statement_amount > 0 AND status IN ('pending', 'skipped') ) THEN status ELSE 'completed' END, completed_at = CASE WHEN EXISTS ( SELECT 1 FROM card_autopay_items WHERE cycle_id = ? AND statement_amount > 0 AND status IN ('pending', 'skipped') ) THEN completed_at ELSE COALESCE(completed_at, datetime('now')) END, updated_at = datetime('now') WHERE id = ?",
+        "params": [
+          "<uuid:1>",
+          "<uuid:1>",
+          "<uuid:1>"
+        ]
+      },
+      {
+        "sql": "INSERT INTO admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor) VALUES (?, 'card_autopay_items', ?, 'ledger_match_mark_paid', ?, ?, ?, 'cron')",
+        "params": [
+          "<uuid:8>",
+          "2026-12",
+          "[{\"id\":\"<uuid:3>\",\"cycle_id\":\"<uuid:1>\",\"statement_amount\":1500000,\"status\":\"pending\",\"paid_in_month\":1500000,\"reference_txn_id\":\"txn-paid-super\"}]",
+          "[{\"id\":\"<uuid:3>\",\"cycle_id\":\"<uuid:1>\",\"statement_amount\":1500000,\"status\":\"manual_paid\",\"paid_in_month\":1500000,\"reference_txn_id\":\"txn-paid-super\",\"settlement_source\":\"ledger_match\"}]",
+          "matched 1 external-paid items"
+        ]
+      },
       {
         "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
         "params": [
-          "<uuid:8>",
+          "<uuid:9>",
           "2026-11",
           "acc-tcb-mom_DUE25",
           "TCB Mom Visa",
@@ -1773,7 +1798,7 @@
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
         "params": [
           "T-0_08H",
-          "<uuid:8>"
+          "<uuid:9>"
         ]
       }
     ],
@@ -1787,17 +1812,17 @@
             [
               {
                 "text": "✅ Đã đủ tiền ở TK thanh toán",
-                "callback_data": "autopay_funded:<uuid:8>"
+                "callback_data": "autopay_funded:<uuid:9>"
               }
             ],
             [
               {
                 "text": "⚪ Kỳ này không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
               },
               {
                 "text": "🔄 Check lại số dư",
-                "callback_data": "autopay_refresh:<uuid:8>"
+                "callback_data": "autopay_refresh:<uuid:9>"
               }
             ]
           ]
@@ -1821,13 +1846,13 @@
         }
       ]
     },
-    "reads": 13,
+    "reads": 15,
     "writes": [
       {
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
         "params": [
           "T-0_08H",
-          "<uuid:8>"
+          "<uuid:9>"
         ]
       }
     ],
@@ -1841,17 +1866,17 @@
             [
               {
                 "text": "✅ Đã đủ tiền ở TK thanh toán",
-                "callback_data": "autopay_funded:<uuid:8>"
+                "callback_data": "autopay_funded:<uuid:9>"
               }
             ],
             [
               {
                 "text": "⚪ Kỳ này không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
               },
               {
                 "text": "🔄 Check lại số dư",
-                "callback_data": "autopay_refresh:<uuid:8>"
+                "callback_data": "autopay_refresh:<uuid:9>"
               }
             ]
           ]
@@ -1875,7 +1900,7 @@
         }
       ]
     },
-    "reads": 7,
+    "reads": 8,
     "writes": [
       {
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
@@ -1889,7 +1914,7 @@
       {
         "method": "send",
         "chatId": "424242",
-        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*",
+        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid qua giao dịch lẻ)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*",
         "replyMarkup": {
           "inline_keyboard": [
             [
@@ -1975,12 +2000,12 @@
         }
       ]
     },
-    "reads": 8,
+    "reads": 9,
     "writes": [
       {
         "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
         "params": [
-          "<uuid:9>",
+          "<uuid:10>",
           "2026-12",
           "acc-vcb_DUE15",
           "VCB Visa Signature",
@@ -1992,7 +2017,7 @@
       {
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = 'T-10', updated_at = datetime('now') WHERE id = ?",
         "params": [
-          "<uuid:9>"
+          "<uuid:10>"
         ]
       }
     ],
@@ -2006,7 +2031,7 @@
             [
               {
                 "text": "⚪ Kỳ này không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:9>"
+                "callback_data": "autopay_skip:<uuid:10>"
               }
             ]
           ]
@@ -2030,7 +2055,7 @@
         }
       ]
     },
-    "reads": 7,
+    "reads": 8,
     "writes": [
       {
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = 'T-0_17H', updated_at = datetime('now') WHERE id = ?",
@@ -2043,7 +2068,7 @@
       {
         "method": "send",
         "chatId": "424242",
-        "text": "🕔 *[17:00 - Kiểm tra Auto-Pay] Cụm 3 thẻ VIB (2026-12)*\nNgân hàng đã quét auto-debit xong tất cả các thẻ chưa?\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n💸 Tổng trích từ *VIB*: *5.700.000 ₫*\n\nBấm xác nhận bên dưới để tự động tạo các luồng giao dịch Repay (Bank → Thẻ) trong Turso DB:",
+        "text": "🕔 *[17:00 - Kiểm tra Auto-Pay] Cụm 3 thẻ VIB (2026-12)*\nNgân hàng đã quét auto-debit xong tất cả các thẻ chưa?\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid qua giao dịch lẻ)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n💸 Tổng trích từ *VIB*: *5.700.000 ₫*\n\nBấm xác nhận bên dưới để tự động tạo các luồng giao dịch Repay (Bank → Thẻ) trong Turso DB:",
         "replyMarkup": {
           "inline_keyboard": [
             [
@@ -2073,7 +2098,7 @@
       "sent_count": 0,
       "sent": []
     },
-    "reads": 7,
+    "reads": 8,
     "writes": [],
     "telegram": [],
     "previews": []
@@ -2093,12 +2118,12 @@
         }
       ]
     },
-    "reads": 14,
+    "reads": 16,
     "writes": [
       {
         "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
         "params": [
-          "<uuid:10>",
+          "<uuid:11>",
           "2026-12",
           "STANDALONE_acc-hsbc_DUE31",
           "HSBC Live Plus",
@@ -2111,7 +2136,7 @@
         "sql": "UPDATE card_autopay_cycles SET last_notified_stage = ?, updated_at = datetime('now') WHERE id = ?",
         "params": [
           "T-1_08H",
-          "<uuid:10>"
+          "<uuid:11>"
         ]
       }
     ],
@@ -2125,17 +2150,17 @@
             [
               {
                 "text": "✅ Đã đủ tiền ở TK thanh toán",
-                "callback_data": "autopay_funded:<uuid:10>"
+                "callback_data": "autopay_funded:<uuid:11>"
               }
             ],
             [
               {
                 "text": "⚪ Kỳ này không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:10>"
+                "callback_data": "autopay_skip:<uuid:11>"
               },
               {
                 "text": "🔄 Check lại số dư",
-                "callback_data": "autopay_refresh:<uuid:10>"
+                "callback_data": "autopay_refresh:<uuid:11>"
               }
             ]
           ]
@@ -2153,7 +2178,7 @@
       "sent_count": 0,
       "sent": []
     },
-    "reads": 7,
+    "reads": 8,
     "writes": [],
     "telegram": [],
     "previews": []
@@ -2168,7 +2193,7 @@
         "method": "edit",
         "chatId": "424242",
         "msgId": 900,
-        "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+        "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch chờ xử lý: *3* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• Đủ tiền chờ 17h: *1* | ⚪ Không nợ: *0* | Archived: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
         "replyMarkup": {
           "inline_keyboard": [
             [
@@ -2213,7 +2238,7 @@
         "method": "edit",
         "chatId": "424242",
         "msgId": 900,
-        "text": "💳 *Auto-Pay Dashboard — 2026-12*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *0* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+        "text": "💳 *Auto-Pay Dashboard — 2026-12*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch chờ xử lý: *3* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• Đủ tiền chờ 17h: *1* | ⚪ Không nợ: *0* | Archived: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
         "replyMarkup": {
           "inline_keyboard": [
             [
@@ -2264,23 +2289,23 @@
             [
               {
                 "text": "✏️ Nhập / Sửa Batch cho cụm này",
-                "callback_data": "autopay_input:<uuid:8>"
+                "callback_data": "autopay_input:<uuid:9>"
               }
             ],
             [
               {
                 "text": "✅ Đủ tiền TK",
-                "callback_data": "autopay_funded:<uuid:8>"
+                "callback_data": "autopay_funded:<uuid:9>"
               },
               {
                 "text": "⚪ Không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
               }
             ],
             [
               {
                 "text": "🔄 Check số dư",
-                "callback_data": "autopay_refresh:<uuid:8>"
+                "callback_data": "autopay_refresh:<uuid:9>"
               },
               {
                 "text": "⬅️ Tất cả cụm",
@@ -2309,23 +2334,23 @@
             [
               {
                 "text": "✏️ Nhập / Sửa Batch cho cụm này",
-                "callback_data": "autopay_input:<uuid:9>"
+                "callback_data": "autopay_input:<uuid:10>"
               }
             ],
             [
               {
                 "text": "✅ Đủ tiền TK",
-                "callback_data": "autopay_funded:<uuid:9>"
+                "callback_data": "autopay_funded:<uuid:10>"
               },
               {
                 "text": "⚪ Không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:9>"
+                "callback_data": "autopay_skip:<uuid:10>"
               }
             ],
             [
               {
                 "text": "🔄 Check số dư",
-                "callback_data": "autopay_refresh:<uuid:9>"
+                "callback_data": "autopay_refresh:<uuid:10>"
               },
               {
                 "text": "⬅️ Tất cả cụm",
@@ -2364,7 +2389,7 @@
         "method": "edit",
         "chatId": "424242",
         "msgId": 900,
-        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid trực tiếp — không nhắc lại)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*\n\n_🔄 Đã cập nhật số dư lúc 10:00 VN_",
+        "text": "⏰ *[Nhắc trước 1 ngày - Hạn 2026-12-05] Cụm 3 thẻ VIB*\n• *VIB Online 2in1*: *4.200.000 ₫*\n• *VIB Super Card*: *1.500.000 ₫* ✅ _(Đã paid qua giao dịch lẻ)_\n• *VIB Super Card Supplement*: `0 ₫` — _Không có dư nợ kỳ này (💡 nhớ vô app check lại)_\n──────────────\n∑ *Tổng Batch cần trả:* *5.700.000 ₫*\n🏦 *Số dư riêng `VIB` (DB):* *5.000.000 ₫*\n🌱 *Tiền đang trong Hũ:* *700.000 ₫* (Tổng: 5.700.000 ₫)\n✅ *Số dư `VIB` đã đủ để Auto-Pay!*\n\n_🔄 Đã cập nhật số dư lúc 10:00 VN_",
         "replyMarkup": {
           "inline_keyboard": [
             [
@@ -2516,7 +2541,7 @@
             [
               {
                 "text": "⚪ Cả cụm không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:9>"
+                "callback_data": "autopay_skip:<uuid:10>"
               },
               {
                 "text": "❌ Dừng nhập",
@@ -2550,9 +2575,9 @@
     "reads": 14,
     "writes": [
       {
-        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
         "params": [
-          "<uuid:9>",
+          "<uuid:10>",
           "2026-12",
           "acc-vcb_DUE15",
           "VCB Visa Signature",
@@ -2564,10 +2589,10 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
-          "<uuid:11>",
-          "<uuid:9>",
+          "<uuid:12>",
+          "<uuid:10>",
           "acc-vcb-sig",
           2500000,
           "pending"
@@ -2585,29 +2610,39 @@
             [
               {
                 "text": "✏️ Nhập / Sửa Batch cho cụm này",
-                "callback_data": "autopay_input:<uuid:9>"
+                "callback_data": "autopay_input:<uuid:10>"
               }
             ],
             [
               {
                 "text": "✅ Đủ tiền TK",
-                "callback_data": "autopay_funded:<uuid:9>"
+                "callback_data": "autopay_funded:<uuid:10>"
               },
               {
                 "text": "⚪ Không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:9>"
+                "callback_data": "autopay_skip:<uuid:10>"
               }
             ],
             [
               {
                 "text": "💳 Đã trả xong — Tạo luồng Txn Repay",
-                "callback_data": "autopay_exec:<uuid:9>"
+                "callback_data": "autopay_exec:<uuid:10>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Mark Paid lẻ",
+                "callback_data": "autopay_settle_preview:mark_paid:<uuid:10>"
+              },
+              {
+                "text": "🗑 Gỡ batch/Sheet",
+                "callback_data": "autopay_settle_preview:remove:<uuid:10>"
               }
             ],
             [
               {
                 "text": "🔄 Check số dư",
-                "callback_data": "autopay_refresh:<uuid:9>"
+                "callback_data": "autopay_refresh:<uuid:10>"
               },
               {
                 "text": "⬅️ Tất cả cụm",
@@ -2645,7 +2680,7 @@
       {
         "sql": "INSERT OR IGNORE INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, 'missing_batch', 0)",
         "params": [
-          "<uuid:12>",
+          "<uuid:13>",
           "2026-12",
           "acc-tcb-mom_DUE25",
           "TCB Mom Visa",
@@ -2672,7 +2707,7 @@
             [
               {
                 "text": "⚪ Cả cụm không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:12>"
+                "callback_data": "autopay_skip:<uuid:13>"
               },
               {
                 "text": "❌ Dừng nhập",
@@ -2691,9 +2726,9 @@
     "reads": 14,
     "writes": [
       {
-        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
         "params": [
-          "<uuid:12>",
+          "<uuid:13>",
           "2026-12",
           "acc-tcb-mom_DUE25",
           "TCB Mom Visa",
@@ -2705,10 +2740,10 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
+          "<uuid:14>",
           "<uuid:13>",
-          "<uuid:12>",
           "acc-tcb-mom-card",
           0,
           "skipped"
@@ -2717,7 +2752,7 @@
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
         "params": [
-          "<uuid:12>"
+          "<uuid:13>"
         ]
       }
     ],
@@ -2732,23 +2767,33 @@
             [
               {
                 "text": "✏️ Nhập / Sửa Batch cho cụm này",
-                "callback_data": "autopay_input:<uuid:12>"
+                "callback_data": "autopay_input:<uuid:13>"
               }
             ],
             [
               {
                 "text": "✅ Đủ tiền TK",
-                "callback_data": "autopay_funded:<uuid:12>"
+                "callback_data": "autopay_funded:<uuid:13>"
               },
               {
                 "text": "⚪ Không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:12>"
+                "callback_data": "autopay_skip:<uuid:13>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Mark Paid lẻ",
+                "callback_data": "autopay_settle_preview:mark_paid:<uuid:13>"
+              },
+              {
+                "text": "🗑 Gỡ batch/Sheet",
+                "callback_data": "autopay_settle_preview:remove:<uuid:13>"
               }
             ],
             [
               {
                 "text": "🔄 Check số dư",
-                "callback_data": "autopay_refresh:<uuid:12>"
+                "callback_data": "autopay_refresh:<uuid:13>"
               },
               {
                 "text": "⬅️ Tất cả cụm",
@@ -2821,7 +2866,7 @@
             [
               {
                 "text": "⚪ Cả cụm không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
               },
               {
                 "text": "❌ Dừng nhập",
@@ -2844,7 +2889,7 @@
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
         "params": [
-          "<uuid:8>"
+          "<uuid:9>"
         ]
       }
     ],
@@ -2880,7 +2925,7 @@
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
         "params": [
-          "<uuid:9>"
+          "<uuid:10>"
         ]
       }
     ],
@@ -2933,9 +2978,9 @@
     "reads": 21,
     "writes": [
       {
-        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status = 'completed' THEN 'completed' ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
+        "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
         "params": [
-          "<uuid:8>",
+          "<uuid:9>",
           "2026-11",
           "acc-tcb-mom_DUE25",
           "TCB Mom Visa",
@@ -2947,10 +2992,10 @@
         ]
       },
       {
-        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status = 'paid' THEN 'paid' ELSE excluded.status END",
+        "sql": "INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cycle_id, card_account_id) DO UPDATE SET statement_amount = excluded.statement_amount, status = CASE WHEN card_autopay_items.status IN ('paid', 'manual_paid', 'archived') THEN card_autopay_items.status ELSE excluded.status END",
         "params": [
-          "<uuid:14>",
-          "<uuid:8>",
+          "<uuid:15>",
+          "<uuid:9>",
           "acc-tcb-mom-card",
           0,
           "skipped"
@@ -2959,7 +3004,7 @@
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
         "params": [
-          "<uuid:8>"
+          "<uuid:9>"
         ]
       }
     ],
@@ -2980,7 +3025,7 @@
             [
               {
                 "text": "⚪ Cả cụm không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
               },
               {
                 "text": "❌ Dừng nhập",
@@ -3000,23 +3045,33 @@
             [
               {
                 "text": "✏️ Nhập / Sửa Batch cho cụm này",
-                "callback_data": "autopay_input:<uuid:8>"
+                "callback_data": "autopay_input:<uuid:9>"
               }
             ],
             [
               {
                 "text": "✅ Đủ tiền TK",
-                "callback_data": "autopay_funded:<uuid:8>"
+                "callback_data": "autopay_funded:<uuid:9>"
               },
               {
                 "text": "⚪ Không nợ (0đ)",
-                "callback_data": "autopay_skip:<uuid:8>"
+                "callback_data": "autopay_skip:<uuid:9>"
+              }
+            ],
+            [
+              {
+                "text": "✅ Mark Paid lẻ",
+                "callback_data": "autopay_settle_preview:mark_paid:<uuid:9>"
+              },
+              {
+                "text": "🗑 Gỡ batch/Sheet",
+                "callback_data": "autopay_settle_preview:remove:<uuid:9>"
               }
             ],
             [
               {
                 "text": "🔄 Check số dư",
-                "callback_data": "autopay_refresh:<uuid:8>"
+                "callback_data": "autopay_refresh:<uuid:9>"
               },
               {
                 "text": "⬅️ Tất cả cụm",
@@ -3038,7 +3093,7 @@
   {
     "step": "overview default",
     "result": {
-      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *1* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *1* | ⚪ Không nợ: *2* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch chờ xử lý: *1* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• Đủ tiền chờ 17h: *1* | ⚪ Không nợ: *2* | Archived: *0*\n💰 Tổng Batch chờ trả: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
       "replyMarkup": {
         "inline_keyboard": [
           [
@@ -3084,29 +3139,39 @@
           [
             {
               "text": "✏️ Nhập / Sửa Batch cho cụm này",
-              "callback_data": "autopay_input:<uuid:9>"
+              "callback_data": "autopay_input:<uuid:10>"
             }
           ],
           [
             {
               "text": "✅ Đủ tiền TK",
-              "callback_data": "autopay_funded:<uuid:9>"
+              "callback_data": "autopay_funded:<uuid:10>"
             },
             {
               "text": "⚪ Không nợ (0đ)",
-              "callback_data": "autopay_skip:<uuid:9>"
+              "callback_data": "autopay_skip:<uuid:10>"
             }
           ],
           [
             {
               "text": "💳 Đã trả xong — Tạo luồng Txn Repay",
-              "callback_data": "autopay_exec:<uuid:9>"
+              "callback_data": "autopay_exec:<uuid:10>"
+            }
+          ],
+          [
+            {
+              "text": "✅ Mark Paid lẻ",
+              "callback_data": "autopay_settle_preview:mark_paid:<uuid:10>"
+            },
+            {
+              "text": "🗑 Gỡ batch/Sheet",
+              "callback_data": "autopay_settle_preview:remove:<uuid:10>"
             }
           ],
           [
             {
               "text": "🔄 Check số dư",
-              "callback_data": "autopay_refresh:<uuid:9>"
+              "callback_data": "autopay_refresh:<uuid:10>"
             },
             {
               "text": "⬅️ Tất cả cụm",
@@ -3134,7 +3199,7 @@
   },
   {
     "step": "overview text",
-    "result": "💳 *Auto-Pay Dashboard — 2026-11*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• 📝 Chưa nhập Batch: *3* | 📦 Đã nhập: *0*\n• ✅ Đủ tiền: *0* | ⚪ Không nợ: *1* | 🎉 Xong: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+    "result": "💳 *Auto-Pay Dashboard — 2026-11*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch chờ xử lý: *1* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *2*\n• Đủ tiền chờ 17h: *0* | ⚪ Không nợ: *1* | Archived: *0*\n💰 Tổng Batch chờ trả: *0 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
     "reads": 6,
     "writes": [],
     "telegram": [],
@@ -3343,7 +3408,7 @@
       "sent_count": 0,
       "sent": []
     },
-    "reads": 8,
+    "reads": 9,
     "writes": [
       {
         "sql": "CREATE TABLE IF NOT EXISTS card_autopay_cycles ( id TEXT PRIMARY KEY, cycle_month TEXT NOT NULL, cluster_key TEXT NOT NULL, cluster_name TEXT NOT NULL, source_bank_id TEXT, payment_due_day INTEGER NOT NULL, due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'missing_batch', total_amount REAL DEFAULT 0, funded_confirmed_at TEXT, completed_at TEXT, last_notified_stage TEXT, notes TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), UNIQUE(cycle_month, cluster_key) )",
@@ -3483,7 +3548,7 @@
           "cluster_key": "acc-vib_DUE05",
           "card_account_id": "acc-vib-super",
           "statement_amount": 1500000,
-          "status": "pending",
+          "status": "manual_paid",
           "bank_out_txn_id": null,
           "card_in_txn_id": null
         }

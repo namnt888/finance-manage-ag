@@ -168,6 +168,7 @@ export function createCycleResolver({ queryPrimary }) {
         const statementAmount = savedItem ? Number(savedItem.statement_amount || 0) : 0;
         const hasStatement = Boolean(savedItem);
         const paidInMonth = Number(paidByCardId.get(card.id) || 0);
+        const settledStatus = ["paid", "manual_paid", "archived"].includes(String(savedItem?.status || "").toLowerCase());
         const autoPaidDetected = statementAmount > 0 && paidInMonth >= statementAmount;
         return {
           card_account_id: card.id,
@@ -176,8 +177,9 @@ export function createCycleResolver({ queryPrimary }) {
           has_statement: hasStatement,
           utilized_debt_db: utilizedDebt,
           paid_in_month: paidInMonth,
-          auto_paid_detected: autoPaidDetected,
-          item_status: autoPaidDetected ? "paid" : (savedItem?.status || "pending"),
+          auto_paid_detected: autoPaidDetected && !settledStatus,
+          item_status: settledStatus ? savedItem.status : (autoPaidDetected ? "paid" : (savedItem?.status || "pending")),
+          ...(savedItem?.settlement_source ? { settlement_source: savedItem.settlement_source } : {}),
           bank_out_txn_id: savedItem?.bank_out_txn_id || null,
           card_in_txn_id: savedItem?.card_in_txn_id || null,
           zero_debt_reminder: statementAmount <= 0 ? ZERO_DEBT_NOTE : null,
@@ -188,10 +190,12 @@ export function createCycleResolver({ queryPrimary }) {
         ? cardDetails.reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
         : 0;
       const remainingUnpaid = saved
-        ? cardDetails.filter((c) => !c.auto_paid_detected && c.item_status !== "paid").reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
+        ? cardDetails.filter((c) => !["paid", "manual_paid", "archived"].includes(c.item_status)).reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
         : 0;
       const allDirectPaid = totalBatch > 0 && remainingUnpaid === 0;
-      const effectiveStatus = allDirectPaid ? "completed" : (saved?.status || "missing_batch");
+      const archivedOnly = allDirectPaid
+        && cardDetails.every((card) => card.item_status === "archived" || card.statement_amount <= 0);
+      const effectiveStatus = archivedOnly ? "archived" : (allDirectPaid ? "completed" : (saved?.status || "missing_batch"));
       const bankBal = raw.source_bank ? balById.get(raw.source_bank.id) : null;
       const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
       const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
