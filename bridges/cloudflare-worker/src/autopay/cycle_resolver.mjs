@@ -206,6 +206,7 @@ export function createCycleResolver({ queryPrimary }) {
         cluster_name: clusterName,
         source_bank_id: raw.source_bank?.id || null,
         source_bank_name: raw.source_bank?.name || null,
+        ...(saved?.export_bank ? { export_bank: saved.export_bank } : {}),
         payment_due_day: raw.payment_due_day,
         due_date: raw.due_date,
         status: effectiveStatus,

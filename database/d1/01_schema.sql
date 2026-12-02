@@ -301,6 +301,7 @@ CREATE TABLE IF NOT EXISTS card_autopay_cycles (
   funded_confirmed_at TEXT,
   completed_at TEXT,
   last_notified_stage TEXT,
+  export_bank TEXT,
   notes TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now')),

@@ -564,26 +564,33 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
   }
 
   async function resolveAutopayOverview(env, cycleMonth = null, options = {}) {
-    const { clusterFilter = "", fromDueDate = null } = options || {};
+    const { clusterFilter = "", fromDueDate = null, exportBank = null } = options || {};
     const discovered = await resolver.discoverUpcomingClusters(env, cycleMonth || null, new Date(), fromDueDate);
     const f = normText(clusterFilter);
-    const clusters = f
-      ? discovered.clusters.filter((cluster) =>
+    const bank = String(exportBank || "").trim().toUpperCase();
+    let clusters = discovered.clusters;
+    if (bank) {
+      clusters = clusters.filter((cluster) => String(cluster.export_bank || "").toUpperCase() === bank && Number(cluster.total_amount || 0) > 0);
+    }
+    clusters = f
+      ? clusters.filter((cluster) =>
           matchesClusterFilter(cluster.cluster_name, f)
           || matchesClusterFilter(cluster.source_bank_name || "", f)
           || cluster.cards.some((card) => matchesClusterFilter(card.card_name, f)))
-      : discovered.clusters;
-    return { clusters, discovered, filter: f, cycleMonth, clusterFilter };
+      : clusters;
+    return { clusters, discovered, filter: f, cycleMonth, clusterFilter, exportBank: bank };
   }
 
   /** /autopay and /batch fast path: overview card (or a single cluster detail when the filter matches one). Read-only. */
   async function formatAutopayOverviewCard(env, cycleMonth = null, options = {}) {
     const { rejectUnknown = false } = options || {};
-    const { clusters, discovered, filter: f, clusterFilter } = await resolveAutopayOverview(env, cycleMonth, options);
+    const { clusters, discovered, filter: f, clusterFilter, exportBank } = await resolveAutopayOverview(env, cycleMonth, options);
     if (!clusters.length) {
       if (rejectUnknown) return false;
       return {
-        text: `⚠️ Không tìm thấy cụm Auto-Pay cho \`${clusterFilter || discovered.displayLabel}\`.`,
+        text: exportBank
+          ? `⚠️ Không tìm thấy batch ${exportBank} cho \`${clusterFilter || discovered.displayLabel}\`.`
+          : `⚠️ Không tìm thấy cụm Auto-Pay cho \`${clusterFilter || discovered.displayLabel}\`.`,
         replyMarkup: null,
       };
     }
@@ -592,7 +599,8 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, sendTg
       const missingCycleIndex = discovered.clusters.findIndex((item) => item.cluster_key === cluster.cluster_key);
       return formatClusterDetailCard(cluster, { missingCycleIndex, navScope: cycleMonth || "UPCOMING" });
     }
-    return formatAutopayHomeCard(clusters, discovered.displayLabel, cycleMonth || "UPCOMING");
+    const label = exportBank ? `${discovered.displayLabel} • Batch ${exportBank}` : discovered.displayLabel;
+    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING");
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {
