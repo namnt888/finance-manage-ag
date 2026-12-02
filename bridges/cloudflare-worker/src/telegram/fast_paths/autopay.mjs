@@ -13,11 +13,13 @@ export function createAutopayFastPath({ AUTOPAY_CYCLE, getVnDateParts, sendTgTex
       return;
     }
     if (cmd === "batch") {
-      const cycleSuffix = String(arg || "").match(/(?:^|\s)(\d{4}-\d{2})\s*$/);
-      const cycleMonth = cycleSuffix?.[1] || (/^\d{4}-\d{2}$/.test(arg) ? arg : null);
-      const clusterFilter = cycleMonth
-        ? String(arg || "").replace(/(?:^|\s)\d{4}-\d{2}\s*$/, "").trim()
-        : String(arg || "").trim();
+      const batchArg = String(arg || "").trim();
+      const cycleMonth = batchArg.match(/(?:^|\s)(\d{4}-\d{2})(?:\s|$)/)?.[1] || null;
+      const clusterFilter = batchArg
+        .replace(cycleMonth ? new RegExp(`(?:^|\\s)${cycleMonth}(?:\\s|$)`) : /$^/, " ")
+        .replace(/\b(?:MBB|VIB)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
       const overview = await AUTOPAY_CYCLE.formatAutopayOverviewCard(env, cycleMonth, {
         clusterFilter,
         fromDueDate: getVnDateParts().isoDate,

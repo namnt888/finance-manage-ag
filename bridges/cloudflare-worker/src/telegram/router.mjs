@@ -136,7 +136,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
         "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
         "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
-        "• `/batch [tên thẻ/cụm]` — Mở batch Auto-Pay gần nhất, không gọi AI",
+        "• `/batch [YYYY-MM] [MBB|VIB] [tên thẻ/cụm]` — Xem batch Auto-Pay, không gọi AI",
         "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
         "• `/syncbatch [YYYY-MM] [VIB|MBB] [tên thẻ/cụm]` — Đẩy đúng batch lên Sheet (`BATCH_SYNC`)",
         "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
