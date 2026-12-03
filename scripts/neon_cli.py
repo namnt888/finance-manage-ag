@@ -82,7 +82,7 @@ def _bridge_auth():
 
 
 def submit_via_bridge(payload):
-    """Submit a single transaction through Cloudflare Worker Bridge (/api/transactions).
+    """Submit a single transaction through Cloudflare Worker Bridge (/api/submit-txn).
     Reuses the single source of truth for Turso/SQLite Yield-Pocket split, cycle tags,
     final_price, idempotency, duplicate guard, audit log and optional GAS sheet sync.
     """
@@ -90,7 +90,7 @@ def submit_via_bridge(payload):
     clean_payload = {k: v for k, v in payload.items() if v is not None}
     body = json.dumps(clean_payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
-        f"{bridge_url}/api/transactions",
+        f"{bridge_url}/api/submit-txn",
         data=body,
         headers={
             "Content-Type": "application/json",
@@ -104,8 +104,20 @@ def submit_via_bridge(payload):
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Bridge /api/transactions HTTP {e.code}: {err_body}") from e
-    return data.get("result", data)
+        raise RuntimeError(f"Bridge /api/submit-txn HTTP {e.code}: {err_body}") from e
+    result = data.get("result", data)
+    if payload.get("confirm") is True:
+        txn = result.get("transaction", result) if isinstance(result, dict) else {}
+        txn_id = txn.get("id") if isinstance(txn, dict) else None
+        if not isinstance(txn_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            txn_id,
+        ):
+            raise RuntimeError(
+                "Bridge confirmed a transaction but returned no UUID receipt; "
+                "refusing to advance automation state."
+            )
+    return result
 
 
 def call_bridge_mcp_write(operation, arguments, confirm=True):
@@ -965,17 +977,32 @@ def cmd_run_services_cron(args):
             sub.id AS sub_id, sub.slot_number, sub.next_due, sub.prepaid_until,
             srv.id AS service_id, srv.name AS service_name, srv.price_per_cycle, srv.total_slots,
             p.id AS person_id, p.name AS person_name, p.label AS person_label,
-            COALESCE(a_sub.name, a_srv.name, 'SERVICE_PENDING') AS account_name
+            COALESCE(a_srv.name, a_sub.name, 'SERVICE_PENDING') AS account_name
         FROM public.subscriptions sub
         JOIN public.services srv ON srv.id = sub.service_id
         LEFT JOIN public.people p ON p.id = sub.person_id
         LEFT JOIN public.accounts a_sub ON a_sub.id = sub.account_id
         LEFT JOIN public.accounts a_srv ON a_srv.id = srv.account_id
         WHERE sub.is_active = true AND srv.is_active = true
-          AND substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
           AND (sub.prepaid_until IS NULL OR substr(CAST(sub.prepaid_until AS TEXT), 1, 10) <= $1)
+          AND (
+              substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
+              OR (
+                  substr(CAST(sub.next_due AS TEXT), 1, 10) = date($1, '+1 month')
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM public.transactions t
+                      WHERE t.person_id = sub.person_id
+                        AND t.status = 'posted'
+                        AND t.subtype = 'lent'
+                        AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+                        AND t.notes = srv.name || ' ' || $2 || ' (Slot ' ||
+                                      sub.slot_number || '/' || srv.total_slots || ')'
+                  )
+              )
+          )
         ORDER BY srv.name, sub.slot_number
-    """, [target_date]).get("rows", [])
+    """, [target_date, cycle_tag]).get("rows", [])
 
     plan = []
     for row in due_slots:
@@ -1010,7 +1037,7 @@ def cmd_run_services_cron(args):
             "account_name": item["account"],
             "person_name": item["person"],
             "notes": item["note"],
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "occurred_at": f"{target_date}T07:15:00+07:00",
             "subtype": "lent",
             "shop_source": item["service"],
             "cashback_share_percent": 0,
@@ -1018,6 +1045,8 @@ def cmd_run_services_cron(args):
             "persisted_cycle_tag": cycle_tag,
             "debt_cycle_tag": cycle_tag,
             "category_name": "Bills & Utilities",
+            "is_sync_sheet": True,
+            "idempotency_key": f"services-cron:{cycle_tag}:{item['sub_id']}",
             "skip_sheet_sync": True,
             "confirm": True,
         })
@@ -1028,7 +1057,8 @@ def cmd_run_services_cron(args):
                 last_synced_at = CURRENT_TIMESTAMP,
                 is_synced = 1
             WHERE id = $1
-        """, [item["sub_id"]])
+              AND substr(CAST(next_due AS TEXT), 1, 10) <= $2
+        """, [item["sub_id"], target_date])
         created.append({"item": item, "result": txn_res})
         if item["person"]:
             affected_people.add(item["person"])
@@ -1049,8 +1079,8 @@ def cmd_run_services_cron(args):
     # Send Telegram Cron Report (PASS/FAIL + member split + Google Sheet sync status)
     tg_notify = None
     try:
-        bridge_tok = os.environ.get("BRIDGE_API_TOKEN") or _ENV.get("BRIDGE_API_TOKEN") or ""
-        bridge_base = (os.environ.get("BRIDGE_URL") or _ENV.get("BRIDGE_URL") or "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+        bridge_tok = load_env_var("BRIDGE_API_TOKEN", "")
+        bridge_base = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
         if bridge_tok:
             has_err = any(
                 (v.get("status") == "error") for v in sheet_syncs.values() if isinstance(v, dict)
@@ -1086,6 +1116,13 @@ def cmd_run_services_cron(args):
         "mode": "executed",
         "as_of_date": target_date,
         "created_count": len(created),
+        "inserted_count": sum(
+            1 for entry in created if (entry.get("result") or {}).get("inserted") is True
+        ),
+        "duplicate_skipped_count": sum(
+            1 for entry in created if (entry.get("result") or {}).get("duplicate_skipped") is True
+        ),
+        "created": created,
         "sheet_syncs": sheet_syncs,
         "telegram_notify": tg_notify,
     }, ensure_ascii=False, indent=2))

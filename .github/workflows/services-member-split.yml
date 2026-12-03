@@ -10,6 +10,10 @@ on:
         description: "Chỉ xem trước (true = dry-run, false = ghi thật + sync sheet)"
         required: false
         default: "false"
+      run_date:
+        description: "Ngày xử lý YYYY-MM-DD (để trống = ngày hiện tại giờ VN)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -27,12 +31,20 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          RUN_DATE: ${{ github.event.inputs.run_date || '' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
-          VN_DATE=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          VN_DATE="$RUN_DATE"
+          if [ -z "$VN_DATE" ]; then
+            VN_DATE=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          fi
+          if ! [[ "$VN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "run_date phải có định dạng YYYY-MM-DD."
+            exit 1
+          fi
           echo "Running services-cron for VN date: $VN_DATE (dry_run=${{ github.event.inputs.dry_run || 'false' }})"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             python3 scripts/neon_cli.py run-services-cron --date "$VN_DATE"

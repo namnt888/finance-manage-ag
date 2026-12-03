@@ -21,7 +21,7 @@ Toàn bộ vòng đời 3 bước của dịch vụ dùng chung (**Google One**,
 | Bước | GitHub Action Workflow | Lịch chạy (Giờ VN) | Script / Lệnh | Tác vụ tự động |
 |---|---|---|---|---|
 | **Bước 1 & 3** | `Finance OS — Services Autopay (Vcb Digi)` ([services-autopay.yml](../../../.github/workflows/services-autopay.yml)) | **07:10 mỗi ngày** (`10 0 * * *` UTC) | `python3 scripts/services_autopay.py --execute` | • Đầu tháng tự chuyển `629,812 ₫` (`Internal Transfer`) từ `Vcb Salad` → `Vcb Digi` (chống trùng).<br>• Đến ngày cố định tự ghi `Bills & Utilities` trên `Vcb Digi`: **01** Google One (`145,456 ₫`), **18** iCloud (`308,900 ₫`), **20** YouTube (`175,456 ₫`). |
-| **Bước 2** | `Finance OS — Services Member Split & Sheet Sync (1st Monthly)` ([services-member-split.yml](../../../.github/workflows/services-member-split.yml)) | **07:15 ngày 01 hàng tháng** (`15 0 1 * *` UTC) | `python3 scripts/neon_cli.py run-services-cron --execute` | • Quét `public.subscriptions` đang active (`prepaid_until` đã hết hoặc `NULL`).<br>• Chia đều `price_per_cycle / total_slots` thành giao dịch `lent` trên `Vcb Digi` cho từng thành viên.<br>• Tịnh tiến `next_due +1 tháng`, đồng bộ Google Sheet cho tất cả thành viên và commit `neon_snapshot.json`. |
+| **Bước 2** | `Finance OS — Services Member Split & Sheet Sync (1st Monthly)` ([services-member-split.yml](../../../.github/workflows/services-member-split.yml)) | **07:15 ngày 01 hàng tháng** (`15 0 1 * *` UTC) | `python3 scripts/neon_cli.py run-services-cron --execute` | • Quét `public.subscriptions` đang active (`prepaid_until` đã hết hoặc `NULL`).<br>• Chia đều `price_per_cycle / total_slots` thành giao dịch `lent` trên `SERVICE_PENDING` cho từng thành viên.<br>• Tịnh tiến `next_due +1 tháng`, đồng bộ Google Sheet cho tất cả thành viên và commit `neon_snapshot.json`. |
 
 > **Lưu ý chống trùng (Idempotent):**
 > - `services_autopay.py` kiểm tra `notes + YYYY-MM` trong DB trước khi ghi nên chạy hàng ngày không bao giờ ghi trùng.
@@ -43,6 +43,10 @@ Luồng Worker đọc System Settings riêng với các GitHub Actions/CLI ở t
 2. **Chạy chia slot thật ngay lập tức:**
    ```bash
    python3 scripts/neon_cli.py run-services-cron --execute
+   ```
+   Khi phục hồi chu kỳ đã bị tịnh tiến sai nhưng chưa có giao dịch, truyền đúng ngày mốc:
+   ```bash
+   python3 scripts/neon_cli.py run-services-cron --execute --date 2026-12-01
    ```
 3. **Xem trước Autopay `Vcb Salad -> Vcb Digi` + bill theo ngày:**
    ```bash
