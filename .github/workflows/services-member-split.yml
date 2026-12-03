@@ -30,6 +30,10 @@ on:
         description: "Ngày ghi bonus Volunteer cho My & Như Lê (YYYY-MM-DD)"
         required: false
         default: ""
+      volunteer_bonus_people:
+        description: "Người nhận bonus, phân tách bằng dấu phẩy (mặc định My,nhu-le)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -52,6 +56,7 @@ jobs:
           SHEET_CYCLE: ${{ github.event.inputs.sheet_cycle || '' }}
           SET_YEAR_PEOPLE: ${{ github.event.inputs.set_year_people || '' }}
           VOLUNTEER_BONUS_DATE: ${{ github.event.inputs.volunteer_bonus_date || '' }}
+          VOLUNTEER_BONUS_PEOPLE: ${{ github.event.inputs.volunteer_bonus_people || 'My,nhu-le' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
@@ -78,43 +83,37 @@ jobs:
               exit 1
             fi
             python3 scripts/neon_cli.py context > /tmp/finance-context.json
-            BONUS_ITEMS=$(python3 - "$VOLUNTEER_BONUS_DATE" <<'PY'
+            BONUS_ITEMS=$(python3 - "$VOLUNTEER_BONUS_DATE" "$VOLUNTEER_BONUS_PEOPLE" <<'PY'
           import json, sys
           day = sys.argv[1]
           ddmm = f"{day[8:10]}.{day[5:7]}"
-          print(json.dumps([
-              {
+          people = [p.strip() for p in sys.argv[2].split(",") if p.strip()]
+          if not people:
+              raise SystemExit("volunteer_bonus_people is empty")
+          items = []
+          for person in people:
+              suffix = "my" if person.lower() == "my" else "nhu-le"
+              label = "My" if person.lower() == "my" else "Như Lê"
+              items.append({
                   "amount": 100000,
                   "type": "income",
                   "subtype": "repayment",
                   "account": "Volunteer Account",
-                  "person": "My",
+                  "person": person,
                   "category": "Other Income",
                   "shop": "Volunteer Account",
-                  "note": f"Bonus nhận đơn iPhone ({ddmm})",
+                  "note": f"Bonus nhận đơn iPhone ({ddmm}) - {label}",
                   "occurred_at": f"{day}T07:00:00+07:00",
-                  "idempotency_key": f"volunteer-bonus:{day}:iphone:my",
+                  "idempotency_key": f"volunteer-bonus:{day}:iphone:{suffix}",
                   "is_sync_sheet": True
-              },
-              {
-                  "amount": 100000,
-                  "type": "income",
-                  "subtype": "repayment",
-                  "account": "Volunteer Account",
-                  "person": "nhu-le",
-                  "category": "Other Income",
-                  "shop": "Volunteer Account",
-                  "note": f"Bonus nhận đơn iPhone ({ddmm})",
-                  "occurred_at": f"{day}T07:00:00+07:00",
-                  "idempotency_key": f"volunteer-bonus:{day}:iphone:nhu-le",
-                  "is_sync_sheet": True
-              }
-          ], ensure_ascii=False))
+              })
+          print(json.dumps(items, ensure_ascii=False))
           PY
             )
+            BONUS_KEY_SUFFIX=$(python3 -c 'import os,sys; print("-".join(sorted(p.strip().lower() for p in os.environ["VOLUNTEER_BONUS_PEOPLE"].split(",") if p.strip())))')
             python3 scripts/neon_cli.py submit-batch \
               --json "$BONUS_ITEMS" \
-              --idempotency-key "volunteer-bonus:${VOLUNTEER_BONUS_DATE}:iphone:shared-sheet"
+              --idempotency-key "volunteer-bonus:${VOLUNTEER_BONUS_DATE}:iphone:${BONUS_KEY_SUFFIX}"
             exit 0
           fi
           if [ -n "$SHEET_PEOPLE" ]; then
