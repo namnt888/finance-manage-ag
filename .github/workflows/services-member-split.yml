@@ -63,6 +63,9 @@ jobs:
                 --reason "Repair services cron: use annual Sheet tab for ${PERSON}" \
                 --execute
             done
+            if [ -z "$SHEET_PEOPLE" ] && [ -z "$RUN_DATE" ]; then
+              exit 0
+            fi
           fi
           if [ -n "$SHEET_PEOPLE" ]; then
             if [ -z "$SHEET_CYCLE" ]; then
