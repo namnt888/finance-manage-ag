@@ -214,6 +214,7 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
 
         self.assertEqual(queries[1][1], ["person-my", "2026", "2026-%"])
         self.assertIn("LIKE $3", queries[1][0])
+        self.assertIn("WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'", queries[1][0])
         record = captured[0]["record"]
         self.assertEqual(record["sheet_mode"], "year")
         self.assertEqual(record["target_tab"], "2026")
@@ -221,6 +222,7 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
         self.assertEqual(record["records"][0]["cycle_tag"], "2026-12")
         self.assertEqual(result["sheet_mode"], "year")
         self.assertEqual(result["target_tab"], "2026")
+        self.assertEqual(result["synced_transaction_ids"], ["txn-dec"])
 
     def test_update_person_sheet_mode_previews_before_confirming(self):
         calls = []

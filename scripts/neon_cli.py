@@ -606,7 +606,18 @@ def sync_person_sheet(person_query, cycle_tag=None):
             ROUND(COALESCE(t.amount, 0))::bigint AS amount,
             COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
             ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
-            COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
+            COALESCE(
+                NULLIF(t.shop_source, ''),
+                NULLIF(s.name, ''),
+                CASE
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%google one%' THEN 'Google One'
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%youtube%' THEN 'YouTube'
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'
+                    ELSE NULL
+                END,
+                a.name,
+                ''
+            ) AS shop_source,
             COALESCE(t.recon, '') AS recon,
             COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) AS cycle_tag
         FROM public.transactions t
@@ -701,6 +712,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
         "cycle_tag": raw_cycle_tag,
         "target_tab": target_tab,
         "synced_count": len(records),
+        "synced_transaction_ids": [record["id"] for record in records],
         "spreadsheet_url": person.get("spreadsheet_url"),
         "gas_response": gas_resp,
     }

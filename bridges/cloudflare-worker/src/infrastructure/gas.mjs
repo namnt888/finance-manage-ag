@@ -104,7 +104,18 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
        COALESCE(t.amount, 0) AS amount,
        COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
        COALESCE(t.cashback_share_fixed, 0) AS cashback_share_fixed,
-       COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
+       COALESCE(
+         NULLIF(t.shop_source, ''),
+         NULLIF(s.name, ''),
+         CASE
+           WHEN LOWER(COALESCE(t.notes, '')) LIKE '%google one%' THEN 'Google One'
+           WHEN LOWER(COALESCE(t.notes, '')) LIKE '%youtube%' THEN 'YouTube'
+           WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'
+           ELSE NULL
+         END,
+         a.name,
+         ''
+       ) AS shop_source,
        COALESCE(t.recon, '') AS recon,
        COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) AS resolved_cycle_tag
      FROM public.transactions t
