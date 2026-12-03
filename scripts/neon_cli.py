@@ -607,6 +607,22 @@ def sync_person_sheet(person_query, cycle_tag=None):
     person_ids = [row["id"] for row in shared_people]
     person_names = {row["id"]: row.get("label") or row["name"] for row in shared_people}
     person_placeholders = ", ".join(f"${index + 1}::uuid" for index in range(len(person_ids)))
+    subscription_rows = run_sql(f"""
+        SELECT sub.person_id, srv.name AS service_name, sub.slot_number, srv.total_slots
+        FROM public.subscriptions sub
+        JOIN public.services srv ON srv.id = sub.service_id
+        WHERE sub.person_id IN ({person_placeholders})
+          AND sub.is_active = true
+          AND srv.is_active = true
+    """, person_ids).get("rows", [])
+    subscription_slots = {
+        (str(row["person_id"]), str(row["service_name"]).lower()): (
+            str(row["service_name"]),
+            int(row["slot_number"] or 1),
+            int(row["total_slots"] or 1),
+        )
+        for row in subscription_rows
+    }
     year_match = re.fullmatch(r"(\d{4})(?:-\d{2})?", raw_cycle_tag) if sheet_mode == "year" else None
     target_year = year_match.group(1) if year_match else None
     target_tab = target_year or raw_cycle_tag
@@ -665,7 +681,18 @@ def sync_person_sheet(person_query, cycle_tag=None):
         fix = int(r.get("cashback_share_fixed") or 0)
         notes = r.get("notes") or ""
         if len(shared_people) > 1:
-            notes = f"{person_names.get(str(r.get('person_id')), 'Unknown')}: {notes}"
+            owner = str(r.get("person_id"))
+            label = person_names.get(owner, "Unknown")
+            matched_slot = None
+            for (person_id, service_key), slot in subscription_slots.items():
+                if person_id == owner and service_key in notes.lower():
+                    matched_slot = slot
+                    break
+            if matched_slot:
+                service_name, slot_number, total_slots = matched_slot
+                notes = f"{label} [{service_name} slot {slot_number}/{total_slots}]: {notes}"
+            else:
+                notes = f"{label}: {notes}"
         records.append({
             "id": r["id"],
             "type": r["type"],

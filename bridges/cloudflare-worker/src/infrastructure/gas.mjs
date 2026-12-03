@@ -109,6 +109,19 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
   const personIds = (sharedPeople.length ? sharedPeople : [person]).map((row) => row.id);
   const personNames = new Map((sharedPeople.length ? sharedPeople : [person]).map((row) => [String(row.id), row.label || row.name]));
   const personRefs = personIds.map((_, index) => `$${index + 1}`).join(", ");
+  const subscriptionRows = await querySheet(
+    `SELECT sub.person_id, srv.name AS service_name, sub.slot_number, srv.total_slots
+     FROM public.subscriptions sub
+     JOIN public.services srv ON srv.id = sub.service_id
+     WHERE sub.person_id IN (${personRefs})
+       AND sub.is_active = true
+       AND srv.is_active = true`,
+    personIds,
+  );
+  const subscriptionSlots = new Map(subscriptionRows.map((row) => [
+    `${row.person_id}:${String(row.service_name).toLowerCase()}`,
+    row,
+  ]));
   const rawCycleTag = String(cycleTag || "").trim();
   const yearMatch = sheetMode === "year" ? /^(\d{4})(?:-\d{2})?$/.exec(rawCycleTag) : null;
   const targetYear = yearMatch ? yearMatch[1] : null;
@@ -156,19 +169,31 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
     cycleParams
   );
 
-  const records = txns.map((r) => ({
-    id: r.id,
-    type: r.type,
-    subtype: r.subtype,
-    occurred_at: formatVietnamTimestamp(r.occurred_at),
-    notes: personIds.length > 1 ? `${personNames.get(String(r.person_id)) || "Unknown"}: ${r.notes || ""}` : (r.notes || ""),
-    amount: Math.round(Number(r.amount || 0)),
-    cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
-    cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Math.round(Number(r.cashback_share_fixed)) : "",
-    shop_source: r.shop_source || "",
-    recon: r.recon || "",
-    cycle_tag: r.resolved_cycle_tag || targetTab,
-  }));
+  const records = txns.map((r) => {
+    let notes = r.notes || "";
+    if (personIds.length > 1) {
+      const owner = personNames.get(String(r.person_id)) || "Unknown";
+      const slot = [...subscriptionSlots.values()].find((row) =>
+        String(row.person_id) === String(r.person_id)
+        && notes.toLowerCase().includes(String(row.service_name).toLowerCase()));
+      notes = slot
+        ? `${owner} [${slot.service_name} slot ${slot.slot_number}/${slot.total_slots}]: ${notes}`
+        : `${owner}: ${notes}`;
+    }
+    return {
+      id: r.id,
+      type: r.type,
+      subtype: r.subtype,
+      occurred_at: formatVietnamTimestamp(r.occurred_at),
+      notes,
+      amount: Math.round(Number(r.amount || 0)),
+      cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
+      cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Math.round(Number(r.cashback_share_fixed)) : "",
+      shop_source: r.shop_source || "",
+      recon: r.recon || "",
+      cycle_tag: r.resolved_cycle_tag || targetTab,
+    };
+  });
 
   const receipt = parseJsonObject(person.sheet_receipt_info);
   const bankInfoStr =

@@ -187,6 +187,13 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
                         {"id": "person-nhu", "name": "nhu-le", "label": "Như Lê", "sheet_mode": "year"},
                     ],
                 }
+            if "FROM public.subscriptions sub" in query:
+                return {
+                    "rows": [
+                        {"person_id": "person-my", "service_name": "iCloud", "slot_number": 6, "total_slots": 6},
+                        {"person_id": "person-nhu", "service_name": "iCloud", "slot_number": 4, "total_slots": 6},
+                    ],
+                }
             return {
                 "rows": [{
                     "id": "txn-dec",
@@ -220,15 +227,15 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
              mock.patch.object(neon_cli.urllib.request, "build_opener", return_value=_FakeOpener()):
             result = neon_cli.sync_person_sheet("My", "2026-12")
 
-        self.assertEqual(queries[2][1], ["person-my", "person-nhu", "2026", "2026-%"])
-        self.assertIn("LIKE $4", queries[2][0])
-        self.assertIn("WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'", queries[2][0])
+        self.assertEqual(queries[3][1], ["person-my", "person-nhu", "2026", "2026-%"])
+        self.assertIn("LIKE $4", queries[3][0])
+        self.assertIn("WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'", queries[3][0])
         record = captured[0]["record"]
         self.assertEqual(record["sheet_mode"], "year")
         self.assertEqual(record["target_tab"], "2026")
         self.assertEqual(record["requested_cycle_tag"], "2026-12")
         self.assertEqual(record["records"][0]["cycle_tag"], "2026-12")
-        self.assertEqual(record["records"][0]["notes"], "My: iCloud 2026-12")
+        self.assertEqual(record["records"][0]["notes"], "My [iCloud slot 6/6]: iCloud 2026-12")
         self.assertEqual(result["sheet_mode"], "year")
         self.assertEqual(result["target_tab"], "2026")
         self.assertEqual(result["synced_transaction_ids"], ["txn-dec"])

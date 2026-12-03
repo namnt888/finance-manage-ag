@@ -177,6 +177,11 @@ test("shared spreadsheet mode combines owners instead of overwriting each other"
     INSERT INTO deploy_configs (id, type, person_id, sheet_url, spreadsheet_url, updated_at) VALUES
       ('cfg-my', 'people_sync', 'person-my', '${gasUrl}', '${sheetUrl}', datetime('now')),
       ('cfg-nhu', 'people_sync', 'person-nhu', '${gasUrl}', '${sheetUrl}', datetime('now'));
+    INSERT INTO services (id, name, total_slots, is_active)
+    VALUES ('svc-icloud', 'iCloud', 6, 1);
+    INSERT INTO subscriptions (id, service_id, person_id, slot_number, is_active) VALUES
+      ('sub-my', 'svc-icloud', 'person-my', 6, 1),
+      ('sub-nhu', 'svc-icloud', 'person-nhu', 4, 1);
     INSERT INTO transactions (id, account_id, person_id, occurred_at, type, amount, final_price, debt_cycle_tag, is_sync_sheet, status, notes)
     VALUES
       ('my-icloud', 'acc-shared', 'person-my', '2026-11-01T07:00:00+07:00', 'expense', 49833, 49833, '2026-11', 1, 'posted', 'iCloud 2026-11 Slot 6/6'),
@@ -193,8 +198,8 @@ test("shared spreadsheet mode combines owners instead of overwriting each other"
   assert.equal(result.synced_count, 2);
   assert.deepEqual(result.sheet_people, ["My", "Như Lê"]);
   assert.deepEqual(sim.tabs.get("2026").map((row) => [row.id, row.notes]), [
-    ["my-icloud", "My: iCloud 2026-11 Slot 6/6"],
-    ["nhu-icloud", "Như Lê: iCloud 2026-11 Slot 4/6"],
+    ["my-icloud", "My [iCloud slot 6/6]: iCloud 2026-11 Slot 6/6"],
+    ["nhu-icloud", "Như Lê [iCloud slot 4/6]: iCloud 2026-11 Slot 4/6"],
   ]);
 });
 
