@@ -114,5 +114,14 @@ export function getVnNowDetails(now = new Date()) {
   const lastDayOfMonth = new Date(Date.UTC(parts.year, parts.month, 0)).getUTCDate();
   const tomorrowDate = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
   const tomorrowDay = tomorrowDate.getUTCDate();
-  return { ...parts, hour: currentHour, lastDayOfMonth, tomorrowDay };
+  const tomorrowIsoDate = tomorrowDate.toISOString().slice(0, 10);
+  return {
+    ...parts,
+    hour: currentHour,
+    lastDayOfMonth,
+    tomorrowDay,
+    tomorrowIsoDate,
+    tomorrowCycleMonth: tomorrowIsoDate.slice(0, 7),
+    isLastDayOfMonth: parts.day === lastDayOfMonth,
+  };
 }
