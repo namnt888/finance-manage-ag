@@ -902,6 +902,24 @@ def cmd_sync_sheet(args):
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_update_person_sheet_mode(args):
+    write_args = {
+        "person_name": args.person,
+        "changes": {"sheet_mode": args.mode},
+        "reason": args.reason,
+    }
+    preview = call_bridge_mcp_write("update_finance_person", write_args, confirm=False)
+    if not args.execute:
+        print(json.dumps({"mode": "preview", "preview": preview}, ensure_ascii=False, indent=2))
+        return
+    confirmed = call_bridge_mcp_write("update_finance_person", write_args, confirm=True)
+    print(json.dumps({
+        "mode": "executed",
+        "preview": preview,
+        "result": confirmed,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_rollover_debt(args):
     res = run_sql("""
         SELECT public.rollover_person_debt(
@@ -1460,6 +1478,13 @@ def main():
     p_sheet.add_argument("--person", required=True, help="Person name or label (e.g. 'Tuấn')")
     p_sheet.add_argument("--cycle", default=None, help="Cycle tag YYYY-MM (defaults to current month)")
     p_sheet.set_defaults(func=cmd_sync_sheet)
+
+    p_sheet_mode = sub.add_parser("update-person-sheet-mode", help="Preview/confirm a person's live Google Sheet mode")
+    p_sheet_mode.add_argument("--person", required=True, help="Person name or label")
+    p_sheet_mode.add_argument("--mode", choices=["cycle", "year"], required=True)
+    p_sheet_mode.add_argument("--reason", required=True, help="Audit reason for the configuration update")
+    p_sheet_mode.add_argument("--execute", action="store_true", help="Confirm the previewed update")
+    p_sheet_mode.set_defaults(func=cmd_update_person_sheet_mode)
 
     p_roll = sub.add_parser("rollover-debt", help="Roll over person debt from source cycle to target cycle via SERVICE_PENDING")
     p_roll.add_argument("--person", required=True, help="Person name or label")

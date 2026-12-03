@@ -22,6 +22,10 @@ on:
         description: "Kỳ Sheet cần sync (YYYY-MM hoặc YYYY)"
         required: false
         default: ""
+      set_year_people:
+        description: "Cập nhật sheet_mode=year; tên người phân tách bằng dấu phẩy"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -42,10 +46,23 @@ jobs:
           RUN_DATE: ${{ github.event.inputs.run_date || '' }}
           SHEET_PEOPLE: ${{ github.event.inputs.sheet_people || '' }}
           SHEET_CYCLE: ${{ github.event.inputs.sheet_cycle || '' }}
+          SET_YEAR_PEOPLE: ${{ github.event.inputs.set_year_people || '' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
             exit 1
+          fi
+          if [ -n "$SET_YEAR_PEOPLE" ]; then
+            IFS=',' read -ra MODE_PEOPLE <<< "$SET_YEAR_PEOPLE"
+            for PERSON in "${MODE_PEOPLE[@]}"; do
+              PERSON="${PERSON#"${PERSON%%[![:space:]]*}"}"
+              PERSON="${PERSON%"${PERSON##*[![:space:]]}"}"
+              python3 scripts/neon_cli.py update-person-sheet-mode \
+                --person "$PERSON" \
+                --mode year \
+                --reason "Repair services cron: use annual Sheet tab for ${PERSON}" \
+                --execute
+            done
           fi
           if [ -n "$SHEET_PEOPLE" ]; then
             if [ -z "$SHEET_CYCLE" ]; then

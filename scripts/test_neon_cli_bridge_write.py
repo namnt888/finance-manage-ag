@@ -222,6 +222,33 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
         self.assertEqual(result["sheet_mode"], "year")
         self.assertEqual(result["target_tab"], "2026")
 
+    def test_update_person_sheet_mode_previews_before_confirming(self):
+        calls = []
+
+        def fake_write(operation, arguments, confirm=True):
+            calls.append((operation, arguments, confirm))
+            return {
+                "status": "updated" if confirm else "confirmation_required",
+                "before": {"sheet_mode": "cycle"},
+                "changes": {"sheet_mode": "year"},
+            }
+
+        with mock.patch.object(neon_cli, "call_bridge_mcp_write", side_effect=fake_write):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                neon_cli.cmd_update_person_sheet_mode(types.SimpleNamespace(
+                    person="My",
+                    mode="year",
+                    reason="Use year tab",
+                    execute=True,
+                ))
+            result = json.loads(out.getvalue())
+
+        self.assertEqual([call[2] for call in calls], [False, True])
+        self.assertEqual(calls[0][0], "update_finance_person")
+        self.assertEqual(calls[0][1]["changes"], {"sheet_mode": "year"})
+        self.assertEqual(result["result"]["status"], "updated")
+
     def test_delete_txn_routes_via_bridge_mcp_write(self):
         captured = []
 
