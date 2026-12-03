@@ -260,6 +260,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
       amount,
       occurred_at: occurredAt,
       notes,
+      person_id: personId,
     };
     return {
       statements,

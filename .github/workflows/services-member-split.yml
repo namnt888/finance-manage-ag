@@ -10,6 +10,42 @@ on:
         description: "Chỉ xem trước (true = dry-run, false = ghi thật + sync sheet)"
         required: false
         default: "false"
+      run_date:
+        description: "Ngày xử lý YYYY-MM-DD (để trống = ngày hiện tại giờ VN)"
+        required: false
+        default: ""
+      sheet_people:
+        description: "Chỉ sync Sheet; danh sách người, phân tách bằng dấu phẩy"
+        required: false
+        default: ""
+      sheet_cycle:
+        description: "Kỳ Sheet cần sync (YYYY-MM hoặc YYYY)"
+        required: false
+        default: ""
+      set_year_people:
+        description: "Cập nhật sheet_mode=year; tên người phân tách bằng dấu phẩy"
+        required: false
+        default: ""
+      shared_sheet_year_url:
+        description: "Spreadsheet URL dùng chung cho sheet_mode=year"
+        required: false
+        default: ""
+      volunteer_bonus_date:
+        description: "Ngày ghi bonus Volunteer cho My & Như Lê (YYYY-MM-DD)"
+        required: false
+        default: ""
+      volunteer_bonus_people:
+        description: "Người nhận bonus, phân tách bằng dấu phẩy (mặc định My,nhu-le)"
+        required: false
+        default: ""
+      delete_txn_id:
+        description: "Xóa một giao dịch theo UUID sau preview/approve"
+        required: false
+        default: ""
+      delete_txn_reason:
+        description: "Lý do audit khi xóa giao dịch"
+        required: false
+        default: "Requested correction"
 
 permissions:
   contents: write
@@ -27,12 +63,104 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          RUN_DATE: ${{ github.event.inputs.run_date || '' }}
+          SHEET_PEOPLE: ${{ github.event.inputs.sheet_people || '' }}
+          SHEET_CYCLE: ${{ github.event.inputs.sheet_cycle || '' }}
+          SET_YEAR_PEOPLE: ${{ github.event.inputs.set_year_people || '' }}
+          SHARED_SHEET_YEAR_URL: ${{ github.event.inputs.shared_sheet_year_url || '' }}
+          VOLUNTEER_BONUS_DATE: ${{ github.event.inputs.volunteer_bonus_date || '' }}
+          VOLUNTEER_BONUS_PEOPLE: ${{ github.event.inputs.volunteer_bonus_people || 'My,nhu-le' }}
+          DELETE_TXN_ID: ${{ github.event.inputs.delete_txn_id || '' }}
+          DELETE_TXN_REASON: ${{ github.event.inputs.delete_txn_reason || 'Requested correction' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
-          VN_DATE=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          if [ -n "$DELETE_TXN_ID" ]; then
+            python3 scripts/neon_cli.py delete-txn \
+              --txn-id "$DELETE_TXN_ID" \
+              --reason "$DELETE_TXN_REASON"
+          fi
+          if [ -n "$SET_YEAR_PEOPLE" ]; then
+            IFS=',' read -ra MODE_PEOPLE <<< "$SET_YEAR_PEOPLE"
+            for PERSON in "${MODE_PEOPLE[@]}"; do
+              PERSON="${PERSON#"${PERSON%%[![:space:]]*}"}"
+              PERSON="${PERSON%"${PERSON##*[![:space:]]}"}"
+              if [ -n "$SHARED_SHEET_YEAR_URL" ]; then
+                python3 scripts/neon_cli.py update-person-sheet-mode \
+                  --person "$PERSON" --mode year --year-url "$SHARED_SHEET_YEAR_URL" \
+                  --reason "Repair services cron: use annual Sheet tab for ${PERSON}" --execute
+              else
+                python3 scripts/neon_cli.py update-person-sheet-mode \
+                  --person "$PERSON" --mode year \
+                  --reason "Repair services cron: use annual Sheet tab for ${PERSON}" --execute
+              fi
+            done
+            if [ -z "$SHEET_PEOPLE" ] && [ -z "$RUN_DATE" ]; then
+              exit 0
+            fi
+          fi
+          if [ -n "$VOLUNTEER_BONUS_DATE" ]; then
+            if ! [[ "$VOLUNTEER_BONUS_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "volunteer_bonus_date phải có định dạng YYYY-MM-DD."
+              exit 1
+            fi
+            python3 scripts/neon_cli.py context > /tmp/finance-context.json
+            BONUS_ITEMS=$(python3 - "$VOLUNTEER_BONUS_DATE" "$VOLUNTEER_BONUS_PEOPLE" <<'PY'
+          import json, sys
+          day = sys.argv[1]
+          ddmm = f"{day[8:10]}.{day[5:7]}"
+          people = [p.strip() for p in sys.argv[2].split(",") if p.strip()]
+          if not people:
+              raise SystemExit("volunteer_bonus_people is empty")
+          items = []
+          for person in people:
+              suffix = "my" if person.lower() == "my" else "nhu-le"
+              label = "My" if person.lower() == "my" else "Như Lê"
+              items.append({
+                  "amount": 100000,
+                  "type": "income",
+                  "subtype": "repayment",
+                  "account": "Volunteer Account",
+                  "person": person,
+                  "category": "Other Income",
+                  "shop": "Volunteer Account",
+                  "note": f"Bonus nhận đơn iPhone ({ddmm}) - {label}",
+                  "occurred_at": f"{day}T07:00:00+07:00",
+                  "idempotency_key": f"volunteer-bonus:{day}:iphone:{suffix}",
+                  "is_sync_sheet": True
+              })
+          print(json.dumps(items, ensure_ascii=False))
+          PY
+            )
+            BONUS_KEY_SUFFIX=$(python3 -c 'import os,sys; print("-".join(sorted(p.strip().lower() for p in os.environ["VOLUNTEER_BONUS_PEOPLE"].split(",") if p.strip())))')
+            python3 scripts/neon_cli.py submit-batch \
+              --json "$BONUS_ITEMS" \
+              --idempotency-key "volunteer-bonus:${VOLUNTEER_BONUS_DATE}:iphone:${BONUS_KEY_SUFFIX}"
+            exit 0
+          fi
+          if [ -n "$SHEET_PEOPLE" ]; then
+            if [ -z "$SHEET_CYCLE" ]; then
+              echo "sheet_cycle bắt buộc khi sheet_people được chỉ định."
+              exit 1
+            fi
+            IFS=',' read -ra PEOPLE <<< "$SHEET_PEOPLE"
+            for PERSON in "${PEOPLE[@]}"; do
+              PERSON="${PERSON#"${PERSON%%[![:space:]]*}"}"
+              PERSON="${PERSON%"${PERSON##*[![:space:]]}"}"
+              python3 scripts/neon_cli.py sync-sheet --person "$PERSON" --cycle "$SHEET_CYCLE"
+            done
+            exit 0
+          fi
+          VN_DATE="$RUN_DATE"
+          if [ -z "$VN_DATE" ]; then
+            VN_DATE=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          fi
+          if ! [[ "$VN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "run_date phải có định dạng YYYY-MM-DD."
+            exit 1
+          fi
           echo "Running services-cron for VN date: $VN_DATE (dry_run=${{ github.event.inputs.dry_run || 'false' }})"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             python3 scripts/neon_cli.py run-services-cron --date "$VN_DATE"

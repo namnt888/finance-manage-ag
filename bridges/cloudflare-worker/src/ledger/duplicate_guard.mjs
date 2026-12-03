@@ -14,8 +14,10 @@ function duplicatePredicate(params, key, matchFingerprint, fp, at) {
   if (matchFingerprint) {
     const occurred = bind(fp.occurred_at);
     const now = bind(at);
+    const person = fp.person_id == null ? "person_id IS NULL" : `person_id = ${bind(fp.person_id)}`;
     conditions.push(`(status = 'posted' AND account_id = ${bind(fp.account_id)}
       AND type = ${bind(fp.type)} AND amount = ${bind(fp.amount)} AND occurred_at = ${occurred}
+      AND ${person}
       AND COALESCE(notes, '') = ${bind(fp.notes || "")}
       AND (julianday(created_at) >= julianday(${now}, '-10 minutes')
         OR (date(created_at) = date(${now}) AND julianday(occurred_at) = julianday(${occurred}))))`);

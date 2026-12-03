@@ -461,6 +461,33 @@ test("mixed batch keeps duplicate UUID, exact counts and one sync per person/cyc
   assert.equal(network.calls.length, 1);
 });
 
+test("same amount/time/note for different people creates two distinct UUIDs", async (t) => {
+  const { db, tool } = await fixture(t);
+  db.exec(`INSERT INTO people(id,name) VALUES ('person-a','Person A'), ('person-b','Person B');`);
+  const base = {
+    ...sample,
+    notes: "Shared monthly bonus",
+    occurred_at: "2026-11-25T07:00:00+07:00",
+  };
+  const receipt = await tool(batch, {
+    transactions: [
+      { ...base, person_name: "Person A", idempotency_key: "shared-bonus-a" },
+      { ...base, person_name: "Person B", idempotency_key: "shared-bonus-b" },
+    ],
+    confirm: true,
+    sync_sheet: false,
+  });
+  assert.deepEqual([receipt.inserted_count, receipt.duplicate_skipped_count], [2, 0]);
+  assert.notEqual(receipt.results[0].transaction.id, receipt.results[1].transaction.id);
+  assert.deepEqual(
+    db.prepare("SELECT person_id FROM transactions WHERE id IN (?, ?) ORDER BY person_id").all(
+      receipt.results[0].transaction.id,
+      receipt.results[1].transaction.id,
+    ).map((row) => row.person_id),
+    ["person-a", "person-b"],
+  );
+});
+
 test("key replay chooses persisted primary/paired UUIDs even after a newer intentional duplicate", async (t) => {
   const { db, tool } = await fixture(t);
   const transfer = { ...sample, type: "transfer", target_account_name: "TPBank", category_name: "Internal Transfer", idempotency_key: "first-root" };

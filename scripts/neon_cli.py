@@ -8,6 +8,7 @@ Keeps its historical filename but reads Turso configuration from `.env.local` by
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -82,7 +83,7 @@ def _bridge_auth():
 
 
 def submit_via_bridge(payload):
-    """Submit a single transaction through Cloudflare Worker Bridge (/api/transactions).
+    """Submit a single transaction through Cloudflare Worker Bridge (/api/submit-txn).
     Reuses the single source of truth for Turso/SQLite Yield-Pocket split, cycle tags,
     final_price, idempotency, duplicate guard, audit log and optional GAS sheet sync.
     """
@@ -90,7 +91,7 @@ def submit_via_bridge(payload):
     clean_payload = {k: v for k, v in payload.items() if v is not None}
     body = json.dumps(clean_payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
-        f"{bridge_url}/api/transactions",
+        f"{bridge_url}/api/submit-txn",
         data=body,
         headers={
             "Content-Type": "application/json",
@@ -104,8 +105,20 @@ def submit_via_bridge(payload):
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Bridge /api/transactions HTTP {e.code}: {err_body}") from e
-    return data.get("result", data)
+        raise RuntimeError(f"Bridge /api/submit-txn HTTP {e.code}: {err_body}") from e
+    result = data.get("result", data)
+    if payload.get("confirm") is True:
+        txn = result.get("transaction", result) if isinstance(result, dict) else {}
+        txn_id = txn.get("id") if isinstance(txn, dict) else None
+        if not isinstance(txn_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            txn_id,
+        ):
+            raise RuntimeError(
+                "Bridge confirmed a transaction but returned no UUID receipt; "
+                "refusing to advance automation state."
+            )
+    return result
 
 
 def call_bridge_mcp_write(operation, arguments, confirm=True):
@@ -528,12 +541,20 @@ def generate_vault_snapshot():
 
 
 def sync_person_sheet(person_query, cycle_tag=None):
-    """Push FULL_SYNC for a person's cycle to their Google Apps Script Web App (`sheet_url`)."""
+    """Push FULL_SYNC using the person's live cycle/year sheet mode."""
     p_rows = run_sql("""
         SELECT
             p.id, p.name, p.label,
+            COALESCE(p.sheet_mode, 'cycle') AS sheet_mode,
             COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
-            COALESCE(NULLIF(dc.spreadsheet_url, ''), p.sheet_url) AS spreadsheet_url,
+            COALESCE(
+                NULLIF(dc.spreadsheet_url, ''),
+                CASE
+                    WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                    THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                    ELSE p.sheet_url
+                END
+            ) AS spreadsheet_url,
             p.sheet_receipt_info,
             COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
             COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
@@ -557,7 +578,69 @@ def sync_person_sheet(person_query, cycle_tag=None):
     if not cycle_tag:
         cycle_tag = datetime.now(timezone.utc).strftime("%Y-%m")
 
-    txns = run_sql("""
+    raw_cycle_tag = str(cycle_tag).strip()
+    sheet_mode = "year" if str(person.get("sheet_mode") or "cycle").strip().lower() == "year" else "cycle"
+    shared_people = [person]
+    if person.get("spreadsheet_url"):
+        shared_people = run_sql("""
+            SELECT
+                p.id, p.name, p.label,
+                COALESCE(p.sheet_mode, 'cycle') AS sheet_mode
+            FROM public.people p
+            LEFT JOIN public.deploy_configs dc
+              ON dc.person_id = p.id AND dc.type = 'people_sync'
+            WHERE COALESCE(
+                    NULLIF(dc.spreadsheet_url, ''),
+                    CASE
+                        WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                        THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                        ELSE p.sheet_url
+                    END
+                  ) = $1
+              AND LOWER(COALESCE(p.sheet_mode, 'cycle')) = $2
+              AND COALESCE(
+                    NULLIF(dc.sheet_url, ''),
+                    CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END
+                  ) = $3
+            ORDER BY p.name
+        """, [person["spreadsheet_url"], sheet_mode, sheet_url]).get("rows", []) or [person]
+    person_ids = [row["id"] for row in shared_people]
+    person_names = {row["id"]: row.get("label") or row["name"] for row in shared_people}
+    person_placeholders = ", ".join(f"${index + 1}::uuid" for index in range(len(person_ids)))
+    subscription_rows = run_sql(f"""
+        SELECT sub.person_id, srv.name AS service_name, sub.slot_number, srv.total_slots
+        FROM public.subscriptions sub
+        JOIN public.services srv ON srv.id = sub.service_id
+        WHERE sub.person_id IN ({person_placeholders})
+          AND sub.is_active = true
+          AND srv.is_active = true
+    """, person_ids).get("rows", [])
+    subscription_slots = {
+        (str(row["person_id"]), str(row["service_name"]).lower()): (
+            str(row["service_name"]),
+            int(row["slot_number"] or 1),
+            int(row["total_slots"] or 1),
+        )
+        for row in subscription_rows
+    }
+    year_match = re.fullmatch(r"(\d{4})(?:-\d{2})?", raw_cycle_tag) if sheet_mode == "year" else None
+    target_year = year_match.group(1) if year_match else None
+    target_tab = target_year or raw_cycle_tag
+    if target_year:
+        cycle_predicate = f"""
+            AND (
+                COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = ${len(person_ids) + 1}
+                OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE ${len(person_ids) + 2}
+            )
+        """
+        cycle_params = [*person_ids, target_year, f"{target_year}-%"]
+    else:
+        cycle_predicate = f"""
+            AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = ${len(person_ids) + 1}
+        """
+        cycle_params = [*person_ids, raw_cycle_tag]
+
+    txns = run_sql(f"""
         SELECT
             t.id,
             t.type,
@@ -565,37 +648,63 @@ def sync_person_sheet(person_query, cycle_tag=None):
             to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at,
             t.notes,
             ROUND(COALESCE(t.amount, 0))::bigint AS amount,
+            t.person_id,
             COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
             ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
-            COALESCE(t.shop_source, s.name, a.name, '') AS shop_source,
+            COALESCE(
+                NULLIF(t.shop_source, ''),
+                NULLIF(s.name, ''),
+                CASE
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%google one%' THEN 'Google One'
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%youtube%' THEN 'YouTube'
+                    WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'
+                    ELSE NULL
+                END,
+                a.name,
+                ''
+            ) AS shop_source,
             COALESCE(t.recon, '') AS recon,
             COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) AS cycle_tag
         FROM public.transactions t
         LEFT JOIN public.accounts a ON a.id = t.account_id
         LEFT JOIN public.shops s ON s.id = t.shop_id
-        WHERE t.person_id = $1::uuid
+        WHERE t.person_id IN ({person_placeholders})
           AND t.status = 'posted'
           AND COALESCE(t.is_sync_sheet, true) = true
-          AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+          {cycle_predicate}
         ORDER BY t.occurred_at ASC, t.created_at ASC
-    """, [person["id"], cycle_tag]).get("rows", [])
+    """, cycle_params).get("rows", [])
 
     records = []
     for r in txns:
         pct = float(r.get("cashback_share_percent") or 0)
         fix = int(r.get("cashback_share_fixed") or 0)
+        notes = r.get("notes") or ""
+        if len(shared_people) > 1:
+            owner = str(r.get("person_id"))
+            label = person_names.get(owner, "Unknown")
+            matched_slot = None
+            for (person_id, service_key), slot in subscription_slots.items():
+                if person_id == owner and service_key in notes.lower():
+                    matched_slot = slot
+                    break
+            if matched_slot:
+                service_name, slot_number, total_slots = matched_slot
+                notes = f"{label} [{service_name} slot {slot_number}/{total_slots}]: {notes}"
+            else:
+                notes = f"{label}: {notes}"
         records.append({
             "id": r["id"],
             "type": r["type"],
             "subtype": r.get("subtype"),
             "occurred_at": r["occurred_at"],
-            "notes": r.get("notes") or "",
+            "notes": notes,
             "amount": int(r.get("amount") or 0),
             "cashback_share_percent": pct if pct > 0 else "",
             "cashback_share_fixed": fix if fix > 0 else "",
             "shop_source": r.get("shop_source") or "",
             "recon": r.get("recon") or "",
-            "cycle_tag": cycle_tag,
+            "cycle_tag": r.get("cycle_tag") or target_tab,
         })
 
     receipt_info = person.get("sheet_receipt_info") or {}
@@ -613,7 +722,11 @@ def sync_person_sheet(person_query, cycle_tag=None):
         "type": "FULL_SYNC",
         "table": "transactions",
         "record": {
-            "cycle_tag": cycle_tag,
+            "cycle_tag": target_tab,
+            "target_sheet_tab": target_tab,
+            "target_tab": target_tab,
+            "requested_cycle_tag": raw_cycle_tag,
+            "sheet_mode": sheet_mode,
             "records": records,
             "sheet_bank_info": bank_info_str,
             "sheet_full_img": receipt_info.get("sheet_full_img") or "",
@@ -646,6 +759,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
         return {
             "status": "error",
             "person": person["name"],
+            "sheet_people": [row["name"] for row in shared_people],
             "cycle_tag": cycle_tag,
             "http_code": e.code,
             "error": err_body[:400],
@@ -654,8 +768,12 @@ def sync_person_sheet(person_query, cycle_tag=None):
     return {
         "status": "ok",
         "person": person["name"],
-        "cycle_tag": cycle_tag,
+        "sheet_people": [row["name"] for row in shared_people],
+        "sheet_mode": sheet_mode,
+        "cycle_tag": raw_cycle_tag,
+        "target_tab": target_tab,
         "synced_count": len(records),
+        "synced_transaction_ids": [record["id"] for record in records],
         "spreadsheet_url": person.get("spreadsheet_url"),
         "gas_response": gas_resp,
     }
@@ -857,6 +975,27 @@ def cmd_sync_sheet(args):
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_update_person_sheet_mode(args):
+    write_args = {
+        "person_name": args.person,
+        "changes": {
+            "sheet_mode": args.mode,
+            **({"sheet_year_url": args.year_url} if getattr(args, "year_url", None) else {}),
+        },
+        "reason": args.reason,
+    }
+    preview = call_bridge_mcp_write("update_finance_person", write_args, confirm=False)
+    if not args.execute:
+        print(json.dumps({"mode": "preview", "preview": preview}, ensure_ascii=False, indent=2))
+        return
+    confirmed = call_bridge_mcp_write("update_finance_person", write_args, confirm=True)
+    print(json.dumps({
+        "mode": "executed",
+        "preview": preview,
+        "result": confirmed,
+    }, ensure_ascii=False, indent=2))
+
+
 def cmd_rollover_debt(args):
     res = run_sql("""
         SELECT public.rollover_person_debt(
@@ -965,17 +1104,32 @@ def cmd_run_services_cron(args):
             sub.id AS sub_id, sub.slot_number, sub.next_due, sub.prepaid_until,
             srv.id AS service_id, srv.name AS service_name, srv.price_per_cycle, srv.total_slots,
             p.id AS person_id, p.name AS person_name, p.label AS person_label,
-            COALESCE(a_sub.name, a_srv.name, 'SERVICE_PENDING') AS account_name
+            COALESCE(a_srv.name, a_sub.name, 'SERVICE_PENDING') AS account_name
         FROM public.subscriptions sub
         JOIN public.services srv ON srv.id = sub.service_id
         LEFT JOIN public.people p ON p.id = sub.person_id
         LEFT JOIN public.accounts a_sub ON a_sub.id = sub.account_id
         LEFT JOIN public.accounts a_srv ON a_srv.id = srv.account_id
         WHERE sub.is_active = true AND srv.is_active = true
-          AND substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
           AND (sub.prepaid_until IS NULL OR substr(CAST(sub.prepaid_until AS TEXT), 1, 10) <= $1)
+          AND (
+              substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
+              OR (
+                  substr(CAST(sub.next_due AS TEXT), 1, 10) = date($1, '+1 month')
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM public.transactions t
+                      WHERE t.person_id = sub.person_id
+                        AND t.status = 'posted'
+                        AND t.subtype = 'lent'
+                        AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+                        AND t.notes = srv.name || ' ' || $2 || ' (Slot ' ||
+                                      sub.slot_number || '/' || srv.total_slots || ')'
+                  )
+              )
+          )
         ORDER BY srv.name, sub.slot_number
-    """, [target_date]).get("rows", [])
+    """, [target_date, cycle_tag]).get("rows", [])
 
     plan = []
     for row in due_slots:
@@ -1010,7 +1164,7 @@ def cmd_run_services_cron(args):
             "account_name": item["account"],
             "person_name": item["person"],
             "notes": item["note"],
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "occurred_at": f"{target_date}T07:15:00+07:00",
             "subtype": "lent",
             "shop_source": item["service"],
             "cashback_share_percent": 0,
@@ -1018,6 +1172,8 @@ def cmd_run_services_cron(args):
             "persisted_cycle_tag": cycle_tag,
             "debt_cycle_tag": cycle_tag,
             "category_name": "Bills & Utilities",
+            "is_sync_sheet": True,
+            "idempotency_key": f"services-cron:{cycle_tag}:{item['sub_id']}",
             "skip_sheet_sync": True,
             "confirm": True,
         })
@@ -1028,7 +1184,8 @@ def cmd_run_services_cron(args):
                 last_synced_at = CURRENT_TIMESTAMP,
                 is_synced = 1
             WHERE id = $1
-        """, [item["sub_id"]])
+              AND substr(CAST(next_due AS TEXT), 1, 10) <= $2
+        """, [item["sub_id"], target_date])
         created.append({"item": item, "result": txn_res})
         if item["person"]:
             affected_people.add(item["person"])
@@ -1049,8 +1206,8 @@ def cmd_run_services_cron(args):
     # Send Telegram Cron Report (PASS/FAIL + member split + Google Sheet sync status)
     tg_notify = None
     try:
-        bridge_tok = os.environ.get("BRIDGE_API_TOKEN") or _ENV.get("BRIDGE_API_TOKEN") or ""
-        bridge_base = (os.environ.get("BRIDGE_URL") or _ENV.get("BRIDGE_URL") or "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+        bridge_tok = load_env_var("BRIDGE_API_TOKEN", "")
+        bridge_base = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
         if bridge_tok:
             has_err = any(
                 (v.get("status") == "error") for v in sheet_syncs.values() if isinstance(v, dict)
@@ -1086,6 +1243,13 @@ def cmd_run_services_cron(args):
         "mode": "executed",
         "as_of_date": target_date,
         "created_count": len(created),
+        "inserted_count": sum(
+            1 for entry in created if (entry.get("result") or {}).get("inserted") is True
+        ),
+        "duplicate_skipped_count": sum(
+            1 for entry in created if (entry.get("result") or {}).get("duplicate_skipped") is True
+        ),
+        "created": created,
         "sheet_syncs": sheet_syncs,
         "telegram_notify": tg_notify,
     }, ensure_ascii=False, indent=2))
@@ -1286,12 +1450,12 @@ def cmd_submit_batch(args):
     if not isinstance(items, list) or not items:
         raise SystemExit("submit-batch expects a non-empty JSON array")
 
-    results = []
+    transactions = []
+    normalized_items = []
     sync_targets = set()
-    for idx, it in enumerate(items):
+    for it in items:
         occurred = it.get("occurred_at") or datetime.now(timezone.utc).isoformat()
-        is_sync = it.get("is_sync_sheet")
-        bridge_res = submit_via_bridge({
+        normalized = {
             "amount": it["amount"],
             "type": it["type"],
             "account_name": it.get("account") or it.get("account_name"),
@@ -1302,24 +1466,55 @@ def cmd_submit_batch(args):
             "shop_source": it.get("shop") or it.get("shop_source"),
             "cashback_share_percent": it.get("cashback_share_percent", 0),
             "cashback_share_fixed": it.get("cashback_share_fixed", 0),
-            "persisted_cycle_tag": it.get("persisted_cycle_tag"),
-            "debt_cycle_tag": it.get("debt_cycle_tag"),
             "category_name": it.get("category") or it.get("category_name"),
             "target_account_name": it.get("target_account") or it.get("target_account_name"),
-            "is_sync_sheet": is_sync,
+            "is_sync_sheet": it.get("is_sync_sheet"),
             "idempotency_key": it.get("idempotency_key"),
             "allow_duplicate": True if it.get("allow_duplicate") else None,
-            "skip_sheet_sync": True,
-            "confirm": True,
-        })
-        txn_res = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
+        }
+        transactions.append({key: value for key, value in normalized.items() if value is not None})
+        normalized_items.append(it)
 
+    batch_payload = {
+        "transactions": transactions,
+        "sync_sheet": False,
+        "idempotency_key": args.idempotency_key or "cli-batch:" + hashlib.sha256(
+            json.dumps(transactions, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+    }
+    preview = call_bridge_mcp_write(
+        "submit_finance_transactions_batch",
+        batch_payload,
+        confirm=False,
+    )
+    if args.dry_run:
+        print(json.dumps({"mode": "dry_run", "preview": preview}, ensure_ascii=False, indent=2))
+        return
+
+    committed = call_bridge_mcp_write(
+        "submit_finance_transactions_batch",
+        batch_payload,
+        confirm=True,
+    )
+    committed_receipt = committed.get("result", committed) if isinstance(committed, dict) else {}
+    results = committed_receipt.get("results") or []
+    if len(results) != len(items):
+        raise RuntimeError(
+            f"Batch returned {len(results)} receipts for {len(items)} transactions; "
+            f"response={json.dumps(committed, ensure_ascii=False)}"
+        )
+
+    for index, result in enumerate(results):
+        txn_res = result.get("transaction", result) if isinstance(result, dict) else {}
+        if not isinstance(txn_res.get("id"), str):
+            raise RuntimeError(f"Batch item {index} has no UUID receipt; refusing to sync.")
+        it = normalized_items[index]
         p_name = it.get("person") or it.get("person_name")
+        is_sync = it.get("is_sync_sheet")
         if p_name and not args.no_sync_sheet and is_sync is not False:
             cyc = txn_res.get("debt_cycle_tag") or txn_res.get("persisted_cycle_tag")
             if cyc:
                 sync_targets.add((p_name, cyc))
-        results.append({"index": idx, "transaction": txn_res})
 
     sheet_syncs = []
     for p_name, cyc in sorted(sync_targets):
@@ -1334,7 +1529,18 @@ def cmd_submit_batch(args):
         except Exception as e:
             sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
 
-    print(json.dumps({"count": len(results), "results": results, "sheet_syncs": sheet_syncs}, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        "mode": "executed",
+        "count": len(results),
+        "inserted_count": committed_receipt.get("inserted_count"),
+        "duplicate_skipped_count": committed_receipt.get("duplicate_skipped_count"),
+        "preview": preview,
+        "results": results,
+        "updated_accounts": committed_receipt.get("updated_accounts"),
+        "updated_debts": committed_receipt.get("updated_debts"),
+        "sheet_syncs": sheet_syncs,
+        "errors": [],
+    }, ensure_ascii=False, indent=2))
 
 
 def cmd_delete_txn(args):
@@ -1390,6 +1596,14 @@ def main():
     p_sheet.add_argument("--person", required=True, help="Person name or label (e.g. 'Tuấn')")
     p_sheet.add_argument("--cycle", default=None, help="Cycle tag YYYY-MM (defaults to current month)")
     p_sheet.set_defaults(func=cmd_sync_sheet)
+
+    p_sheet_mode = sub.add_parser("update-person-sheet-mode", help="Preview/confirm a person's live Google Sheet mode")
+    p_sheet_mode.add_argument("--person", required=True, help="Person name or label")
+    p_sheet_mode.add_argument("--mode", choices=["cycle", "year"], required=True)
+    p_sheet_mode.add_argument("--year-url", default=None, help="Spreadsheet URL for year-mode shared sheets")
+    p_sheet_mode.add_argument("--reason", required=True, help="Audit reason for the configuration update")
+    p_sheet_mode.add_argument("--execute", action="store_true", help="Confirm the previewed update")
+    p_sheet_mode.set_defaults(func=cmd_update_person_sheet_mode)
 
     p_roll = sub.add_parser("rollover-debt", help="Roll over person debt from source cycle to target cycle via SERVICE_PENDING")
     p_roll.add_argument("--person", required=True, help="Person name or label")
@@ -1468,6 +1682,8 @@ def main():
     p_batch_sub = sub.add_parser("submit-batch", help="Submit multiple transactions in one fast call (JSON array via --json or --file)")
     p_batch_sub.add_argument("--json", default=None, help="JSON array of transaction objects")
     p_batch_sub.add_argument("--file", default=None, help="Path to JSON file containing transaction array")
+    p_batch_sub.add_argument("--idempotency-key", default=None, help="Stable request key for safe batch retries")
+    p_batch_sub.add_argument("--dry-run", action="store_true", help="Preview the atomic batch without writing")
     p_batch_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_batch_sub.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
     p_batch_sub.set_defaults(func=cmd_submit_batch)
