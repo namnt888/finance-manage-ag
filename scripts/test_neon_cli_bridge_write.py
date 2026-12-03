@@ -251,6 +251,51 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["changes"], {"sheet_mode": "year"})
         self.assertEqual(result["result"]["status"], "updated")
 
+    def test_submit_batch_is_atomic_and_previewed_before_write(self):
+        calls = []
+
+        def fake_write(operation, arguments, confirm=True):
+            calls.append((operation, arguments, confirm))
+            if not confirm:
+                return {"status": "confirmation_required", "count": 2}
+            return {
+                "count": 2,
+                "inserted_count": 2,
+                "duplicate_skipped_count": 0,
+                "results": [
+                    {"index": 0, "transaction": {"id": "11111111-2222-3333-4444-555555555551", "debt_cycle_tag": "2026-11"}},
+                    {"index": 1, "transaction": {"id": "11111111-2222-3333-4444-555555555552", "debt_cycle_tag": "2026-11"}},
+                ],
+            }
+
+        items = [
+            {"amount": 100000, "type": "income", "account": "Volunteer Account", "person": "My",
+             "category": "Other Income", "note": "Bonus", "occurred_at": "2026-11-25T07:00:00+07:00"},
+            {"amount": 100000, "type": "income", "account": "Volunteer Account", "person": "Như Lê",
+             "category": "Other Income", "note": "Bonus", "occurred_at": "2026-11-25T07:00:00+07:00"},
+        ]
+        with mock.patch.object(neon_cli, "call_bridge_mcp_write", side_effect=fake_write), \
+             mock.patch.object(neon_cli, "sync_person_sheet", return_value={"status": "ok"}), \
+             mock.patch.object(neon_cli, "generate_vault_snapshot"):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                neon_cli.cmd_submit_batch(types.SimpleNamespace(
+                    json=json.dumps(items),
+                    file=None,
+                    idempotency_key="bonus:2026-11-25",
+                    dry_run=False,
+                    no_sync_sheet=False,
+                    no_snapshot=False,
+                ))
+            result = json.loads(out.getvalue())
+
+        self.assertEqual([call[2] for call in calls], [False, True])
+        self.assertEqual(calls[0][0], "submit_finance_transactions_batch")
+        self.assertEqual(calls[0][1]["idempotency_key"], "bonus:2026-11-25")
+        self.assertFalse(calls[0][1]["sync_sheet"])
+        self.assertEqual(result["inserted_count"], 2)
+        self.assertEqual(len(result["results"]), 2)
+
     def test_delete_txn_routes_via_bridge_mcp_write(self):
         captured = []
 

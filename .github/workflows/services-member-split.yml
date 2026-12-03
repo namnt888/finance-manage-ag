@@ -26,6 +26,10 @@ on:
         description: "Cập nhật sheet_mode=year; tên người phân tách bằng dấu phẩy"
         required: false
         default: ""
+      volunteer_bonus_date:
+        description: "Ngày ghi bonus Volunteer cho My & Như Lê (YYYY-MM-DD)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -47,6 +51,7 @@ jobs:
           SHEET_PEOPLE: ${{ github.event.inputs.sheet_people || '' }}
           SHEET_CYCLE: ${{ github.event.inputs.sheet_cycle || '' }}
           SET_YEAR_PEOPLE: ${{ github.event.inputs.set_year_people || '' }}
+          VOLUNTEER_BONUS_DATE: ${{ github.event.inputs.volunteer_bonus_date || '' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
@@ -66,6 +71,51 @@ jobs:
             if [ -z "$SHEET_PEOPLE" ] && [ -z "$RUN_DATE" ]; then
               exit 0
             fi
+          fi
+          if [ -n "$VOLUNTEER_BONUS_DATE" ]; then
+            if ! [[ "$VOLUNTEER_BONUS_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "volunteer_bonus_date phải có định dạng YYYY-MM-DD."
+              exit 1
+            fi
+            python3 scripts/neon_cli.py context > /tmp/finance-context.json
+            BONUS_ITEMS=$(python3 - "$VOLUNTEER_BONUS_DATE" <<'PY'
+          import json, sys
+          day = sys.argv[1]
+          ddmm = f"{day[8:10]}.{day[5:7]}"
+          print(json.dumps([
+              {
+                  "amount": 100000,
+                  "type": "income",
+                  "subtype": "repayment",
+                  "account": "Volunteer Account",
+                  "person": "My",
+                  "category": "Other Income",
+                  "shop": "Volunteer Account",
+                  "note": f"Bonus nhận đơn iPhone ({ddmm})",
+                  "occurred_at": f"{day}T07:00:00+07:00",
+                  "idempotency_key": f"volunteer-bonus:{day}:iphone:my",
+                  "is_sync_sheet": True
+              },
+              {
+                  "amount": 100000,
+                  "type": "income",
+                  "subtype": "repayment",
+                  "account": "Volunteer Account",
+                  "person": "nhu-le",
+                  "category": "Other Income",
+                  "shop": "Volunteer Account",
+                  "note": f"Bonus nhận đơn iPhone ({ddmm})",
+                  "occurred_at": f"{day}T07:00:00+07:00",
+                  "idempotency_key": f"volunteer-bonus:{day}:iphone:nhu-le",
+                  "is_sync_sheet": True
+              }
+          ], ensure_ascii=False))
+          PY
+            )
+            python3 scripts/neon_cli.py submit-batch \
+              --json "$BONUS_ITEMS" \
+              --idempotency-key "volunteer-bonus:${VOLUNTEER_BONUS_DATE}:iphone:shared-sheet"
+            exit 0
           fi
           if [ -n "$SHEET_PEOPLE" ]; then
             if [ -z "$SHEET_CYCLE" ]; then

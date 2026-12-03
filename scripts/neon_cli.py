@@ -8,6 +8,7 @@ Keeps its historical filename but reads Turso configuration from `.env.local` by
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1386,12 +1387,12 @@ def cmd_submit_batch(args):
     if not isinstance(items, list) or not items:
         raise SystemExit("submit-batch expects a non-empty JSON array")
 
-    results = []
+    transactions = []
+    normalized_items = []
     sync_targets = set()
-    for idx, it in enumerate(items):
+    for it in items:
         occurred = it.get("occurred_at") or datetime.now(timezone.utc).isoformat()
-        is_sync = it.get("is_sync_sheet")
-        bridge_res = submit_via_bridge({
+        normalized = {
             "amount": it["amount"],
             "type": it["type"],
             "account_name": it.get("account") or it.get("account_name"),
@@ -1402,24 +1403,51 @@ def cmd_submit_batch(args):
             "shop_source": it.get("shop") or it.get("shop_source"),
             "cashback_share_percent": it.get("cashback_share_percent", 0),
             "cashback_share_fixed": it.get("cashback_share_fixed", 0),
-            "persisted_cycle_tag": it.get("persisted_cycle_tag"),
-            "debt_cycle_tag": it.get("debt_cycle_tag"),
             "category_name": it.get("category") or it.get("category_name"),
             "target_account_name": it.get("target_account") or it.get("target_account_name"),
-            "is_sync_sheet": is_sync,
+            "is_sync_sheet": it.get("is_sync_sheet"),
             "idempotency_key": it.get("idempotency_key"),
             "allow_duplicate": True if it.get("allow_duplicate") else None,
-            "skip_sheet_sync": True,
-            "confirm": True,
-        })
-        txn_res = bridge_res.get("transaction", bridge_res) if isinstance(bridge_res, dict) else {}
+        }
+        transactions.append({key: value for key, value in normalized.items() if value is not None})
+        normalized_items.append(it)
 
+    batch_payload = {
+        "transactions": transactions,
+        "sync_sheet": False,
+        "idempotency_key": args.idempotency_key or "cli-batch:" + hashlib.sha256(
+            json.dumps(transactions, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+    }
+    preview = call_bridge_mcp_write(
+        "submit_finance_transactions_batch",
+        batch_payload,
+        confirm=False,
+    )
+    if args.dry_run:
+        print(json.dumps({"mode": "dry_run", "preview": preview}, ensure_ascii=False, indent=2))
+        return
+
+    committed = call_bridge_mcp_write(
+        "submit_finance_transactions_batch",
+        batch_payload,
+        confirm=True,
+    )
+    results = committed.get("results") or []
+    if len(results) != len(items):
+        raise RuntimeError(f"Batch returned {len(results)} receipts for {len(items)} transactions; refusing to sync.")
+
+    for index, result in enumerate(results):
+        txn_res = result.get("transaction", result) if isinstance(result, dict) else {}
+        if not isinstance(txn_res.get("id"), str):
+            raise RuntimeError(f"Batch item {index} has no UUID receipt; refusing to sync.")
+        it = normalized_items[index]
         p_name = it.get("person") or it.get("person_name")
+        is_sync = it.get("is_sync_sheet")
         if p_name and not args.no_sync_sheet and is_sync is not False:
             cyc = txn_res.get("debt_cycle_tag") or txn_res.get("persisted_cycle_tag")
             if cyc:
                 sync_targets.add((p_name, cyc))
-        results.append({"index": idx, "transaction": txn_res})
 
     sheet_syncs = []
     for p_name, cyc in sorted(sync_targets):
@@ -1434,7 +1462,18 @@ def cmd_submit_batch(args):
         except Exception as e:
             sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
 
-    print(json.dumps({"count": len(results), "results": results, "sheet_syncs": sheet_syncs}, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        "mode": "executed",
+        "count": len(results),
+        "inserted_count": committed.get("inserted_count"),
+        "duplicate_skipped_count": committed.get("duplicate_skipped_count"),
+        "preview": preview,
+        "results": results,
+        "updated_accounts": committed.get("updated_accounts"),
+        "updated_debts": committed.get("updated_debts"),
+        "sheet_syncs": sheet_syncs,
+        "errors": [],
+    }, ensure_ascii=False, indent=2))
 
 
 def cmd_delete_txn(args):
@@ -1575,6 +1614,8 @@ def main():
     p_batch_sub = sub.add_parser("submit-batch", help="Submit multiple transactions in one fast call (JSON array via --json or --file)")
     p_batch_sub.add_argument("--json", default=None, help="JSON array of transaction objects")
     p_batch_sub.add_argument("--file", default=None, help="Path to JSON file containing transaction array")
+    p_batch_sub.add_argument("--idempotency-key", default=None, help="Stable request key for safe batch retries")
+    p_batch_sub.add_argument("--dry-run", action="store_true", help="Preview the atomic batch without writing")
     p_batch_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_batch_sub.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
     p_batch_sub.set_defaults(func=cmd_submit_batch)
