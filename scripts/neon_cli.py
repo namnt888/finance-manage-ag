@@ -580,22 +580,49 @@ def sync_person_sheet(person_query, cycle_tag=None):
 
     raw_cycle_tag = str(cycle_tag).strip()
     sheet_mode = "year" if str(person.get("sheet_mode") or "cycle").strip().lower() == "year" else "cycle"
+    shared_people = [person]
+    if person.get("spreadsheet_url"):
+        shared_people = run_sql("""
+            SELECT
+                p.id, p.name, p.label,
+                COALESCE(p.sheet_mode, 'cycle') AS sheet_mode
+            FROM public.people p
+            LEFT JOIN public.deploy_configs dc
+              ON dc.person_id = p.id AND dc.type = 'people_sync'
+            WHERE COALESCE(
+                    NULLIF(dc.spreadsheet_url, ''),
+                    CASE
+                        WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                        THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                        ELSE p.sheet_url
+                    END
+                  ) = $1
+              AND LOWER(COALESCE(p.sheet_mode, 'cycle')) = $2
+              AND COALESCE(
+                    NULLIF(dc.sheet_url, ''),
+                    CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END
+                  ) = $3
+            ORDER BY p.name
+        """, [person["spreadsheet_url"], sheet_mode, sheet_url]).get("rows", []) or [person]
+    person_ids = [row["id"] for row in shared_people]
+    person_names = {row["id"]: row.get("label") or row["name"] for row in shared_people}
+    person_placeholders = ", ".join(f"${index + 1}::uuid" for index in range(len(person_ids)))
     year_match = re.fullmatch(r"(\d{4})(?:-\d{2})?", raw_cycle_tag) if sheet_mode == "year" else None
     target_year = year_match.group(1) if year_match else None
     target_tab = target_year or raw_cycle_tag
     if target_year:
-        cycle_predicate = """
+        cycle_predicate = f"""
             AND (
-                COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
-                OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE $3
+                COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = ${len(person_ids) + 1}
+                OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE ${len(person_ids) + 2}
             )
         """
-        cycle_params = [person["id"], target_year, f"{target_year}-%"]
+        cycle_params = [*person_ids, target_year, f"{target_year}-%"]
     else:
-        cycle_predicate = """
-            AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+        cycle_predicate = f"""
+            AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = ${len(person_ids) + 1}
         """
-        cycle_params = [person["id"], raw_cycle_tag]
+        cycle_params = [*person_ids, raw_cycle_tag]
 
     txns = run_sql(f"""
         SELECT
@@ -605,6 +632,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
             to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at,
             t.notes,
             ROUND(COALESCE(t.amount, 0))::bigint AS amount,
+            t.person_id,
             COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
             ROUND(COALESCE(t.cashback_share_fixed, 0))::bigint AS cashback_share_fixed,
             COALESCE(
@@ -624,7 +652,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
         FROM public.transactions t
         LEFT JOIN public.accounts a ON a.id = t.account_id
         LEFT JOIN public.shops s ON s.id = t.shop_id
-        WHERE t.person_id = $1::uuid
+        WHERE t.person_id IN ({person_placeholders})
           AND t.status = 'posted'
           AND COALESCE(t.is_sync_sheet, true) = true
           {cycle_predicate}
@@ -635,12 +663,15 @@ def sync_person_sheet(person_query, cycle_tag=None):
     for r in txns:
         pct = float(r.get("cashback_share_percent") or 0)
         fix = int(r.get("cashback_share_fixed") or 0)
+        notes = r.get("notes") or ""
+        if len(shared_people) > 1:
+            notes = f"{person_names.get(str(r.get('person_id')), 'Unknown')}: {notes}"
         records.append({
             "id": r["id"],
             "type": r["type"],
             "subtype": r.get("subtype"),
             "occurred_at": r["occurred_at"],
-            "notes": r.get("notes") or "",
+            "notes": notes,
             "amount": int(r.get("amount") or 0),
             "cashback_share_percent": pct if pct > 0 else "",
             "cashback_share_fixed": fix if fix > 0 else "",
@@ -701,6 +732,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
         return {
             "status": "error",
             "person": person["name"],
+            "sheet_people": [row["name"] for row in shared_people],
             "cycle_tag": cycle_tag,
             "http_code": e.code,
             "error": err_body[:400],
@@ -709,6 +741,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
     return {
         "status": "ok",
         "person": person["name"],
+        "sheet_people": [row["name"] for row in shared_people],
         "sheet_mode": sheet_mode,
         "cycle_tag": raw_cycle_tag,
         "target_tab": target_tab,
@@ -918,7 +951,10 @@ def cmd_sync_sheet(args):
 def cmd_update_person_sheet_mode(args):
     write_args = {
         "person_name": args.person,
-        "changes": {"sheet_mode": args.mode},
+        "changes": {
+            "sheet_mode": args.mode,
+            **({"sheet_year_url": args.year_url} if getattr(args, "year_url", None) else {}),
+        },
         "reason": args.reason,
     }
     preview = call_bridge_mcp_write("update_finance_person", write_args, confirm=False)
@@ -1537,6 +1573,7 @@ def main():
     p_sheet_mode = sub.add_parser("update-person-sheet-mode", help="Preview/confirm a person's live Google Sheet mode")
     p_sheet_mode.add_argument("--person", required=True, help="Person name or label")
     p_sheet_mode.add_argument("--mode", choices=["cycle", "year"], required=True)
+    p_sheet_mode.add_argument("--year-url", default=None, help="Spreadsheet URL for year-mode shared sheets")
     p_sheet_mode.add_argument("--reason", required=True, help="Audit reason for the configuration update")
     p_sheet_mode.add_argument("--execute", action="store_true", help="Confirm the previewed update")
     p_sheet_mode.set_defaults(func=cmd_update_person_sheet_mode)

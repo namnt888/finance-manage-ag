@@ -85,16 +85,42 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
   }
   const person = pRows[0];
   const sheetMode = String(person.sheet_mode || "cycle").trim().toLowerCase() === "year" ? "year" : "cycle";
+  const sharedPeople = person.spreadsheet_url
+    ? await querySheet(
+        `SELECT p.id, p.name, COALESCE(p.label, p.name) AS label
+         FROM public.people p
+         LEFT JOIN public.deploy_configs dc ON dc.person_id = p.id AND dc.type = 'people_sync'
+         WHERE COALESCE(
+                 NULLIF(dc.spreadsheet_url, ''),
+                 CASE WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                   THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                   ELSE p.sheet_url
+                 END
+               ) = $1
+           AND LOWER(COALESCE(p.sheet_mode, 'cycle')) = $2
+           AND COALESCE(
+                 NULLIF(dc.sheet_url, ''),
+                 CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END
+               ) = $3
+         ORDER BY p.name`,
+        [person.spreadsheet_url, sheetMode, person.gas_url],
+      )
+    : [person];
+  const personIds = (sharedPeople.length ? sharedPeople : [person]).map((row) => row.id);
+  const personNames = new Map((sharedPeople.length ? sharedPeople : [person]).map((row) => [String(row.id), row.label || row.name]));
+  const personRefs = personIds.map((_, index) => `$${index + 1}`).join(", ");
   const rawCycleTag = String(cycleTag || "").trim();
   const yearMatch = sheetMode === "year" ? /^(\d{4})(?:-\d{2})?$/.exec(rawCycleTag) : null;
   const targetYear = yearMatch ? yearMatch[1] : null;
   const targetTab = targetYear || rawCycleTag;
 
   const cycleFilterSql = targetYear
-    ? `(COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
-        OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE $3)`
-    : `COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2`;
-  const cycleParams = targetYear ? [person.id, targetYear, `${targetYear}-%`] : [person.id, rawCycleTag];
+    ? `(COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $${personIds.length + 1}
+        OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE $${personIds.length + 2})`
+    : `COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $${personIds.length + 1}`;
+  const cycleParams = targetYear
+    ? [...personIds, targetYear, `${targetYear}-%`]
+    : [...personIds, rawCycleTag];
 
   const txns = await querySheet(
     `SELECT
@@ -102,6 +128,7 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
        t.occurred_at,
        t.notes,
        COALESCE(t.amount, 0) AS amount,
+       t.person_id,
        COALESCE(t.cashback_share_percent, 0) AS cashback_share_percent,
        COALESCE(t.cashback_share_fixed, 0) AS cashback_share_fixed,
        COALESCE(
@@ -121,7 +148,7 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
      FROM public.transactions t
      LEFT JOIN public.accounts a ON a.id = t.account_id
      LEFT JOIN public.shops s ON s.id = t.shop_id
-     WHERE t.person_id = $1
+     WHERE t.person_id IN (${personRefs})
        AND t.status = 'posted'
        AND COALESCE(t.is_sync_sheet, true) = true
        AND ${cycleFilterSql}
@@ -134,7 +161,7 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
     type: r.type,
     subtype: r.subtype,
     occurred_at: formatVietnamTimestamp(r.occurred_at),
-    notes: r.notes || "",
+    notes: personIds.length > 1 ? `${personNames.get(String(r.person_id)) || "Unknown"}: ${r.notes || ""}` : (r.notes || ""),
     amount: Math.round(Number(r.amount || 0)),
     cashback_share_percent: Number(r.cashback_share_percent || 0) > 0 ? Number(r.cashback_share_percent) : "",
     cashback_share_fixed: Number(r.cashback_share_fixed || 0) > 0 ? Math.round(Number(r.cashback_share_fixed)) : "",
@@ -182,6 +209,7 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
       return {
         status: "error",
         person: person.name,
+        sheet_people: personIds.map((id) => personNames.get(String(id))),
         sheet_mode: sheetMode,
         cycle_tag: rawCycleTag,
         target_tab: targetTab,
@@ -196,6 +224,7 @@ export async function syncPersonSheet({ queryPrimary, parseJsonObject }, env, pe
     return {
       status: "ok",
       person: person.name,
+      sheet_people: personIds.map((id) => personNames.get(String(id))),
       sheet_mode: sheetMode,
       cycle_tag: rawCycleTag,
       target_tab: targetTab,

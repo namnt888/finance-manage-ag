@@ -164,6 +164,40 @@ test("TC-03: re-syncing Thảo tab '2026' is idempotent and does not duplicate r
   assert.equal(new Set(sim.tabs.get("2026").map((r) => r.id)).size, 4);
 });
 
+test("shared spreadsheet mode combines owners instead of overwriting each other", async (t) => {
+  const db = createSchemaDatabase();
+  const gasUrl = "https://script.google.com/macros/s/shared/exec";
+  const sheetUrl = "https://docs.google.com/spreadsheets/d/shared/edit";
+  db.exec(`
+    INSERT INTO accounts (id, name, type, initial_balance, is_active)
+    VALUES ('acc-shared', 'SERVICE_PENDING', 'wallet', 0, 1);
+    INSERT INTO people (id, name, label, sheet_mode, sheet_url, sheet_year_url, is_active) VALUES
+      ('person-my', 'My', 'My', 'year', '${sheetUrl}', '${sheetUrl}', 1),
+      ('person-nhu', 'nhu-le', 'Như Lê', 'year', '${sheetUrl}', '${sheetUrl}', 1);
+    INSERT INTO deploy_configs (id, type, person_id, sheet_url, spreadsheet_url, updated_at) VALUES
+      ('cfg-my', 'people_sync', 'person-my', '${gasUrl}', '${sheetUrl}', datetime('now')),
+      ('cfg-nhu', 'people_sync', 'person-nhu', '${gasUrl}', '${sheetUrl}', datetime('now'));
+    INSERT INTO transactions (id, account_id, person_id, occurred_at, type, amount, final_price, debt_cycle_tag, is_sync_sheet, status, notes)
+    VALUES
+      ('my-icloud', 'acc-shared', 'person-my', '2026-11-01T07:00:00+07:00', 'expense', 49833, 49833, '2026-11', 1, 'posted', 'iCloud 2026-11 Slot 6/6'),
+      ('nhu-icloud', 'acc-shared', 'person-nhu', '2026-11-01T07:00:00+07:00', 'expense', 49833, 49833, '2026-11', 1, 'posted', 'iCloud 2026-11 Slot 4/6');
+  `);
+  const env = { DB: createD1Binding(db), DB_BACKEND: "d1" };
+  const sim = createGasSheetSimulator();
+  t.mock.method(globalThis, "fetch", sim.fetchMock);
+
+  const result = await syncPersonSheet(deps, env, "My", "2026-11", null, "person-my");
+
+  assert.equal(result.status, "ok");
+  assert.equal(result.target_tab, "2026");
+  assert.equal(result.synced_count, 2);
+  assert.deepEqual(result.sheet_people, ["My", "Như Lê"]);
+  assert.deepEqual(sim.tabs.get("2026").map((row) => [row.id, row.notes]), [
+    ["my-icloud", "My: iCloud 2026-11 Slot 6/6"],
+    ["nhu-icloud", "Như Lê: iCloud 2026-11 Slot 4/6"],
+  ]);
+});
+
 test("TC-04: 6000ms GAS latency succeeds under 15000ms timeout and HTTP 500 preserves DB safely", async (t) => {
   const { db, env } = seedThaoFixture();
   assert.equal(gasSyncTimeoutMs(env), 15000);

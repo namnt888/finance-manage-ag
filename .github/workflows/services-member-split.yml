@@ -26,6 +26,10 @@ on:
         description: "Cập nhật sheet_mode=year; tên người phân tách bằng dấu phẩy"
         required: false
         default: ""
+      shared_sheet_year_url:
+        description: "Spreadsheet URL dùng chung cho sheet_mode=year"
+        required: false
+        default: ""
       volunteer_bonus_date:
         description: "Ngày ghi bonus Volunteer cho My & Như Lê (YYYY-MM-DD)"
         required: false
@@ -34,6 +38,14 @@ on:
         description: "Người nhận bonus, phân tách bằng dấu phẩy (mặc định My,nhu-le)"
         required: false
         default: ""
+      delete_txn_id:
+        description: "Xóa một giao dịch theo UUID sau preview/approve"
+        required: false
+        default: ""
+      delete_txn_reason:
+        description: "Lý do audit khi xóa giao dịch"
+        required: false
+        default: "Requested correction"
 
 permissions:
   contents: write
@@ -55,23 +67,35 @@ jobs:
           SHEET_PEOPLE: ${{ github.event.inputs.sheet_people || '' }}
           SHEET_CYCLE: ${{ github.event.inputs.sheet_cycle || '' }}
           SET_YEAR_PEOPLE: ${{ github.event.inputs.set_year_people || '' }}
+          SHARED_SHEET_YEAR_URL: ${{ github.event.inputs.shared_sheet_year_url || '' }}
           VOLUNTEER_BONUS_DATE: ${{ github.event.inputs.volunteer_bonus_date || '' }}
           VOLUNTEER_BONUS_PEOPLE: ${{ github.event.inputs.volunteer_bonus_people || 'My,nhu-le' }}
+          DELETE_TXN_ID: ${{ github.event.inputs.delete_txn_id || '' }}
+          DELETE_TXN_REASON: ${{ github.event.inputs.delete_txn_reason || 'Requested correction' }}
         run: |
           if [ -z "$BRIDGE_API_TOKEN" ] && { [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; }; then
             echo "BRIDGE_API_TOKEN or TURSO secrets chưa cấu hình (Settings -> Secrets and variables -> Actions)."
             exit 1
+          fi
+          if [ -n "$DELETE_TXN_ID" ]; then
+            python3 scripts/neon_cli.py delete-txn \
+              --txn-id "$DELETE_TXN_ID" \
+              --reason "$DELETE_TXN_REASON"
           fi
           if [ -n "$SET_YEAR_PEOPLE" ]; then
             IFS=',' read -ra MODE_PEOPLE <<< "$SET_YEAR_PEOPLE"
             for PERSON in "${MODE_PEOPLE[@]}"; do
               PERSON="${PERSON#"${PERSON%%[![:space:]]*}"}"
               PERSON="${PERSON%"${PERSON##*[![:space:]]}"}"
-              python3 scripts/neon_cli.py update-person-sheet-mode \
-                --person "$PERSON" \
-                --mode year \
-                --reason "Repair services cron: use annual Sheet tab for ${PERSON}" \
-                --execute
+              if [ -n "$SHARED_SHEET_YEAR_URL" ]; then
+                python3 scripts/neon_cli.py update-person-sheet-mode \
+                  --person "$PERSON" --mode year --year-url "$SHARED_SHEET_YEAR_URL" \
+                  --reason "Repair services cron: use annual Sheet tab for ${PERSON}" --execute
+              else
+                python3 scripts/neon_cli.py update-person-sheet-mode \
+                  --person "$PERSON" --mode year \
+                  --reason "Repair services cron: use annual Sheet tab for ${PERSON}" --execute
+              fi
             done
             if [ -z "$SHEET_PEOPLE" ] && [ -z "$RUN_DATE" ]; then
               exit 0

@@ -166,7 +166,7 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
 
         def fake_run_sql(query, params=None):
             queries.append((query, params))
-            if "sheet_mode" in query and "deploy_configs" in query:
+            if "AS gas_url" in query:
                 return {
                     "rows": [{
                         "id": "person-my",
@@ -180,6 +180,13 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
                         "sheet_show_qr_image": False,
                     }],
                 }
+            if "spreadsheet_url" in query and "ORDER BY p.name" in query:
+                return {
+                    "rows": [
+                        {"id": "person-my", "name": "My", "label": "My", "sheet_mode": "year"},
+                        {"id": "person-nhu", "name": "nhu-le", "label": "Như Lê", "sheet_mode": "year"},
+                    ],
+                }
             return {
                 "rows": [{
                     "id": "txn-dec",
@@ -188,6 +195,7 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
                     "occurred_at": "2026-12-01T07:15:00",
                     "notes": "iCloud 2026-12",
                     "amount": 49833,
+                    "person_id": "person-my",
                     "cashback_share_percent": 0,
                     "cashback_share_fixed": 0,
                     "shop_source": "iCloud",
@@ -212,17 +220,19 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
              mock.patch.object(neon_cli.urllib.request, "build_opener", return_value=_FakeOpener()):
             result = neon_cli.sync_person_sheet("My", "2026-12")
 
-        self.assertEqual(queries[1][1], ["person-my", "2026", "2026-%"])
-        self.assertIn("LIKE $3", queries[1][0])
-        self.assertIn("WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'", queries[1][0])
+        self.assertEqual(queries[2][1], ["person-my", "person-nhu", "2026", "2026-%"])
+        self.assertIn("LIKE $4", queries[2][0])
+        self.assertIn("WHEN LOWER(COALESCE(t.notes, '')) LIKE '%icloud%' THEN 'iCloud'", queries[2][0])
         record = captured[0]["record"]
         self.assertEqual(record["sheet_mode"], "year")
         self.assertEqual(record["target_tab"], "2026")
         self.assertEqual(record["requested_cycle_tag"], "2026-12")
         self.assertEqual(record["records"][0]["cycle_tag"], "2026-12")
+        self.assertEqual(record["records"][0]["notes"], "My: iCloud 2026-12")
         self.assertEqual(result["sheet_mode"], "year")
         self.assertEqual(result["target_tab"], "2026")
         self.assertEqual(result["synced_transaction_ids"], ["txn-dec"])
+        self.assertEqual(result["sheet_people"], ["My", "nhu-le"])
 
     def test_update_person_sheet_mode_previews_before_confirming(self):
         calls = []
