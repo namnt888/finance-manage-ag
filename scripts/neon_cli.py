@@ -540,12 +540,20 @@ def generate_vault_snapshot():
 
 
 def sync_person_sheet(person_query, cycle_tag=None):
-    """Push FULL_SYNC for a person's cycle to their Google Apps Script Web App (`sheet_url`)."""
+    """Push FULL_SYNC using the person's live cycle/year sheet mode."""
     p_rows = run_sql("""
         SELECT
             p.id, p.name, p.label,
+            COALESCE(p.sheet_mode, 'cycle') AS sheet_mode,
             COALESCE(NULLIF(dc.sheet_url, ''), CASE WHEN p.sheet_url LIKE 'https://script.google.com/%' THEN p.sheet_url ELSE NULL END) AS gas_url,
-            COALESCE(NULLIF(dc.spreadsheet_url, ''), p.sheet_url) AS spreadsheet_url,
+            COALESCE(
+                NULLIF(dc.spreadsheet_url, ''),
+                CASE
+                    WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                    THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                    ELSE p.sheet_url
+                END
+            ) AS spreadsheet_url,
             p.sheet_receipt_info,
             COALESCE(p.sheet_show_bank_account, false) AS sheet_show_bank_account,
             COALESCE(p.sheet_show_qr_image, false) AS sheet_show_qr_image
@@ -569,7 +577,26 @@ def sync_person_sheet(person_query, cycle_tag=None):
     if not cycle_tag:
         cycle_tag = datetime.now(timezone.utc).strftime("%Y-%m")
 
-    txns = run_sql("""
+    raw_cycle_tag = str(cycle_tag).strip()
+    sheet_mode = "year" if str(person.get("sheet_mode") or "cycle").strip().lower() == "year" else "cycle"
+    year_match = re.fullmatch(r"(\d{4})(?:-\d{2})?", raw_cycle_tag) if sheet_mode == "year" else None
+    target_year = year_match.group(1) if year_match else None
+    target_tab = target_year or raw_cycle_tag
+    if target_year:
+        cycle_predicate = """
+            AND (
+                COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+                OR COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) LIKE $3
+            )
+        """
+        cycle_params = [person["id"], target_year, f"{target_year}-%"]
+    else:
+        cycle_predicate = """
+            AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+        """
+        cycle_params = [person["id"], raw_cycle_tag]
+
+    txns = run_sql(f"""
         SELECT
             t.id,
             t.type,
@@ -588,9 +615,9 @@ def sync_person_sheet(person_query, cycle_tag=None):
         WHERE t.person_id = $1::uuid
           AND t.status = 'posted'
           AND COALESCE(t.is_sync_sheet, true) = true
-          AND COALESCE(t.debt_cycle_tag, t.persisted_cycle_tag) = $2
+          {cycle_predicate}
         ORDER BY t.occurred_at ASC, t.created_at ASC
-    """, [person["id"], cycle_tag]).get("rows", [])
+    """, cycle_params).get("rows", [])
 
     records = []
     for r in txns:
@@ -607,7 +634,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
             "cashback_share_fixed": fix if fix > 0 else "",
             "shop_source": r.get("shop_source") or "",
             "recon": r.get("recon") or "",
-            "cycle_tag": cycle_tag,
+            "cycle_tag": r.get("cycle_tag") or target_tab,
         })
 
     receipt_info = person.get("sheet_receipt_info") or {}
@@ -625,7 +652,11 @@ def sync_person_sheet(person_query, cycle_tag=None):
         "type": "FULL_SYNC",
         "table": "transactions",
         "record": {
-            "cycle_tag": cycle_tag,
+            "cycle_tag": target_tab,
+            "target_sheet_tab": target_tab,
+            "target_tab": target_tab,
+            "requested_cycle_tag": raw_cycle_tag,
+            "sheet_mode": sheet_mode,
             "records": records,
             "sheet_bank_info": bank_info_str,
             "sheet_full_img": receipt_info.get("sheet_full_img") or "",
@@ -666,7 +697,9 @@ def sync_person_sheet(person_query, cycle_tag=None):
     return {
         "status": "ok",
         "person": person["name"],
-        "cycle_tag": cycle_tag,
+        "sheet_mode": sheet_mode,
+        "cycle_tag": raw_cycle_tag,
+        "target_tab": target_tab,
         "synced_count": len(records),
         "spreadsheet_url": person.get("spreadsheet_url"),
         "gas_response": gas_resp,

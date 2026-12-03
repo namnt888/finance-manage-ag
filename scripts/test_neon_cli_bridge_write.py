@@ -161,6 +161,67 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
         self.assertEqual(result["inserted_count"], 1)
         self.assertEqual(result["created"][0]["result"]["id"], "11111111-2222-3333-4444-555555555555")
 
+    def test_sync_person_sheet_honors_live_year_mode(self):
+        queries = []
+
+        def fake_run_sql(query, params=None):
+            queries.append((query, params))
+            if "sheet_mode" in query and "deploy_configs" in query:
+                return {
+                    "rows": [{
+                        "id": "person-my",
+                        "name": "My",
+                        "label": "My",
+                        "sheet_mode": "year",
+                        "gas_url": "https://script.google.com/macros/s/test/exec",
+                        "spreadsheet_url": "https://docs.google.com/spreadsheets/d/test/edit",
+                        "sheet_receipt_info": "{}",
+                        "sheet_show_bank_account": False,
+                        "sheet_show_qr_image": False,
+                    }],
+                }
+            return {
+                "rows": [{
+                    "id": "txn-dec",
+                    "type": "expense",
+                    "subtype": "lent",
+                    "occurred_at": "2026-12-01T07:15:00",
+                    "notes": "iCloud 2026-12",
+                    "amount": 49833,
+                    "cashback_share_percent": 0,
+                    "cashback_share_fixed": 0,
+                    "shop_source": "iCloud",
+                    "recon": "",
+                    "cycle_tag": "2026-12",
+                }],
+            }
+
+        captured = []
+
+        class _FakeOpener:
+            def open(self, req, timeout):
+                captured.append(json.loads(req.data.decode("utf-8")))
+                return _FakeResponse({
+                    "success": True,
+                    "action": "full_sync",
+                    "target_tab": "2026",
+                    "count": 1,
+                })
+
+        with mock.patch.object(neon_cli, "run_sql", side_effect=fake_run_sql), \
+             mock.patch.object(neon_cli.urllib.request, "build_opener", return_value=_FakeOpener()):
+            result = neon_cli.sync_person_sheet("My", "2026-12")
+
+        self.assertEqual(queries[1][1], ["person-my", "2026", "2026-%"])
+        self.assertIn("LIKE $3", queries[1][0])
+        record = captured[0]["record"]
+        self.assertEqual(record["sheet_mode"], "year")
+        self.assertEqual(record["target_tab"], "2026")
+        self.assertEqual(record["requested_cycle_tag"], "2026-12")
+        self.assertEqual(record["records"][0]["cycle_tag"], "2026-12")
+        self.assertEqual(result["sheet_mode"], "year")
+        self.assertEqual(result["target_tab"], "2026")
+
     def test_delete_txn_routes_via_bridge_mcp_write(self):
         captured = []
 
