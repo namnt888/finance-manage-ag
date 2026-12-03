@@ -1433,9 +1433,13 @@ def cmd_submit_batch(args):
         batch_payload,
         confirm=True,
     )
-    results = committed.get("results") or []
+    committed_receipt = committed.get("result", committed) if isinstance(committed, dict) else {}
+    results = committed_receipt.get("results") or []
     if len(results) != len(items):
-        raise RuntimeError(f"Batch returned {len(results)} receipts for {len(items)} transactions; refusing to sync.")
+        raise RuntimeError(
+            f"Batch returned {len(results)} receipts for {len(items)} transactions; "
+            f"response={json.dumps(committed, ensure_ascii=False)}"
+        )
 
     for index, result in enumerate(results):
         txn_res = result.get("transaction", result) if isinstance(result, dict) else {}
@@ -1465,12 +1469,12 @@ def cmd_submit_batch(args):
     print(json.dumps({
         "mode": "executed",
         "count": len(results),
-        "inserted_count": committed.get("inserted_count"),
-        "duplicate_skipped_count": committed.get("duplicate_skipped_count"),
+        "inserted_count": committed_receipt.get("inserted_count"),
+        "duplicate_skipped_count": committed_receipt.get("duplicate_skipped_count"),
         "preview": preview,
         "results": results,
-        "updated_accounts": committed.get("updated_accounts"),
-        "updated_debts": committed.get("updated_debts"),
+        "updated_accounts": committed_receipt.get("updated_accounts"),
+        "updated_debts": committed_receipt.get("updated_debts"),
         "sheet_syncs": sheet_syncs,
         "errors": [],
     }, ensure_ascii=False, indent=2))

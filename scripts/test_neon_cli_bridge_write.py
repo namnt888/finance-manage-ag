@@ -259,13 +259,16 @@ class NeonCliBridgeWriteTests(unittest.TestCase):
             if not confirm:
                 return {"status": "confirmation_required", "count": 2}
             return {
-                "count": 2,
-                "inserted_count": 2,
-                "duplicate_skipped_count": 0,
-                "results": [
-                    {"index": 0, "transaction": {"id": "11111111-2222-3333-4444-555555555551", "debt_cycle_tag": "2026-11"}},
-                    {"index": 1, "transaction": {"id": "11111111-2222-3333-4444-555555555552", "debt_cycle_tag": "2026-11"}},
-                ],
+                "status": "ok",
+                "result": {
+                    "count": 2,
+                    "inserted_count": 2,
+                    "duplicate_skipped_count": 0,
+                    "results": [
+                        {"index": 0, "transaction": {"id": "11111111-2222-3333-4444-555555555551", "debt_cycle_tag": "2026-11"}},
+                        {"index": 1, "transaction": {"id": "11111111-2222-3333-4444-555555555552", "debt_cycle_tag": "2026-11"}},
+                    ],
+                },
             }
 
         items = [
