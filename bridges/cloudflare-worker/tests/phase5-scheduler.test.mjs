@@ -140,6 +140,44 @@ test("scheduler: monthly transfer commits one atomic pair, notifies with receipt
   assert.equal(f.network.calls.length, 0);
 });
 
+test("scheduler: last-day 08h sends one member-split preflight with shared year sheets", async (t) => {
+  const f = fixture(t, {
+    ...settings,
+    services_digi: { ...settings.services_digi, auto_transfer_enabled: false },
+  });
+  const sharedSheet = "https://docs.google.com/spreadsheets/d/shared/edit";
+  f.db.exec(`
+    INSERT INTO services (id, name, price_per_cycle, total_slots, is_active)
+    VALUES ('icloud', 'iCloud', 299000, 6, 1);
+    INSERT INTO people (id, name, label, sheet_mode, sheet_url, sheet_year_url, is_active) VALUES
+      ('my', 'My', 'My', 'year', '${sharedSheet}', '${sharedSheet}', 1),
+      ('nhu', 'nhu-le', 'Như Lê', 'year', '${sharedSheet}', '${sharedSheet}', 1);
+    INSERT INTO deploy_configs (id, type, person_id, sheet_url, spreadsheet_url) VALUES
+      ('cfg-my', 'people_sync', 'my', 'https://script.google.com/shared', '${sharedSheet}'),
+      ('cfg-nhu', 'people_sync', 'nhu', 'https://script.google.com/shared', '${sharedSheet}');
+    INSERT INTO subscriptions (id, service_id, person_id, slot_number, next_due, prepaid_until, is_active) VALUES
+      ('sub-my', 'icloud', 'my', 6, '2027-01-01', NULL, 1),
+      ('sub-nhu', 'icloud', 'nhu', 4, '2027-01-01', NULL, 1);
+  `);
+
+  const result = await f.run(new Date("2026-12-31T01:00:00Z"));
+  const preflight = result.actions.find((action) => action.services_08h)?.services_08h[0];
+
+  assert.equal(preflight.task, "member_split_preflight");
+  assert.equal(preflight.cycle_month, "2027-01");
+  assert.deepEqual([preflight.due_count, preflight.total_amount], [2, 99666]);
+  assert.deepEqual(preflight.people, ["My", "Như Lê"]);
+  assert.deepEqual(preflight.sheet_groups, [{
+    spreadsheet_url: sharedSheet,
+    people: ["My", "Như Lê"],
+    year_mode: true,
+  }]);
+  assert.equal(f.notifications.length, 1);
+  assert.match(f.notifications[0].text, /Services Cron Preflight/);
+  assert.match(f.notifications[0].text, /My \+ Như Lê: tab 2027/);
+  assert.match(f.notifications[0].text, /07:15 VN ngày 01/);
+});
+
 for (const leg of ["income", "expense"]) {
   test(`scheduler: ${leg} insert failure rolls back the entire transfer and allows a safe retry`, async (t) => {
     const f = fixture(t);

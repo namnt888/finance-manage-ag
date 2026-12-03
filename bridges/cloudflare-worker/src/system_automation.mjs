@@ -112,6 +112,66 @@ export function createSystemAutomation({
     };
   }
 
+  async function getMemberSplitPreflight(env, tomorrowIsoDate) {
+    const rows = await queryPrimary(env, `
+      SELECT
+        sub.id AS subscription_id,
+        sub.slot_number,
+        srv.name AS service_name,
+        srv.price_per_cycle,
+        srv.total_slots,
+        p.name AS person_name,
+        p.label AS person_label,
+        COALESCE(p.sheet_mode, 'cycle') AS sheet_mode,
+        COALESCE(
+          NULLIF(dc.spreadsheet_url, ''),
+          CASE
+            WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+            THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+            ELSE p.sheet_url
+          END
+        ) AS spreadsheet_url
+      FROM public.subscriptions sub
+      JOIN public.services srv ON srv.id = sub.service_id
+      LEFT JOIN public.people p ON p.id = sub.person_id
+      LEFT JOIN public.deploy_configs dc
+        ON dc.person_id = p.id AND dc.type = 'people_sync'
+      WHERE sub.is_active = true
+        AND srv.is_active = true
+        AND substr(CAST(sub.next_due AS TEXT), 1, 10) <= $1
+        AND (
+          sub.prepaid_until IS NULL
+          OR substr(CAST(sub.prepaid_until AS TEXT), 1, 10) <= $1
+        )
+      ORDER BY srv.name, sub.slot_number`,
+      [tomorrowIsoDate],
+    );
+    const people = [...new Set(rows.map((row) => row.person_label || row.person_name).filter(Boolean))].sort();
+    const services = [...new Set(rows.map((row) => row.service_name).filter(Boolean))].sort();
+    const sheetGroups = new Map();
+    for (const row of rows) {
+      const destination = row.spreadsheet_url || "NO_SHEET_CONFIG";
+      if (!sheetGroups.has(destination)) sheetGroups.set(destination, new Set());
+      const person = row.person_label || row.person_name;
+      if (person) sheetGroups.get(destination).add(person);
+    }
+    return {
+      due_count: rows.length,
+      total_amount: rows.reduce(
+        (sum, row) => sum + Math.round(Number(row.price_per_cycle || 0) / Math.max(1, Number(row.total_slots || 1))),
+        0,
+      ),
+      people,
+      services,
+      sheet_groups: [...sheetGroups].map(([spreadsheet_url, names]) => ({
+        spreadsheet_url,
+        people: [...names].sort(),
+        year_mode: rows.some((row) => row.spreadsheet_url === spreadsheet_url
+          && String(row.sheet_mode || "").toLowerCase() === "year"),
+      })),
+    };
+  }
+
   /** Scheduled settings authorize the transfer. One cycle key replays both UUIDs; ledger rolls back all legs
    * on failure and never retries unknown outcomes. Receipt summaries and Telegram follow commit; no GAS. */
   async function runMorningServicesTasks(env, settings, vn, chatId) {
@@ -119,6 +179,33 @@ export function createSystemAutomation({
     const enabledItems = (svcCfg.items || []).filter((it) => it.enabled);
     const totalEnabled = enabledItems.reduce((sum, it) => sum + Number(it.amount || 0), 0);
     const results = [];
+
+    if (vn.isLastDayOfMonth && chatId) {
+      const preflight = await getMemberSplitPreflight(env, vn.tomorrowIsoDate);
+      const sheetLines = preflight.sheet_groups.map((group) => {
+        const names = group.people.join(" + ");
+        const destination = group.spreadsheet_url === "NO_SHEET_CONFIG"
+          ? "⚪ chưa có Sheet"
+          : (group.year_mode ? `tab ${vn.tomorrowCycleMonth.slice(0, 4)}` : "theo cycle tháng");
+        return `• ${names}: ${destination}`;
+      });
+      const status = preflight.due_count > 0 ? "🟢" : "⚠️";
+      const msg = [
+        `${status} *[Services Cron Preflight] Chốt kiểm tra ngày cuối tháng*`,
+        `• Kỳ dự kiến: *${vn.tomorrowCycleMonth}*`,
+        `• Slot đủ hạn: *${preflight.due_count}* • Người: *${preflight.people.length}* • Tổng chia slot: *${fmtVnd(preflight.total_amount)}*`,
+        `• Dịch vụ: ${preflight.services.length ? preflight.services.join(", ") : "không có slot đủ hạn"}`,
+        `• Lịch chạy: *07:15 VN ngày 01* qua GitHub Actions \`services-member-split\``,
+        ...(sheetLines.length ? ["──────────────", ...sheetLines] : []),
+        ...(preflight.due_count === 0 ? ["⚠️ Không có slot đủ hạn; kiểm tra subscriptions.next_due trước ngày 01."] : []),
+      ].join("\n");
+      await sendTgText(env, chatId, msg);
+      results.push({
+        task: "member_split_preflight",
+        cycle_month: vn.tomorrowCycleMonth,
+        ...preflight,
+      });
+    }
 
     // 1. Day 1 (auto_transfer_day): Auto transfer Vcb Salad -> Vcb Digi (NO prompt, direct execution + notify)
     if (svcCfg.auto_transfer_enabled && totalEnabled > 0 && vn.day === Number(svcCfg.auto_transfer_day || 1)) {
