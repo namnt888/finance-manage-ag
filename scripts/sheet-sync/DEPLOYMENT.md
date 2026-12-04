@@ -60,8 +60,25 @@ npx @google/clasp@2.5.0 login
 cat ~/.clasprc.json
 ```
 
-Đặt toàn bộ JSON vào GitHub Actions secret `CLASP_CREDENTIALS_JSON`. Không commit file này và không
-in nội dung trong log. Khi OAuth token hết hạn, chạy lại `clasp login` và cập nhật đúng secret.
+`clasp login` mở trình duyệt Google. Sau khi hoàn tất, nó tạo file `~/.clasprc.json` trên máy local
+chứa OAuth token. Đặt **toàn bộ nội dung JSON** vào:
+
+1. GitHub repo → Settings → Secrets and variables → Actions.
+2. New repository secret.
+3. Name: `CLASP_CREDENTIALS_JSON`.
+4. Secret: paste nguyên JSON trong `~/.clasprc.json`.
+
+Online GitHub Codespace/Workspace vẫn cần một lần đăng nhập trình duyệt vì GitHub không cấp Apps Script
+OAuth token cho repository. Trong Codespace, chạy `clasp login --no-localhost`, mở URL, paste code xác
+thực; sau đó đọc `~/.clasprc.json` để set secret. Có thể xóa file sau khi đã lưu secret:
+
+```bash
+rm ~/.clasprc.json
+```
+
+Không commit file này và không paste giá trị vào Issue/PR/chat. Khi OAuth token hết hạn, chạy lại
+`clasp login` và cập nhật đúng secret. Repo đã ignore `.clasprc.json`, `.clasp.json`, `creds.json`
+và `client_secret*.json`; `.clasp.json` trong Actions được tạo ở temporary runner, không commit.
 
 ## Gemini re-sync sau khi roundtrip purge
 
