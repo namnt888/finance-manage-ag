@@ -110,15 +110,18 @@ export function createCycleResolver({ queryPrimary }) {
       ).catch(() => []),
       queryPrimary(
         env,
-        `SELECT account_id, SUM(amount) AS paid_amount
+        `SELECT account_id, SUM(amount) AS paid_amount,
+                SUM(CASE WHEN settlement_stage = 'confirmed_paid' THEN amount ELSE 0 END) AS confirmed_amount,
+                SUM(CASE WHEN settlement_stage = 'disbursed_pending_paid' THEN amount ELSE 0 END) AS disbursed_amount,
+                SUM(CASE WHEN settlement_stage = 'none' THEN amount ELSE 0 END) AS unknown_amount
          FROM public.transactions
          WHERE status = 'posted' AND type = 'income' AND substr(occurred_at, 1, 7) = $1
          GROUP BY account_id`,
         [cycleMonth],
-      ).catch(() => []),
+      ),
     ]);
 
-    const paidByCardId = new Map(cardIncomes.map((r) => [r.account_id, Number(r.paid_amount || 0)]));
+    const paidByCardId = new Map(cardIncomes.map((r) => [r.account_id, r]));
 
     const cardById = new Map(cards.map((c) => [c.id, c]));
     const balById = new Map(balances.map((b) => [b.account_id, b]));
@@ -167,9 +170,19 @@ export function createCycleResolver({ queryPrimary }) {
         const savedItem = savedItemMap.get(card.id) || null;
         const statementAmount = savedItem ? Number(savedItem.statement_amount || 0) : 0;
         const hasStatement = Boolean(savedItem);
-        const paidInMonth = Number(paidByCardId.get(card.id) || 0);
-        const settledStatus = ["paid", "manual_paid", "archived"].includes(String(savedItem?.status || "").toLowerCase());
-        const autoPaidDetected = statementAmount > 0 && paidInMonth >= statementAmount;
+        const coverage = paidByCardId.get(card.id) || {};
+        const paidInMonth = Number(coverage.paid_amount || 0);
+        const confirmedAmount = Number(coverage.confirmed_amount || 0);
+        const disbursedAmount = Number(coverage.disbursed_amount || 0);
+        const unknownAmount = Number(coverage.unknown_amount || 0);
+        const status = String(savedItem?.status || "").toLowerCase();
+        const explicitPaid = (status === "paid" && savedItem?.bank_out_txn_id && savedItem?.card_in_txn_id)
+          || (status === "manual_paid" && savedItem?.settlement_source === "manual_confirmed");
+        const autoPaidDetected = statementAmount > 0 && confirmedAmount >= statementAmount;
+        const settledStatus = status === "archived" || explicitPaid;
+        const effectiveItemStatus = settledStatus ? status : (autoPaidDetected ? "paid"
+          : (disbursedAmount > 0 ? "disbursed_pending_paid"
+            : (unknownAmount > 0 || status === "manual_paid" || status === "paid" ? "unverified_income" : (status || "pending"))));
         return {
           card_account_id: card.id,
           card_name: card.name,
@@ -177,8 +190,11 @@ export function createCycleResolver({ queryPrimary }) {
           has_statement: hasStatement,
           utilized_debt_db: utilizedDebt,
           paid_in_month: paidInMonth,
+          confirmed_paid_amount: confirmedAmount,
+          disbursed_pending_paid_amount: disbursedAmount,
+          unclassified_income_amount: unknownAmount,
           auto_paid_detected: autoPaidDetected && !settledStatus,
-          item_status: settledStatus ? savedItem.status : (autoPaidDetected ? "paid" : (savedItem?.status || "pending")),
+          item_status: effectiveItemStatus,
           ...(savedItem?.settlement_source ? { settlement_source: savedItem.settlement_source } : {}),
           bank_out_txn_id: savedItem?.bank_out_txn_id || null,
           card_in_txn_id: savedItem?.card_in_txn_id || null,
@@ -190,17 +206,23 @@ export function createCycleResolver({ queryPrimary }) {
         ? cardDetails.reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
         : 0;
       const remainingUnpaid = saved
-        ? cardDetails.filter((c) => !["paid", "manual_paid", "archived"].includes(c.item_status)).reduce((sum, c) => sum + Number(c.statement_amount || 0), 0)
+        ? cardDetails.filter((c) => !["paid", "manual_paid", "archived"].includes(c.item_status))
+          .reduce((sum, c) => sum + Math.max(0, c.statement_amount - c.confirmed_paid_amount), 0)
         : 0;
       const allDirectPaid = totalBatch > 0 && remainingUnpaid === 0;
       const archivedOnly = allDirectPaid
         && cardDetails.every((card) => card.item_status === "archived" || card.statement_amount <= 0);
-      const effectiveStatus = archivedOnly ? "archived" : (allDirectPaid ? "completed" : (saved?.status || "missing_batch"));
+      const savedStatus = ["completed", "archived"].includes(saved?.status) ? "batch_ready" : saved?.status;
+      const effectiveStatus = archivedOnly ? "archived" : (allDirectPaid ? "completed" : (savedStatus || "missing_batch"));
       const bankBal = raw.source_bank ? balById.get(raw.source_bank.id) : null;
       const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
       const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
       const bankYieldBalance = Math.max(0, bankAvailableBalance - bankOwnBalance);
-      const exactShortfall = remainingUnpaid > 0 ? Math.max(0, Math.round(remainingUnpaid - bankOwnBalance)) : 0;
+      const needsFunding = cardDetails.filter((card) => card.item_status === "pending" && card.paid_in_month === 0)
+        .reduce((sum, card) => sum + card.statement_amount, 0);
+      const fundingReviewRequired = cardDetails.some((card) => card.statement_amount > 0
+        && !["paid", "manual_paid", "archived"].includes(card.item_status) && card.paid_in_month > 0);
+      const exactShortfall = Math.max(0, Math.round(needsFunding - bankOwnBalance));
       const roundedShortfall = roundUpTopup(exactShortfall);
 
       clusters.push({
@@ -216,6 +238,8 @@ export function createCycleResolver({ queryPrimary }) {
         status: effectiveStatus,
         all_direct_paid: allDirectPaid,
         remaining_unpaid_amount: remainingUnpaid,
+        funding_review_required: fundingReviewRequired,
+        funding_required_amount: needsFunding,
         total_amount: totalBatch,
         bank_own_balance: bankOwnBalance,
         bank_yield_balance: bankYieldBalance,

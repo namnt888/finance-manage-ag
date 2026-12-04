@@ -13,9 +13,9 @@ import { extractTelegramClaimedBalance, formatTelegramBalanceCards, formatTelegr
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const token = "finance-bridge-upgrade-test";
-const port = 8791;
+const port = Number(process.env.FINANCE_TEST_PORT || 8791);
 const endpoint = `http://127.0.0.1:${port}/mcp`;
-const fallbackPort = 8792;
+const fallbackPort = Number(process.env.FINANCE_TEST_FALLBACK_PORT || 8792);
 const fallbackEndpoint = `http://127.0.0.1:${fallbackPort}/mcp`;
 const EXPECTED_TOOL_COUNT = 47;
 const FUTURE_FIXTURE_DATE = "2026-11-29";
@@ -130,13 +130,13 @@ before(async () => {
     "d1", "execute", "finance-manage-ag-db", "--local",
     "--command", "CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard ON transactions(account_id, type, amount, occurred_at, notes, status, created_at)",
   ]);
-  worker = spawn("npx", [
-    "wrangler", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(port),
+  worker = spawn(process.execPath, [
+    "node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(port),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:d1",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   await waitForWorker();
-  fallbackWorker = spawn("npx", [
-    "wrangler", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(fallbackPort),
+  fallbackWorker = spawn(process.execPath, [
+    "node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--persist-to", fixtureDir, "--ip", "127.0.0.1", "--port", String(fallbackPort),
     "--var", `BRIDGE_API_TOKEN:${token}`, "--var", "DB_BACKEND:turso",
     "--var", "TURSO_DATABASE_URL:http://127.0.0.1:9", "--var", "TURSO_AUTH_TOKEN:unreachable-test-token",
   ], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
@@ -610,8 +610,8 @@ test("full-power read-only tools aggregate in DB and never change data", async (
   const status = await callTool("get_finance_database_status");
   assert.equal(status.configured_primary, "turso");
   assert.equal(status.active_database, "d1");
-  assert.equal(status.migration_version, "09_add_cashback_entry_mode");
-  assert.equal(status.migration_target, "09_add_cashback_entry_mode");
+  assert.equal(status.migration_version, "20_add_autopay_settlement_stage");
+  assert.equal(status.migration_target, "20_add_autopay_settlement_stage");
   assert.ok(Number.isFinite(status.db_ms));
   assert.ok(Number.isFinite(status.duration_ms));
   assert.equal(status.runtime_dependencies.supabase, false);
@@ -688,7 +688,7 @@ test("Full snapshot exposes explicit payment-bank relationships for UI navigatio
     )
   `);
 
-  const response = await fetch("http://127.0.0.1:8791/api/full-snapshot", {
+  const response = await fetch(`http://127.0.0.1:${port}/api/full-snapshot`, {
     headers: { "X-Bridge-Token": token },
   });
   assert.equal(response.status, 200);

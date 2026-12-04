@@ -191,7 +191,10 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   reconciled_at TIMESTAMPTZ,
   reconciled_by TEXT,
   recon_checkpoint_id UUID,
-  idempotency_key TEXT UNIQUE
+  idempotency_key TEXT UNIQUE,
+  settlement_stage TEXT NOT NULL DEFAULT 'none' CHECK (settlement_stage IN ('none', 'disbursed_pending_paid', 'confirmed_paid')),
+  confirmed_paid_at TIMESTAMPTZ,
+  settlement_ref TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard

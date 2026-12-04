@@ -137,7 +137,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     for await (const chunk of req) raw += chunk;
     const rpc = JSON.parse(raw);
     requests.push({ path: req.url, method: rpc.method, name: rpc.params?.name, args: rpc.params?.arguments });
-    const version = scenario === "old_version" ? "2026.11.23.3" : "2026.11.26.1";
+    const version = scenario === "old_version" ? "2026.11.23.3" : VERSION_INFO.bridge_version;
     const meta = { bridge_version: version, schema_version: VERSION_INFO.schema_version, registry_fingerprint: fingerprint };
     const status = { active_database: "turso", connection_status: "connected", is_fallback_active: scenario === "fallback",
       is_primary_connected: scenario !== "primary_disconnected",

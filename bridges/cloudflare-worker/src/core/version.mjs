@@ -10,13 +10,13 @@
  */
 
 /** Worker/MCP capability release identifier (YYYY.MM.DD.N). */
-export const BRIDGE_VERSION = "2026.11.26.1";
+export const BRIDGE_VERSION = "2026.12.04.1";
 
 /** Expected database schema release identifier; reported by health/status tools. */
-export const SCHEMA_VERSION = "2026.11.26.1";
+export const SCHEMA_VERSION = "2026.12.04.1";
 
 /** Latest additive migration the Worker expects to find applied. */
-export const MIGRATION_VERSION = "09_add_cashback_entry_mode";
+export const MIGRATION_VERSION = "20_add_autopay_settlement_stage";
 
 /** Frozen diagnostic snapshot of the identifiers above. Read-only, no I/O. */
 export const VERSION_INFO = Object.freeze({

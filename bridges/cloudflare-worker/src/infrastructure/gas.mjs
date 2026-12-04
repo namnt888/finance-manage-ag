@@ -501,10 +501,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     };
   });
   let records = exportProfile
-    ? mappedRows.filter((row) => row.item_status === "pending" && row.amount > 0 && row.paid_in_month < row.amount)
+    ? mappedRows.filter((row) => row.item_status === "pending" && row.amount > 0 && row.paid_in_month === 0)
     : mappedRows.filter((row) => row.amount > 0);
   let removeRecords = exportProfile
-    ? mappedRows.filter((row) => row.item_status !== "pending" || row.amount <= 0 || row.paid_in_month >= row.amount)
+    ? mappedRows.filter((row) => row.item_status !== "pending" || row.amount <= 0 || row.paid_in_month > 0)
     : mappedRows.filter((row) => row.amount <= 0);
   if (options.purge_scope === true) {
     records = [];
@@ -524,8 +524,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       ? "zero_amount"
       : row.item_status !== "pending"
         ? `item_status_${row.item_status || "unknown"}`
-        : row.paid_in_month >= row.amount
-          ? "already_paid_in_month"
+        : row.paid_in_month > 0
+          ? "income_requires_reconciliation"
           : null,
   }));
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);

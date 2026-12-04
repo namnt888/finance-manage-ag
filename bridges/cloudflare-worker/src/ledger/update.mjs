@@ -14,6 +14,10 @@ export function createUpdate({
 }) {
   async function updateTxnInNeon(env, args = {}, onCommitted, reviewed, ctx = null) {
     if (Array.isArray(args.updates)) {
+      if (args.updates.some((item) => item?.settlement_stage !== undefined || item?.settlement_ref !== undefined
+        || item?.changes?.settlement_stage !== undefined || item?.changes?.settlement_ref !== undefined)) {
+        throw new BridgeError("VALIDATION_ERROR", "Settlement stage must be reviewed one transaction at a time.");
+      }
       return await updateTxnsBatchInNeon(env, args, onCommitted, ctx);
     }
     const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
@@ -194,6 +198,25 @@ export function createUpdate({
     const sets = [];
     const params = [];
     const pushParam = (val) => { params.push(val); return `$${params.length}`; };
+    const stageUpdate = fieldUpdate("settlement_stage");
+    const settlementRefUpdate = fieldUpdate("settlement_ref");
+    if (stageUpdate !== undefined || settlementRefUpdate !== undefined) {
+      const requestedFields = Object.keys(changes).filter((key) => !["settlement_stage", "settlement_ref"].includes(key));
+      const mutableRootFields = ["type", "subtype", "occurred_at", "persisted_cycle_tag", "debt_cycle_tag", "person_name", "account_name", "account_id", "target_account_name", "to_account_id", "linked_account_id", "shop_id", "shop_name", "notes", "shop_source", "amount", "final_price", "category_name", "cashback_share_percent", "cashback_share_fixed", "is_sync_sheet"];
+      if (requestedFields.length || mutableRootFields.some((key) => args[key] !== undefined)
+          || stageUpdate === undefined || !["disbursed_pending_paid", "confirmed_paid"].includes(stageUpdate)
+          || before.type !== "income" || before.status !== "posted" || before.account_type !== "credit_card"
+          || ![before.category_name, before.category_code].some((value) => ["credit pay", "credit_pay"].includes(String(value || "").trim().toLowerCase()))
+          || (before.settlement_stage === "confirmed_paid" && stageUpdate !== "confirmed_paid")) {
+        throw new BridgeError("VALIDATION_ERROR", "Review a posted Credit Pay card income separately; only none/pending to pending/confirmed is allowed.");
+      }
+      if (settlementRefUpdate != null && (typeof settlementRefUpdate !== "string" || settlementRefUpdate.length > 500)) {
+        throw new BridgeError("VALIDATION_ERROR", "settlement_ref must be a string of at most 500 characters.");
+      }
+      sets.push(`settlement_stage = ${pushParam(stageUpdate)}`);
+      sets.push(stageUpdate === "confirmed_paid" ? "confirmed_paid_at = COALESCE(confirmed_paid_at, NOW())" : "confirmed_paid_at = NULL");
+      if (settlementRefUpdate !== undefined) sets.push(`settlement_ref = ${pushParam(settlementRefUpdate?.trim() || null)}`);
+    }
     const typeUpdate = fieldUpdate("type");
     if (typeUpdate !== undefined) {
       const tVal = String(typeUpdate).trim().toLowerCase();
@@ -284,6 +307,11 @@ export function createUpdate({
       if (!changedFields.includes(field)) changedFields.push(field);
       afterPreview[field] = value;
     };
+    if (stageUpdate !== undefined) {
+      setPreviewField("settlement_stage", stageUpdate);
+      setPreviewField("confirmed_paid_at", stageUpdate === "confirmed_paid" ? (before.confirmed_paid_at || "set_on_commit") : null);
+      if (settlementRefUpdate !== undefined) setPreviewField("settlement_ref", settlementRefUpdate?.trim() || null);
+    }
     if (typeUpdate !== undefined) setPreviewField("type", String(typeUpdate).trim().toLowerCase());
     if (subtypeUpdate !== undefined) setPreviewField("subtype", subtypeUpdate);
     if (occurredAtUpdate !== undefined) setPreviewField("occurred_at", normalizeOccurredAt(occurredAtUpdate));
@@ -336,7 +364,7 @@ export function createUpdate({
       `UPDATE public.transactions SET ${sets.join(", ")} WHERE id = ${idRef}::uuid
        AND ${lockCondition} AND ${guard.predicate(env, reviewed || review, params, args.override_lock)}
        ${guard.outerUpdateVersion(env, reviewed || review, params)}
-     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_id, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id`,
+     RETURNING id, type, subtype, occurred_at, notes, amount, final_price, shop_id, shop_source, from_account_id, is_sync_sheet, category_id, persisted_cycle_tag, debt_cycle_tag, recon_status, reconciled_at, reconciled_by, recon_checkpoint_id, settlement_stage, confirmed_paid_at, settlement_ref`,
       params
     );
     if (!updated.length) {

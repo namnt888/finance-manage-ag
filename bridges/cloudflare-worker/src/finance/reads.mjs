@@ -216,6 +216,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
             t.notes, t.status, t.recon,
             COALESCE(tx.recon_status, 'unreconciled') AS recon_status,
             tx.reconciled_at, tx.reconciled_by, tx.recon_checkpoint_id,
+            tx.settlement_stage, tx.confirmed_paid_at, tx.settlement_ref,
             t.persisted_cycle_tag, t.effective_debt_cycle AS debt_cycle_tag,
             t.from_account_id, fa.name AS target_account_name,
             t.is_sync_sheet

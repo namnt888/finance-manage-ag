@@ -286,7 +286,7 @@ test("Auto-Pay batch persists its selected export bank for month dashboards", as
   assert.match(overview.text, /495\.000/);
 });
 
-test("Auto-Pay reconciles a manually posted card income as paid without adding ledger transactions", async () => {
+test("Auto-Pay does not infer confirmed payment from unclassified income or persist it during cron", async () => {
   const f = setup();
   const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
     cycle_month: "2026-12",
@@ -304,12 +304,31 @@ test("Auto-Pay reconciles a manually posted card income as paid without adding l
   assert.equal(after, before);
   assert.equal(
     f.db.prepare("SELECT status, settlement_source FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status,
-    "manual_paid",
+    "pending",
   );
   assert.equal(
     f.db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(saved.cycle_id).status,
-    "completed",
+    "batch_ready",
   );
+  const cluster = (await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id);
+  assert.equal(cluster.cards[0].item_status, "unverified_income");
+  assert.equal(cluster.status, "batch_ready");
+  assert.match((await f.tools.formatAutopayOverviewCard(f.env, "2026-12", { exportBank: "MBB" })).text, /Income chưa xác minh/);
+  f.db.prepare("UPDATE transactions SET category_id='cat-pay', settlement_stage='disbursed_pending_paid' WHERE id=?").run("external-card-pay");
+  assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).cards[0].item_status, "disbursed_pending_paid");
+  await assert.rejects(() => f.tools.handleAutopayCallback(f.env, { chatId: CHAT, msgId: 99,
+    data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`, ...f.session }), /Credit Pay chưa xác nhận/);
+  f.db.prepare("UPDATE card_autopay_items SET status='manual_paid', settlement_source='ledger_match' WHERE cycle_id=?").run(saved.cycle_id);
+  f.db.prepare("UPDATE card_autopay_cycles SET status='completed' WHERE id=?").run(saved.cycle_id);
+  assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).status, "batch_ready");
+  f.db.prepare("UPDATE transactions SET settlement_stage='confirmed_paid', amount=100000 WHERE id=?").run("external-card-pay");
+  const partial = (await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id);
+  assert.equal(partial.status, "batch_ready");
+  assert.equal(partial.remaining_unpaid_amount, 150000);
+  assert.equal(partial.funding_review_required, true);
+  f.db.prepare("UPDATE transactions SET amount=250000 WHERE id=?").run("external-card-pay");
+  assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).status, "completed");
+  f.db.close();
 });
 
 test("Telegram Mark Paid action supports review, reference note and confirmation", async () => {
@@ -321,6 +340,7 @@ test("Telegram Mark Paid action supports review, reference note and confirmation
     export_bank: "MBB",
     confirm: true,
   });
+
   const callbacks = { chatId: CHAT, msgId: 99, loadTgSession: f.session.loadTgSession, saveTgSession: f.session.saveTgSession };
   const before = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
   await f.tools.handleAutopayCallback(f.env, {
@@ -354,6 +374,27 @@ test("Telegram Mark Paid action supports review, reference note and confirmation
   });
   assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "archived");
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 2);
+});
+
+test("Telegram settlement rejects missing or changed review without mutating items", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 495000, confirm: true,
+  });
+  const args = { chatId: CHAT, msgId: 99, ...f.session };
+  await assert.rejects(() => f.tools.handleAutopayCallback(f.env, {
+    ...args, data: `autopay_settle_confirm:mark_paid:${saved.cycle_id}`,
+  }), /bản xem trước/i);
+  await f.tools.handleAutopayCallback(f.env, {
+    ...args, data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`,
+  });
+  f.db.prepare("UPDATE card_autopay_items SET statement_amount=500000 WHERE cycle_id=?").run(saved.cycle_id);
+  await assert.rejects(() => f.tools.handleAutopayCallback(f.env, {
+    ...args, data: `autopay_settle_confirm:mark_paid:${saved.cycle_id}`,
+  }), /Batch đã thay đổi/);
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "pending");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 0);
+  f.db.close();
 });
 
 test("Telegram Remove archives a stale batch item with audit and no ledger write", async () => {

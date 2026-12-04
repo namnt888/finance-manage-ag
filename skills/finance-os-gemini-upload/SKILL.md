@@ -135,7 +135,7 @@ Pages (authenticated Online viewer or Obsidian vault): [Yield overview](../../da
 | Ý định | Selector bundle | Nghiệp vụ trong bundle |
 |---|---|---|
 | Giao dịch, ảnh chứng từ và hoàn tiền | `name: finance-os-transactions` | `refund-flow`, `samsung-image-to-txn`, `submit-txn` |
-| Lương, dịch vụ, batch, Auto-Pay và hũ sinh lời | `name: finance-os-banking` | `batch-transfer`, `card-autopay-cycle`, `salary-flow`, `services-cron`, `yield-interest` |
+| Lương, dịch vụ, batch, Auto-Pay và hũ sinh lời | `name: finance-os-banking` | `autopay-settlement-stage`, `batch-transfer`, `card-autopay-cycle`, `salary-flow`, `services-cron`, `yield-interest` |
 | Thu nợ và chuyển kỳ công nợ | `name: finance-os-debt` | `debt-rollover`, `repay-debt` |
 | Tư vấn thẻ và quy tắc cashback | `name: finance-os-cards` | `card-advisor`, `card-rule-fetcher` |
 | Báo cáo, đối soát, research và audit | `name: finance-os-reports` | `monthly-report`, `reconcile-statement`, `research-analytics` |

@@ -7,6 +7,41 @@ description: Lương, dịch vụ, batch, Auto-Pay và hũ sinh lời.
 
 Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp dụng quy tắc và approval của `name: finance-os-gemini-upload`.
 
+## Nghiệp vụ `autopay-settlement-stage`
+
+# Auto-Pay settlement stage
+
+## Meaning and safety
+
+`none` means unclassified, not paid. `disbursed_pending_paid` means Credit Pay card income was recorded but the card payment has not been confirmed. `confirmed_paid` means the user approved confirmation backed by evidence; `confirmed_paid_at` and optional `settlement_ref` record it. None of these fields changes `amount`, `final_price`, or account balances.
+
+New posted `Credit Pay` card income defaults to `disbursed_pending_paid`; request `confirmed_paid` at creation only when evidence has already been reviewed and the user approves the preview. For an Auto-Pay bank-to-card pair the separate signed Telegram payment approval remains the evidence; do not generate another pair if income already exists.
+
+`get_card_autopay_cycles` reports confirmed and pending amounts separately. Other posted income, historical `none`, and old `settlement_source=ledger_match` do **not** prove payment: review them rather than treating them as zero or confirmed. Explicit historical `manual_confirmed` and linked Auto-Pay receipts remain valid. The batch Sheet/export conservatively excludes any card with posted income in the month, including partial income, to prevent a duplicate transfer; an excluded row does not imply paid.
+
+## Review and confirm one transaction
+
+1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event.
+2. With the exact UUID, preview `finance_write`:
+   ```json
+   {"operation":"update_finance_transaction","arguments":{"txn_id":"<UUID>","changes":{"settlement_stage":"confirmed_paid","settlement_ref":"<reviewed evidence reference>"},"idempotency_key":"settlement:<stable-key>"},"confirm":false}
+   ```
+3. Show `before` / `after_preview`, obtain explicit approval, then repeat the same arguments and key with top-level `confirm:true`. Print the actual `txn_id` and `updated_account`. Retry after timeout only with the same key. Verify with a filtered cycle read; no new ledger row is required. Locked or linked rows follow existing ledger guards.
+
+Telegram's **Mark Paid lẻ** changes cycle-item metadata, not transaction settlement fields. When unconfirmed Credit Pay exists the button is blocked: confirm the exact transaction via the guarded operation above. Sheet re-sync is only needed if the user requests it or the row was not previously removed; report the actual sync response, not an assumed success.
+
+## Migration and historical backfill
+
+Schema migration and Worker release are separate from classifying history. Back up and verify restore; preview the idempotent Turso schema migration from `bridges/cloudflare-worker` with `node scripts/apply_autopay_settlement_stage.mjs`. After separate approval, run the same command with `--apply`, or use the explicitly approved deployment workflow input. It adds columns only and does not backfill. Upgrade D1 fallback separately using `database/d1/20_add_autopay_settlement_stage.sql` after inspecting each column; schema gate checks Turso before deploy. `database/schema/20_add_autopay_settlement_stage.sql` covers legacy Postgres.
+
+For December 2026, enumerate the actual Credit Pay UUIDs and current item/audit state before deciding: evidence of disbursement without payment confirmation permits `none` → `disbursed_pending_paid`; actual payment evidence permits `none` or pending → `confirmed_paid`. Preview/approve each exact transaction via `update_finance_transaction` with stable keys. Do not automatically classify every same-month income or assume the Sacombank O2 example was confirmed. Retain all other rows as `none`; do not change amounts or unlock reconciliation checkpoints.
+
+## Verification
+
+Before/after each approved change, compare exact UUID/stage/timestamp and amounts, and query `get_card_autopay_cycles` / `/autopay 2026-12 mbb`: pending must not appear in confirmed paid, incomplete or unclassified amounts must stay unresolved, and confirmed items must not cause another transfer. Confirm that GAS receipt reports its actual status if Sheet was synced. Local tests use synthetic data only and are not production proof.
+
+---
+
 ## Nghiệp vụ `batch-transfer`
 
 # Skill: Universal Batch Transfer (`batch-transfer`)
@@ -32,13 +67,13 @@ Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp 
 - `bank_receive` resolve thành `batch_export_bank_mappings(export_bank_type, bank_code)`. MBB HDB map cố định `HDB → Phát triển nhà TP HCM (HDB)`; bank thiếu map bị chặn, không ghi raw code.
 - Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi `export_bank` và `sync_sheet:true` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, response phải có `sheet_sync_complete:true` và `sheet_sync.status`; `saved` một mình không đủ để báo Sheet đã cập nhật. `sync_sheet:false` chỉ dùng khi user chủ ý xếp nền.
 - Khi Gemini cập nhật `deploy_configs`, dùng `finance_write` + `operation:update_finance_deploy_config`; `confirm` có thể nằm top-level hoặc trong `arguments`. Top-level/operation preview trước, confirmed call bắt buộc `reason`; `config_json.banks` có thể chứa export code (`MBB`,`VIB`) và beneficiary aliases (`TCB`,`Kỹ Thương (TCB)`,`HDB`,`STB`).
-- Trạng thái batch là append-only: cycle `batch_ready → funded_ready → completed`; item `pending/skipped → paid`. Không xóa row đã trả. Khi confirm Auto-Pay, item giữ `bank_out_txn_id` + `card_in_txn_id`; lần export sau chỉ lấy item chưa paid. Khoản card trả thủ công đủ kỳ cũng bị loại bằng `income posted` dù item lịch sử còn là `pending`.
+- Khi confirm Auto-Pay, item giữ `bank_out_txn_id` + `card_in_txn_id`. Sheet/export loại cả khoản có một phần `income posted` để đối soát tránh chuyển trùng; điều này không chứng minh đã paid. Trạng thái xác nhận theo [autopay-settlement-stage](../../banking/autopay-settlement-stage/SKILL.md).
 - Nếu `account_name` mơ hồ (ví dụ HDBank có `#Rei` và `#mom`), hỏi đúng owner. Nếu đích thiếu `receiver_name`, `account_number`/`bank_number` hoặc `bank_receive`, trả `BATCH_DESTINATION_INCOMPLETE` kèm field thiếu; không mặc định tên/STK/bank. Prompt mẫu Gemini: `Preview batch MBB cho HDBank EzCard #Rei kỳ 2026-05, amount 400000, export_bank MBB`; sau preview mới được confirm.
 - Telegram chấp nhận cả dấu gạch ASCII/Unicode trong kỳ (`2026-05`, `2026‑05`). `/syncbatch YYYY-MM MBB [tên thẻ/cụm]` đi fast-path 0-token; auto-sync sau confirm luôn scope đúng `cycle_id` + `cluster_key`, không quét card pending của cycle khác trong cùng tháng.
 - `/batch YYYY-MM MBB` hoặc `/batch YYYY-MM VIB` trả dashboard tháng; `MBB/VIB` là template export, không phải tên cluster nên bị loại khỏi filter. Có thể thêm tên sau cùng, ví dụ `/batch 2026-12 MBB Sacombank O2`.
 - `export_bank` được lưu trên `card_autopay_cycles`. Dashboard `/batch YYYY-MM MBB` chỉ tính cycle đã gắn MBB, nên `84tr`/18 cụm toàn hệ thống không được trộn với Sheet MBB.
 - `Mark Paid` và `Remove` là thao tác metadata append-only: không tạo/sửa ledger transaction. Mark Paid ghi `manual_paid`, note/reference, settled amount/time + audit; Remove ghi `archived` + audit, sau đó gửi cùng idempotency key lên GAS để gỡ đúng row.
-- Cron 08h/17h đối chiếu `posted income` theo card+kỳ; đủ `statement_amount` thì persist `manual_paid` với `settlement_source=ledger_match`, không chờ user bấm lại. Dùng `/batch YYYY-MM MBB <tên cụm>` để xem/tác động đúng cycle.
+- Cron không tự đánh dấu paid chỉ dựa trên income. Lịch sử `ledger_match` cần bằng chứng; xác nhận từng Credit Pay bằng UUID và preview/approval theo skill settlement.
 
 ### A. Generate Batch Excel from User Prompt (`/batch`)
 When the user provides a list of cards/amounts or asks to export a batch for `MBB` or `VIB`:
@@ -88,6 +123,7 @@ Phải trả `sheet_sync_complete=true`, `cycle_id`, `cluster_key`, `updated`, `
 
 > 🔗 **Tài liệu Kế hoạch & Thiết kế DB:** Xem [plans/card-autopay-cycle/PLAN.md](../../../plans/card-autopay-cycle/PLAN.md)
 > 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../../banking/batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../../banking/salary-flow/SKILL.md)
+> 🔗 **Credit Pay đã rải:** [autopay-settlement-stage/SKILL.md](../../banking/autopay-settlement-stage/SKILL.md) — income đã ghi không tự chứng minh paid; xác nhận theo UUID với preview/approval.
 
 ---
 

@@ -1,12 +1,12 @@
 # 🧭 Danh Mục Agent Skills (`skills/`)
 
-17 skill nghiệp vụ được phân nhóm tại `skills/<domain>/<skill-name>/SKILL.md`: tên nghiệp vụ nằm ở folder, file luôn có tên chính xác **`SKILL.md`** để upload Gemini.
+18 skill nghiệp vụ được phân nhóm tại `skills/<domain>/<skill-name>/SKILL.md`: tên nghiệp vụ nằm ở folder, file luôn có tên chính xác **`SKILL.md`** để upload Gemini.
 
 **Upload tối đa 10 file:** dùng [bộ Gemini 8 file](finance-os-gemini-upload/SKILL.md), gồm master và 7 bundle theo domain; upload cả 8 vào cùng Gem và chỉ `@` master `name: finance-os-gemini-upload`. Tạo lại sau khi sửa nguồn bằng `python3 scripts/build_gemini_upload.py`; kiểm tra drift bằng `python3 scripts/build_gemini_upload.py --check`. Không trộn bộ này với bộ legacy bên dưới.
 
-**Bộ legacy 18 file:** Upload sẵn [SKILL.md tổng](SKILL.md) và cả 17 file bên dưới vào Knowledge của cùng Gem. Khi mở chat, chỉ `@` master (`name: finance-manage-ag`); master chọn và đọc skill theo trường `name` duy nhất (chính là tên folder, ví dụ `name: yield-interest`), không yêu cầu `@` tất cả file một lần.
+**Bộ legacy 19 file:** Upload sẵn [SKILL.md tổng](SKILL.md) và cả 18 file bên dưới vào Knowledge của cùng Gem. Khi mở chat, chỉ `@` master (`name: finance-manage-ag`); master chọn và đọc skill theo trường `name` duy nhất (chính là tên folder, ví dụ `name: yield-interest`), không yêu cầu `@` tất cả file một lần.
 
-Tên hiển thị Gemini có thể tự đổi vì mọi file đều tên `SKILL.md`; selector `name` bên trong nội dung vẫn giữ nguyên. [Routing registry của master](SKILL.md#3-domain-routing-registry) bao phủ đủ 17 skill, gồm Auto-Pay, research và testing. Khi cập nhật, thay đúng skill trong Knowledge và bỏ bản cũ; sửa repo không tự đồng bộ sang Gemini.
+Tên hiển thị Gemini có thể tự đổi vì mọi file đều tên `SKILL.md`; selector `name` bên trong nội dung vẫn giữ nguyên. [Routing registry của master](SKILL.md#3-domain-routing-registry) bao phủ đủ 18 skill, gồm Auto-Pay, research và testing. Khi cập nhật, thay đúng skill trong Knowledge và bỏ bản cũ; sửa repo không tự đồng bộ sang Gemini.
 
 Link không tự attach/nạp file. Chat chỉ truy cập được skill nếu nguồn Knowledge/file thực sự được cấp cho nó; upload ở chat khác không đảm bảo khả dụng. Nếu thiếu/mơ hồ một skill, chỉ bổ sung/thay thế skill đó, không cần `@` lại cả bộ. Các quy tắc chung (preview/approval, UUID, idempotency, secrets) của master luôn áp dụng.
 
@@ -26,6 +26,7 @@ Link không tự attach/nạp file. Chat chỉ truy cập được skill nếu n
 | [services-cron/SKILL.md](banking/services-cron/SKILL.md) | Luồng 3 bước `Vcb Digi` & dịch vụ monthly (Holding -> `run-services-cron` -> `Bills & Utilities`) | `/services-cron` · `neon_cli.py run-services-cron` |
 | [batch-transfer/SKILL.md](banking/batch-transfer/SKILL.md) | Tạo file Batch Excel MBB/VIB và quản lý `pending_auto_debit` | `/batch` · `scripts/batch_xlsx.py` |
 | [card-autopay-cycle/SKILL.md](banking/card-autopay-cycle/SKILL.md) | Chu trình 3 bước nhắc hạn & tự động hạch toán cụm thẻ (`T-10` Batch -> `08:00` Check số dư -> `17:00` Auto-Pay Repay) | `/autopay` · MCP & CF Worker Cron |
+| [autopay-settlement-stage/SKILL.md](banking/autopay-settlement-stage/SKILL.md) | Đối soát Credit Pay đã rải và xác nhận paid theo UUID | `/autopay` · MCP |
 | [yield-interest/SKILL.md](banking/yield-interest/SKILL.md) | Theo dõi số dư & rút/nạp Hũ sinh lời bằng transfer hai leg; [dashboard](../dashboards/04-Yield-Pockets.md) dùng snapshot có giới hạn | `/interest` · `neon_cli.py balances` |
 
 ## 3. Công Nợ Cá Nhân (`debt/`)

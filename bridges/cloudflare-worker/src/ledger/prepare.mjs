@@ -28,8 +28,10 @@ const INSERTS = Object.freeze({
   ordinary: `INSERT INTO public.transactions (
               id, amount, final_price, type, subtype, account_id, person_id, shop_id, shop_source,
               occurred_at, notes, status, persisted_cycle_tag, debt_cycle_tag,
-              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18)`,
+              cashback_share_percent, cashback_share_fixed, is_sync_sheet, category_id, idempotency_key,
+              settlement_stage, confirmed_paid_at, settlement_ref
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'posted', $12, $13, $14, $15, $16, $17, $18,
+              $19, CASE WHEN $19 = 'confirmed_paid' THEN NOW() ELSE NULL END, $20)`,
 });
 
 export function packPrepared({ statements, ...receipt }) {
@@ -188,6 +190,17 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
           [categoryName]
         );
     if (!categoryRows[0]?.id) throw new BridgeError("CATEGORY_NOT_FOUND", `Category not found: ${categoryName}`);
+    const isCreditPay = txnType === "income" && execAcct.type === "credit_card"
+      && [categoryRows[0].code, categoryRows[0].name, categoryKey]
+        .some((value) => ["credit pay", "credit_pay"].includes(String(value || "").trim().toLowerCase()));
+    const requestedStage = parsed.settlement_stage;
+    if (requestedStage !== undefined && (!isCreditPay || !["disbursed_pending_paid", "confirmed_paid"].includes(requestedStage))) {
+      throw new BridgeError("VALIDATION_ERROR", "settlement_stage applies only to Credit Pay card income and must be disbursed_pending_paid or confirmed_paid");
+    }
+    if (parsed.settlement_ref != null && (!isCreditPay || typeof parsed.settlement_ref !== "string" || parsed.settlement_ref.length > 500)) {
+      throw new BridgeError("VALIDATION_ERROR", "settlement_ref applies only to Credit Pay card income and must be at most 500 characters");
+    }
+    const settlementStage = isCreditPay ? (requestedStage || "disbursed_pending_paid") : "none";
     let pairedTxnId = null;
     let targetAccount = null;
     if (txnType === "transfer") {
@@ -249,7 +262,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
           txnId, amount, finalPrice, txnType, parsed.subtype || null, execAcct.id,
           personId, shopId, parsed.shop_source || null, occurredAt, notes,
           persistedCycle, debtCycle, sharePct, shareFix, parsed.is_sync_sheet === false ? 0 : 1,
-          categoryRows[0].id, idempotencyKey,
+          categoryRows[0].id, idempotencyKey, settlementStage, parsed.settlement_ref?.trim() || null,
         ],
       });
     }
@@ -279,6 +292,7 @@ export function createPreparation({ queryNeon, normalizeOccurredAt, foldVietname
         final_price: finalPrice,
         category_id: categoryRows[0].id,
         category_name: categoryRows[0].name,
+        ...(isCreditPay ? { settlement_stage: settlementStage, settlement_ref: parsed.settlement_ref?.trim() || null } : {}),
         persisted_cycle_tag: persistedCycle,
         debt_cycle_tag: debtCycle,
         person_name: parsed.person_name || null,

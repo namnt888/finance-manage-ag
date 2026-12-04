@@ -358,19 +358,28 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     if (!["mark_paid", "remove"].includes(normalizedAction)) throw new PublicError("Settlement action must be mark_paid or remove.");
     const items = await queryPrimary(
       env,
-      `SELECT i.id, i.card_account_id, i.statement_amount, i.status, i.bank_out_txn_id, i.card_in_txn_id,
+      `SELECT i.id, i.card_account_id, i.statement_amount, i.status, i.settlement_source, i.bank_out_txn_id, i.card_in_txn_id,
+              (SELECT COUNT(*) FROM public.transactions t JOIN public.categories cat ON cat.id = t.category_id
+               WHERE t.account_id = i.card_account_id AND t.type = 'income' AND t.status = 'posted'
+                 AND substr(t.occurred_at, 1, 7) = $2
+                 AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
+                 AND t.settlement_stage <> 'confirmed_paid') AS unconfirmed_credit_pay_count,
               a.name AS card_name
        FROM public.card_autopay_items i
        JOIN public.accounts a ON a.id = i.card_account_id
        WHERE i.cycle_id = $1
        ORDER BY i.id`,
-      [cycleId],
+      [cycleId, cycle.cycle_month],
     );
     const selected = items.filter((item) => {
       const status = String(item.status || "").toLowerCase();
       return Number(item.statement_amount || 0) > 0
-        && (normalizedAction === "remove" ? status !== "archived" : !["paid", "manual_paid", "archived"].includes(status));
+        && (normalizedAction === "remove" ? status !== "archived"
+          : (!["paid", "manual_paid", "archived"].includes(status) || (status === "manual_paid" && item.settlement_source === "ledger_match")));
     });
+    if (normalizedAction === "mark_paid" && selected.some((item) => Number(item.unconfirmed_credit_pay_count) > 0)) {
+      throw new PublicError("Credit Pay chưa xác nhận: xem UUID từng giao dịch và dùng update_finance_transaction để preview/confirm settlement_stage trước.");
+    }
     if (!selected.length) {
       return {
         status: "nothing_to_settle",
@@ -388,14 +397,36 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     };
   }
 
-  async function settleItems(env, { cycleId, action, note = "", referenceTxnId = null, confirm = false }) {
+  async function settleItems(env, { cycleId, action, note = "", referenceTxnId = null, confirm = false, reviewedPreview = null }) {
     const preview = await previewSettlement(env, cycleId, action);
     if (!confirm) return preview;
+    if (!reviewedPreview || JSON.stringify(preview) !== JSON.stringify(reviewedPreview)) {
+      throw new PublicError("Batch đã thay đổi hoặc bản xem trước hết hạn. Hãy xem lại trước khi xác nhận.");
+    }
     if (preview.status !== "confirmation_required") return preview;
     await assertPrimaryWritable(env);
     const status = action === "mark_paid" ? "manual_paid" : "archived";
     const settlementSource = action === "mark_paid" ? "manual_confirmed" : "removed";
-    const statements = preview.items.map((item) => ({
+    const selectable = action === "remove"
+      ? "status <> 'archived'"
+      : "(status NOT IN ('paid', 'manual_paid', 'archived') OR (status = 'manual_paid' AND settlement_source = 'ledger_match'))";
+    const statements = [{
+      sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM public.card_autopay_cycles WHERE id=$1 AND cycle_month=$2 AND status=$3)
+        AND (SELECT COUNT(*) FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0 AND ${selectable})=$4
+        THEN 1 ELSE json('stale Auto-Pay settlement') END`,
+      params: [cycleId, preview.cycle.cycle_month, preview.cycle.status, preview.items.length],
+    }, ...preview.items.map((item) => ({
+      sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM public.card_autopay_items i
+        WHERE i.id=$1 AND i.cycle_id=$2 AND i.statement_amount=$3 AND i.status=$4
+          AND i.card_account_id=$5 AND i.settlement_source IS $6 AND i.bank_out_txn_id IS $7 AND i.card_in_txn_id IS $8)
+        ${action === "mark_paid" ? `AND NOT EXISTS (SELECT 1 FROM public.transactions t JOIN public.categories cat ON cat.id=t.category_id
+          WHERE t.account_id=$5 AND t.type='income' AND t.status='posted' AND substr(t.occurred_at,1,7)=$9
+            AND (LOWER(COALESCE(cat.code,''))='credit_pay' OR LOWER(COALESCE(cat.name,''))='credit pay')
+            AND t.settlement_stage <> 'confirmed_paid')` : ""}
+        THEN 1 ELSE json('stale Auto-Pay settlement') END`,
+      params: [item.id, cycleId, item.statement_amount, item.status, item.card_account_id, item.settlement_source,
+        item.bank_out_txn_id, item.card_in_txn_id, ...(action === "mark_paid" ? [preview.cycle.cycle_month] : [])],
+    })), ...preview.items.map((item) => ({
       sql: `UPDATE public.card_autopay_items
             SET status = $1,
                 settlement_source = $2,
@@ -406,7 +437,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
                 archived_at = CASE WHEN $1 = 'archived' THEN datetime('now') ELSE archived_at END
             WHERE id = $5`,
       params: [status, settlementSource, String(note || "").trim() || null, referenceTxnId || null, item.id],
-    }));
+    }))];
     const after = preview.items.map((item) => ({
       ...item,
       status,
@@ -459,69 +490,6 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     };
   }
 
-  async function reconcileManualPayments(env, cycleMonth) {
-    const matches = await queryPrimary(
-      env,
-      `SELECT i.id, i.cycle_id, i.statement_amount, i.status,
-              COALESCE(SUM(t.amount), 0) AS paid_in_month,
-              (SELECT t2.id FROM public.transactions t2
-               WHERE t2.account_id = i.card_account_id
-                 AND t2.status = 'posted' AND t2.type = 'income'
-                 AND substr(t2.occurred_at, 1, 7) = c.cycle_month
-               ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1) AS reference_txn_id
-       FROM public.card_autopay_items i
-       JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
-       JOIN public.transactions t
-         ON t.account_id = i.card_account_id
-        AND t.status = 'posted' AND t.type = 'income'
-        AND substr(t.occurred_at, 1, 7) = c.cycle_month
-       WHERE c.cycle_month = $1 AND i.statement_amount > 0 AND i.status = 'pending'
-       GROUP BY i.id, i.cycle_id, i.statement_amount, i.status, i.card_account_id, c.cycle_month
-       HAVING COALESCE(SUM(t.amount), 0) >= i.statement_amount`,
-      [cycleMonth],
-    );
-    if (!matches.length) return { cycle_month: cycleMonth, settled_count: 0, cycle_ids: [] };
-    const cycleIds = [...new Set(matches.map((row) => row.cycle_id))];
-    const statements = matches.map((row) => ({
-      sql: `UPDATE public.card_autopay_items
-            SET status = 'manual_paid', settlement_source = 'ledger_match',
-                settled_amount = statement_amount, settled_at = datetime('now'),
-                settlement_note = 'Tự nhận diện từ income posted trong kỳ',
-                reference_txn_id = $1
-            WHERE id = $2 AND status = 'pending'`,
-      params: [row.reference_txn_id || null, row.id],
-    }));
-    for (const cycleId of cycleIds) {
-      statements.push({
-        sql: `UPDATE public.card_autopay_cycles
-              SET status = CASE WHEN EXISTS (
-                    SELECT 1 FROM public.card_autopay_items
-                    WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped')
-                  ) THEN status ELSE 'completed' END,
-                  completed_at = CASE WHEN EXISTS (
-                    SELECT 1 FROM public.card_autopay_items
-                    WHERE cycle_id = $1 AND statement_amount > 0 AND status IN ('pending', 'skipped')
-                  ) THEN completed_at ELSE COALESCE(completed_at, datetime('now')) END,
-                  updated_at = datetime('now')
-              WHERE id = $1`,
-        params: [cycleId],
-      });
-    }
-    statements.push({
-      sql: `INSERT INTO public.admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor)
-            VALUES ($1, 'card_autopay_items', $2, 'ledger_match_mark_paid', $3, $4, $5, 'cron')`,
-      params: [
-        crypto.randomUUID(),
-        cycleMonth,
-        JSON.stringify(matches),
-        JSON.stringify(matches.map((row) => ({ ...row, status: "manual_paid", settlement_source: "ledger_match" }))),
-        `matched ${matches.length} external-paid items`,
-      ],
-    });
-    await executeSqlTransaction(env, statements);
-    return { cycle_month: cycleMonth, settled_count: matches.length, cycle_ids: cycleIds };
-  }
-
   /** Telegram "Đã đủ tiền": absolute status=funded_ready; repeat clicks only refresh the timestamps. */
   async function markFunded(env, cycleId) {
     await executeSqlTransaction(env, [{
@@ -549,7 +517,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
 
   return {
     ensureAutopayTables, ensureCycleRow, handleGetCycles, handleUpsertBatch,
-    getCycleRows, previewSettlement, settleItems, reconcileManualPayments,
+    getCycleRows, previewSettlement, settleItems,
     markFunded, markSkippedZero, recordNotifiedStage,
   };
 }
