@@ -11,7 +11,7 @@ const bank = readArg("--bank").toUpperCase();
 const phase = readArg("--phase", "roundtrip");
 if (!/^\d{4}-\d{2}$/.test(cycleMonth)) throw new Error("--cycle-month must be YYYY-MM");
 if (!["MBB", "VIB"].includes(bank)) throw new Error("--bank must be MBB or VIB");
-if (!["health", "sync", "purge", "roundtrip"].includes(phase)) throw new Error("--phase must be health, sync, purge, or roundtrip");
+if (!["health", "inspect", "sync", "purge", "roundtrip"].includes(phase)) throw new Error("--phase must be health, inspect, sync, purge, or roundtrip");
 
 const url = String(process.env.TURSO_DATABASE_URL || "").trim();
 const authToken = String(process.env.TURSO_AUTH_TOKEN || "").trim();
@@ -36,6 +36,40 @@ const options = {
 
 try {
   const outputs = [];
+  if (phase === "inspect") {
+    const params = [cycleMonth];
+    let cycleClause = "";
+    if (options.cycle_id) {
+      params.push(options.cycle_id);
+      cycleClause += ` AND c.id = $${params.length}`;
+    }
+    if (options.cluster_key) {
+      params.push(options.cluster_key);
+      cycleClause += ` AND c.cluster_key = $${params.length}`;
+    }
+    const cycles = await queryPrimary(env, `
+      SELECT c.id, c.cycle_month, c.cluster_key, c.cluster_name, c.status, c.export_bank,
+             c.total_amount, c.updated_at, sb.name AS source_bank_name
+      FROM public.card_autopay_cycles c
+      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
+      WHERE c.cycle_month = $1${cycleClause}
+      ORDER BY c.payment_due_day, c.cluster_name`, params);
+    const items = await queryPrimary(env, `
+      SELECT c.id AS cycle_id, c.cluster_key, c.cycle_month, i.id AS item_id,
+             i.card_account_id, card.name AS card_name, i.statement_amount,
+             i.status, i.bank_out_txn_id, i.card_in_txn_id
+      FROM public.card_autopay_items i
+      JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+      JOIN public.accounts card ON card.id = i.card_account_id
+      WHERE c.cycle_month = $1${cycleClause}
+      ORDER BY c.payment_due_day, card.name`, params);
+    const profileRows = await queryPrimary(env, `
+      SELECT p.bank_type, p.profile_version, sp.sheet_name, sp.data_start_row, sp.columns_json
+      FROM public.batch_export_profiles p
+      JOIN public.batch_export_sheet_profiles sp ON sp.bank_type = p.bank_type
+      WHERE p.bank_type = $1 AND p.is_active = TRUE`, [bank]);
+    outputs.push({ phase: "inspect", result: { status: "ok", cycles, items, profiles: profileRows } });
+  }
   if (phase === "health") {
     const configs = await queryPrimary(
       env,
