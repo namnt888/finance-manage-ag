@@ -40,7 +40,7 @@ tự push `Code.js` và redeploy đúng Deployment ID cũ khi `main` thay đổi
 
 | GitHub setting | Loại | Nội dung |
 |---|---|---|
-| `CLASP_CREDENTIALS_JSON` | Secret | toàn bộ JSON file `~/.clasprc.json` sau `npx @google/clasp@2.5.0 login` |
+| `CLASP_CREDENTIALS_JSON` | Secret | toàn bộ JSON file `~/.clasprc.json` sau `npx @google/clasp@3.4.1 login --creds client_secret...json` |
 | `GAS_MBB_SCRIPT_ID` | Variable/Secret | Script ID của project Apps Script MBB |
 | `GAS_MBB_DEPLOYMENT_ID` | Variable/Secret | Deployment ID trong URL `/macros/s/<id>/exec` |
 | `GAS_VIB_SCRIPT_ID` | Variable/Secret | Script ID VIB (chỉ cần khi deploy VIB) |
@@ -55,13 +55,41 @@ hoặc thiếu feature `BATCH_SYNC`.
 
 ### Lấy credential một lần
 
+Trước tiên tạo OAuth client riêng:
+
+1. Google Cloud Console → chọn/tạo project cho Apps Script.
+2. Bật **Google Apps Script API**.
+3. OAuth consent screen → cấu hình app; nếu đang Testing thì thêm đúng email Google vào Test users.
+4. Credentials → Create credentials → OAuth client ID → **Desktop app**.
+5. Download JSON, đặt tên cục bộ `client_secret.json` (file này đã được gitignore).
+
+Trong Codespace:
+
 ```bash
-npx @google/clasp@2.5.0 login
+npx @google/clasp@3.4.1 login --no-localhost --creds client_secret.json
+```
+
+Trình duyệt sẽ mở URL OAuth. Sau khi consent, browser redirect sang
+`http://localhost:8888/...` và có thể báo không kết nối được — đây là bình thường trên Codespace.
+Copy **toàn bộ URL trên thanh địa chỉ của browser** và paste lại terminal khi clasp hỏi. Clasp chỉ
+cần parse `code` và `state`; không cần trang localhost mở thành công.
+
+Nếu link Google vẫn báo `Error 400: invalid_request`, kiểm tra:
+
+- đang dùng `--creds client_secret.json`, không dùng OAuth client mặc định;
+- JSON có key `installed` và client type là Desktop app;
+- OAuth consent screen đã thêm email đang login;
+- Google Apps Script API đã bật;
+- không dùng Web application client (Web client sẽ yêu cầu redirect URI khác).
+
+Sau login:
+
+```bash
 cat ~/.clasprc.json
 ```
 
-`clasp login` mở trình duyệt Google. Sau khi hoàn tất, nó tạo file `~/.clasprc.json` trên máy local
-chứa OAuth token. Đặt **toàn bộ nội dung JSON** vào:
+`clasp 3.x` lưu token hiện đại trong `tokens.default`; workflow chấp nhận cả format này lẫn format
+legacy. Đặt **toàn bộ nội dung JSON** vào:
 
 1. GitHub repo → Settings → Secrets and variables → Actions.
 2. New repository secret.
@@ -69,15 +97,15 @@ chứa OAuth token. Đặt **toàn bộ nội dung JSON** vào:
 4. Secret: paste nguyên JSON trong `~/.clasprc.json`.
 
 Online GitHub Codespace/Workspace vẫn cần một lần đăng nhập trình duyệt vì GitHub không cấp Apps Script
-OAuth token cho repository. Trong Codespace, chạy `clasp login --no-localhost`, mở URL, paste code xác
-thực; sau đó đọc `~/.clasprc.json` để set secret. Có thể xóa file sau khi đã lưu secret:
+OAuth token cho repository. Có thể xóa cả OAuth client JSON và token sau khi đã lưu secret:
 
 ```bash
+rm client_secret.json
 rm ~/.clasprc.json
 ```
 
 Không commit file này và không paste giá trị vào Issue/PR/chat. Khi OAuth token hết hạn, chạy lại
-`clasp login` và cập nhật đúng secret. Repo đã ignore `.clasprc.json`, `.clasp.json`, `creds.json`
+`clasp login --no-localhost --creds client_secret.json` và cập nhật đúng secret. Repo đã ignore `.clasprc.json`, `.clasp.json`, `creds.json`
 và `client_secret*.json`; `.clasp.json` trong Actions được tạo ở temporary runner, không commit.
 
 ## Gemini re-sync sau khi roundtrip purge

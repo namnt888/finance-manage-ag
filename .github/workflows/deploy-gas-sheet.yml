@@ -100,8 +100,11 @@ jobs:
           node -e '
             const fs = require("fs");
             const parsed = JSON.parse(fs.readFileSync(process.env.HOME + "/.clasprc.json", "utf8"));
-            if (!parsed.token || !parsed.oauth2ClientSettings) {
-              throw new Error("CLASP_CREDENTIALS_JSON is not a valid ~/.clasprc.json");
+            const modern = parsed.tokens && parsed.tokens.default;
+            const legacy = parsed.token && parsed.oauth2ClientSettings;
+            const globalLegacy = parsed.refresh_token && parsed.client_id;
+            if (!modern && !legacy && !globalLegacy) {
+              throw new Error("CLASP_CREDENTIALS_JSON is not a valid modern/legacy ~/.clasprc.json");
             }
           '
 
@@ -114,14 +117,14 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/gas-sheet"
-          npx --yes @google/clasp@2.5.0 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" push --force
-          VERSION_OUTPUT="$(npx --yes @google/clasp@2.5.0 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" version "Finance OS GAS v31 ${GITHUB_SHA}")"
+          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" push --force
+          VERSION_OUTPUT="$(npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" version "Finance OS GAS v31 ${GITHUB_SHA}")"
           VERSION_NUMBER="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/.*Created version \\([0-9][0-9]*\\).*/\\1/p' | tail -n 1)"
           if [[ -z "$VERSION_NUMBER" ]]; then
             echo "::error::Could not parse Apps Script version from clasp output."
             exit 1
           fi
-          npx --yes @google/clasp@2.5.0 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" deploy \
+          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" deploy \
             --versionNumber "$VERSION_NUMBER" \
             --deploymentId "$DEPLOYMENT_ID" \
             --description "Finance OS ${TARGET} GAS v31 ${GITHUB_SHA}"
