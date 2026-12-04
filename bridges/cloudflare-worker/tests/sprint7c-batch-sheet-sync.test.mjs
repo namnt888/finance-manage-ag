@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { syncBatchSheet } from "../src/infrastructure/gas.mjs";
+import { createBatchExportService } from "../src/finance/batch_export.mjs";
 import { createTelegramRouter } from "../src/telegram/router.mjs";
 import { applyBatchSheetRowKeysMigration } from "../scripts/apply_batch_sheet_row_keys.mjs";
 
@@ -33,6 +34,35 @@ test("syncBatchSheet rejects invalid cycle_month without querying DB", async () 
   );
   assert.equal(res.status, "skipped");
   assert.equal(queried, false);
+});
+
+test("finalizeAutopay never reports complete when awaited batch Sheet sync throws", async () => {
+  const failures = [];
+  const service = createBatchExportService({ queryNeon: async () => [], config: {}, fetchApi: async () => ({}) });
+  const out = {
+    status: "saved",
+    cycle_month: "2026-12",
+    cycle_id: "cycle-msb",
+    cluster_key: "msb_DUE05",
+    export_bank: "MBB",
+  };
+  const observer = {
+    watch: (promise) => Promise.resolve(promise).catch(() => undefined),
+    failure: (entry) => failures.push(entry),
+  };
+  const result = await service.finalizeAutopay(
+    {},
+    { sync_sheet: true },
+    out,
+    null,
+    observer,
+    async () => { throw new Error("private SQL error"); },
+  );
+  assert.equal(result.status, "saved");
+  assert.equal(result.sheet_sync.status, "error");
+  assert.equal(result.sheet_sync_complete, false);
+  assert.equal(result.sheet_sync_error, "GAS_BATCH_SYNC_FAILED");
+  assert.equal(failures.length, 1);
 });
 
 test("batch Sheet row-key migration is additive and stores MBB B:G mapping", async () => {
