@@ -131,6 +131,8 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
   assert.equal(res.status, "ok");
   assert.equal(res.target_tab, "Batch_2026-12");
   assert.equal(res.count, 2);
+  assert.equal(res.matched_rows_count, 2);
+  assert.equal(res.filtered_rows[0].eligible_for_sheet, true);
   assert.equal(res.appended_count, 1);
   assert.equal(res.updated_count, 1);
   assert.equal(res.shifted_count, 0);
