@@ -118,8 +118,23 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/gas-sheet"
           npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" push --force
-          VERSION_OUTPUT="$(npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" version "Finance OS GAS v31 ${GITHUB_SHA}")"
-          VERSION_NUMBER="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/.*Created version \\([0-9][0-9]*\\).*/\\1/p' | tail -n 1)"
+          VERSION_OUTPUT="$(npx --yes @google/clasp@3.4.1 --json --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" create-version "Finance OS GAS v31 ${GITHUB_SHA}")"
+          VERSION_NUMBER="$(printf '%s\n' "$VERSION_OUTPUT" | node -e '
+            let input = "";
+            process.stdin.on("data", (chunk) => input += chunk);
+            process.stdin.on("end", () => {
+              const matches = input.match(/\{[\s\S]*?\}/g) || [];
+              for (let index = matches.length - 1; index >= 0; index--) {
+                try {
+                  const value = JSON.parse(matches[index]);
+                  if (Number.isInteger(Number(value.versionNumber))) {
+                    process.stdout.write(String(value.versionNumber));
+                    return;
+                  }
+                } catch {}
+              }
+            });
+          ')"
           if [[ -z "$VERSION_NUMBER" ]]; then
             echo "::error::Could not parse Apps Script version from clasp output."
             exit 1
@@ -153,6 +168,13 @@ jobs:
               features: payload.features
             }));
           '
+
+      - name: Remove temporary OAuth files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$HOME/.clasprc.json"
+          rm -rf "$RUNNER_TEMP/gas-sheet"
 
       - name: Summarize deployment
         if: always()
