@@ -173,15 +173,35 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
   async function finalizeAutopay(env, args, out, ctx, observer, syncBatchSheet) {
     const bank = String(args?.export_bank || args?.batch_bank || out?.export_bank || "").trim().toUpperCase();
     if (bank && typeof syncBatchSheet === "function") {
-      const sheetSync = observer.watch(syncBatchSheet(env, out.cycle_month, {
+      const sheetSync = syncBatchSheet(env, out.cycle_month, {
         bank, cycle_id: out.cycle_id, cluster_key: out.cluster_key,
-      }), { route: "mcp", operation: "batch_sheet_sync", phase: "post_commit" });
+      });
       if (args.sync_sheet !== false) {
-        out.sheet_sync = await sheetSync;
-        out.sheet_sync_complete = true;
+        try {
+          out.sheet_sync = await sheetSync;
+          out.sheet_sync_complete = out.sheet_sync?.status === "ok";
+          if (!out.sheet_sync_complete) {
+            out.sheet_sync_error = out.sheet_sync?.error || out.sheet_sync?.reason || "BATCH_SHEET_SYNC_INCOMPLETE";
+          }
+        } catch (error) {
+          observer.failure({
+            route: "mcp",
+            operation: "batch_sheet_sync",
+            phase: "post_commit",
+            error,
+            startedAt: performance.now(),
+          });
+          out.sheet_sync = { status: "error", error: "GAS_BATCH_SYNC_FAILED" };
+          out.sheet_sync_complete = false;
+          out.sheet_sync_error = "GAS_BATCH_SYNC_FAILED";
+        }
       } else if (ctx?.waitUntil) {
         out.sheet_sync = { status: "queued", bank, cycle_id: out.cycle_id };
-        ctx.waitUntil(sheetSync);
+        ctx.waitUntil(observer.watch(sheetSync, {
+          route: "mcp",
+          operation: "batch_sheet_sync",
+          phase: "post_commit",
+        }));
       }
     }
     scheduleAutopayExport(env, args, out, ctx, observer);
