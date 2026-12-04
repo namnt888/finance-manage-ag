@@ -21,6 +21,7 @@ on:
         default: roundtrip
         options:
           - health
+          - inspect
           - sync
           - purge
           - roundtrip
