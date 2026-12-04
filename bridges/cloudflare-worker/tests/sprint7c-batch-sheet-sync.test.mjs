@@ -457,6 +457,21 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   assert.equal(JSON.parse(removed.text).removed, 1);
   assert.equal(grid[2][2], "060389191959");
   assert.equal(grid[3].filter(Boolean).length, 0);
+  const purged = context.handleBankTemplateBatchSync(
+    ss,
+    {
+      cycle_month: "2026-12",
+      remove_records: [sacombank],
+      replace_scope: { cycle_month: "2026-12" },
+      idempotency_key: "batch-sheet:2026-12:roundtrip:MBB",
+    },
+    [],
+    profile,
+    columns,
+  );
+  assert.equal(JSON.parse(purged.text).removed, 1);
+  assert.equal(JSON.parse(purged.text).idempotency_key, "batch-sheet:2026-12:roundtrip:MBB");
+  assert.equal(grid.slice(2).flat().filter(Boolean).length, 0, "roundtrip purge must leave no data rows");
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);
 });
