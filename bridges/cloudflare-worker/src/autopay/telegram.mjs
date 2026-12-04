@@ -115,6 +115,22 @@ export function formatPreConditionMessage(cluster) {
 
 export function format17hConfirmMessage(cluster) {
   const cardLines = formatCardLines(cluster.cards, { useDbFallback: false });
+  if (Number(cluster.total_amount) === 0) {
+    return {
+      text: [
+        `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
+        ...cardLines,
+        `──────────────`,
+        `ℹ️ Tổng Batch: *0 ₫*. Hãy kiểm tra sao kê trong ứng dụng ngân hàng.`,
+        `Nếu xác nhận không nợ kỳ này, bấm nút bên dưới; không tạo giao dịch Repay.`,
+      ].join("\n"),
+      replyMarkup: {
+        inline_keyboard: [[
+          { text: "⚪ Đã kiểm tra app — kỳ này không nợ", callback_data: `autopay_zero17_skip:${cluster.cycle_id}` },
+        ]],
+      },
+    };
+  }
   const text = [
     `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
     `Ngân hàng đã quét auto-debit xong tất cả các thẻ chưa?`,
@@ -199,13 +215,13 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
   const text = [
     `💳 *Auto-Pay Dashboard — ${displayLabel}*`,
     `────────────────────`,
-    `📊 Tổng: *${clusters.length} cụm thẻ sắp tới hạn*`,
-    `• ⏳ Batch chờ xử lý: *${activeMissing + counts.ready}* | ⚠️ Thiếu tiền: *${shortageCount}*`,
+    `📊 Tổng: *${clusters.length} cụm thẻ${navScope === "UPCOMING" ? " sắp tới hạn" : " trong kỳ"}*`,
+    `• ⏳ Batch cần nhập/đã nhập: *${activeMissing + counts.ready}* | ⚠️ Thiếu tiền: *${shortageCount}*`,
     `• ✅ Đã paid: *${counts.done}* cụm (*${fmtVnd(paidAmount)}*) | 🗄️ Cũ/gỡ: *${oldCount}*`,
     `• ⏳ Chờ confirmed paid: *${pendingConfirmation.length}* thẻ`,
     ...(unverified.length ? [`• ⚠️ Income chưa xác minh: *${unverified.length}* thẻ`] : []),
     `• Đủ tiền chờ 17h: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | Archived: *${counts.archived}*`,
-    `💰 Tổng Batch chờ trả: *${fmtVnd(totalPendingAmt)}*`,
+    `💰 Tổng chưa xác nhận paid: *${fmtVnd(totalPendingAmt)}*`,
     ...(paidRows.length ? [
       `✅ Đã paid: ${paidRows.map((row) => `${row.cluster_name} (${fmtVnd(row.cards.filter((card) => ["paid", "manual_paid"].includes(card.item_status)).reduce((sum, card) => sum + Number(card.statement_amount || 0), 0))})`).join("; ")}`,
     ] : []),
@@ -228,12 +244,12 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
       const shortName = cl.cluster_name.replace(/^Cụm \d+ thẻ /i, "").slice(0, 14);
       row.push({
         text: `${icon} ${dm}•${shortName}`,
-        callback_data: `autopay_view:${navScope}:${i + offset}`,
+        callback_data: `autopay_view:${navScope}:${options.clusterIndices?.[i + offset] ?? i + offset}`,
       });
     }
     if (row.length) rows.push(row);
   }
-  if (counts.missing > 0) {
+  if (counts.missing > 0 && !options.filtered) {
     rows.push([{ text: `➕ Nhập Batch nhanh (${counts.missing} cụm chưa nhập)`, callback_data: `autopay_wiz_next:${navScope}` }]);
   }
   return { text, replyMarkup: { inline_keyboard: rows } };
@@ -572,8 +588,16 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
       return;
     }
 
-    if (action === "autopay_skip") {
-      await cycles.markSkippedZero(env, cycleId);
+    if (action === "autopay_skip" || action === "autopay_zero17_skip") {
+      if (action === "autopay_zero17_skip") {
+        const skipped = await cycles.markSkippedZeroIfEmpty(env, cycleId);
+        if (!skipped) {
+          await editTgText(env, chatId, msgId, "⚠️ Batch đã thay đổi hoặc không còn hợp lệ. Hãy mở lại /autopay để kiểm tra.");
+          return;
+        }
+      } else {
+        await cycles.markSkippedZero(env, cycleId);
+      }
       if (loadTgSession && saveTgSession) {
         const session = await loadTgSession(env, chatId);
         if (session?.pending_action?.type === "autopay_input") {
@@ -745,7 +769,10 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
       return formatClusterDetailCard(cluster, { missingCycleIndex, navScope: cycleMonth || "UPCOMING" });
     }
     const label = exportBank ? `${discovered.displayLabel} • Batch ${exportBank}` : discovered.displayLabel;
-    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING", { staleRows });
+    const clusterIndices = clusters.map((cluster) => discovered.clusters.indexOf(cluster));
+    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING", {
+      staleRows, clusterIndices, filtered: Boolean(exportBank || f),
+    });
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {

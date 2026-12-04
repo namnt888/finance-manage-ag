@@ -506,6 +506,16 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     }]);
   }
 
+  async function markSkippedZeroIfEmpty(env, cycleId) {
+    await assertPrimaryWritable(env);
+    const rows = await queryPrimary(env,
+      `UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now')
+       WHERE id = $1 AND status IN ('batch_ready', 'funded_ready', 'skipped_zero') AND total_amount = 0
+         AND NOT EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0)
+       RETURNING id`, [cycleId]);
+    return rows.length > 0;
+  }
+
   /** Records the last reminder stage (T-10, T-1_08H, T-0_08H, T-0_17H) after its Telegram message was sent. */
   async function recordNotifiedStage(env, cycleId, stageTag) {
     const statement = NOTIFIED_STAGE_STATEMENTS[stageTag]?.(cycleId) ?? {
@@ -518,6 +528,6 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
   return {
     ensureAutopayTables, ensureCycleRow, handleGetCycles, handleUpsertBatch,
     getCycleRows, previewSettlement, settleItems,
-    markFunded, markSkippedZero, recordNotifiedStage,
+    markFunded, markSkippedZero, markSkippedZeroIfEmpty, recordNotifiedStage,
   };
 }

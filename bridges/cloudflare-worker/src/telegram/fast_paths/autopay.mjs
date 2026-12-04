@@ -6,16 +6,11 @@
  */
 export function createAutopayFastPath({ AUTOPAY_CYCLE, getVnDateParts, sendTgText }) {
   return async function autopayFastPath(env, chatId, cmd, arg, t0, { requireClusterMatch = false } = {}) {
-    if (cmd === "autopay") {
-      const cycleMonth = /^\d{4}-\d{2}$/.test(arg) ? arg : undefined;
-      const overview = await AUTOPAY_CYCLE.formatAutopayOverviewCard(env, cycleMonth);
-      await sendTgText(env, chatId, `${overview.text}\n\n_⚡ Fast-Path (0 token • ${Date.now() - t0}ms)_`, overview.replyMarkup);
-      return;
-    }
-    if (cmd === "batch") {
+    if (cmd === "autopay" || cmd === "batch") {
       const batchArg = String(arg || "").trim();
       const cycleMonth = batchArg.match(/(?:^|\s)(\d{4}-\d{2})(?:\s|$)/)?.[1] || null;
-      const exportBank = batchArg.match(new RegExp(`(?:^|\\s)${cycleMonth || ""}\\s+(MBB|VIB)(?:\\s|$)`, "i"))?.[1]?.toUpperCase()
+      const exportBank = batchArg.match(/^(MBB|VIB)$/i)?.[1]?.toUpperCase()
+        || (cycleMonth && batchArg.match(new RegExp(`(?:^|\\s)${cycleMonth}\\s+(MBB|VIB)(?:\\s|$)`, "i"))?.[1]?.toUpperCase())
         || batchArg.match(/^(MBB|VIB)\s+\d{4}-\d{2}(?:\s|$)/i)?.[1]?.toUpperCase()
         || null;
       let remainingArg = batchArg
@@ -34,7 +29,7 @@ export function createAutopayFastPath({ AUTOPAY_CYCLE, getVnDateParts, sendTgTex
       await sendTgText(
         env,
         chatId,
-        `${overview.text}\n\n_⚡ Auto-Pay Batch Fast-Path (0 token • ${Date.now() - t0}ms)_`,
+        `${overview.text}\n\n_⚡ ${cmd === "batch" ? "Auto-Pay Batch " : ""}Fast-Path (0 token • ${Date.now() - t0}ms)_`,
         overview.replyMarkup,
       );
       return;

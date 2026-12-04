@@ -286,6 +286,38 @@ test("Auto-Pay batch persists its selected export bank for month dashboards", as
   assert.match(overview.text, /495\.000/);
 });
 
+test("17h zero batch asks for app verification and skips without ledger writes; stale button cannot skip a changed batch", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 0, confirm: true,
+  });
+  const before = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  await f.tools.runAutopayCron(f.env, { stage: "17h", now: at("2026-12-15T17:00:00+07:00") });
+  const reminder = f.telegram.find((message) => message.text.includes("VCB Visa Signature"));
+  assert.match(reminder.text, /kiểm tra sao kê trong ứng dụng ngân hàng/i);
+  assert.match(reminder.text, /không tạo giao dịch Repay/i);
+  const buttons = reminder.replyMarkup.inline_keyboard.flat();
+  assert.deepEqual(buttons.map((button) => button.callback_data), [`autopay_zero17_skip:${saved.cycle_id}`]);
+  const args = { chatId: CHAT, msgId: 99, data: buttons[0].callback_data, ...f.session };
+  await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 250000, confirm: true,
+  });
+  await f.tools.handleAutopayCallback(f.env, args);
+  assert.match(f.telegram.at(-1).text, /Batch đã thay đổi/);
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(saved.cycle_id).status, "batch_ready");
+  await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 0, confirm: true,
+  });
+  await f.tools.handleAutopayCallback(f.env, args);
+  await f.tools.handleAutopayCallback(f.env, args);
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_cycles WHERE id=?").get(saved.cycle_id).status, "skipped_zero");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, before);
+  f.telegram.length = 0;
+  await f.tools.runAutopayCron(f.env, { stage: "17h", now: at("2026-12-15T17:00:00+07:00") });
+  assert.ok(!f.telegram.some((message) => message.text.includes("VCB Visa Signature")));
+  f.db.close();
+});
+
 test("Auto-Pay does not infer confirmed payment from unclassified income or persist it during cron", async () => {
   const f = setup();
   const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {

@@ -15,6 +15,8 @@ triggers:
 > 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../salary-flow/SKILL.md)
 > 🔗 **Credit Pay đã rải:** [autopay-settlement-stage/SKILL.md](../autopay-settlement-stage/SKILL.md) — income đã ghi không tự chứng minh paid; xác nhận theo UUID với preview/approval.
 
+Telegram `/autopay 2026-12 MBB` lọc theo kỳ và ngân hàng xuất batch; `/autopay` không tham số hiển thị kỳ sắp tới. Dashboard chỉ tính đã paid khi có bằng chứng xác nhận; income cũ `none` cần đối soát, không tự backfill.
+
 ---
 
 ## 1. Tổng Quan Kiến Trúc & 3 Giai Đoạn Vận Hành
@@ -34,6 +36,7 @@ Hệ thống quản lý thanh toán dư nợ thẻ tín dụng theo **từng C�
      - **`✅ Đã đủ tiền ở TK thanh toán`** → chuyển `status = 'funded_ready'`, tạm dừng nhắc buổi sáng, chờ tới `17:00 chiều` ngày `T - 0`.
      - **`⚪ Kỳ này không nợ (0đ)`** → chuyển `status = 'skipped_zero'`, **tắt luôn tin nhắn 17:00 chiều**.
 3. **Bước Xác Nhận Auto-Pay & Sinh Giao Dịch Repay (`T - 0` lúc `17:00 chiều`):**
+   - Nếu tổng Batch là `0 ₫`, bot yêu cầu kiểm tra sao kê trong app và đưa nút xác nhận không nợ; không đề xuất tạo Repay. Nút Skip chỉ hoạt động khi batch vẫn bằng 0.
    - Khi các thẻ đã được ngân hàng quét auto-debit xong, lúc `17:00 chiều` ngày đến hạn, bot gửi tin nhắn hỏi xác nhận tạo luồng giao dịch.
    - Nút **`✅ Đã trả xong — Tạo luồng Txn Repay`** chỉ mở bản xem trước, không ghi sổ.
    - Sau khi kiểm tra tài khoản nguồn, từng thẻ và số tiền, bấm **`✅ Xác nhận ghi sổ`** trong 5 phút:
