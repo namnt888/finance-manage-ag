@@ -33,6 +33,36 @@ Không cần Google Drive API chỉ để sửa row. `DELETE/UPDATE` ở Sheet �
    `GAS_BATCH_SYNC_VERSION_UNSUPPORTED` và **không POST ghi Sheet**.
 5. Chạy `Finance OS — Batch Sheet Sync E2E` với `phase=roundtrip` để sync rồi xóa đúng scope test.
 
+## Tự deploy qua GitHub Actions
+
+Workflow [`.github/workflows/deploy-gas-sheet.yml`](../../.github/workflows/deploy-gas-sheet.yml)
+tự push `Code.js` và redeploy đúng Deployment ID cũ khi `main` thay đổi Apps Script. Cần cấu hình:
+
+| GitHub setting | Loại | Nội dung |
+|---|---|---|
+| `CLASP_CREDENTIALS_JSON` | Secret | toàn bộ JSON file `~/.clasprc.json` sau `npx @google/clasp@2.5.0 login` |
+| `GAS_MBB_SCRIPT_ID` | Variable/Secret | Script ID của project Apps Script MBB |
+| `GAS_MBB_DEPLOYMENT_ID` | Variable/Secret | Deployment ID trong URL `/macros/s/<id>/exec` |
+| `GAS_VIB_SCRIPT_ID` | Variable/Secret | Script ID VIB (chỉ cần khi deploy VIB) |
+| `GAS_VIB_DEPLOYMENT_ID` | Variable/Secret | Deployment ID VIB (chỉ cần khi deploy VIB) |
+
+Script ID lấy trong Apps Script: Project Settings → Script ID. Deployment ID lấy trong Manage
+deployments hoặc từ URL Web App hiện tại. Không dùng `sheet_url` để suy ra Script ID.
+
+Workflow chỉ cập nhật deployment đã tồn tại (`--deploymentId`), nên URL trong Turso
+`deploy_configs.sheet_url` không đổi. Sau deploy nó GET Web App và fail nếu version không phải `31`
+hoặc thiếu feature `BATCH_SYNC`.
+
+### Lấy credential một lần
+
+```bash
+npx @google/clasp@2.5.0 login
+cat ~/.clasprc.json
+```
+
+Đặt toàn bộ JSON vào GitHub Actions secret `CLASP_CREDENTIALS_JSON`. Không commit file này và không
+in nội dung trong log. Khi OAuth token hết hạn, chạy lại `clasp login` và cập nhật đúng secret.
+
 ## Gemini re-sync sau khi roundtrip purge
 
 ```text
