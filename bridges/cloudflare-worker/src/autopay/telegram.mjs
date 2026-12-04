@@ -115,6 +115,22 @@ export function formatPreConditionMessage(cluster) {
 
 export function format17hConfirmMessage(cluster) {
   const cardLines = formatCardLines(cluster.cards, { useDbFallback: false });
+  if (Number(cluster.total_amount) === 0) {
+    return {
+      text: [
+        `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
+        ...cardLines,
+        `──────────────`,
+        `ℹ️ Tổng Batch: *0 ₫*. Hãy kiểm tra sao kê trong ứng dụng ngân hàng.`,
+        `Nếu xác nhận không nợ kỳ này, bấm nút bên dưới; không tạo giao dịch Repay.`,
+      ].join("\n"),
+      replyMarkup: {
+        inline_keyboard: [[
+          { text: "⚪ Đã kiểm tra app — kỳ này không nợ", callback_data: `autopay_zero17_skip:${cluster.cycle_id}` },
+        ]],
+      },
+    };
+  }
   const text = [
     `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
     `Ngân hàng đã quét auto-debit xong tất cả các thẻ chưa?`,
@@ -572,8 +588,16 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
       return;
     }
 
-    if (action === "autopay_skip") {
-      await cycles.markSkippedZero(env, cycleId);
+    if (action === "autopay_skip" || action === "autopay_zero17_skip") {
+      if (action === "autopay_zero17_skip") {
+        const skipped = await cycles.markSkippedZeroIfEmpty(env, cycleId);
+        if (!skipped) {
+          await editTgText(env, chatId, msgId, "⚠️ Batch đã thay đổi hoặc không còn hợp lệ. Hãy mở lại /autopay để kiểm tra.");
+          return;
+        }
+      } else {
+        await cycles.markSkippedZero(env, cycleId);
+      }
       if (loadTgSession && saveTgSession) {
         const session = await loadTgSession(env, chatId);
         if (session?.pending_action?.type === "autopay_input") {
