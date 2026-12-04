@@ -117,9 +117,54 @@ try {
         JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
         WHERE c.cycle_month = $2${mappingCycleClause}
       )`, [bank, cycleMonth, ...params.slice(1)]);
+    const fullJoinRows = await queryPrimary(env, `
+      WITH latest_destination AS (
+        SELECT bi.target_account_id, bi.cleared_account_id,
+               ROW_NUMBER() OVER (PARTITION BY bi.target_account_id ORDER BY bi.created_at DESC, bi.id DESC) AS rn
+        FROM public.batch_items bi
+        WHERE bi.target_account_id IS NOT NULL
+      )
+      SELECT c.id AS cycle_id, c.cluster_key, c.cycle_month, c.status AS cycle_status,
+             i.id AS item_id, i.card_account_id, card.name AS card_name,
+             i.statement_amount AS amount, i.status AS item_status,
+             COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
+             COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''),
+                      NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
+             COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '') AS bank_code,
+             COALESCE(export_map.display_name, bm.mbb_name, bm.short_name,
+                      COALESCE(dest.bank_receive, card.bank_receive, '')) AS mapped_bank_name
+      FROM public.card_autopay_items i
+      JOIN public.card_autopay_cycles c ON c.id = i.cycle_id
+      JOIN public.accounts card ON card.id = i.card_account_id
+      LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
+      LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
+      LEFT JOIN public.bank_mappings bm ON
+        (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
+          AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+            OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
+            OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
+        OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
+          AND NULLIF(TRIM(bm.short_name), '') IS NOT NULL
+          AND (LOWER(card.name) = LOWER(bm.short_name)
+            OR LOWER(card.name) LIKE LOWER(bm.short_name) || ' %'))
+      LEFT JOIN public.batch_export_bank_mappings export_map
+        ON export_map.export_bank_type = $4
+       AND (export_map.bank_code = bm.bank_code
+         OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '')))
+      WHERE c.cycle_month = $1${cycleClause}
+      ORDER BY card.name`, [cycleMonth, ...params.slice(1), bank]);
     outputs.push({
       phase: "inspect",
-      result: { status: "ok", cycles, items, exact_base: exactBase, destinations: destinationRows, mappings: mappingRows, profiles: profileRows },
+      result: {
+        status: "ok",
+        cycles,
+        items,
+        exact_base: exactBase,
+        destinations: destinationRows,
+        mappings: mappingRows,
+        full_join_rows: fullJoinRows,
+        profiles: profileRows,
+      },
     });
   }
   if (phase === "health") {
