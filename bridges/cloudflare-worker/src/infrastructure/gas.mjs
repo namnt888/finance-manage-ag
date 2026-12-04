@@ -488,6 +488,24 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     records = [];
     removeRecords = mappedRows;
   }
+  const filteredRows = mappedRows.map((row) => ({
+    cycle_id: row.cycle_id,
+    cluster_key: row.cluster_key,
+    card_account_id: row.card_account_id,
+    card_name: row.card_name,
+    amount: row.amount,
+    paid_in_month: row.paid_in_month,
+    item_status: row.item_status,
+    eligible_for_sheet: records.some((candidate) =>
+      candidate.cycle_id === row.cycle_id && candidate.card_account_id === row.card_account_id),
+    remove_reason: row.amount <= 0
+      ? "zero_amount"
+      : row.item_status !== "pending"
+        ? `item_status_${row.item_status || "unknown"}`
+        : row.paid_in_month >= row.amount
+          ? "already_paid_in_month"
+          : null,
+  }));
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
   const incomplete = records.flatMap((row) => {
     const missing = ["receiver_name", "account_number", "mapped_bank_name"].filter((field) => !String(row[field] || "").trim());
@@ -575,6 +593,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cycle_month: month,
       target_tab: targetTab,
       count: Number.isSafeInteger(gasJson.count) ? gasJson.count : records.length,
+      matched_rows_count: mappedRows.length,
+      filtered_rows: filteredRows,
       removed_count: Number.isSafeInteger(gasJson.removed) ? gasJson.removed : removeRecords.length,
       appended_count: Number.isSafeInteger(gasJson.appended) ? gasJson.appended : 0,
       app_script_version: gasVersion || null,
