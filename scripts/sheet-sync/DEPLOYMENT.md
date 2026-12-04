@@ -1,0 +1,120 @@
+# Batch Sheet / Apps Script Deployment
+
+## Hiện trạng transport
+
+- Worker không gọi Google Sheets REST API và không dùng Drive OAuth client.
+- Worker gọi Apps Script Web App bằng HTTPS `POST` tới `deploy_configs(type='batch_sync').sheet_url`.
+- Apps Script chạy bound vào spreadsheet và dùng `SpreadsheetApp.getActiveSpreadsheet()`.
+- `spreadsheet_url` chỉ là metadata/link trả về trong MCP response, không phải endpoint ghi.
+
+## Quyền cần kiểm tra trong Apps Script
+
+Deployment hiện phải chạy **Execute as: Me (owner/deploy account)** và tài khoản đó phải có quyền
+**Editor** trên spreadsheet MBB/VIB. `Who has access` phải cho Worker truy cập URL; khuyến nghị dùng
+URL deployment duy nhất được giữ trong DB, không hardcode.
+
+Repo không chứa `appsscript.json`, deployment ID, hoặc OAuth scopes runtime, nên không thể tự suy luận
+`Execute as / Who has access` từ source. Kiểm tra trong Apps Script:
+
+1. Deploy → Manage deployments → Web app.
+2. Execute as = tài khoản owner có quyền Editor trên Sheet.
+3. Who has access = cách gọi từ Cloudflare Worker được phép (thường là `Anyone`).
+4. Sau deploy, gọi GET URL và xác minh `version >= 31`.
+
+Không cần Google Drive API chỉ để sửa row. `DELETE/UPDATE` ở Sheet được thực hiện bằng
+`SpreadsheetApp.Range.setValues` và `Sheet.deleteRow`; quyền Editor của bound script là đủ.
+
+## Nâng cấp v31
+
+1. Copy `scripts/sheet-sync/Code.js` vào project `batch-sync-mbb` / project dùng cho batch Sheet.
+2. Deploy web app version mới, giữ nguyên URL trong `deploy_configs(type='batch_sync')`.
+3. Chạy migration `19_add_batch_sheet_row_keys.sql` / `apply_batch_sheet_row_keys.mjs`.
+4. Deploy Worker. Worker kiểm tra GET `version`; nếu deployed GAS `< 31`, trả
+   `GAS_BATCH_SYNC_VERSION_UNSUPPORTED` và **không POST ghi Sheet**.
+5. Chạy `Finance OS — Batch Sheet Sync E2E` với `phase=roundtrip` để sync rồi xóa đúng scope test.
+
+## Tự deploy qua GitHub Actions
+
+Workflow [`.github/workflows/deploy-gas-sheet.yml`](../../.github/workflows/deploy-gas-sheet.yml)
+tự push `Code.js` và redeploy đúng Deployment ID cũ khi `main` thay đổi Apps Script. Cần cấu hình:
+
+| GitHub setting | Loại | Nội dung |
+|---|---|---|
+| `CLASP_CREDENTIALS_JSON` | Secret | toàn bộ JSON file `~/.clasprc.json` sau `npx @google/clasp@3.4.1 login --creds client_secret...json` |
+| `GAS_MBB_SCRIPT_ID` | Variable/Secret | Script ID của project Apps Script MBB |
+| `GAS_MBB_DEPLOYMENT_ID` | Variable/Secret | Deployment ID trong URL `/macros/s/<id>/exec` |
+| `GAS_VIB_SCRIPT_ID` | Variable/Secret | Script ID VIB (chỉ cần khi deploy VIB) |
+| `GAS_VIB_DEPLOYMENT_ID` | Variable/Secret | Deployment ID VIB (chỉ cần khi deploy VIB) |
+
+Script ID lấy trong Apps Script: Project Settings → Script ID. Deployment ID lấy trong Manage
+deployments hoặc từ URL Web App hiện tại. Không dùng `sheet_url` để suy ra Script ID.
+
+Workflow chỉ cập nhật deployment đã tồn tại (`--deploymentId`), nên URL trong Turso
+`deploy_configs.sheet_url` không đổi. Sau deploy nó GET Web App và fail nếu version không phải `31`
+hoặc thiếu feature `BATCH_SYNC`.
+
+### Lấy credential một lần
+
+Trước tiên tạo OAuth client riêng:
+
+1. Google Cloud Console → chọn/tạo project cho Apps Script.
+2. Bật **Google Apps Script API**.
+3. OAuth consent screen → cấu hình app; nếu đang Testing thì thêm đúng email Google vào Test users.
+4. Credentials → Create credentials → OAuth client ID → **Desktop app**.
+5. Download JSON, đặt tên cục bộ `client_secret.json` (file này đã được gitignore).
+
+Trong Codespace:
+
+```bash
+npx @google/clasp@3.4.1 login --no-localhost --creds client_secret.json
+```
+
+Trình duyệt sẽ mở URL OAuth. Sau khi consent, browser redirect sang
+`http://localhost:8888/...` và có thể báo không kết nối được — đây là bình thường trên Codespace.
+Copy **toàn bộ URL trên thanh địa chỉ của browser** và paste lại terminal khi clasp hỏi. Clasp chỉ
+cần parse `code` và `state`; không cần trang localhost mở thành công.
+
+Nếu link Google vẫn báo `Error 400: invalid_request`, kiểm tra:
+
+- đang dùng `--creds client_secret.json`, không dùng OAuth client mặc định;
+- JSON có key `installed` và client type là Desktop app;
+- OAuth consent screen đã thêm email đang login;
+- Google Apps Script API đã bật;
+- không dùng Web application client (Web client sẽ yêu cầu redirect URI khác).
+
+Sau login:
+
+```bash
+cat ~/.clasprc.json
+```
+
+`clasp 3.x` lưu token hiện đại trong `tokens.default`; workflow chấp nhận cả format này lẫn format
+legacy. Đặt **toàn bộ nội dung JSON** vào:
+
+1. GitHub repo → Settings → Secrets and variables → Actions.
+2. New repository secret.
+3. Name: `CLASP_CREDENTIALS_JSON`.
+4. Secret: paste nguyên JSON trong `~/.clasprc.json`.
+
+Online GitHub Codespace/Workspace vẫn cần một lần đăng nhập trình duyệt vì GitHub không cấp Apps Script
+OAuth token cho repository. Có thể xóa cả OAuth client JSON và token sau khi đã lưu secret:
+
+```bash
+rm client_secret.json
+rm ~/.clasprc.json
+```
+
+Không commit file này và không paste giá trị vào Issue/PR/chat. Khi OAuth token hết hạn, chạy lại
+`clasp login --no-localhost --creds client_secret.json` và cập nhật đúng secret. Repo đã ignore `.clasprc.json`, `.clasp.json`, `creds.json`
+và `client_secret*.json`; `.clasp.json` trong Actions được tạo ở temporary runner, không commit.
+
+## Gemini re-sync sau khi roundtrip purge
+
+```text
+Đồng bộ lại batch MBB kỳ 2026-12 vào Google Sheet eMB_BulkPayment.
+Gọi get_card_autopay_cycles, sau đó gọi upsert_card_autopay_batch cho từng cluster_key
+với items/statement_amount hiện tại, export_bank="MBB", sync_sheet=true.
+Preview trước; confirm sau khi tôi duyệt. Trả đủ cycle_id, cluster_key, count,
+updated/appended/removed/shifted, total_amount, sheet_sync_complete.
+Không xóa/recreate toàn bảng; phải update-in-place theo cycle_id:card_account_id.
+```

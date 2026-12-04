@@ -374,7 +374,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     const profileRows = await queryPrimary(
       env,
       `SELECT p.bank_type, p.profile_version, p.template_path, p.template_sha256, p.columns_json, p.note_template,
-              sp.sheet_name, sp.data_start_row
+             sp.sheet_name, sp.data_start_row, sp.columns_json AS sheet_columns_json
        FROM public.batch_export_profiles p
        JOIN public.batch_export_sheet_profiles sp ON sp.bank_type = p.bank_type
        WHERE p.bank_type = $1 AND p.is_active = TRUE
@@ -396,6 +396,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        WHERE bi.target_account_id IS NOT NULL
      )
      SELECT
+       c.id AS cycle_id,
+       c.cluster_key,
+       c.cycle_month,
        c.cluster_name,
        c.status AS cycle_status,
        c.payment_due_day,
@@ -405,6 +408,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''), NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
        COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '') AS bank_code,
        COALESCE(export_map.display_name, bm.mbb_name, bm.short_name, COALESCE(dest.bank_receive, card.bank_receive, '')) AS mapped_bank_name,
+       i.id AS item_id,
+       i.card_account_id,
        i.statement_amount AS amount,
        i.status AS item_status,
        COALESCE((SELECT SUM(t.amount)
@@ -433,7 +438,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '')))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
-       AND i.statement_amount > 0${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
+       ${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
@@ -445,6 +450,11 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       ? "PAID"
       : (cycleStatus === "funded_ready" ? "FUNDED" : (itemStatus === "skipped" ? "SKIPPED" : "PENDING"));
     return {
+      cycle_id: r.cycle_id || "",
+      cluster_key: r.cluster_key || "",
+      cycle_month: r.cycle_month || month,
+      item_id: r.item_id || "",
+      card_account_id: r.card_account_id || "",
       cluster_name: r.cluster_name || "",
       source_bank_name: r.source_bank_name || "",
       card_name: r.card_name || "",
@@ -465,14 +475,19 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       paid_in_month: Math.round(Number(r.paid_in_month || 0)),
       item_status: String(r.item_status || "").toLowerCase(),
       txn_uuid: r.txn_uuid || "",
+      row_key: r.cycle_id && r.card_account_id ? `${r.cycle_id}:${r.card_account_id}` : "",
     };
   });
-  const records = exportProfile
-    ? mappedRows.filter((row) => row.item_status === "pending" && row.paid_in_month < row.amount)
-    : mappedRows;
-  const removeRecords = exportProfile
-    ? mappedRows.filter((row) => row.item_status !== "pending" || row.paid_in_month >= row.amount)
-    : [];
+  let records = exportProfile
+    ? mappedRows.filter((row) => row.item_status === "pending" && row.amount > 0 && row.paid_in_month < row.amount)
+    : mappedRows.filter((row) => row.amount > 0);
+  let removeRecords = exportProfile
+    ? mappedRows.filter((row) => row.item_status !== "pending" || row.amount <= 0 || row.paid_in_month >= row.amount)
+    : mappedRows.filter((row) => row.amount <= 0);
+  if (options.purge_scope === true) {
+    records = [];
+    removeRecords = mappedRows;
+  }
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
   const incomplete = records.flatMap((row) => {
     const missing = ["receiver_name", "account_number", "mapped_bank_name"].filter((field) => !String(row[field] || "").trim());
@@ -485,6 +500,26 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   const gasTimeoutMs = gasSyncTimeoutMs(env);
 
   try {
+    const healthRes = await fetchApi(gasUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(gasTimeoutMs)])
+        : AbortSignal.timeout(gasTimeoutMs),
+    });
+    const health = await readBoundedJson(healthRes);
+    const gasVersion = Number(health?.version || 0);
+    if (healthRes.ok && gasVersion > 0 && gasVersion < 31) {
+      return {
+        status: "error",
+        error: "GAS_BATCH_SYNC_VERSION_UNSUPPORTED",
+        required_version: 31,
+        deployed_version: gasVersion,
+        cycle_month: month,
+        target_tab: targetTab,
+        spreadsheet_url: spreadsheetUrl,
+      };
+    }
     const gasRes = await fetchApi(gasUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -501,6 +536,18 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           export_profile: exportProfile,
           records,
           remove_records: removeRecords,
+          replace_scope: {
+            cycle_month: month,
+            cycle_id: options.cycle_id || null,
+            cluster_key: options.cluster_key || null,
+            export_bank: bankTag || null,
+          },
+          idempotency_key: [
+            "batch-sheet",
+            month,
+            options.cycle_id || options.cluster_key || "all",
+            bankTag || "generic",
+          ].join(":"),
         },
       }),
       redirect: "follow",
@@ -529,6 +576,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       target_tab: targetTab,
       count: Number.isSafeInteger(gasJson.count) ? gasJson.count : records.length,
       removed_count: Number.isSafeInteger(gasJson.removed) ? gasJson.removed : removeRecords.length,
+      appended_count: Number.isSafeInteger(gasJson.appended) ? gasJson.appended : 0,
+      app_script_version: gasVersion || null,
+      updated_count: Number.isSafeInteger(gasJson.updated) ? gasJson.updated : 0,
+      shifted_count: Number.isSafeInteger(gasJson.shifted) ? gasJson.shifted : 0,
       total_amount: totalAmount,
       spreadsheet_url: spreadsheetUrl,
     };

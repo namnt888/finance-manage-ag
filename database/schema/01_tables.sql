@@ -342,6 +342,7 @@ CREATE TABLE IF NOT EXISTS public.batch_export_sheet_profiles (
   bank_type TEXT PRIMARY KEY,
   sheet_name TEXT NOT NULL,
   data_start_row INTEGER NOT NULL,
+  columns_json JSONB,
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
