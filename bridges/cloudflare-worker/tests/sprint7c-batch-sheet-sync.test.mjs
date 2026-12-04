@@ -5,6 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { syncBatchSheet } from "../src/infrastructure/gas.mjs";
 import { createTelegramRouter } from "../src/telegram/router.mjs";
+import { applyBatchSheetRowKeysMigration } from "../scripts/apply_batch_sheet_row_keys.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
@@ -34,6 +35,34 @@ test("syncBatchSheet rejects invalid cycle_month without querying DB", async () 
   assert.equal(queried, false);
 });
 
+test("batch Sheet row-key migration is additive and stores MBB B:G mapping", async () => {
+  const statements = [];
+  const client = {
+    execute: async (query) => {
+      const sql = typeof query === "string" ? query : query.sql;
+      statements.push(sql);
+      if (sql.startsWith("PRAGMA")) return { rows: [{ name: "bank_type" }] };
+      return {
+        rows: [
+          { bank_type: "MBB", sheet_name: "eMB_BulkPayment", data_start_row: 3, columns_json: statements[0] ? JSON.stringify([{ col: "B", field: "index" }]) : "" },
+          { bank_type: "VIB", sheet_name: "Chuyển tiền nhanh 247", data_start_row: 5, columns_json: JSON.stringify([{ col: "A", field: "index" }]) },
+        ],
+      };
+    },
+    batch: async (items) => { statements.push(...items.map((item) => item.sql)); },
+    close: () => {},
+  };
+  const logs = [];
+  await applyBatchSheetRowKeysMigration({
+    env: { TURSO_DATABASE_URL: "libsql://fixture", TURSO_AUTH_TOKEN: "secret" },
+    clientFactory: () => client,
+    logger: { log: (message) => logs.push(message) },
+  });
+  assert.equal(statements.filter((sql) => sql.startsWith("ALTER TABLE")).length, 1);
+  assert.equal(statements.filter((sql) => sql.startsWith("UPDATE batch_export_sheet_profiles")).length, 2);
+  assert.match(logs[0], /eMB_BulkPayment/);
+});
+
 test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact total_amount", async () => {
   let postedUrl = "";
   let postedBody = null;
@@ -46,6 +75,11 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
         itemParams = params;
         return [
           {
+          cycle_id: "cycle-1",
+          cluster_key: "cluster-1",
+          cycle_month: "2026-12",
+          item_id: "item-1",
+          card_account_id: "card-1",
           cluster_name: "VCB Visa Signature",
           cycle_status: "batch_ready",
           payment_due_day: 15,
@@ -58,6 +92,11 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
           txn_uuid: "",
         },
           {
+          cycle_id: "cycle-2",
+          cluster_key: "cluster-2",
+          cycle_month: "2026-12",
+          item_id: "item-2",
+          card_account_id: "card-2",
           cluster_name: "Cụm 2 thẻ ACB",
           cycle_status: "completed",
           payment_due_day: 19,
@@ -72,9 +111,10 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
         ];
       },
       fetchApi: async (url, init) => {
+        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
         postedUrl = url;
         postedBody = JSON.parse(init.body);
-        return new Response(JSON.stringify({ success: true, status: "ok", action: "batch_sync", count: 2 }), {
+        return new Response(JSON.stringify({ success: true, status: "ok", action: "batch_sync", count: 2, appended: 1, updated: 1, removed: 0, shifted: 0 }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -91,6 +131,9 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
   assert.equal(res.status, "ok");
   assert.equal(res.target_tab, "Batch_2026-12");
   assert.equal(res.count, 2);
+  assert.equal(res.appended_count, 1);
+  assert.equal(res.updated_count, 1);
+  assert.equal(res.shifted_count, 0);
   assert.equal(res.total_amount, 19900258);
   assert.equal(res.spreadsheet_url, "https://docs.google.com/spreadsheets/d/test-batch");
   assert.equal(postedUrl, "https://script.google.com/macros/s/test-batch/exec");
@@ -98,6 +141,10 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
   assert.equal(postedBody.record.target_sheet_tab, "Batch_2026-12");
   assert.equal(postedBody.record.records.length, 2);
   assert.equal(postedBody.record.records[0].status, "PENDING");
+  assert.equal(postedBody.record.records[0].cycle_id, "cycle-1");
+  assert.equal(postedBody.record.records[0].cluster_key, "cluster-1");
+  assert.equal(postedBody.record.records[0].card_account_id, "card-1");
+  assert.equal(postedBody.record.records[0].row_key, "cycle-1:card-1");
   assert.equal(postedBody.record.records[1].status, "PAID");
   assert.equal(postedBody.record.records[1].txn_uuid, "uuid-paid-01");
   assert.match(itemQuery, /c\.id = \$2/);
@@ -125,6 +172,14 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             note_template: "{card_name} {phase} {month_label} by {bank_label}",
             sheet_name: "Chuyển tiền nhanh 247",
             data_start_row: 5,
+            sheet_columns_json: JSON.stringify([
+              { col: "A", field: "index" },
+              { col: "B", field: "receiver_name" },
+              { col: "C", field: "bank_number" },
+              { col: "D", field: "amount" },
+              { col: "E", field: "note" },
+              { col: "F", field: "mapped_bank_name" },
+            ]),
             columns_json: JSON.stringify([
               { field: "index", header: "STT" },
               { field: "receiver_name", header: "Tên người nhận" },
@@ -137,6 +192,11 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
         }
         return [
           {
+            cycle_id: "cycle-vib",
+            cluster_key: "vib_DUE21",
+            cycle_month: "2026-12",
+            item_id: "item-vib-pending",
+            card_account_id: "card-vib-pending",
             cluster_name: "Cụm 4 thẻ VIB",
             cycle_status: "funded_ready",
             payment_due_day: 21,
@@ -151,6 +211,11 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             txn_uuid: "",
           },
           {
+            cycle_id: "cycle-vib",
+            cluster_key: "vib_DUE21",
+            cycle_month: "2026-12",
+            item_id: "item-vib-paid",
+            card_account_id: "card-vib-paid",
             cluster_name: "Cụm 4 thẻ VIB",
             cycle_status: "completed",
             payment_due_day: 21,
@@ -168,6 +233,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
         ];
       },
       fetchApi: async (_url, init) => {
+        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
         postedBody = JSON.parse(init.body);
         return new Response(JSON.stringify({ success: true, count: 1 }), { status: 200 });
       },
@@ -182,6 +248,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(res.spreadsheet_url, "https://docs.google.com/spreadsheets/d/from-db");
   assert.equal(postedBody.record.records[0].status, "FUNDED");
   assert.equal(postedBody.record.export_profile.profile_version, 1);
+  assert.equal(JSON.parse(postedBody.record.export_profile.sheet_columns_json)[0].field, "index");
   assert.equal(postedBody.record.records[0].receiver_name, "NGUYEN THANH NAM");
   assert.equal(postedBody.record.records[0].memo, "Vib Max After 20 Dec2026 by Vib");
   assert.equal(postedBody.record.remove_records.length, 1);
@@ -193,7 +260,9 @@ test("syncBatchSheet returns error status without throwing on GAS HTTP 500", asy
   const res = await syncBatchSheet(
     {
       queryPrimary: async () => [],
-      fetchApi: async () => new Response(JSON.stringify({ error: "boom" }), { status: 500 }),
+      fetchApi: async (_url, init) => init.method === "GET"
+        ? Response.json({ status: "ok", version: 31 })
+        : new Response(JSON.stringify({ error: "boom" }), { status: 500 }),
     },
     { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/err/exec" },
     "2026-12",
@@ -201,6 +270,25 @@ test("syncBatchSheet returns error status without throwing on GAS HTTP 500", asy
   assert.equal(res.status, "error");
   assert.equal(res.error, "GAS_BATCH_SYNC_FAILED");
   assert.equal(res.http_status, 500);
+});
+
+test("syncBatchSheet fails closed before posting when deployed GAS is older than v31", async () => {
+  let postCalled = false;
+  const res = await syncBatchSheet(
+    {
+      queryPrimary: async (_env, sql) => sql.includes("batch_export_profiles") ? [] : [],
+      fetchApi: async (_url, init) => {
+        if (init.method === "POST") postCalled = true;
+        return Response.json({ status: "ok", version: 30 });
+      },
+    },
+    { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/old/exec" },
+    "2026-12",
+  );
+  assert.equal(res.status, "error");
+  assert.equal(res.error, "GAS_BATCH_SYNC_VERSION_UNSUPPORTED");
+  assert.equal(res.deployed_version, 30);
+  assert.equal(postCalled, false);
 });
 
 test("batch_sync deploy config is scoped to its explicit bank profiles", async () => {
@@ -252,22 +340,24 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js writes profile data without rebuilding headers (v30)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v31)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*30/);
+  assert.match(code, /version:\s*31/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
   assert.match(code, /clearContent\(\)/);
   const helper = code.match(/function handleBankTemplateBatchSync[\s\S]*?\n}\n\n\/\*\*/)?.[0] || "";
   assert.doesNotMatch(helper, /clearFormats\(\)|setValues\(\[headers\]\)/);
   assert.match(helper, /setNumberFormat\("@"\)/);
+  assert.match(helper, /deleteRow\(rowNumber\)/);
+  assert.match(helper, /Missing batch row key \(cycle_id\/card_account_id\)/);
   assert.match(code, /getRange\(last - take \+ 1, 1, take, 4\)/);
 });
 
 test("GAS bank template sync appends a new cycle, re-sync updates it, and preserves leading-zero account text", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  const grid = Array.from({ length: 20 }, () => Array(6).fill(""));
-  grid[2] = [1, "014704070009500", "NGUYEN THANH NAM", "Phát triển nhà TP HCM (HDB)", 5941947, "HDBank May"];
+  const grid = Array.from({ length: 20 }, () => Array(15).fill(""));
+  grid[2] = ["", 1, "014704070009500", "NGUYEN THANH NAM", "Phát triển nhà TP HCM (HDB)", 5941947, "HDBank May"];
   const textFormats = [];
   const range = (row, col, numRows, numCols) => ({
     getDisplayValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols).map(String)),
@@ -277,6 +367,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
       return range(row, col, numRows, numCols);
     },
     setNumberFormat: (format) => { textFormats.push({ row, col, format }); return range(row, col, numRows, numCols); },
+    setValue: (value) => { grid[row - 1][col - 1] = value; return range(row, col, numRows, numCols); },
     setValues: (values) => {
       values.forEach((rowValues, ri) => {
         rowValues.forEach((value, ci) => { grid[row - 1 + ri][col - 1 + ci] = value; });
@@ -287,6 +378,11 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   const sheet = {
     getMaxRows: () => 20,
     getRange: range,
+    deleteRow: (row) => {
+      grid.splice(row - 1, 1);
+      grid.push(Array(15).fill(""));
+    },
+    hideColumns: () => {},
   };
   const ss = {
     getSheetByName: (name) => name === "eMB_BulkPayment" ? sheet : null,
@@ -303,10 +399,17 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
     data_start_row: 3,
   };
   const columns = [
-    { field: "index" }, { field: "bank_number" }, { field: "receiver_name" },
-    { field: "mapped_bank_name" }, { field: "amount" }, { field: "note" },
+    { col: "A", field: "spacer" }, { col: "B", field: "index" },
+    { col: "C", field: "bank_number" }, { col: "D", field: "receiver_name" },
+    { col: "E", field: "mapped_bank_name" }, { col: "F", field: "amount" },
+    { col: "G", field: "note" },
   ];
   const sacombank = {
+    cycle_id: "cycle-2026-12-sacombank",
+    cluster_key: "sacombank_DUE02",
+    cycle_month: "2026-12",
+    card_account_id: "card-sacombank",
+    item_id: "item-sacombank",
     account_number: "060389191959",
     receiver_name: "NGUYEN THANH NAM",
     mapped_bank_name: "Sacombank (STB)",
@@ -316,17 +419,29 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   const first = context.handleBankTemplateBatchSync(ss, { cycle_month: "2026-12" }, [sacombank], profile, columns);
   assert.deepEqual(JSON.parse(first.text), {
     success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment",
-    cycle_month: "2026-12", count: 1, appended: 1, updated: 0, removed: 0, total_amount: 495000,
+    cycle_month: "2026-12", count: 1, appended: 1, updated: 0, removed: 0, shifted: 0,
+    total_amount: 495000, idempotency_key: "",
   });
-  assert.equal(grid[3][1], "060389191959");
-  assert.equal(grid[3][0], 2);
-  assert.equal(grid[2][1], "014704070009500");
-  assert.ok(textFormats.some((entry) => entry.row === 4 && entry.col === 2 && entry.format === "@"));
+  assert.equal(grid[3][2], "060389191959");
+  assert.equal(grid[3][1], 2);
+  assert.equal(grid[3][8], "cycle-2026-12-sacombank");
+  assert.equal(grid[3][13], "cycle-2026-12-sacombank:card-sacombank");
+  assert.equal(grid[2][2], "014704070009500");
+  assert.ok(textFormats.some((entry) => entry.row === 4 && entry.col === 3 && entry.format === "@"));
 
-  const second = context.handleBankTemplateBatchSync(ss, { cycle_month: "2026-12" }, [{ ...sacombank, amount: 500000 }], profile, columns);
+  const second = context.handleBankTemplateBatchSync(
+    ss,
+    { cycle_month: "2026-12", replace_scope: { cycle_month: "2026-12", cycle_id: sacombank.cycle_id } },
+    [{ ...sacombank, amount: 500000, receiver_name: "NGUYEN THANH NAM UPDATED", mapped_bank_name: "SACOMBANK UPDATED", memo: "Updated memo" }],
+    profile,
+    columns,
+  );
   assert.equal(JSON.parse(second.text).appended, 0);
   assert.equal(JSON.parse(second.text).updated, 1);
-  assert.equal(grid[3][4], 500000);
+  assert.equal(grid[3][5], 500000);
+  assert.equal(grid[3][3], "NGUYEN THANH NAM UPDATED");
+  assert.equal(grid[3][4], "SACOMBANK UPDATED");
+  assert.equal(grid[3][6], "Updated memo");
   assert.equal(grid[4].filter(Boolean).length, 0, "re-sync must not append a duplicate row");
 
   const removed = context.handleBankTemplateBatchSync(
@@ -340,7 +455,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
     columns,
   );
   assert.equal(JSON.parse(removed.text).removed, 1);
-  assert.equal(grid[2][1], "060389191959");
+  assert.equal(grid[2][2], "060389191959");
   assert.equal(grid[3].filter(Boolean).length, 0);
   assert.match(code, /action === "BATCH_SYNC"/);
   assert.match(code, /action:\s*"batch_sync"/);

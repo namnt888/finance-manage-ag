@@ -208,6 +208,7 @@ test("upsert_card_autopay_batch waits for confirmed MBB/VIB Sheet sync and retur
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     calls.push({ url: String(url), body: JSON.parse(init.body || "{}") });
+    if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
     return Response.json({ success: true, status: "ok", count: 1, action: "batch_sync" });
   });
 
@@ -228,8 +229,8 @@ test("upsert_card_autopay_batch waits for confirmed MBB/VIB Sheet sync and retur
   assert.equal(result.result.status, "saved");
   assert.equal(result.result.sheet_sync.status, "ok");
   assert.equal(result.result.sheet_sync_complete, true);
-  assert.equal(calls.filter((call) => call.url.includes("script.google.com")).length, 1);
-  assert.equal(calls.find((call) => call.url.includes("script.google.com")).body.type, "BATCH_SYNC");
+  assert.equal(calls.filter((call) => call.url.includes("script.google.com") && call.body.type === "BATCH_SYNC").length, 1);
+  assert.equal(calls.find((call) => call.url.includes("script.google.com") && call.body.type === "BATCH_SYNC").body.type, "BATCH_SYNC");
 });
 
 test("simulator slow_timeout aborts at MCP_TOOL_TIMEOUT_MS and write_guard_reject stays read-only", async () => {

@@ -68,6 +68,35 @@ columns:
 
 ---
 
+### MBB Google Sheet projection layout
+
+Google Sheet dùng cho bank batch là projection, có layout độc lập với `.xlsx` upload:
+
+```yaml
+sheet_name: eMB_BulkPayment
+data_start_row: 3
+visible_columns:
+  A: spacer
+  B: index
+  C: bank_number
+  D: receiver_name
+  E: mapped_bank_name
+  F: amount
+  G: note
+hidden_metadata_columns:
+  I: cycle_id
+  J: cluster_key
+  K: cycle_month
+  L: card_account_id
+  M: item_id
+  N: row_key
+```
+
+Cột H giữ làm khe trống giữa bảng ngân hàng và metadata. `BATCH_SYNC` update-in-place theo
+`row_key = cycle_id:card_account_id`; legacy row không có metadata được nhận diện một lần bằng
+`account_number + memo` rồi gắn metadata mới. Xóa dùng `sheet.deleteRow(...)`, chạy theo thứ tự
+giảm dần để dồn dòng bên dưới lên.
+
 ## 2. VIB (`batches/templates/vib.xlsx`)
 
 ```yaml
@@ -132,7 +161,7 @@ Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` c
 ## 4. Parity giữa Sheet, Local và Bank Upload
 
 1. Repo giữ template gốc `.xlsx`; profile Turso lưu SHA-256 và schema cột.
-2. `BATCH_SYNC` ghi đúng tab cố định của template (`eMB_BulkPayment` hoặc `Chuyển tiền nhanh 247`) từ `data_start_row`; không tạo tab, header hay format mới.
+2. `BATCH_SYNC` ghi đúng tab cố định của template (`eMB_BulkPayment` hoặc `Chuyển tiền nhanh 247`) từ `data_start_row`; không tạo tab, header hay format mới. Layout Google Sheet có thể tách khỏi profile `.xlsx` qua `batch_export_sheet_profiles.columns_json`.
 3. File upload ngân hàng được `batch_xlsx.py` clone từ template gốc; Sheet không phải nguồn file.
-4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Job fail nếu data/profile đổi hoặc beneficiary bank mapping thiếu.
+4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Payload Sheet luôn mang `cycle_id`, `cluster_key`, `cycle_month`, `card_account_id`, `item_id`, `row_key`; row hiện hữu được cập nhật đủ visible cells thay vì delete/recreate.
 5. Khi GAS URL/spreadsheet được cung cấp, chỉ cập nhật `BATCH_SHEET_GAS_URL` hoặc `deploy_configs(type='batch_sync')`; không hardcode trong code.

@@ -268,6 +268,7 @@ CREATE TABLE IF NOT EXISTS batch_export_sheet_profiles (
   bank_type TEXT PRIMARY KEY,
   sheet_name TEXT NOT NULL,
   data_start_row INTEGER NOT NULL,
+  columns_json TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
 

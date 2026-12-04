@@ -26,7 +26,8 @@ Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp 
 - Worker resolve `target_account_id`/owner rồi preview đủ 6 trường. `DIRECT_CARD_PAY` dùng thông tin thẻ nhận; `LINKED_BANK_WAIT_DEBIT` dùng account liên kết từ lịch sử batch. Không bao giờ dùng source bank làm người/STK thụ hưởng.
 - Chỉ item `amount > 0`, chưa paid mới được xuất. Profile checksum hoặc fingerprint item thay đổi giữa dispatch và export thì job fail-closed, không gửi file.
 - Google Sheet `BATCH_SYNC` với bank cụ thể dùng đúng headers/thứ tự profile; file upload ngân hàng vẫn luôn được clone 100% từ `.xlsx` template bởi `batch_xlsx.py`.
-- Sheet write dùng đúng tab cố định của template (`MBB: eMB_BulkPayment`, `VIB: Chuyển tiền nhanh 247`) và bắt đầu ở row data (`MBB: A3`, `VIB: A5`). Không tạo tab, không ghi lại header/format/summary; nếu tab không tồn tại thì báo lỗi.
+- Sheet write dùng đúng tab cố định của template (`MBB: eMB_BulkPayment`, `VIB: Chuyển tiền nhanh 247`). Layout Sheet MBB hiện tại là `A blank, B STT, C STK, D receiver, E bank, F amount, G note`, data từ row 3; VIB vẫn bắt đầu `A5`. Không tạo tab, không ghi lại header/format/summary; nếu tab không tồn tại thì báo lỗi.
+- Mỗi row được định danh bằng `cycle_id:card_account_id` và mang metadata ẩn `cycle_id`, `cluster_key`, `cycle_month`, `card_account_id`, `item_id`, `row_key`. Khi amount/receiver/bank/note thay đổi thì update đủ cell; row không còn hợp lệ dùng `deleteRow` thật và dồn dòng lên.
 - Mỗi sync query đúng một `cycle_month`, nhưng GAS **upsert/append** vào tab template theo key `(account_number, note)`: kỳ mới xuống dòng trống tiếp theo; re-sync cùng batch chỉ update row cũ. STK được set `@` text, không thêm dấu `'`; `.xlsx` giữ chuỗi STK dưới shared string.
 - `bank_receive` resolve thành `batch_export_bank_mappings(export_bank_type, bank_code)`. MBB HDB map cố định `HDB → Phát triển nhà TP HCM (HDB)`; bank thiếu map bị chặn, không ghi raw code.
 - Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi `export_bank` và `sync_sheet:true` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, response phải có `sheet_sync_complete:true` và `sheet_sync.status`; `saved` một mình không đủ để báo Sheet đã cập nhật. `sync_sheet:false` chỉ dùng khi user chủ ý xếp nền.
@@ -67,6 +68,17 @@ If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb
    ```
 2. Review the auto-detected `header_row`, `start_row`, `existing_sample_rows`, and `columns` (`index`, `bank_number`, `receiver_name`, `mapped_bank_name`, `amount`, `note`).
 3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md`, create a new `batch_export_profiles` migration row, and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.
+
+## 4. Gemini re-sync prompt sau khi xóa row test
+
+```text
+Đồng bộ lại batch MBB kỳ 2026-12 vào Google Sheet `eMB_BulkPayment`.
+Gọi `get_card_autopay_cycles` để xác định các batch/cycle đúng, sau đó với từng `cluster_key`
+gọi `upsert_card_autopay_batch` giữ nguyên `statement_amount`/items hiện tại, `export_bank="MBB"`,
+`sync_sheet=true`, preview trước và chỉ confirm sau khi tôi duyệt.
+Phải trả `sheet_sync_complete=true`, `cycle_id`, `cluster_key`, `updated`, `appended`,
+`removed`, `shifted`, `count`, `total_amount`; không gửi payload chỉ có amount và không xóa/recreate row toàn bảng.
+```
 
 ---
 
@@ -278,7 +290,7 @@ Toàn bộ vòng đời 3 bước của dịch vụ dùng chung (**Google One**,
 | Bước | GitHub Action Workflow | Lịch chạy (Giờ VN) | Script / Lệnh | Tác vụ tự động |
 |---|---|---|---|---|
 | **Bước 1 & 3** | `Finance OS — Services Autopay (Vcb Digi)` ([services-autopay.yml](../../../.github/workflows/services-autopay.yml)) | **07:10 mỗi ngày** (`10 0 * * *` UTC) | `python3 scripts/services_autopay.py --execute` | • Đầu tháng tự chuyển `629,812 ₫` (`Internal Transfer`) từ `Vcb Salad` → `Vcb Digi` (chống trùng).<br>• Đến ngày cố định tự ghi `Bills & Utilities` trên `Vcb Digi`: **01** Google One (`145,456 ₫`), **18** iCloud (`308,900 ₫`), **20** YouTube (`175,456 ₫`). |
-| **Bước 2** | `Finance OS — Services Member Split & Sheet Sync (1st Monthly)` ([services-member-split.yml](../../../.github/workflows/services-member-split.yml)) | **07:15 ngày 01 hàng tháng** (`15 0 1 * *` UTC) | `python3 scripts/neon_cli.py run-services-cron --execute` | • Quét `public.subscriptions` đang active (`prepaid_until` đã hết hoặc `NULL`).<br>• Chia đều `price_per_cycle / total_slots` thành giao dịch `lent` trên `Vcb Digi` cho từng thành viên.<br>• Tịnh tiến `next_due +1 tháng`, đồng bộ Google Sheet cho tất cả thành viên và commit `neon_snapshot.json`. |
+| **Bước 2** | `Finance OS — Services Member Split & Sheet Sync (1st Monthly)` ([services-member-split.yml](../../../.github/workflows/services-member-split.yml)) | **07:15 ngày 01 hàng tháng** (`15 0 1 * *` UTC) | `python3 scripts/neon_cli.py run-services-cron --execute` | • Quét `public.subscriptions` đang active (`prepaid_until` đã hết hoặc `NULL`).<br>• Chia đều `price_per_cycle / total_slots` thành giao dịch `lent` trên `SERVICE_PENDING` cho từng thành viên.<br>• Tịnh tiến `next_due +1 tháng`, đồng bộ Google Sheet cho tất cả thành viên và commit `neon_snapshot.json`. |
 
 > **Lưu ý chống trùng (Idempotent):**
 > - `services_autopay.py` kiểm tra `notes + YYYY-MM` trong DB trước khi ghi nên chạy hàng ngày không bao giờ ghi trùng.
@@ -300,6 +312,10 @@ Luồng Worker đọc System Settings riêng với các GitHub Actions/CLI ở t
 2. **Chạy chia slot thật ngay lập tức:**
    ```bash
    python3 scripts/neon_cli.py run-services-cron --execute
+   ```
+   Khi phục hồi chu kỳ đã bị tịnh tiến sai nhưng chưa có giao dịch, truyền đúng ngày mốc:
+   ```bash
+   python3 scripts/neon_cli.py run-services-cron --execute --date 2026-12-01
    ```
 3. **Xem trước Autopay `Vcb Salad -> Vcb Digi` + bill theo ngày:**
    ```bash

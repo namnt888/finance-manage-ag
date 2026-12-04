@@ -1,0 +1,65 @@
+name: "Finance OS — Batch Sheet Sync E2E"
+
+on:
+  workflow_dispatch:
+    inputs:
+      cycle_month:
+        description: "Cycle YYYY-MM"
+        required: true
+        type: string
+      bank:
+        description: "MBB or VIB"
+        required: true
+        type: choice
+        options:
+          - MBB
+          - VIB
+      phase:
+        description: "health=check deployed GAS; sync=write; purge=remove; roundtrip=sync then remove"
+        required: true
+        type: choice
+        default: roundtrip
+        options:
+          - health
+          - sync
+          - purge
+          - roundtrip
+      cycle_id:
+        description: "Optional exact cycle_id"
+        required: false
+        type: string
+      cluster_key:
+        description: "Optional exact cluster_key"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  batch-sheet-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: bridges/cloudflare-worker/pnpm-lock.yaml
+      - run: pnpm --dir bridges/cloudflare-worker install --frozen-lockfile
+      - name: Sync or purge scoped batch Sheet rows
+        working-directory: bridges/cloudflare-worker
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          node scripts/test_batch_sheet_sync.mjs \
+            --cycle-month "${{ inputs.cycle_month }}" \
+            --bank "${{ inputs.bank }}" \
+            --phase "${{ inputs.phase }}" \
+            --cycle-id "${{ inputs.cycle_id }}" \
+            --cluster-key "${{ inputs.cluster_key }}"

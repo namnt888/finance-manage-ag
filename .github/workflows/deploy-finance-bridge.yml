@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      apply_batch_sheet_row_keys_migration:
+        description: Upgrade MBB/VIB Sheet profile columns for keyed row sync
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -88,6 +93,15 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: node scripts/apply_perf_indexes.mjs
+
+      - name: Apply batch Sheet row-key migration
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_batch_sheet_row_keys_migration
+        working-directory: bridges/cloudflare-worker
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: node scripts/apply_batch_sheet_row_keys.mjs
 
       - name: Verify primary Turso schema prerequisites
         working-directory: bridges/cloudflare-worker

@@ -25,7 +25,8 @@ triggers:
 - Worker resolve `target_account_id`/owner rồi preview đủ 6 trường. `DIRECT_CARD_PAY` dùng thông tin thẻ nhận; `LINKED_BANK_WAIT_DEBIT` dùng account liên kết từ lịch sử batch. Không bao giờ dùng source bank làm người/STK thụ hưởng.
 - Chỉ item `amount > 0`, chưa paid mới được xuất. Profile checksum hoặc fingerprint item thay đổi giữa dispatch và export thì job fail-closed, không gửi file.
 - Google Sheet `BATCH_SYNC` với bank cụ thể dùng đúng headers/thứ tự profile; file upload ngân hàng vẫn luôn được clone 100% từ `.xlsx` template bởi `batch_xlsx.py`.
-- Sheet write dùng đúng tab cố định của template (`MBB: eMB_BulkPayment`, `VIB: Chuyển tiền nhanh 247`) và bắt đầu ở row data (`MBB: A3`, `VIB: A5`). Không tạo tab, không ghi lại header/format/summary; nếu tab không tồn tại thì báo lỗi.
+- Sheet write dùng đúng tab cố định của template (`MBB: eMB_BulkPayment`, `VIB: Chuyển tiền nhanh 247`). Layout Sheet MBB hiện tại là `A blank, B STT, C STK, D receiver, E bank, F amount, G note`, data từ row 3; VIB vẫn bắt đầu `A5`. Không tạo tab, không ghi lại header/format/summary; nếu tab không tồn tại thì báo lỗi.
+- Mỗi row được định danh bằng `cycle_id:card_account_id` và mang metadata ẩn `cycle_id`, `cluster_key`, `cycle_month`, `card_account_id`, `item_id`, `row_key`. Khi amount/receiver/bank/note thay đổi thì update đủ cell; row không còn hợp lệ dùng `deleteRow` thật và dồn dòng lên.
 - Mỗi sync query đúng một `cycle_month`, nhưng GAS **upsert/append** vào tab template theo key `(account_number, note)`: kỳ mới xuống dòng trống tiếp theo; re-sync cùng batch chỉ update row cũ. STK được set `@` text, không thêm dấu `'`; `.xlsx` giữ chuỗi STK dưới shared string.
 - `bank_receive` resolve thành `batch_export_bank_mappings(export_bank_type, bank_code)`. MBB HDB map cố định `HDB → Phát triển nhà TP HCM (HDB)`; bank thiếu map bị chặn, không ghi raw code.
 - Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi `export_bank` và `sync_sheet:true` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, response phải có `sheet_sync_complete:true` và `sheet_sync.status`; `saved` một mình không đủ để báo Sheet đã cập nhật. `sync_sheet:false` chỉ dùng khi user chủ ý xếp nền.
@@ -66,3 +67,14 @@ If the user drops a new `.xlsx` file (e.g., `batches/templates/tcb.xlsx` or `vcb
    ```
 2. Review the auto-detected `header_row`, `start_row`, `existing_sample_rows`, and `columns` (`index`, `bank_number`, `receiver_name`, `mapped_bank_name`, `amount`, `note`).
 3. Append the schema documentation to `batches/templates/_TEMPLATE_SCHEMAS.md`, create a new `batch_export_profiles` migration row, and update `bank_mappings` on Live DB (Turso) if the new template has a custom bank dropdown sheet.
+
+## 4. Gemini re-sync prompt sau khi xóa row test
+
+```text
+Đồng bộ lại batch MBB kỳ 2026-12 vào Google Sheet `eMB_BulkPayment`.
+Gọi `get_card_autopay_cycles` để xác định các batch/cycle đúng, sau đó với từng `cluster_key`
+gọi `upsert_card_autopay_batch` giữ nguyên `statement_amount`/items hiện tại, `export_bank="MBB"`,
+`sync_sheet=true`, preview trước và chỉ confirm sau khi tôi duyệt.
+Phải trả `sheet_sync_complete=true`, `cycle_id`, `cluster_key`, `updated`, `appended`,
+`removed`, `shifted`, `count`, `total_amount`; không gửi payload chỉ có amount và không xóa/recreate row toàn bảng.
+```
