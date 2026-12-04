@@ -19,7 +19,8 @@ if (!url || !authToken) throw new Error("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN
 
 const client = createClient({ url, authToken });
 const queryPrimary = async (_env, sql, params = []) => {
-  const result = await client.execute({ sql, args: params });
+  const sqliteSql = String(sql).replace(/\bpublic\./g, "");
+  const result = await client.execute({ sql: sqliteSql, args: params });
   return result.rows.map((row) => ({ ...row }));
 };
 const env = {
@@ -38,7 +39,7 @@ try {
   if (phase === "health") {
     const configs = await queryPrimary(
       env,
-      `SELECT id, sheet_url, config_json
+      `SELECT id, sheet_url, spreadsheet_url, config_json
        FROM public.deploy_configs
        WHERE type = 'batch_sync' AND sheet_url LIKE 'https://script.google.com/%'
        ORDER BY updated_at DESC`,
@@ -59,6 +60,7 @@ try {
         result: {
           status: response.ok ? "ok" : "error",
           config_id: selected.id,
+          spreadsheet_url: selected.spreadsheet_url || null,
           http_status: response.status,
           version: payload.version || null,
           service: payload.service || null,

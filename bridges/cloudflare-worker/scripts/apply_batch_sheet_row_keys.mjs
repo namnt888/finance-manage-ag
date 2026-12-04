@@ -34,6 +34,9 @@ export async function applyBatchSheetRowKeysMigration({ env = process.env, clien
       { sql: "UPDATE batch_export_sheet_profiles SET columns_json = $1, updated_at = datetime('now') WHERE bank_type = 'MBB'", args: [MBB_COLUMNS] },
       { sql: "UPDATE batch_export_sheet_profiles SET columns_json = $1, updated_at = datetime('now') WHERE bank_type = 'VIB'", args: [VIB_COLUMNS] },
     ], "write");
+    const config = await client.execute(
+      "SELECT id, type, spreadsheet_url, config_json FROM deploy_configs WHERE type = 'batch_sync' ORDER BY updated_at DESC",
+    );
     const result = await client.execute(
       "SELECT bank_type, sheet_name, data_start_row, columns_json FROM batch_export_sheet_profiles WHERE bank_type IN ('MBB','VIB') ORDER BY bank_type",
     );
@@ -43,7 +46,23 @@ export async function applyBatchSheetRowKeysMigration({ env = process.env, clien
       data_start_row: row.data_start_row,
       columns: JSON.parse(String(row.columns_json || "[]")),
     }));
-    logger.log(JSON.stringify({ migration: "19_add_batch_sheet_row_keys", profiles }, null, 2));
+    logger.log(JSON.stringify({
+      migration: "19_add_batch_sheet_row_keys",
+      profiles,
+      batch_sync_configs: config.rows.map((row) => ({
+        id: row.id,
+        type: row.type,
+        spreadsheet_url: row.spreadsheet_url || null,
+        configured_banks: (() => {
+          try {
+            const value = typeof row.config_json === "string" ? JSON.parse(row.config_json || "{}") : row.config_json;
+            return Array.isArray(value?.banks) ? value.banks : [];
+          } catch {
+            return [];
+          }
+        })(),
+      })),
+    }, null, 2));
     return profiles;
   } finally {
     client.close();
