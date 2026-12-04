@@ -13,6 +13,54 @@ const sample = { account_name: "VIB", category_name: "Uncategorized", type: "exp
 const single = "submit_finance_transaction";
 const batch = "submit_finance_transactions_batch";
 
+test("Credit Pay defaults pending, requires reviewed confirmation, and preserves amount on confirmation", async (t) => {
+  const { db, tool } = await fixture(t);
+  const txn = { account_name: "VCB Visa Signature", category_name: "Credit Pay", type: "income", amount: 495000,
+    notes: "settlement fixture", occurred_at: "2026-12-01T10:00:00+07:00", idempotency_key: "settlement-test-1" };
+  await tool("upsert_card_autopay_batch", { cycle_month: "2026-12", account_name: txn.account_name, amount: txn.amount, confirm: true });
+  const preview = await tool(single, { ...txn, confirm: false });
+  assert.equal(preview.transaction.settlement_stage, "disbursed_pending_paid");
+  const receipt = await tool(single, { ...txn, confirm: true });
+  assert.ok(receipt.id);
+  const before = db.prepare("SELECT amount, final_price, settlement_stage, confirmed_paid_at FROM transactions WHERE id=?").get(receipt.id);
+  assert.equal(before.settlement_stage, "disbursed_pending_paid");
+  assert.equal(before.confirmed_paid_at, null);
+  const pendingCycle = await tool("get_card_autopay_cycles", { cycle_month: "2026-12", cluster_filter: txn.account_name });
+  assert.equal(pendingCycle.clusters[0].status, "batch_ready");
+  assert.equal(pendingCycle.clusters[0].cards[0].item_status, "disbursed_pending_paid");
+  const duplicate = await tool(single, { ...txn, idempotency_key: "settlement-test-duplicate", settlement_stage: "confirmed_paid", confirm: true });
+  assert.equal(duplicate.duplicate_skipped, true);
+  assert.equal(duplicate.id, receipt.id);
+  assert.equal(duplicate.settlement_stage, "disbursed_pending_paid");
+  const changes = { settlement_stage: "confirmed_paid", settlement_ref: "bank receipt" };
+  const updatePreview = await tool("update_finance_transaction", { txn_id: receipt.id, changes, confirm: false });
+  assert.equal(updatePreview.after_preview.settlement_stage, "confirmed_paid");
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(receipt.id).settlement_stage, "disbursed_pending_paid");
+  const updated = await tool("update_finance_transaction", { txn_id: receipt.id, changes, confirm: true, idempotency_key: "settlement-test-update" });
+  assert.equal(updated.status, "updated");
+  assert.equal(updated.txn_id, receipt.id);
+  assert.ok(updated.updated_account);
+  const after = db.prepare("SELECT amount, final_price, settlement_stage, confirmed_paid_at, settlement_ref FROM transactions WHERE id=?").get(receipt.id);
+  assert.equal(after.amount, before.amount);
+  assert.equal(after.final_price, before.final_price);
+  assert.equal(after.settlement_stage, "confirmed_paid");
+  assert.ok(after.confirmed_paid_at);
+  assert.equal(after.settlement_ref, "bank receipt");
+  const confirmedCycle = await tool("get_card_autopay_cycles", { cycle_month: "2026-12", cluster_filter: txn.account_name });
+  assert.equal(confirmedCycle.clusters[0].status, "completed");
+  assert.equal(confirmedCycle.clusters[0].cards[0].confirmed_paid_amount, txn.amount);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE notes=?").get(txn.notes).n, 1);
+  const audit = db.prepare("SELECT before_json, after_json FROM transaction_audit_log WHERE transaction_id=? AND operation='update' AND json_extract(after_json, '$.settlement_stage') IS NOT NULL").get(receipt.id);
+  assert.equal(JSON.parse(audit.before_json).settlement_stage, "disbursed_pending_paid");
+  assert.equal(JSON.parse(audit.after_json).settlement_stage, "confirmed_paid");
+  const replay = await tool("update_finance_transaction", { txn_id: receipt.id, changes, confirm: true, idempotency_key: "settlement-test-update" });
+  assert.equal(replay.status, "updated");
+  assert.equal(db.prepare("SELECT confirmed_paid_at FROM transactions WHERE id=?").get(receipt.id).confirmed_paid_at, after.confirmed_paid_at);
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: receipt.id, changes: { settlement_stage: "disbursed_pending_paid" }, confirm: true }));
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId, changes, confirm: true }));
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: receipt.id, changes: { ...changes, amount: 1 }, confirm: true }));
+});
+
 async function fixture(t, routes = []) {
   const db = createSchemaDatabase([seed, `
     INSERT INTO categories (id, name, code) VALUES ('int', 'Internal Transfer', 'internal_transfer');

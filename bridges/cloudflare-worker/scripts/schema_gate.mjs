@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { MIGRATION_VERSION, SCHEMA_VERSION } from "../src/core/version.mjs";
 import { withTimeout } from "../src/core/timeout.mjs";
 
-const SUPPORTED_MIGRATION = "09_add_cashback_entry_mode";
+const SUPPORTED_MIGRATION = "20_add_autopay_settlement_stage";
 const REQUIRED_OBJECTS = {
   table: [
     "accounts", "account_relationships", "categories", "shops", "people", "transactions", "deploy_configs",
@@ -13,7 +13,7 @@ const REQUIRED_OBJECTS = {
     "telegram_sessions", "card_autopay_cycles", "card_autopay_items",
   ],
   view: ["v_transactions_enriched", "v_account_available_balance", "v_person_cycle_debt", "v_card_cycle_cashback"],
-  trigger: ["audit_transactions_insert", "audit_transactions_update", "audit_transactions_delete"],
+  trigger: ["audit_transactions_insert", "audit_transactions_update", "audit_transactions_delete", "audit_transactions_settlement_update"],
 };
 const REQUIRED_COLUMNS = {
   accounts: ["id", "name", "parent_id", "is_active"],
@@ -25,7 +25,8 @@ const REQUIRED_COLUMNS = {
   transactions: ["id", "account_id", "category_id", "person_id", "shop_id", "type", "subtype", "amount", "occurred_at",
     "notes", "status", "created_at", "idempotency_key", "cashback_share_percent", "cashback_share_fixed", "shop_source",
     "recon", "recon_status", "reconciled_at", "reconciled_by", "recon_checkpoint_id", "is_sync_sheet",
-    "not_calculate_balance", "final_price", "from_account_id", "debt_cycle_tag", "persisted_cycle_tag"],
+    "not_calculate_balance", "final_price", "from_account_id", "debt_cycle_tag", "persisted_cycle_tag",
+    "settlement_stage", "confirmed_paid_at", "settlement_ref"],
   finance_idempotency: ["operation", "idempotency_key", "state", "transaction_id", "response_json", "created_at", "completed_at"],
   cashback_entries: ["id", "transaction_id", "account_id", "amount", "mode"],
 };

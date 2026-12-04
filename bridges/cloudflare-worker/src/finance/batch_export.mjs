@@ -79,7 +79,7 @@ export function createBatchExportService({ queryNeon, config, fetchApi }) {
               WHERE t.account_id = i.card_account_id
                 AND t.status = 'posted'
                 AND t.type = 'income'
-                AND substr(t.occurred_at, 1, 7) = c.cycle_month) < i.statement_amount${sourceClause}
+                AND substr(t.occurred_at, 1, 7) = c.cycle_month) = 0${sourceClause}
        ORDER BY c.payment_due_day ASC, card.name ASC`,
       params,
     );

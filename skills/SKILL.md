@@ -5,14 +5,14 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
-> **Gemini upload ≤10 file:** dùng bộ mới [finance-os-gemini-upload/SKILL.md](finance-os-gemini-upload/SKILL.md) gồm 1 master + 7 bundle. File này vẫn là master cho bộ legacy 18 file; không trộn hai bộ trong cùng Gem.
+> **Gemini upload ≤10 file:** dùng bộ mới [finance-os-gemini-upload/SKILL.md](finance-os-gemini-upload/SKILL.md) gồm 1 master + 7 bundle. File này vẫn là master cho bộ legacy 19 file; không trộn hai bộ trong cùng Gem.
 
-> **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 17 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.
+> **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 18 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.
 
 ## 0. Skill Router — Đọc Trước Khi Thực Hiện
 
 1. Xác định ý định và chọn skill trong bảng **Domain Routing Registry** ở mục 3. Tìm và đọc đầy đủ tài liệu đã upload bằng selector chính xác, ví dụ `name: yield-interest`. Tên hiển thị do Gemini tự đổi không phải định danh ổn định; không đoán file từ thứ tự upload hoặc hậu tố `(1)`, `(2)`.
-2. Khi đọc được skill phù hợp trong Knowledge, tự chuyển sang workflow đó; **không yêu cầu user `@` thêm từng skill**, không nạp cả 17 skill cho mọi câu hỏi. Chỉ đọc thêm skill liên quan khi tác vụ thực sự cần nhiều nghiệp vụ.
+2. Khi đọc được skill phù hợp trong Knowledge, tự chuyển sang workflow đó; **không yêu cầu user `@` thêm từng skill**, không nạp cả 18 skill cho mọi câu hỏi. Chỉ đọc thêm skill liên quan khi tác vụ thực sự cần nhiều nghiệp vụ.
 3. Xác minh `name` của tài liệu khớp selector trước khi dùng. Áp dụng invariants/approval của master xuyên suốt; skill con không được bỏ qua chúng. Dùng lại context/health đã lấy trong cùng lượt, không lặp ping/context/Sheet sync chỉ vì đổi skill.
 4. Link repo trong bảng là đường dẫn tham chiếu, **không tự attach hay tải nội dung vào Gemini**. File chỉ upload ở chat khác không mặc nhiên khả dụng. Nếu không truy xuất được nội dung skill cần thiết, hoặc có nhiều bản khác nhau mà chưa xác định được bản hiện hành, báo đúng skill còn thiếu/mơ hồ và chỉ yêu cầu bổ sung/thay thế tài liệu đó; không bịa rằng đã đọc hay thực hiện workflow chuyên biệt.
 5. Upload Knowledge là bước thiết lập một lần; mỗi chat sau chỉ `@` master nếu cùng nguồn Knowledge còn truy cập được. Khi cập nhật repo, thay bản skill tương ứng trong Knowledge và bỏ bản cũ; giữ nguyên trường `name`. Master không tự đồng bộ file mới từ GitHub và không biết tên hiển thị riêng do Gemini gán.
@@ -149,6 +149,7 @@ Mỗi selector dưới đây khớp chính xác trường `name` trong một ski
 | `/services-cron`, Vcb Digi, dịch vụ monthly | `name: services-cron` | [banking/services-cron/SKILL.md](banking/services-cron/SKILL.md) |
 | `/batch`, xuất Excel MBB/VIB | `name: batch-transfer` | [banking/batch-transfer/SKILL.md](banking/batch-transfer/SKILL.md) |
 | `/autopay`, chu kỳ thanh toán cụm thẻ | `name: card-autopay-cycle` | [banking/card-autopay-cycle/SKILL.md](banking/card-autopay-cycle/SKILL.md) |
+| Xác nhận Credit Pay đã rải | `name: autopay-settlement-stage` | [banking/autopay-settlement-stage/SKILL.md](banking/autopay-settlement-stage/SKILL.md) |
 | `/interest`, hũ sinh lời, nạp/rút Bank ↔ Yield | `name: yield-interest` | [banking/yield-interest/SKILL.md](banking/yield-interest/SKILL.md) |
 | `/repay`, thu/tất toán nợ theo người/kỳ | `name: repay-debt` | [debt/repay-debt/SKILL.md](debt/repay-debt/SKILL.md) |
 | `/rollover`, chuyển kỳ công nợ | `name: debt-rollover` | [debt/debt-rollover/SKILL.md](debt/debt-rollover/SKILL.md) |

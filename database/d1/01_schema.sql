@@ -150,7 +150,10 @@ CREATE TABLE IF NOT EXISTS transactions (
   not_calculate_balance INTEGER DEFAULT 0,
   is_sync_sheet INTEGER DEFAULT 1,
   cancelled_at TEXT,
-  idempotency_key TEXT UNIQUE
+  idempotency_key TEXT UNIQUE,
+  settlement_stage TEXT NOT NULL DEFAULT 'none' CHECK (settlement_stage IN ('none', 'disbursed_pending_paid', 'confirmed_paid')),
+  confirmed_paid_at TEXT,
+  settlement_ref TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_duplicate_guard
@@ -419,6 +422,17 @@ BEGIN
     OLD.id,
     json_object('id', OLD.id, 'amount', OLD.amount, 'final_price', OLD.final_price, 'type', OLD.type, 'subtype', OLD.subtype, 'account_id', OLD.account_id, 'category_id', OLD.category_id, 'person_id', OLD.person_id, 'status', OLD.status, 'occurred_at', OLD.occurred_at, 'persisted_cycle_tag', OLD.persisted_cycle_tag, 'debt_cycle_tag', OLD.debt_cycle_tag, 'from_account_id', OLD.from_account_id, 'is_sync_sheet', OLD.is_sync_sheet)
   );
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_transactions_settlement_update
+AFTER UPDATE OF settlement_stage, confirmed_paid_at, settlement_ref ON transactions
+WHEN OLD.settlement_stage IS NOT NEW.settlement_stage
+  OR OLD.confirmed_paid_at IS NOT NEW.confirmed_paid_at OR OLD.settlement_ref IS NOT NEW.settlement_ref
+BEGIN
+  INSERT INTO transaction_audit_log (id, operation, transaction_id, before_json, after_json)
+  VALUES (lower(hex(randomblob(16))), 'update', NEW.id,
+    json_object('settlement_stage', OLD.settlement_stage, 'confirmed_paid_at', OLD.confirmed_paid_at, 'settlement_ref', OLD.settlement_ref),
+    json_object('settlement_stage', NEW.settlement_stage, 'confirmed_paid_at', NEW.confirmed_paid_at, 'settlement_ref', NEW.settlement_ref));
 END;
 
 

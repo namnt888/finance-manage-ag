@@ -251,6 +251,8 @@ export function createBaseBridgeTools() {
         target_account_name: str("Required destination account for type=transfer"),
         to_account_id: str("Destination account UUID for type=transfer (takes precedence over target_account_name)"),
         category_name: str("Exact category name or code from public.categories (e.g. Other Income, Salary, Food & Dining, Internal Transfer, Bills & Utilities, Repayment, Refund, Uncategorized)"),
+        settlement_stage: { type: "string", enum: ["disbursed_pending_paid", "confirmed_paid"], description: "Credit Pay card income only; defaults to disbursed_pending_paid. Confirmed requires explicit evidence and approval." },
+        settlement_ref: str("Optional payment confirmation reference for Credit Pay"),
         person_name: str("Person name for debt/repayment (optional)"),
         notes: str("Transaction note"),
         occurred_at: str("Optional ISO timestamp e.g. 2026-11-17T09:00:00+07:00"),
@@ -283,6 +285,8 @@ export function createBaseBridgeTools() {
             notes: str(),
             occurred_at: str("ISO timestamp e.g. 2026-11-03T12:00:00+07:00"),
             category_name: str("Exact category name or code from get_finance_context"),
+            settlement_stage: { type: "string", enum: ["disbursed_pending_paid", "confirmed_paid"] },
+            settlement_ref: str("Optional payment confirmation reference"),
             subtype: str(),
             shop_source: str(),
             cashback_share_percent: { type: "number", default: 0 },
@@ -304,6 +308,8 @@ export function createBaseBridgeTools() {
       obj({
         txn_id: str("Full UUID of the transaction to update (optional when smart resolver or updates[] is used)"),
         transaction_id: str("Alias for txn_id"),
+        settlement_stage: { type: "string", enum: ["disbursed_pending_paid", "confirmed_paid"], description: "Review this Credit Pay transaction separately before confirming its settlement." },
+        settlement_ref: str("Optional payment confirmation reference"),
         updates: {
           type: "array",
           minItems: 1,

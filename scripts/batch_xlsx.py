@@ -432,7 +432,7 @@ def fetch_autopay_items(cycle_month, source_bank=None):
               AND t.status = 'posted'
               AND t.type = 'income'
               AND substr(t.occurred_at, 1, 7) = c.cycle_month
-          ) < i.statement_amount
+          ) = 0
           {bank_clause}
         ORDER BY c.payment_due_day ASC, card.name ASC
         """,

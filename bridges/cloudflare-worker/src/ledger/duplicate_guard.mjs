@@ -43,7 +43,7 @@ export function guardPreparedTransaction(prepared, parsed, batchAllowDuplicate =
     statements.push({
       sql: `SELECT root.*, ${pair} AS captured_pair FROM (
         SELECT id, amount, type, account_id, occurred_at, notes, created_at, status,
-               idempotency_key, persisted_cycle_tag, debt_cycle_tag
+               idempotency_key, persisted_cycle_tag, debt_cycle_tag, settlement_stage, confirmed_paid_at, settlement_ref
         FROM public.transactions WHERE ${where}
         ORDER BY ${keyRef ? `CASE WHEN idempotency_key = ${keyRef} THEN 0 ELSE 1 END,` : ""} created_at DESC, id LIMIT 1
       ) root`,
@@ -82,6 +82,9 @@ export function submittedReceipt(entry, execution, offset = 0) {
   return {
     ...entry.result,
     id: original.id,
+    settlement_stage: original.settlement_stage,
+    confirmed_paid_at: original.confirmed_paid_at,
+    settlement_ref: original.settlement_ref,
     paired_transaction_id: captured_pair ?? null,
     duplicate_skipped: true,
     inserted: false,

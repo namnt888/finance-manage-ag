@@ -19,6 +19,7 @@ const EXPECTED_MIGRATION_TABLES = [
   ["07_add_account_relationships", "account_relationships"],
   ["08_add_transaction_idempotency", "transactions:idempotency_key"],
   ["09_add_cashback_entry_mode", "cashback_entries:mode"],
+  ["20_add_autopay_settlement_stage", "transactions:settlement_stage"],
 ];
 
 export function createStatusReads({ queryNeon, probeDatabase, runtime, getDbBackend, bridgeVersion, listToolNames, config }) {
@@ -34,6 +35,10 @@ export function createStatusReads({ queryNeon, probeDatabase, runtime, getDbBack
     }
     if (Array.isArray(probe.cashback_entry_columns) && probe.cashback_entry_columns.includes("mode")) {
       present.add("cashback_entries:mode");
+    }
+    if (["settlement_stage", "confirmed_paid_at", "settlement_ref"].every((name) => probe.transaction_columns?.includes(name))
+        && probe.migration_triggers?.includes("audit_transactions_settlement_update")) {
+      present.add("transactions:settlement_stage");
     }
     let migration = null;
     for (const [version, table] of EXPECTED_MIGRATION_TABLES) {

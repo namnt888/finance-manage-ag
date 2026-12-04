@@ -13,6 +13,7 @@ triggers:
 
 > 🔗 **Tài liệu Kế hoạch & Thiết kế DB:** Xem [plans/card-autopay-cycle/PLAN.md](../../../plans/card-autopay-cycle/PLAN.md)
 > 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../salary-flow/SKILL.md)
+> 🔗 **Credit Pay đã rải:** [autopay-settlement-stage/SKILL.md](../autopay-settlement-stage/SKILL.md) — income đã ghi không tự chứng minh paid; xác nhận theo UUID với preview/approval.
 
 ---
 

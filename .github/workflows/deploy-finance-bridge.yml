@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: false
+      apply_autopay_settlement_stage_migration:
+        description: Add settlement metadata to Turso after backup and explicit approval (no backfill)
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -102,6 +107,15 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: node scripts/apply_batch_sheet_row_keys.mjs
+
+      - name: Apply approved Auto-Pay settlement schema migration
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_autopay_settlement_stage_migration
+        working-directory: bridges/cloudflare-worker
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: node scripts/apply_autopay_settlement_stage.mjs --apply
 
       - name: Verify primary Turso schema prerequisites
         working-directory: bridges/cloudflare-worker

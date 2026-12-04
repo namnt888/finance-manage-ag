@@ -262,6 +262,22 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
             paid_in_month: 0,
             txn_uuid: "",
           },
+          {
+            cycle_id: "cycle-vib",
+            cluster_key: "vib_DUE21",
+            cycle_month: "2026-12",
+            item_id: "item-vib-partial",
+            card_account_id: "card-vib-partial",
+            cluster_name: "Cụm 4 thẻ VIB",
+            cycle_status: "batch_ready",
+            payment_due_day: 21,
+            card_name: "Vib Partial",
+            receiver_name: "Fixture Receiver",
+            account_number: "99887768",
+            amount: 1000000,
+            paid_in_month: 100,
+            item_status: "pending",
+          },
         ];
       },
       fetchApi: async (_url, init) => {
@@ -283,9 +299,11 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(JSON.parse(postedBody.record.export_profile.sheet_columns_json)[0].field, "index");
   assert.equal(postedBody.record.records[0].receiver_name, "NGUYEN THANH NAM");
   assert.equal(postedBody.record.records[0].memo, "Vib Max After 20 Dec2026 by Vib");
-  assert.equal(postedBody.record.remove_records.length, 1);
+  assert.equal(postedBody.record.remove_records.length, 2);
   assert.equal(postedBody.record.remove_records[0].account_number, "99887767");
-  assert.equal(res.removed_count, 1);
+  assert.equal(postedBody.record.remove_records[1].account_number, "99887768");
+  assert.equal(res.filtered_rows.find((row) => row.card_name === "Vib Partial").remove_reason, "income_requires_reconciliation");
+  assert.equal(res.removed_count, 2);
 });
 
 test("syncBatchSheet resolves MBB bank mapping separately from destination query", async () => {

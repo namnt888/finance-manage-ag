@@ -38,7 +38,7 @@ const cascadePolicy = `CASE WHEN ${pointsTo("r", "h")} OR
 const sqliteColumns = `id amount type account_id category_id person_id occurred_at notes raw_input status created_at
   persisted_cycle_tag cashback_share_percent cashback_share_fixed shop_id shop_source subtype debt_cycle_tag
   from_account_id final_price recon recon_status reconciled_at reconciled_by recon_checkpoint_id not_calculate_balance
-  is_sync_sheet cancelled_at idempotency_key`.split(/\s+/);
+  is_sync_sheet cancelled_at idempotency_key settlement_stage confirmed_paid_at settlement_ref`.split(/\s+/);
 function version(alias) {
   // SQLite JSON's default float formatting can collapse adjacent REALs. Keep those lossless too.
   return `json_array(${sqliteColumns.map((k) => {
@@ -118,11 +118,12 @@ export function createMutationGuard({ queryPrimary }) {
   async function read(env, ids, mode = "delete") {
     const refs = ids.map((_, i) => `$${i + 1}::uuid`).join(",");
     const extras = mode === "update" ? `t.final_price,t.from_account_id,t.account_id,t.person_id,
-      t.shop_id,s.name AS shop_name,a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name`
+      t.shop_id,s.name AS shop_name,a.type AS account_type,a.billing_day,fa.name AS target_account_name,cat.name AS category_name,cat.code AS category_code`
       : `t.from_account_id,t.account_id,t.person_id,${mode === "batch" ? "t.final_price," : ""}s.name AS shop_name`;
     const rows = await queryPrimary(env, `WITH ${relations(refs, mode)}
-      SELECT f.kind,f.a,f.b,f.c,t.id,t.type,t.subtype,t.occurred_at,t.notes,t.amount,t.shop_source,
+      SELECT f.kind,f.a,f.b,f.c,t.id,t.type,t.status,t.subtype,t.occurred_at,t.notes,t.amount,t.shop_source,
         t.cashback_share_percent,t.cashback_share_fixed,
+        t.settlement_stage,t.confirmed_paid_at,t.settlement_ref,
         COALESCE(t.is_sync_sheet,true) AS is_sync_sheet,COALESCE(t.recon_status,'unreconciled') AS recon_status,
         t.reconciled_at,t.reconciled_by,t.recon_checkpoint_id,t.debt_cycle_tag,t.persisted_cycle_tag,
         a.name AS account_name,p.name AS person_name,${extras}

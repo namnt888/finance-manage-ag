@@ -18,7 +18,7 @@ flowchart LR
   end
 
   subgraph Brain["🧠 Markdown Knowledge & Skills"]
-    B1["17 Domain Skills\n(skills/<domain>/<skill-name>/SKILL.md)"]
+    B1["18 Domain Skills\n(skills/<domain>/<skill-name>/SKILL.md)"]
     B2["24 Card Rules & MCC\n(accounts/cards/*.md)"]
     B3["Universal Batch Engine\n(scripts/batch_xlsx.py)"]
   end
@@ -125,7 +125,7 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 - `accounts/` — Hồ sơ `.md` của [26 thẻ tín dụng](accounts/cards/_INDEX.md), [Ngân hàng](accounts/banks/_INDEX.md), [Số dư sinh lời](accounts/yield-pockets/vpbank-premier.md), và [Vàng & Đầu tư](accounts/wealth/_INDEX.md).
 - `people/` — Hồ sơ công nợ cá nhân ([_INDEX.md](people/_INDEX.md)).
 - `config/` — Từ điển [MCC](config/mcc/mcc-dictionary.md), [Subscriptions](config/subscriptions/active-subscriptions.md), và [Bank Mappings](config/bank-mappings/banks.md).
-- `skills/` — 17 Agent Skills phân nhóm theo domain ([skills/_INDEX.md](skills/_INDEX.md)): `transactions/`, `banking/` (`salary-flow/SKILL.md`, `services-cron/SKILL.md`, `batch-transfer/SKILL.md`, `yield-interest/SKILL.md`), `debt/`, `cards/`, `reports/`, `wealth/`, và `testing/` ([e2e-db-read-write/SKILL.md](skills/testing/e2e-db-read-write/SKILL.md) — bộ test E2E nhiều Pha kiểm tra kết nối Turso & full quyền read/write).
+- `skills/` — 18 Agent Skills phân nhóm theo domain ([skills/_INDEX.md](skills/_INDEX.md)): `transactions/`, `banking/` (`salary-flow/SKILL.md`, `services-cron/SKILL.md`, `batch-transfer/SKILL.md`, `autopay-settlement-stage/SKILL.md`, `yield-interest/SKILL.md`), `debt/`, `cards/`, `reports/`, `wealth/`, và `testing/` ([e2e-db-read-write/SKILL.md](skills/testing/e2e-db-read-write/SKILL.md) — bộ test E2E nhiều Pha kiểm tra kết nối Turso & full quyền read/write).
 - Gemini: giữ nguyên tên file **`SKILL.md`** khi upload; mỗi skill có folder riêng `skills/<domain>/<skill-name>/`. [Bản tổng](skills/SKILL.md) vẫn có sẵn; link tới skill khác không tự upload nội dung của skill đó.
 - `dashboards/` — 11 Obsidian DataviewJS Dashboards (`00` → `10`, gồm [09-Volunteer-Cashback.md](dashboards/09-Volunteer-Cashback.md) và [10-Batch-Excel-Exports.md](dashboards/10-Batch-Excel-Exports.md)) + View OOP (`_views/entity_txns.js`, `_views/accounts_cards.js`, `_views/volunteer_cashback.js`, `_views/batch_excel.js`) hỗ trợ **Live DB Sync** (`🔄 Live DB` → `⚡ Live DB (ON)`).
 - `web/` — Obsidian Online Viewer trên Cloudflare Workers Assets (`https://finance-manage-ag.namnt05.workers.dev/`) bảo vệ bằng Auth Gate (`web/worker.js`, `BRIDGE_API_TOKEN`).
@@ -138,6 +138,8 @@ Hệ thống hỗ trợ xuất file Excel Batch giữ nguyên **100% định d�
 ---
 
 ## ⚡ Đồng Bộ Live & Tự Động Hóa (Cloudflare + GitHub Actions)
+
+**Auto-Pay settlement:** Credit Pay mới ở thẻ mặc định chờ xác nhận paid; income lịch sử không tự chứng minh paid. Trước deploy phiên bản settlement phải backup, duyệt và chạy migration schema Turso/D1; schema gate chặn deploy nếu thiếu cột/audit trigger. Backfill theo từng UUID và evidence, không tự động áp dụng: xem [skill settlement](skills/banking/autopay-settlement-stage/SKILL.md).
 
 1. **Obsidian ↔ Web ↔ Telegram Live DB:**
    - Endpoint `GET /api/full-snapshot` trên `finance-manage-ag-bridge` trả dữ liệu Turso live (header `Cache-Control: no-store`).

@@ -18,6 +18,7 @@ export function createFinanceHealth({
       : "";
     const selection = `SELECT ${countSelect} 1 AS ok,
          (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('transactions')) AS transaction_columns, (SELECT GROUP_CONCAT(name, ',') FROM pragma_table_info('cashback_entries')) AS cashback_entry_columns,
+         (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master WHERE type = 'trigger' AND name = 'audit_transactions_settlement_update') AS migration_triggers,
          (SELECT GROUP_CONCAT(name, ',') FROM sqlite_master
           WHERE type = 'table'
             AND name IN ('transactions', 'admin_audit_log', 'finance_idempotency', 'transaction_audit_log', 'reconciliation_checkpoints', 'account_relationships')) AS migration_tables`;
@@ -73,6 +74,7 @@ export function createFinanceHealth({
       } : null,
       migration_tables: migrationTables,
       transaction_columns: String(row.transaction_columns || "").split(",").filter(Boolean),
+      migration_triggers: String(row.migration_triggers || "").split(",").filter(Boolean),
       cashback_entry_columns: String(row.cashback_entry_columns || "").split(",").filter(Boolean),
       latency_ms: duration,
       db_ms: duration,
