@@ -295,6 +295,31 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     return { status: "skipped", reason: `Invalid cycle_month: ${month}`, cycle_month: month };
   }
 
+  function resolveBatchBankMapping(bankTag, bankReceive, cardName, rows) {
+    const receive = String(bankReceive || "").trim().toLowerCase();
+    const card = String(cardName || "").trim().toLowerCase();
+    const match = rows.find((row) => {
+      const bankCode = String(row.bank_code || "").trim().toLowerCase();
+      const shortName = String(row.short_name || "").trim().toLowerCase();
+      let aliases = [];
+      try {
+        const parsed = typeof row.aliases === "string" ? JSON.parse(row.aliases || "[]") : row.aliases;
+        if (Array.isArray(parsed)) aliases = parsed.map((value) => String(value).trim().toLowerCase());
+      } catch {}
+      if (receive && ([bankCode, shortName, ...aliases].filter(Boolean).includes(receive))) return true;
+      return Boolean(shortName && card && (card === shortName || card.startsWith(`${shortName} `) || card.includes(` ${shortName} `)));
+    });
+    if (!match) return { bank_code: receive || "", display_name: receive || "" };
+    return {
+      bank_code: match.bank_code || receive || "",
+      display_name: match.display_name
+        || (String(bankTag).toUpperCase() === "VIB" ? match.vib_name : match.mbb_name)
+        || match.short_name
+        || match.bank_code
+        || receive,
+    };
+  }
+
   let gasUrl = String(env?.BATCH_SHEET_GAS_URL || "").trim();
   let spreadsheetUrl = String(env?.BATCH_SHEET_SPREADSHEET_URL || "").trim() || null;
   if (!gasUrl) {
@@ -367,8 +392,6 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     clusterClause = ` AND (LOWER(c.cluster_name) LIKE $${params.length} OR LOWER(card.name) LIKE $${params.length})`;
   }
   const bankTag = String(options.bank || "").trim().toUpperCase();
-  const bankParam = `$${params.length + 1}`;
-  params.push(bankTag);
   let exportProfile = null;
   if (bankTag) {
     const profileRows = await queryPrimary(
@@ -406,8 +429,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        card.name AS card_name,
        COALESCE(dest.receiver_name, card.receiver_name, '') AS receiver_name,
        COALESCE(NULLIF(dest.account_number, ''), NULLIF(dest.bank_number, ''), NULLIF(card.bank_number, ''), card.account_number, '') AS account_number,
-       COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '') AS bank_code,
-       COALESCE(export_map.display_name, bm.mbb_name, bm.short_name, COALESCE(dest.bank_receive, card.bank_receive, '')) AS mapped_bank_name,
+       COALESCE(dest.bank_receive, card.bank_receive, '') AS bank_receive,
        i.id AS item_id,
        i.card_account_id,
        i.statement_amount AS amount,
@@ -423,29 +445,29 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      JOIN public.accounts card ON card.id = i.card_account_id
      LEFT JOIN latest_destination hist ON hist.target_account_id = card.id AND hist.rn = 1
      LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
-     LEFT JOIN public.bank_mappings bm ON
-       (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NOT NULL
-         AND (UPPER(bm.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, ''))
-           OR LOWER(bm.short_name) = LOWER(COALESCE(dest.bank_receive, card.bank_receive, ''))
-           OR LOWER(COALESCE(bm.aliases, '')) LIKE '%' || LOWER(COALESCE(dest.bank_receive, card.bank_receive, '')) || '%'))
-       OR (NULLIF(TRIM(COALESCE(dest.bank_receive, card.bank_receive, '')), '') IS NULL
-         AND NULLIF(TRIM(bm.short_name), '') IS NOT NULL
-         AND (LOWER(card.name) = LOWER(bm.short_name)
-           OR LOWER(card.name) LIKE LOWER(bm.short_name) || ' %'))
-     LEFT JOIN public.batch_export_bank_mappings export_map
-       ON export_map.export_bank_type = ${bankParam}
-      AND (export_map.bank_code = bm.bank_code
-        OR UPPER(export_map.bank_code) = UPPER(COALESCE(dest.bank_receive, card.bank_receive, bm.bank_code, '')))
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
        ${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
+  const mappingRows = bankTag
+    ? await queryPrimary(env, `
+        SELECT bm.bank_code, bm.short_name, bm.mbb_name, bm.vib_name, bm.aliases,
+               export_map.display_name
+        FROM public.bank_mappings bm
+        LEFT JOIN public.batch_export_bank_mappings export_map
+          ON export_map.export_bank_type = $1 AND export_map.bank_code = bm.bank_code
+        WHERE export_map.display_name IS NOT NULL
+           OR bm.mbb_name IS NOT NULL
+           OR bm.vib_name IS NOT NULL
+        ORDER BY bm.bank_code`, [bankTag])
+    : [];
 
   const mappedRows = rows.map((r) => {
     const itemStatus = String(r.item_status || "").toLowerCase();
     const cycleStatus = String(r.cycle_status || "").toLowerCase();
+    const resolvedMapping = resolveBatchBankMapping(bankTag, r.bank_receive, r.card_name, mappingRows);
     const sheetStatus = (itemStatus === "paid" || cycleStatus === "completed")
       ? "PAID"
       : (cycleStatus === "funded_ready" ? "FUNDED" : (itemStatus === "skipped" ? "SKIPPED" : "PENDING"));
@@ -460,8 +482,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       card_name: r.card_name || "",
       receiver_name: r.receiver_name || "",
       account_number: r.account_number || "",
-      bank_name: r.bank_code || "",
-      mapped_bank_name: r.mapped_bank_name || "",
+      bank_name: resolvedMapping.bank_code || r.bank_code || r.bank_receive || "",
+      mapped_bank_name: resolvedMapping.display_name || r.mapped_bank_name || r.bank_receive || "",
       amount: Math.round(Number(r.amount || 0)),
       memo: formatBatchNote(exportProfile?.note_template, {
         bank_type: bankTag,
