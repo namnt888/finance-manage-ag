@@ -258,6 +258,66 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
   assert.equal(res.removed_count, 1);
 });
 
+test("syncBatchSheet resolves MBB bank mapping separately from destination query", async () => {
+  let posted = null;
+  const result = await syncBatchSheet(
+    {
+      queryPrimary: async (_env, sql) => {
+        if (sql.includes("batch_export_profiles")) {
+          return [{
+            bank_type: "MBB",
+            profile_version: 2,
+            note_template: "{card_name} {cycle_month}",
+            sheet_name: "eMB_BulkPayment",
+            data_start_row: 3,
+            columns_json: "[]",
+            sheet_columns_json: JSON.stringify([{ col: "A", field: "spacer" }]),
+          }];
+        }
+        if (sql.includes("batch_export_bank_mappings")) {
+          return [{
+            bank_code: "MSB",
+            short_name: "MSB",
+            mbb_name: "Hàng hải (MSB)",
+            aliases: JSON.stringify(["MSB mDigi", "MSB Online"]),
+            display_name: "Hàng hải (MSB)",
+          }];
+        }
+        return [{
+          cycle_id: "cycle-msb",
+          cluster_key: "msb_DUE05",
+          cycle_month: "2026-12",
+          item_id: "item-msb",
+          card_account_id: "card-msb",
+          cluster_name: "Cụm 2 thẻ MSB",
+          cycle_status: "batch_ready",
+          source_bank_name: "MSB",
+          card_name: "MSB mDigi - Rei",
+          receiver_name: "NGUYEN THANH NAM",
+          account_number: "04201012971663",
+          bank_receive: null,
+          amount: 547560,
+          item_status: "pending",
+          paid_in_month: 0,
+        }];
+      },
+      fetchApi: async (_url, init) => {
+        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
+        posted = JSON.parse(init.body);
+        return Response.json({ success: true, count: 1, appended: 1, updated: 0, removed: 0, shifted: 0 });
+      },
+    },
+    { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/mbb/exec" },
+    "2026-12",
+    { bank: "MBB", cycle_id: "cycle-msb", cluster_key: "msb_DUE05" },
+  );
+  assert.equal(result.status, "ok");
+  assert.equal(result.count, 1);
+  assert.equal(posted.record.records[0].mapped_bank_name, "Hàng hải (MSB)");
+  assert.equal(posted.record.records[0].bank_name, "MSB");
+  assert.equal(posted.record.records[0].row_key, "cycle-msb:card-msb");
+});
+
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
   const res = await syncBatchSheet(
     {
