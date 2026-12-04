@@ -252,6 +252,18 @@ test("/batch YYYY-MM MBB lists the saved month dashboard instead of treating MBB
   assert.match(reply.text, /HDBank EzCard #Rei — 2026-05: 5\.941\.947 ₫/);
   assert.doesNotMatch(reply.text, /Không tìm thấy cụm Auto-Pay/);
   assert.match(reply.text, /Auto-Pay Batch Fast-Path \(0 token/);
+
+  await sendUpdate(env, textUpdate("/autopay 2026-12 mbb"));
+  const autopay = telegramTraffic(network.calls).filter((entry) => entry.method === "sendMessage").at(-1);
+  assert.match(autopay.text, /Auto-Pay Dashboard — 2026-12 • Batch MBB/);
+  assert.match(autopay.text, /Tổng: \*1 cụm thẻ trong kỳ/);
+  assert.match(autopay.text, /495\.000/);
+  const button = autopay.reply_markup.inline_keyboard.flat().find((item) => item.text.includes("VCB"));
+  assert.ok(button);
+  await sendUpdate(env, callbackUpdate(button.callback_data));
+  const detail = telegramTraffic(network.calls).filter((entry) => entry.method === "editMessageText").at(-1);
+  assert.match(detail.text, /VCB Visa Signature/);
+  assert.match(detail.text, /2026-12-15/);
 });
 
 test("natural Auto-Pay batch prompt stays deterministic and opens the advertised cluster", async () => {

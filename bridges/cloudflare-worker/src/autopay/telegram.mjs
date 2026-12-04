@@ -199,13 +199,13 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
   const text = [
     `💳 *Auto-Pay Dashboard — ${displayLabel}*`,
     `────────────────────`,
-    `📊 Tổng: *${clusters.length} cụm thẻ sắp tới hạn*`,
-    `• ⏳ Batch chờ xử lý: *${activeMissing + counts.ready}* | ⚠️ Thiếu tiền: *${shortageCount}*`,
+    `📊 Tổng: *${clusters.length} cụm thẻ${navScope === "UPCOMING" ? " sắp tới hạn" : " trong kỳ"}*`,
+    `• ⏳ Batch cần nhập/đã nhập: *${activeMissing + counts.ready}* | ⚠️ Thiếu tiền: *${shortageCount}*`,
     `• ✅ Đã paid: *${counts.done}* cụm (*${fmtVnd(paidAmount)}*) | 🗄️ Cũ/gỡ: *${oldCount}*`,
     `• ⏳ Chờ confirmed paid: *${pendingConfirmation.length}* thẻ`,
     ...(unverified.length ? [`• ⚠️ Income chưa xác minh: *${unverified.length}* thẻ`] : []),
     `• Đủ tiền chờ 17h: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | Archived: *${counts.archived}*`,
-    `💰 Tổng Batch chờ trả: *${fmtVnd(totalPendingAmt)}*`,
+    `💰 Tổng chưa xác nhận paid: *${fmtVnd(totalPendingAmt)}*`,
     ...(paidRows.length ? [
       `✅ Đã paid: ${paidRows.map((row) => `${row.cluster_name} (${fmtVnd(row.cards.filter((card) => ["paid", "manual_paid"].includes(card.item_status)).reduce((sum, card) => sum + Number(card.statement_amount || 0), 0))})`).join("; ")}`,
     ] : []),
@@ -228,12 +228,12 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
       const shortName = cl.cluster_name.replace(/^Cụm \d+ thẻ /i, "").slice(0, 14);
       row.push({
         text: `${icon} ${dm}•${shortName}`,
-        callback_data: `autopay_view:${navScope}:${i + offset}`,
+        callback_data: `autopay_view:${navScope}:${options.clusterIndices?.[i + offset] ?? i + offset}`,
       });
     }
     if (row.length) rows.push(row);
   }
-  if (counts.missing > 0) {
+  if (counts.missing > 0 && !options.filtered) {
     rows.push([{ text: `➕ Nhập Batch nhanh (${counts.missing} cụm chưa nhập)`, callback_data: `autopay_wiz_next:${navScope}` }]);
   }
   return { text, replyMarkup: { inline_keyboard: rows } };
@@ -745,7 +745,10 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
       return formatClusterDetailCard(cluster, { missingCycleIndex, navScope: cycleMonth || "UPCOMING" });
     }
     const label = exportBank ? `${discovered.displayLabel} • Batch ${exportBank}` : discovered.displayLabel;
-    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING", { staleRows });
+    const clusterIndices = clusters.map((cluster) => discovered.clusters.indexOf(cluster));
+    return formatAutopayHomeCard(clusters, label, cycleMonth || "UPCOMING", {
+      staleRows, clusterIndices, filtered: Boolean(exportBank || f),
+    });
   }
 
   async function formatAutopayOverviewText(env, cycleMonth = getVnDateParts().cycleMonth) {

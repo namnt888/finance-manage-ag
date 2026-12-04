@@ -135,7 +135,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/trace VIB 224284848` — Đối soát app với Live DB, không sửa dữ liệu",
         "• `/debts [tên]` hoặc `/no [tên]` — Xem công nợ chưa tất toán",
         "• `/today` hoặc `/recent` — 5 giao dịch gần nhất",
-        "• `/autopay [YYYY-MM]` — Lịch thanh toán & số dư các cụm thẻ",
+        "• `/autopay [YYYY-MM] [MBB|VIB]` — Lịch thanh toán & số dư các cụm thẻ",
         "• `/batch [YYYY-MM] [MBB|VIB] [tên thẻ/cụm]` — Xem batch Auto-Pay, không gọi AI",
         "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
         "• `/syncbatch [YYYY-MM] [VIB|MBB] [tên thẻ/cụm]` — Đẩy đúng batch lên Sheet (`BATCH_SYNC`)",

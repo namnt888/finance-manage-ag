@@ -15,6 +15,8 @@ triggers:
 > 🔗 **Skill liên quan:** [skills/banking/batch-transfer/SKILL.md](../batch-transfer/SKILL.md) • [skills/banking/salary-flow/SKILL.md](../salary-flow/SKILL.md)
 > 🔗 **Credit Pay đã rải:** [autopay-settlement-stage/SKILL.md](../autopay-settlement-stage/SKILL.md) — income đã ghi không tự chứng minh paid; xác nhận theo UUID với preview/approval.
 
+Telegram `/autopay 2026-12 MBB` lọc theo kỳ và ngân hàng xuất batch; `/autopay` không tham số hiển thị kỳ sắp tới. Dashboard chỉ tính đã paid khi có bằng chứng xác nhận; income cũ `none` cần đối soát, không tự backfill.
+
 ---
 
 ## 1. Tổng Quan Kiến Trúc & 3 Giai Đoạn Vận Hành
