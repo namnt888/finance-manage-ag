@@ -110,13 +110,18 @@ export function createCycleResolver({ queryPrimary }) {
       ).catch(() => []),
       queryPrimary(
         env,
-        `SELECT account_id, SUM(amount) AS paid_amount,
-                SUM(CASE WHEN settlement_stage = 'confirmed_paid' THEN amount ELSE 0 END) AS confirmed_amount,
-                SUM(CASE WHEN settlement_stage = 'disbursed_pending_paid' THEN amount ELSE 0 END) AS disbursed_amount,
-                SUM(CASE WHEN settlement_stage = 'none' THEN amount ELSE 0 END) AS unknown_amount
-         FROM public.transactions
-         WHERE status = 'posted' AND type = 'income' AND substr(occurred_at, 1, 7) = $1
-         GROUP BY account_id`,
+        `SELECT t.account_id, SUM(t.amount) AS paid_amount,
+                SUM(CASE WHEN (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
+                           AND t.settlement_stage = 'confirmed_paid' THEN t.amount ELSE 0 END) AS confirmed_amount,
+                SUM(CASE WHEN (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
+                           AND t.settlement_stage = 'disbursed_pending_paid' THEN t.amount ELSE 0 END) AS disbursed_amount,
+                SUM(CASE WHEN NOT (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
+                           OR COALESCE(t.settlement_stage, 'none') = 'none' THEN t.amount ELSE 0 END) AS unknown_amount
+         FROM public.transactions t
+         LEFT JOIN public.categories cat ON cat.id = t.category_id
+         WHERE t.status = 'posted' AND t.type = 'income'
+           AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = $1
+         GROUP BY t.account_id`,
         [cycleMonth],
       ),
     ]);

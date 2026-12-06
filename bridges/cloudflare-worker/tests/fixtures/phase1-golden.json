@@ -1294,7 +1294,7 @@
         "registry_fingerprint": "fnv1a-729ebfd6"
       },
       "tool_count": 47,
-      "tools_sha256": "a36274c19b3280ef7ca1dd04d77fb5286b402f2b76e65c6193d8ad69263a93d2",
+      "tools_sha256": "1a099146d99f5f6b52dde32d8932f20a31406d5cf6a6d71de198c234ae86485e",
       "tools": [
         [
           "upsert_obsidian_markdown_page",
@@ -1306,7 +1306,7 @@
         ],
         [
           "get_finance_snapshot",
-          "db16f611a19204d4"
+          "3fdf7032ca57516b"
         ],
         [
           "get_finance_transactions",
@@ -1382,7 +1382,7 @@
         ],
         [
           "update_finance_transaction",
-          "785bd0f7ef4b69d4"
+          "72068da344948f2e"
         ],
         [
           "delete_finance_transaction",

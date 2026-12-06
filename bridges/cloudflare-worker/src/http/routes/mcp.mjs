@@ -224,7 +224,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       }
       const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
       const hasTopLevelConfirm = Object.prototype.hasOwnProperty.call(args, "confirm");
-      if (hasTopLevelConfirm) operationArgs.confirm = args.confirm === true;
+      if (hasTopLevelConfirm || operation === "upsert_obsidian_markdown_page") operationArgs.confirm = args.confirm === true;
       else operationArgs.confirm = operationArgs.confirm === true;
       if (ASYNC_SHEET_LEDGER_OPS.has(operation) && operationArgs.async_sheet_sync === undefined && ctx && typeof ctx.waitUntil === "function") {
         operationArgs.async_sheet_sync = true;

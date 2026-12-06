@@ -9,7 +9,7 @@ import { PublicError } from "../core/errors.mjs";
 
 export function createSubmissions({
   executeSqlTransaction, prepareParsedTxnToSqlite, loadBatchLookup, clock, normalizeOccurredAt,
-  runSubmissionPipeline, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, gasSyncTimeoutMs,
+  runSubmissionPipeline, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, gasSyncTimeoutMs, recheckAutopay,
 }) {
   async function submitParsedTxnToSqlite(env, parsed, frozen) {
     const prepared = guardPreparedTransaction(frozen ?? await prepareParsedTxnToSqlite(env, parsed), parsed);
@@ -29,6 +29,8 @@ export function createSubmissions({
         return { ...txnResult, warnings };
       },
       readCommitted: async (txnResult) => {
+        const autopayRecheck = txnResult?.inserted && txnResult.settlement_stage === "confirmed_paid" && recheckAutopay
+          ? await recheckAutopay(env, txnResult.id) : null;
         const targetAcct = txnResult?.executed_account || parsed.account_name;
         const cycleTag = txnResult?.debt_cycle_tag || txnResult?.persisted_cycle_tag;
         const [updatedAccount, updatedTargetAccount, updatedDebt] = await Promise.all([
@@ -38,7 +40,8 @@ export function createSubmissions({
               : getAccountCardSummary(env, txnResult.target_account_name, true, targets?.target),
             parsed.person_name ? getPersonDebtSummary(env, parsed.person_name, cycleTag, true, targets?.person) : Promise.resolve(null),
         ]);
-        return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt };
+        return { updated_account: updatedAccount, updated_target_account: updatedTargetAccount, updated_debt: updatedDebt,
+          ...(autopayRecheck ? { autopay_recheck: autopayRecheck } : {}) };
       },
       syncSheet: (txnResult, signal) => txnResult?.duplicate_skipped
         ? Promise.resolve({ status: "skipped_duplicate" })
@@ -99,6 +102,9 @@ export function createSubmissions({
         const debts = new Map();
         for (const { index, transaction } of committed.results) {
           if (!transaction.inserted) continue;
+          if (transaction.settlement_stage === "confirmed_paid" && recheckAutopay) {
+            transaction.autopay_recheck = await recheckAutopay(env, transaction.id);
+          }
           const ids = prepared[index].summary_targets;
           accounts.set(ids.account, transaction.executed_account);
           if (ids.target) accounts.set(ids.target, transaction.target_account_name);

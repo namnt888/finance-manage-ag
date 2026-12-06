@@ -5,12 +5,59 @@
  * Invariants: Only literal true applies one UPDATE; no pre-commit sheet call or rollback on a post-commit timeout.
  */
 import { BridgeError } from "../core/errors.mjs";
+import { computeCycleTagJs, requireIsoDate } from "../core/dates.mjs";
 import { bindReview, checkReview, staleMutation } from "./mutation_guard.mjs";
 import { finishMutation } from "./mutation_receipt.mjs";
 
+function dateCycleChanges(before, changes, normalizeOccurredAt) {
+  if (changes.occurred_at === undefined) return {};
+  if (changes.occurred_at === null || String(changes.occurred_at).trim() === "") {
+    throw new BridgeError("VALIDATION_ERROR", "occurred_at must be a non-empty date.");
+  }
+  const dateText = String(changes.occurred_at).trim();
+  const datePart = dateText.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+  if (!datePart) throw new BridgeError("VALIDATION_ERROR", "occurred_at must start with a YYYY-MM-DD date.");
+  try {
+    requireIsoDate(datePart, "occurred_at");
+  } catch (error) {
+    throw new BridgeError("VALIDATION_ERROR", error.message);
+  }
+  if ((changes.account_id !== undefined || changes.account_name !== undefined || changes.person_name !== undefined)
+      && (changes.persisted_cycle_tag === undefined || changes.debt_cycle_tag === undefined)) {
+    throw new BridgeError("VALIDATION_ERROR", "Review account or person changes separately from occurred_at.");
+  }
+  const mode = changes.cycle_update_mode;
+  if (mode !== undefined && !["preserve", "recalculate"].includes(mode)) {
+    throw new BridgeError("VALIDATION_ERROR", "cycle_update_mode must be preserve or recalculate.");
+  }
+  let next;
+  try {
+    next = normalizeOccurredAt(changes.occurred_at);
+  } catch (error) {
+    if (error instanceof RangeError) throw new BridgeError("VALIDATION_ERROR", "Invalid occurred_at timestamp.");
+    throw error;
+  }
+  const billingDay = before.account_type === "credit_card" ? before.billing_day : null;
+  const oldCycle = computeCycleTagJs(before.occurred_at, billingDay);
+  const nextCycle = computeCycleTagJs(next, billingDay);
+  if (oldCycle === nextCycle && mode !== "recalculate") return {};
+  const missingPersisted = changes.persisted_cycle_tag === undefined;
+  const missingDebt = changes.debt_cycle_tag === undefined;
+  if (mode === undefined && ((missingPersisted && before.persisted_cycle_tag != null)
+      || (missingDebt && before.debt_cycle_tag != null))) {
+    throw new BridgeError("VALIDATION_ERROR",
+      `Cycle provenance is unknown; select cycle_update_mode preserve or recalculate, or explicitly provide both tags. Suggested cycle: ${nextCycle}.`);
+  }
+  if (mode === "preserve") return {};
+  return {
+    ...(missingPersisted ? { persisted_cycle_tag: nextCycle } : {}),
+    ...(missingDebt && (before.person_id || before.debt_cycle_tag != null) ? { debt_cycle_tag: nextCycle } : {}),
+  };
+}
+
 export function createUpdate({
   queryPrimary, executeSqlTransaction, resolveTransactionForMutation, assertTransactionsUnlocked, foldVietnameseText,
-  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, guard,
+  normalizeOccurredAt, getAccountCardSummary, getPersonDebtSummary, syncPersonSheet, clock, guard, recheckAutopay,
 }) {
   async function updateTxnInNeon(env, args = {}, onCommitted, reviewed, ctx = null) {
     if (Array.isArray(args.updates)) {
@@ -20,7 +67,7 @@ export function createUpdate({
       }
       return await updateTxnsBatchInNeon(env, args, onCommitted, ctx);
     }
-    const changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
+    let changes = args.changes && typeof args.changes === "object" && !Array.isArray(args.changes)
       ? args.changes
       : {};
     const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field)
@@ -53,6 +100,11 @@ export function createUpdate({
       return { status: "not_found", txn_id: txnId };
     }
     await assertTransactionsUnlocked(env, [txnId], args.override_lock);
+    const dateInput = Object.fromEntries(
+      ["occurred_at", "cycle_update_mode", "persisted_cycle_tag", "debt_cycle_tag", "account_id", "account_name", "person_name"]
+        .map((key) => [key, changeValue(key)]).filter(([, value]) => value !== undefined),
+    );
+    changes = { ...changes, ...dateCycleChanges(before, dateInput, normalizeOccurredAt) };
 
     let categoryId = null;
     const categoryNameUpdate = fieldUpdate("category_name");
@@ -378,6 +430,8 @@ export function createUpdate({
       sheet_sync: null, updated_account: null, updated_target_account: null, updated_debt: null,
     };
     return finishMutation(receipt, onCommitted, async () => {
+      const autopayRecheck = stageUpdate === "confirmed_paid" && recheckAutopay
+        ? await recheckAutopay(env, txnId) : null;
       const sheetTargets = new Map();
       const afterPersonId = resolvedPersonId !== undefined ? resolvedPersonId : before.person_id;
       const afterSyncEnabled = isSyncSheetUpdate !== undefined ? Boolean(isSyncSheetUpdate) : Boolean(before.is_sync_sheet);
@@ -457,6 +511,7 @@ export function createUpdate({
         before,
         after: afterRows[0] || (updated[0] ? { ...updated[0], target_account_name: resolvedTargetName } : null),
         sheet_sync: sheetSync,
+        ...(autopayRecheck ? { autopay_recheck: autopayRecheck } : {}),
         updated_account: updatedAccount,
         updated_target_account: updatedTargetAccount,
         updated_debt: updatedDebt,
@@ -495,7 +550,7 @@ export function createUpdate({
     const prepared = [];
     for (const item of normalizedItems) {
       const before = byId.get(item.txn_id);
-      const c = item.changes;
+      const c = { ...item.changes, ...dateCycleChanges(before, item.changes, normalizeOccurredAt) };
       const sets = [];
       const params = [];
       const changedFields = [];

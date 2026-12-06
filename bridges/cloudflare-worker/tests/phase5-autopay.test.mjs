@@ -2,7 +2,7 @@
  * Phase 5B characterization: one deterministic Auto-Pay transcript driven through createAutopayCycleTools against an
  * in-memory SQLite/D1 double (never Live Turso, Telegram, GAS or an AI provider). It records MCP tool results, every
  * Telegram send/edit, every DML statement with parameters, read counts and the final cycle/item state. The golden was
- * captured from the pre-split autopay_cycle.mjs, so the extracted autopay/* modules must reproduce it byte-for-byte.
+ * reviewed for intentional contract changes, and autopay/* must reproduce it byte-for-byte.
  * Regenerate deliberately (and review the diff) with: UPDATE_PHASE5_AUTOPAY_GOLDEN=1 node --test tests/phase5-autopay.test.mjs
  */
 import assert from "node:assert/strict";
@@ -19,7 +19,9 @@ const updating = process.env.UPDATE_PHASE5_AUTOPAY_GOLDEN === "1";
 const CHAT = "424242";
 
 const seed = `
-INSERT INTO categories (id, code, name, type, is_active) VALUES ('cat-pay','credit_pay','Credit Pay','income',1);
+INSERT INTO categories (id, code, name, type, is_active) VALUES
+ ('cat-pay','credit_pay','Credit Pay','income',1),
+ ('cat-other-income','salary','Salary','income',1);
 INSERT INTO accounts (id, name, type, initial_balance, is_active, credit_limit, parent_id, payment_due_day, account_number) VALUES
  ('acc-vib','VIB','bank',5000000,1,0,NULL,NULL,'383874'),
  ('acc-vib-online','VIB Online 2in1','credit_card',0,1,30000000,NULL,5,'383874'),
@@ -232,7 +234,7 @@ async function runTranscript() {
 before(() => mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-23T10:00:00+07:00") }));
 after(() => mock.timers.reset());
 
-test("Auto-Pay transcript matches the pre-split golden byte-for-byte", async () => {
+test("Auto-Pay transcript matches the reviewed golden byte-for-byte", async () => {
   const transcript = await runTranscript();
   if (updating) {
     fs.writeFileSync(goldenPath, `${JSON.stringify(transcript, null, 2)}\n`);
@@ -348,8 +350,11 @@ test("Auto-Pay does not infer confirmed payment from unclassified income or pers
   assert.match((await f.tools.formatAutopayOverviewCard(f.env, "2026-12", { exportBank: "MBB" })).text, /Income chưa xác minh/);
   f.db.prepare("UPDATE transactions SET category_id='cat-pay', settlement_stage='disbursed_pending_paid' WHERE id=?").run("external-card-pay");
   assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).cards[0].item_status, "disbursed_pending_paid");
-  await assert.rejects(() => f.tools.handleAutopayCallback(f.env, { chatId: CHAT, msgId: 99,
-    data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`, ...f.session }), /Credit Pay chưa xác nhận/);
+  await f.tools.handleAutopayCallback(f.env, { chatId: CHAT, msgId: 99,
+    data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`, ...f.session });
+  assert.match(f.telegram.at(-1).text, /external-card-pay/);
+  assert.match(f.telegram.at(-1).text, /update_finance_transaction/);
+  assert.equal(f.telegram.at(-1).replyMarkup?.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)) ?? false, false);
   f.db.prepare("UPDATE card_autopay_items SET status='manual_paid', settlement_source='ledger_match' WHERE cycle_id=?").run(saved.cycle_id);
   f.db.prepare("UPDATE card_autopay_cycles SET status='completed' WHERE id=?").run(saved.cycle_id);
   assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).status, "batch_ready");
@@ -380,6 +385,12 @@ test("Telegram Mark Paid action supports review, reference note and confirmation
     data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`,
   });
   assert.equal((await f.session.loadTgSession(f.env, CHAT)).pending_action.type, "autopay_settlement");
+  assert.equal(f.telegram.at(-1).replyMarkup.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)), false);
+  await assert.rejects(() => f.tools.handleAutopayCallback(f.env, {
+    ...callbacks,
+    data: `autopay_settle_confirm:mark_paid:${saved.cycle_id}`,
+  }), /mã tham chiếu|chứng từ thanh toán/i);
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "pending");
   await f.tools.handleAutopayTextInput(f.env, {
     chatId: CHAT,
     text: "CK lẻ ref QA-123",
@@ -420,12 +431,69 @@ test("Telegram settlement rejects missing or changed review without mutating ite
   await f.tools.handleAutopayCallback(f.env, {
     ...args, data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`,
   });
+  await f.tools.handleAutopayTextInput(f.env, {
+    chatId: CHAT,
+    text: "bank receipt QA-456",
+    session: await f.session.loadTgSession(f.env, CHAT),
+    saveTgSession: f.session.saveTgSession,
+  });
   f.db.prepare("UPDATE card_autopay_items SET statement_amount=500000 WHERE cycle_id=?").run(saved.cycle_id);
   await assert.rejects(() => f.tools.handleAutopayCallback(f.env, {
     ...args, data: `autopay_settle_confirm:mark_paid:${saved.cycle_id}`,
   }), /Batch đã thay đổi/);
   assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "pending");
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log").get().n, 0);
+  f.db.close();
+});
+
+test("Telegram exposes exact UUIDs for equal-amount unconfirmed Credit Pay and never offers confirmation", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 495000, confirm: true,
+  });
+  const ids = [
+    "e3000000-0000-4000-8000-000000000001",
+    "e3000000-0000-4000-8000-000000000002",
+  ];
+  const beforeCount = f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  const insert = f.db.prepare(`INSERT INTO transactions
+    (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, settlement_stage)
+    VALUES (?, 495000, 495000, 'income', 'acc-vcb-sig', 'cat-pay', '2026-12-15T10:00:00+07:00', 'same amount payment', 'posted', ?)`);
+  insert.run(ids[0], "disbursed_pending_paid");
+  insert.run(ids[1], "none");
+
+  const preview = await f.tools.handleAutopayCallback(f.env, {
+    chatId: CHAT,
+    msgId: 199,
+    data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`,
+    ...f.session,
+  });
+  const message = f.telegram.at(-1);
+  assert.equal(preview, undefined);
+  for (const id of ids) assert.ok(message.text.includes(id), `missing exact transaction UUID ${id}`);
+  assert.match(message.text, /495\.000 ₫/);
+  assert.equal(message.replyMarkup?.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)) ?? false, false);
+  assert.equal((await f.session.loadTgSession(f.env, CHAT)).pending_action, null);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, beforeCount + 2);
+  assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "pending");
+  f.db.close();
+});
+
+test("non-Credit Pay income stays unverified even if its settlement stage is incorrectly confirmed", async () => {
+  const f = setup();
+  const saved = await f.tools.handlers.upsert_card_autopay_batch(f.env, {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 495000, confirm: true,
+  });
+  f.db.prepare(`INSERT INTO transactions
+    (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status, settlement_stage)
+    VALUES ('e4000000-0000-4000-8000-000000000001', 495000, 495000, 'income', 'acc-vcb-sig',
+      'cat-other-income', '2026-12-15T10:00:00+07:00', 'salary adjustment', 'posted', 'confirmed_paid')`).run();
+  const cluster = (await f.tools.discoverCardClusters(f.env, "2026-12")).find((item) => item.cycle_id === saved.cycle_id);
+  assert.equal(cluster.cards[0].confirmed_paid_amount, 0);
+  assert.equal(cluster.cards[0].unclassified_income_amount, 495000);
+  assert.equal(cluster.cards[0].item_status, "unverified_income");
+  assert.equal(cluster.status, "batch_ready");
+  assert.match((await f.tools.formatAutopayOverviewCard(f.env, "2026-12")).text, /Income chưa xác minh/);
   f.db.close();
 });
 

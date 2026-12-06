@@ -13,7 +13,7 @@ Bản gộp cho Gemini Knowledge, tạo từ các skill nguồn trong repo. Áp 
 
 ## Meaning and safety
 
-`none` means unclassified, not paid. `disbursed_pending_paid` means Credit Pay card income was recorded but the card payment has not been confirmed. `confirmed_paid` means the user approved confirmation backed by evidence; `confirmed_paid_at` and optional `settlement_ref` record it. None of these fields changes `amount`, `final_price`, or account balances.
+`none` means unclassified, not paid. `disbursed_pending_paid` means Credit Pay card income was recorded but the card payment has not been confirmed. `confirmed_paid` means the user approved confirmation backed by a payment reference; `confirmed_paid_at` and `settlement_ref` record it. None of these fields changes `amount`, `final_price`, or account balances.
 
 New posted `Credit Pay` card income defaults to `disbursed_pending_paid`; request `confirmed_paid` at creation only when evidence has already been reviewed and the user approves the preview. For an Auto-Pay bank-to-card pair the separate signed Telegram payment approval remains the evidence; do not generate another pair if income already exists.
 
@@ -21,14 +21,14 @@ New posted `Credit Pay` card income defaults to `disbursed_pending_paid`; reques
 
 ## Review and confirm one transaction
 
-1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event.
+1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event; two equal payments must be reviewed separately.
 2. With the exact UUID, preview `finance_write`:
    ```json
    {"operation":"update_finance_transaction","arguments":{"txn_id":"<UUID>","changes":{"settlement_stage":"confirmed_paid","settlement_ref":"<reviewed evidence reference>"},"idempotency_key":"settlement:<stable-key>"},"confirm":false}
    ```
-3. Show `before` / `after_preview`, obtain explicit approval, then repeat the same arguments and key with top-level `confirm:true`. Print the actual `txn_id` and `updated_account`. Retry after timeout only with the same key. Verify with a filtered cycle read; no new ledger row is required. Locked or linked rows follow existing ledger guards.
+3. Show `before` / `after_preview`, obtain explicit approval, then repeat the same arguments and key with top-level `confirm:true`. Print the actual `txn_id` and `updated_account`. Check `autopay_recheck`: an error or `no_matching_cycle` does not mean the ledger write failed, and requires review rather than another transaction. Retry after timeout only with the same key. Verify with a filtered cycle read; no new ledger row is required. Locked or linked rows follow existing ledger guards. Recheck and splash group payments by Vietnam-local calendar month, including timestamps near UTC month boundaries.
 
-Telegram's **Mark Paid lẻ** changes cycle-item metadata, not transaction settlement fields. When unconfirmed Credit Pay exists the button is blocked: confirm the exact transaction via the guarded operation above. Sheet re-sync is only needed if the user requests it or the row was not previously removed; report the actual sync response, not an assumed success.
+Telegram's **Mark Paid lẻ** lists unconfirmed Credit Pay UUIDs for selection; review one transaction, provide payment evidence, and confirm the preview before it changes the transaction and re-checks the cycle. Never select by amount alone. Sheet re-sync is only needed if the user requests it or the row was not previously removed; report the actual sync response, not an assumed success.
 
 ## Migration and historical backfill
 
@@ -63,7 +63,8 @@ Before/after each approved change, compare exact UUID/stage/timestamp and amount
 - Google Sheet `BATCH_SYNC` với bank cụ thể dùng đúng headers/thứ tự profile; file upload ngân hàng vẫn luôn được clone 100% từ `.xlsx` template bởi `batch_xlsx.py`.
 - Sheet write dùng đúng tab cố định của template (`MBB: eMB_BulkPayment`, `VIB: Chuyển tiền nhanh 247`). Layout Sheet MBB hiện tại là `A blank, B STT, C STK, D receiver, E bank, F amount, G note`, data từ row 3; VIB vẫn bắt đầu `A5`. Không tạo tab, không ghi lại header/format/summary; nếu tab không tồn tại thì báo lỗi.
 - Mỗi row được định danh bằng `cycle_id:card_account_id` và mang metadata ẩn `cycle_id`, `cluster_key`, `cycle_month`, `card_account_id`, `item_id`, `row_key`. Khi amount/receiver/bank/note thay đổi thì update đủ cell; row không còn hợp lệ dùng `deleteRow` thật và dồn dòng lên.
-- Mỗi sync query đúng một `cycle_month`, nhưng GAS **upsert/append** vào tab template theo key `(account_number, note)`: kỳ mới xuống dòng trống tiếp theo; re-sync cùng batch chỉ update row cũ. STK được set `@` text, không thêm dấu `'`; `.xlsx` giữ chuỗi STK dưới shared string.
+- Mỗi sync query đúng một `cycle_month`; GAS upsert theo `cycle_id:card_account_id`, re-sync update tại chỗ, không thêm row `statement_amount=0`/skipped. Row legacy chỉ ghép theo `(account_number, note)` khi duy nhất; key trùng hoặc legacy mơ hồ phải báo lỗi trước khi ghi. STK giữ dạng text `@` trước khi ghi, kể cả số 0 đầu.
+- Batch sync yêu cầu GAS version `>= 32`; deploy GAS riêng trước Worker và xác minh deployment, không tự suy ra đã live. Khi lỗi/timeout sau khi ghi bắt đầu, kiểm tra trạng thái Sheet và request cũ trước khi quyết định chạy lại; không tự retry.
 - `bank_receive` resolve thành `batch_export_bank_mappings(export_bank_type, bank_code)`. MBB HDB map cố định `HDB → Phát triển nhà TP HCM (HDB)`; bank thiếu map bị chặn, không ghi raw code.
 - Để Gemini lưu Auto-Pay và lập file trong cùng approval, gửi `export_bank` và `sync_sheet:true` vào **cùng payload preview/confirm** của `upsert_card_autopay_batch`. Sau `confirm=true`, response phải có `sheet_sync_complete:true` và `sheet_sync.status`; `saved` một mình không đủ để báo Sheet đã cập nhật. `sync_sheet:false` chỉ dùng khi user chủ ý xếp nền.
 - Khi Gemini cập nhật `deploy_configs`, dùng `finance_write` + `operation:update_finance_deploy_config`; `confirm` có thể nằm top-level hoặc trong `arguments`. Top-level/operation preview trước, confirmed call bắt buộc `reason`; `config_json.banks` có thể chứa export code (`MBB`,`VIB`) và beneficiary aliases (`TCB`,`Kỹ Thương (TCB)`,`HDB`,`STB`).

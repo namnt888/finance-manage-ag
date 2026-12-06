@@ -141,7 +141,7 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
         ];
       },
       fetchApi: async (url, init) => {
-        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
+        if (init.method === "GET") return Response.json({ status: "ok", version: 32 });
         postedUrl = url;
         postedBody = JSON.parse(init.body);
         return new Response(JSON.stringify({ success: true, status: "ok", action: "batch_sync", count: 2, appended: 1, updated: 1, removed: 0, shifted: 0 }), {
@@ -155,7 +155,7 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
       BATCH_SHEET_SPREADSHEET_URL: "https://docs.google.com/spreadsheets/d/test-batch",
     },
     "2026-12",
-    { cycle_id: "cycle-1", cluster_key: "cluster-1" },
+    {},
   );
 
   assert.equal(res.status, "ok");
@@ -179,9 +179,8 @@ test("syncBatchSheet sends BATCH_SYNC payload with statuses, UUIDs, and exact to
   assert.equal(postedBody.record.records[0].row_key, "cycle-1:card-1");
   assert.equal(postedBody.record.records[1].status, "PAID");
   assert.equal(postedBody.record.records[1].txn_uuid, "uuid-paid-01");
-  assert.match(itemQuery, /c\.id = \$2/);
-  assert.match(itemQuery, /c\.cluster_key = \$3/);
-  assert.deepEqual(itemParams.slice(0, 3), ["2026-12", "cycle-1", "cluster-1"]);
+  assert.doesNotMatch(itemQuery, /c\.id = \$2/);
+  assert.deepEqual(itemParams, ["2026-12"]);
 });
 
 test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors bank tab prefix", async () => {
@@ -281,7 +280,7 @@ test("syncBatchSheet falls back to deploy_configs(type='batch_sync') and honors 
         ];
       },
       fetchApi: async (_url, init) => {
-        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
+        if (init.method === "GET") return Response.json({ status: "ok", version: 32 });
         postedBody = JSON.parse(init.body);
         return new Response(JSON.stringify({ success: true, count: 1 }), { status: 200 });
       },
@@ -350,7 +349,7 @@ test("syncBatchSheet resolves MBB bank mapping separately from destination query
         }];
       },
       fetchApi: async (_url, init) => {
-        if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
+        if (init.method === "GET") return Response.json({ status: "ok", version: 32 });
         posted = JSON.parse(init.body);
         return Response.json({ success: true, count: 1, appended: 1, updated: 0, removed: 0, shifted: 0 });
       },
@@ -371,7 +370,7 @@ test("syncBatchSheet returns error status without throwing on GAS HTTP 500", asy
     {
       queryPrimary: async () => [],
       fetchApi: async (_url, init) => init.method === "GET"
-        ? Response.json({ status: "ok", version: 31 })
+        ? Response.json({ status: "ok", version: 32 })
         : new Response(JSON.stringify({ error: "boom" }), { status: 500 }),
     },
     { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/err/exec" },
@@ -382,14 +381,14 @@ test("syncBatchSheet returns error status without throwing on GAS HTTP 500", asy
   assert.equal(res.http_status, 500);
 });
 
-test("syncBatchSheet fails closed before posting when deployed GAS is older than v31", async () => {
+test("syncBatchSheet fails closed before posting when deployed GAS is older than v32", async () => {
   let postCalled = false;
   const res = await syncBatchSheet(
     {
       queryPrimary: async (_env, sql) => sql.includes("batch_export_profiles") ? [] : [],
       fetchApi: async (_url, init) => {
         if (init.method === "POST") postCalled = true;
-        return Response.json({ status: "ok", version: 30 });
+        return Response.json({ status: "ok", version: 31 });
       },
     },
     { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/old/exec" },
@@ -397,7 +396,7 @@ test("syncBatchSheet fails closed before posting when deployed GAS is older than
   );
   assert.equal(res.status, "error");
   assert.equal(res.error, "GAS_BATCH_SYNC_VERSION_UNSUPPORTED");
-  assert.equal(res.deployed_version, 30);
+  assert.equal(res.deployed_version, 31);
   assert.equal(postCalled, false);
 });
 
@@ -450,9 +449,9 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js writes profile data without rebuilding headers (v31)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v32)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*31/);
+  assert.match(code, /version:\s*32/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
   assert.match(code, /clearContent\(\)/);
@@ -460,7 +459,7 @@ test("GAS Code.js writes profile data without rebuilding headers (v31)", () => {
   assert.doesNotMatch(helper, /clearFormats\(\)|setValues\(\[headers\]\)/);
   assert.match(helper, /setNumberFormat\("@"\)/);
   assert.match(helper, /deleteRow\(rowNumber\)/);
-  assert.match(helper, /Missing batch row key \(cycle_id\/card_account_id\)/);
+  assert.match(helper, /BATCH_SHEET_INVALID_KEY/);
   assert.match(code, /getRange\(last - take \+ 1, 1, take, 4\)/);
 });
 
@@ -471,6 +470,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   const textFormats = [];
   const range = (row, col, numRows, numCols) => ({
     getDisplayValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols).map(String)),
+    getFormulas: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols).map(() => "")),
     getValues: () => grid.slice(row - 1, row - 1 + numRows).map((values) => values.slice(col - 1, col - 1 + numCols)),
     clearContent: () => {
       for (let r = 0; r < numRows; r++) for (let c = 0; c < numCols; c++) grid[row - 1 + r][col - 1 + c] = "";
@@ -487,6 +487,8 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   });
   const sheet = {
     getMaxRows: () => 20,
+    getMaxColumns: () => 15,
+    getLastColumn: () => 15,
     getRange: range,
     deleteRow: (row) => {
       grid.splice(row - 1, 1);

@@ -4,6 +4,8 @@
 import { z } from "zod";
 import { buildObsidianNote, deleteObsidianNoteFromGitHub, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
 import { PublicError } from "./core/errors.mjs";
+import { accountLookup } from "./finance/account_lookup.mjs";
+const { normalizeAccountNumber, normalizeAccountText, resolveAccountSelector } = accountLookup;
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);
@@ -297,12 +299,8 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     let parentAccountName = null;
     let repayAccountName = null;
     if (resource === "account" && (input.parent_id || input.parent_name)) {
-      const parentAccount = await resolveOne(
-        queryTable,
-        "accounts",
-        input.parent_id || input.parent_name,
-        input.parent_id ? "parent_id" : "parent_name",
-      );
+      const parentAccount = await resolveAccountSelector(queryPrimary, env, input.parent_id || input.parent_name, { idOnly: Boolean(input.parent_id) });
+      if (!parentAccount) throw new PublicError("parent account was not found");
       payload.parent_id = parentAccount.id;
       parentAccountName = parentAccount.name || null;
     }
@@ -314,15 +312,21 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       await resolveOne(queryTable, "categories", input.parent_id, "parent_id");
     }
     if (resource === "cashback_rule") {
-      const account = await resolveOne(queryTable, "accounts", input.account_id || input.account_name, "account");
+      const account = await resolveAccountSelector(queryPrimary, env, input.account_id || input.account_name, { idOnly: Boolean(input.account_id) });
+      if (!account) throw new PublicError("account was not found");
       const category = await resolveOne(queryTable, "categories", input.category_id || input.category_name, "category");
       payload.account_id = account.id;
       payload.category_id = category.id;
     }
 
     let duplicate = [];
+    let accountSnapshot = null;
     if (resource === "account") {
-      duplicate = await queryPrimary(env, "SELECT id, name FROM public.accounts WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [input.name]);
+      const accounts = await queryPrimary(env, "SELECT id, name, type, account_number FROM public.accounts");
+      accountSnapshot = accounts;
+      const number = normalizeAccountNumber(input.account_number);
+      duplicate = accounts.filter((account) => normalizeAccountText(account.name) === normalizeAccountText(input.name)
+        || (number && account.type === input.type && normalizeAccountNumber(account.account_number) === number));
     } else if (resource === "person") {
       duplicate = await queryPrimary(env, "SELECT id, name FROM public.people WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [input.name]);
     } else if (resource === "category") {
@@ -348,12 +352,12 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       error.code = "DUPLICATE_RESOURCE";
       throw error;
     }
-    return { input, payload, parentAccountName, repayAccountName };
+    return { input, payload, parentAccountName, repayAccountName, accountSnapshot };
   }
 
   async function execute(env, resource, raw) {
     const started = performance.now();
-    const { input, payload, parentAccountName, repayAccountName } = await prepare(env, resource, raw);
+    const { input, payload, parentAccountName, repayAccountName, accountSnapshot } = await prepare(env, resource, raw);
     const resourceSettings = resourceConfig[resource];
     const columnsToInsert = resourceSettings.columns.filter((column) => payload[column] !== undefined);
     const values = columnsToInsert.map((column) => serialize(payload[column]));
@@ -384,9 +388,15 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       ? [payload.name, payload.code || null]
       : resource === "cashback_rule"
         ? [payload.account_id, payload.category_id, payload.merchant_match || null]
-        : [payload.name];
+        : resource === "account"
+          ? [payload.name, payload.type, normalizeAccountNumber(payload.account_number)]
+          : [payload.name];
     let duplicateWhere;
-    if (resource === "account" || resource === "person" || resource === "shop") {
+    if (resource === "account") {
+      duplicateWhere = `LOWER(REPLACE(TRIM(name), ' ', '')) = LOWER(REPLACE(TRIM($${insertParams.length + 1}), ' ', ''))
+        OR ($${insertParams.length + 3} <> '' AND type = $${insertParams.length + 2}
+          AND LOWER(REPLACE(REPLACE(COALESCE(account_number, ''), ' ', ''), '-', '')) = $${insertParams.length + 3})`;
+    } else if (resource === "person" || resource === "shop") {
       duplicateWhere = `LOWER(name) = LOWER(TRIM($${insertParams.length + 1}))`;
     } else if (resource === "category") {
       duplicateWhere = `LOWER(name) = LOWER(TRIM($${insertParams.length + 1}))
@@ -398,6 +408,21 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
         AND LOWER(COALESCE(TRIM(merchant_match), '')) = LOWER(COALESCE(TRIM($${insertParams.length + 3}), ''))`;
     }
     const params = [...insertParams, ...duplicateParams];
+    let snapshotGuard = "";
+    if (resource === "account") {
+      params.push(JSON.stringify(accountSnapshot));
+      const snapshotRef = `$${params.length}`;
+      // The write transaction must see exactly the catalog used by Unicode-aware preflight.
+      snapshotGuard = `AND (SELECT COUNT(*) FROM public.accounts) = json_array_length(${snapshotRef})
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(${snapshotRef}) snapshot
+          LEFT JOIN public.accounts original ON original.id = json_extract(snapshot.value, '$.id')
+          WHERE original.id IS NULL
+            OR original.name IS NOT json_extract(snapshot.value, '$.name')
+            OR original.type IS NOT json_extract(snapshot.value, '$.type')
+            OR original.account_number IS NOT json_extract(snapshot.value, '$.account_number')
+        )`;
+    }
     try {
       const results = await executeSqlTransaction(env, [
         {
@@ -406,6 +431,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
                 WHERE NOT EXISTS (
                   SELECT 1 FROM public.${resourceSettings.table} WHERE ${duplicateWhere}
                 )
+                ${snapshotGuard}
                 RETURNING *`,
           params,
         },
@@ -424,17 +450,21 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
         },
       ]);
       const inserted = results?.[0];
+      const returnedRecord = inserted?.rows?.[0] || inserted?.results?.[0] || null;
       const changes = inserted?.rowsAffected ?? inserted?.meta?.changes ?? 1;
-      if (Number(changes) === 0) {
+      if (resource === "account" && !returnedRecord) {
+        throw new PublicError("Account catalog changed or a duplicate was detected; review a new preview");
+      }
+      if (!returnedRecord && Number(changes) === 0) {
         const duplicate = new PublicError(`DUPLICATE_RESOURCE: ${resource} already exists`);
         duplicate.code = "DUPLICATE_RESOURCE";
         throw duplicate;
       }
-      const returnedRecord = inserted?.rows?.[0] || inserted?.results?.[0] || null;
       if (returnedRecord) {
         Object.assign(payload, returnedRecord);
       }
     } catch (error) {
+      if (error instanceof PublicError) throw error;
       if (/unique constraint|unique violation|already exists|duplicate/i.test(String(error?.message || error))) {
         const duplicate = new PublicError(`DUPLICATE_RESOURCE: ${resource} already exists`);
         duplicate.code = "DUPLICATE_RESOURCE";

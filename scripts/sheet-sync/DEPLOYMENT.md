@@ -19,19 +19,28 @@ Repo không chứa `appsscript.json`, deployment ID, hoặc OAuth scopes runtime
 1. Deploy → Manage deployments → Web app.
 2. Execute as = tài khoản owner có quyền Editor trên Sheet.
 3. Who has access = cách gọi từ Cloudflare Worker được phép (thường là `Anyone`).
-4. Sau deploy, gọi GET URL và xác minh `version >= 31`.
+4. Sau deploy, gọi GET URL và xác minh `version >= 32`.
 
 Không cần Google Drive API chỉ để sửa row. `DELETE/UPDATE` ở Sheet được thực hiện bằng
 `SpreadsheetApp.Range.setValues` và `Sheet.deleteRow`; quyền Editor của bound script là đủ.
 
-## Nâng cấp v31
+## Nâng cấp v32
 
 1. Copy `scripts/sheet-sync/Code.js` vào project `batch-sync-mbb` / project dùng cho batch Sheet.
 2. Deploy web app version mới, giữ nguyên URL trong `deploy_configs(type='batch_sync')`.
 3. Chạy migration `19_add_batch_sheet_row_keys.sql` / `apply_batch_sheet_row_keys.mjs`.
-4. Deploy Worker. Worker kiểm tra GET `version`; nếu deployed GAS `< 31`, trả
+4. Deploy Worker. Worker kiểm tra GET `version`; nếu không xác minh được version `>= 32`, trả
    `GAS_BATCH_SYNC_VERSION_UNSUPPORTED` và **không POST ghi Sheet**.
 5. Chạy `Finance OS — Batch Sheet Sync E2E` với `phase=roundtrip` để sync rồi xóa đúng scope test.
+
+Template đồng bộ theo `cycle_id:card_account_id`; hàng legacy chỉ được ghép khi
+`account_number` + `memo` xác định duy nhất một hàng chưa có khóa. Metadata lỗi,
+khóa trùng hoặc legacy mơ hồ trả lỗi trước khi thay đổi Sheet; cần xử lý thủ công
+sau khi kiểm tra, không tự xóa hàng xung đột. Filter một phần không xóa các hàng
+ngoài tập kết quả; dòng zero/skipped không được thêm.
+Các thao tác Sheet không có transaction rollback: nếu lỗi xảy ra khi đang ghi hoặc
+timeout, trạng thái có thể một phần/không rõ; kiểm tra Sheet và chắc chắn request cũ
+đã kết thúc trước khi chạy lại, không tự retry.
 
 ## Tự deploy qua GitHub Actions
 
@@ -50,7 +59,7 @@ Script ID lấy trong Apps Script: Project Settings → Script ID. Deployment ID
 deployments hoặc từ URL Web App hiện tại. Không dùng `sheet_url` để suy ra Script ID.
 
 Workflow chỉ cập nhật deployment đã tồn tại (`--deploymentId`), nên URL trong Turso
-`deploy_configs.sheet_url` không đổi. Sau deploy nó GET Web App và fail nếu version không phải `31`
+`deploy_configs.sheet_url` không đổi. Sau deploy nó GET Web App và fail nếu version không phải `32`
 hoặc thiếu feature `BATCH_SYNC`.
 
 ### Lấy credential một lần

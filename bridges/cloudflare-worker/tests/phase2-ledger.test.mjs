@@ -20,15 +20,25 @@ test("Credit Pay defaults pending, requires reviewed confirmation, and preserves
   await tool("upsert_card_autopay_batch", { cycle_month: "2026-12", account_name: txn.account_name, amount: txn.amount, confirm: true });
   const preview = await tool(single, { ...txn, confirm: false });
   assert.equal(preview.transaction.settlement_stage, "disbursed_pending_paid");
+  await assert.rejects(() => tool(single, { ...txn, settlement_stage: "confirmed_paid", confirm: false }),
+    /settlement_ref is required/);
   const receipt = await tool(single, { ...txn, confirm: true });
   assert.ok(receipt.id);
   const before = db.prepare("SELECT amount, final_price, settlement_stage, confirmed_paid_at FROM transactions WHERE id=?").get(receipt.id);
   assert.equal(before.settlement_stage, "disbursed_pending_paid");
   assert.equal(before.confirmed_paid_at, null);
+  await assert.rejects(() => tool("update_finance_transaction", {
+    txn_id: receipt.id, changes: { settlement_stage: "confirmed_paid" }, confirm: false,
+  }), /settlement_ref is required/);
+  await assert.rejects(() => tool("update_finance_transaction", {
+    amount: txn.amount, account_name: txn.account_name,
+    changes: { settlement_stage: "confirmed_paid", settlement_ref: "bank receipt" }, confirm: false,
+  }), /exact transaction UUID/);
   const pendingCycle = await tool("get_card_autopay_cycles", { cycle_month: "2026-12", cluster_filter: txn.account_name });
   assert.equal(pendingCycle.clusters[0].status, "batch_ready");
   assert.equal(pendingCycle.clusters[0].cards[0].item_status, "disbursed_pending_paid");
-  const duplicate = await tool(single, { ...txn, idempotency_key: "settlement-test-duplicate", settlement_stage: "confirmed_paid", confirm: true });
+  const duplicate = await tool(single, { ...txn, idempotency_key: "settlement-test-duplicate", settlement_stage: "confirmed_paid",
+    settlement_ref: "bank receipt", confirm: true });
   assert.equal(duplicate.duplicate_skipped, true);
   assert.equal(duplicate.id, receipt.id);
   assert.equal(duplicate.settlement_stage, "disbursed_pending_paid");
@@ -59,6 +69,65 @@ test("Credit Pay defaults pending, requires reviewed confirmation, and preserves
   await assert.rejects(() => tool("update_finance_transaction", { txn_id: receipt.id, changes: { settlement_stage: "disbursed_pending_paid" }, confirm: true }));
   await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId, changes, confirm: true }));
   await assert.rejects(() => tool("update_finance_transaction", { txn_id: receipt.id, changes: { ...changes, amount: 1 }, confirm: true }));
+});
+
+test("legacy none settlement requires exact UUID, then pending and evidenced confirmed previews", async (t) => {
+  const { db, tool } = await fixture(t);
+  const id = "e2000000-0000-4000-8000-000000000001";
+  await tool("upsert_card_autopay_batch", {
+    cycle_month: "2026-12", account_name: "VCB Visa Signature", amount: 250000, confirm: true,
+  });
+  db.prepare(`INSERT INTO transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status)
+    VALUES (?, 250000, 250000, 'income', 'f1000000-0000-4000-8000-000000000007',
+      (SELECT id FROM categories WHERE name='Credit Pay'), '2026-12-15T10:00:00+07:00', 'legacy settlement', 'posted')`).run(id);
+  const sameAmountId = "e2000000-0000-4000-8000-000000000002";
+  db.prepare(`INSERT INTO transactions (id, amount, final_price, type, account_id, category_id, occurred_at, notes, status)
+    VALUES (?, 250000, 250000, 'income', 'f1000000-0000-4000-8000-000000000007',
+      (SELECT id FROM categories WHERE name='Credit Pay'), '2026-12-15T11:00:00+07:00', 'same amount but separate payment', 'posted')`).run(sameAmountId);
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(id).settlement_stage, "none");
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(sameAmountId).settlement_stage, "none");
+
+  const pendingChanges = { settlement_stage: "disbursed_pending_paid" };
+  await assert.rejects(() => tool("update_finance_transaction", {
+    amount: 250000, changes: pendingChanges, confirm: false,
+  }), /exact transaction UUID/);
+  const pendingPreview = await tool("update_finance_transaction", {
+    txn_id: id, changes: pendingChanges, confirm: false,
+  });
+  assert.equal(pendingPreview.after_preview.settlement_stage, "disbursed_pending_paid");
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(id).settlement_stage, "none");
+  const pendingWrite = await tool("update_finance_transaction", {
+    txn_id: id, changes: pendingChanges, confirm: true, idempotency_key: "legacy-pending-stage",
+  });
+  assert.equal(pendingWrite.txn_id, id);
+  const pendingCycle = await tool("get_card_autopay_cycles", { cycle_month: "2026-12", cluster_filter: "VCB Visa Signature" });
+  assert.equal(pendingCycle.clusters[0].status, "batch_ready");
+  assert.equal(pendingCycle.clusters[0].cards[0].item_status, "disbursed_pending_paid");
+
+  const confirmedChanges = { settlement_stage: "confirmed_paid", settlement_ref: "statement receipt SR-1" };
+  const confirmedPreview = await tool("update_finance_transaction", {
+    txn_id: id, changes: confirmedChanges, confirm: false,
+  });
+  assert.equal(confirmedPreview.after_preview.settlement_stage, "confirmed_paid");
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(id).settlement_stage, "disbursed_pending_paid");
+  const countBefore = db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+  const confirmedWrite = await tool("update_finance_transaction", {
+    txn_id: id, changes: confirmedChanges, confirm: true, idempotency_key: "legacy-confirmed-stage",
+  });
+  assert.equal(confirmedWrite.txn_id, id);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, countBefore);
+  const txn = db.prepare("SELECT settlement_stage, settlement_ref FROM transactions WHERE id=?").get(id);
+  assert.equal(txn.settlement_stage, "confirmed_paid");
+  assert.equal(txn.settlement_ref, "statement receipt SR-1");
+  const confirmedCycle = await tool("get_card_autopay_cycles", { cycle_month: "2026-12", cluster_filter: "VCB Visa Signature" });
+  assert.equal(confirmedCycle.clusters[0].status, "completed");
+  assert.equal(confirmedCycle.clusters[0].cards[0].item_status, "paid");
+  assert.equal(confirmedCycle.clusters[0].cards[0].confirmed_paid_amount, 250000);
+  assert.equal(confirmedCycle.clusters[0].cards[0].unclassified_income_amount, 250000);
+  assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(sameAmountId).settlement_stage, "none");
+  const audit = db.prepare(`SELECT COUNT(*) AS n FROM transaction_audit_log
+    WHERE transaction_id=? AND operation='update'`).get(id).n;
+  assert.ok(audit >= 2);
 });
 
 async function fixture(t, routes = []) {
@@ -101,6 +170,50 @@ test("all ledger commands preview without a key claim, DML or outbound side effe
   assert.equal(stateFingerprint(db), before);
   assert.ok(!DB.log.some((s) => s.write));
   assert.equal(network.calls.length, 0);
+});
+
+test("date changes require explicit cycle handling when stored tag provenance is unknown", async (t) => {
+  const { db, tool } = await fixture(t);
+  db.exec(`INSERT INTO people (id, name, label) VALUES ('cycle-person', 'Cycle Person', 'Cycle Person');
+    UPDATE transactions SET occurred_at='2026-06-01T04:00:00.000Z', person_id='cycle-person',
+      persisted_cycle_tag='2026-06', debt_cycle_tag='2026-05', is_sync_sheet=0 WHERE id='${txnId}';`);
+  const changes = { occurred_at: "2026-07-01T01:00:00+07:00" };
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId, changes, confirm: false }), /provenance/i);
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId,
+    changes: { ...changes, account_name: "VIB", persisted_cycle_tag: "2026-07" }, confirm: false }), /separately/i);
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId,
+    changes: { occurred_at: "2026-02-30", cycle_update_mode: "recalculate" }, confirm: false }), /valid date/i);
+  const preview = await tool("update_finance_transaction", { txn_id: txnId,
+    changes: { ...changes, cycle_update_mode: "recalculate" }, confirm: false });
+  assert.equal(preview.after_preview.persisted_cycle_tag, "2026-07");
+  assert.equal(preview.after_preview.debt_cycle_tag, "2026-07");
+  assert.equal(db.prepare("SELECT debt_cycle_tag FROM transactions WHERE id=?").get(txnId).debt_cycle_tag, "2026-05");
+  const result = await tool("update_finance_transaction", { txn_id: txnId,
+    changes: { ...changes, cycle_update_mode: "recalculate" }, confirm: true });
+  assert.equal(result.status, "updated");
+  assert.deepEqual({ ...db.prepare("SELECT persisted_cycle_tag, debt_cycle_tag FROM transactions WHERE id=?").get(txnId) },
+    { persisted_cycle_tag: "2026-07", debt_cycle_tag: "2026-07" });
+  const batchResult = await tool("update_finance_transaction", { updates: [{ txn_id: txnId,
+    changes: { occurred_at: "2026-08-02", cycle_update_mode: "preserve" } }], confirm: true });
+  assert.equal(batchResult.status, "updated");
+  assert.deepEqual({ ...db.prepare("SELECT persisted_cycle_tag, debt_cycle_tag FROM transactions WHERE id=?").get(txnId) },
+    { persisted_cycle_tag: "2026-07", debt_cycle_tag: "2026-07" });
+  const rootPreview = await tool("update_finance_transaction", { txn_id: txnId,
+    occurred_at: "2026-09-01", cycle_update_mode: "recalculate", confirm: false });
+  assert.equal(rootPreview.after_preview.persisted_cycle_tag, "2026-09");
+  assert.equal(rootPreview.after_preview.debt_cycle_tag, "2026-09");
+});
+
+test("batch date recalculation respects credit-card billing day and Vietnam timezone", async (t) => {
+  const { db, tool } = await fixture(t);
+  const id = "e1000000-0000-4000-8000-000000000099";
+  db.prepare(`INSERT INTO transactions (id, account_id, type, amount, occurred_at, persisted_cycle_tag)
+    VALUES (?, 'f1000000-0000-4000-8000-000000000007', 'expense', 1, '2026-06-18T17:00:00Z', '2026-06')`).run(id);
+  const updates = [{ txn_id: id, changes: { occurred_at: "2026-06-20T00:00:00+07:00", cycle_update_mode: "recalculate" } }];
+  const preview = await tool("update_finance_transaction", { updates, confirm: false });
+  assert.equal(preview.items[0].after_preview.persisted_cycle_tag, "2026-07");
+  await tool("update_finance_transaction", { updates, confirm: true });
+  assert.equal(db.prepare("SELECT persisted_cycle_tag FROM transactions WHERE id=?").get(id).persisted_cycle_tag, "2026-07");
 });
 
 test("shop correction syncs committed data once; a failed FULL_SYNC can be explicitly repeated", async (t) => {

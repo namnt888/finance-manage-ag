@@ -1,7 +1,7 @@
 /**
  * Phase 1 characterization: externally visible MCP/OAuth contract of the Worker, driven in-process against an
- * in-memory D1 double. Goldens in fixtures/phase1-golden.json were captured from the pre-refactor Worker, so any
- * drift in tool names/schemas, fingerprints, headers, serverInfo, error shapes or OAuth behaviour fails here.
+ * in-memory D1 double. Reviewed goldens in fixtures/phase1-golden.json detect drift in tool names/schemas,
+ * fingerprints, headers, serverInfo, error shapes and OAuth behaviour.
  */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";

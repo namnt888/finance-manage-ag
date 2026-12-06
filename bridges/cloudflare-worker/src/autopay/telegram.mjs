@@ -7,148 +7,14 @@
  * (the ledger write happens after explicit approval elsewhere). Toggle callbacks are absolute state assignments, so a
  * double click is idempotent; navigation callbacks only create a missing cycle row.
  */
-import { addDaysIso, getVnDateParts, normText, ZERO_DEBT_NOTE } from "./cycle_resolver.mjs";
-
-function fmtVnd(amount) {
-  return `${Math.round(Number(amount || 0)).toLocaleString("vi-VN")} ₫`;
-}
+import { getVnDateParts, normText } from "./cycle_resolver.mjs";
+import { fmtVnd, formatCardLines, formatFundingCheckMessage } from "./telegram_messages.mjs";
+export { formatCardLines, formatFundingCheckMessage, formatPreConditionMessage, format17hConfirmMessage } from "./telegram_messages.mjs";
 
 function matchesClusterFilter(value, normalizedFilter) {
   const valueTokens = normText(value).split(/\s+/).filter(Boolean);
   return normalizedFilter.split(/\s+/).filter(Boolean)
     .every((filterToken) => valueTokens.some((valueToken) => valueToken.startsWith(filterToken)));
-}
-
-export function formatCardLines(cards, { useDbFallback = false } = {}) {
-  return cards.map((c) => {
-    const amt = c.has_statement ? c.statement_amount : (useDbFallback ? c.utilized_debt_db : 0);
-    if (amt > 0) {
-      if (c.item_status === "disbursed_pending_paid") {
-        return `• *${c.card_name}*: *${fmtVnd(amt)}* ⏳ _(Chờ confirmed paid; kiểm tra chứng từ)_`;
-      }
-      if (c.item_status === "unverified_income") {
-        return `• *${c.card_name}*: *${fmtVnd(amt)}* ⚠️ _(Income chưa xác minh paid)_`;
-      }
-      if (c.auto_paid_detected) {
-        return `• *${c.card_name}*: *${fmtVnd(amt)}* ✅ _(Đã paid trực tiếp — không nhắc lại)_`;
-      }
-      if (c.item_status === "manual_paid") {
-        const source = c.settlement_source === "ledger_match" ? "Đã paid qua giao dịch lẻ" : "Đã Mark Paid lẻ";
-        return `• *${c.card_name}*: *${fmtVnd(amt)}* ✅ _(${source})_`;
-      }
-      if (c.item_status === "archived") {
-        return `• *${c.card_name}*: *${fmtVnd(amt)}* 🗄️ _(Đã gỡ khỏi batch)_`;
-      }
-      const suffix = !c.has_statement && useDbFallback ? " _(dư nợ DB tạm tính)_" : "";
-      return `• *${c.card_name}*: *${fmtVnd(amt)}*${suffix}`;
-    }
-    return `• *${c.card_name}*: \`0 ₫\` — _${ZERO_DEBT_NOTE}_`;
-  });
-}
-
-export function formatFundingCheckMessage(cluster, { isDueToday = false } = {}) {
-  const header = isDueToday
-    ? `🚨 *[HÔM NAY ĐẾN HẠN - ${cluster.due_date}] ${cluster.cluster_name}*`
-    : `⏰ *[Nhắc trước 1 ngày - Hạn ${cluster.due_date}] ${cluster.cluster_name}*`;
-  const missingBanner = cluster.status === "missing_batch"
-    ? `\n⚠️ _Chưa nhập Batch sao kê kỳ \`${cluster.cycle_month}\` (đang hiển thị dư nợ DB để đối chiếu)._`
-    : "";
-  const cardLines = formatCardLines(cluster.cards, { useDbFallback: cluster.status === "missing_batch" });
-  const bankLabel = cluster.source_bank_name || "Chưa gắn Bank nguồn";
-  const lines = [
-    header + missingBanner,
-    ...cardLines,
-    `──────────────`,
-    `∑ *Tổng Batch cần trả:* *${fmtVnd(cluster.total_amount)}*`,
-    `🏦 *Số dư riêng \`${bankLabel}\` (DB):* *${fmtVnd(cluster.bank_own_balance)}*`,
-  ];
-  if (cluster.bank_yield_balance > 0) {
-    lines.push(`🌱 *Tiền đang trong Hũ:* *${fmtVnd(cluster.bank_yield_balance)}* (Tổng: ${fmtVnd(cluster.bank_available_balance)})`);
-  }
-  if (cluster.total_amount > 0) {
-    if (cluster.funding_review_required) lines.push("⚠️ _Đã có income; đối soát trước khi nạp hoặc chuyển thêm._");
-    if (cluster.exact_shortfall > 0) {
-      lines.push(`⚠️ *Cần bổ sung vào \`${bankLabel}\`:*`);
-      lines.push(`  • Thiếu thực tế: \`${fmtVnd(cluster.exact_shortfall)}\``);
-      lines.push(`  • Làm tròn gợi ý nạp: *${fmtVnd(cluster.rounded_shortfall)}*`);
-      if (cluster.bank_available_balance >= cluster.total_amount && cluster.bank_yield_balance > 0) {
-        lines.push(`💡 _Tổng cả Hũ đã đủ — nhớ rút từ Hũ ra TK chính trước giờ Auto-Pay!_`);
-      }
-    } else if (!cluster.funding_review_required) {
-      lines.push(`✅ *Số dư \`${bankLabel}\` đã đủ để Auto-Pay!*`);
-    }
-  } else {
-    lines.push(`ℹ️ _Tổng Batch hiện là \`0 ₫\` — nếu kỳ này không phát sinh nợ hãy bấm nút bên dưới để 17:00 không nhắc lại._`);
-  }
-  const markup = {
-    inline_keyboard: [
-      [{ text: "✅ Đã đủ tiền ở TK thanh toán", callback_data: `autopay_funded:${cluster.cycle_id}` }],
-      [
-        { text: "⚪ Kỳ này không nợ (0đ)", callback_data: `autopay_skip:${cluster.cycle_id}` },
-        { text: "🔄 Check lại số dư", callback_data: `autopay_refresh:${cluster.cycle_id}` },
-      ],
-    ],
-  };
-  return { text: lines.join("\n"), replyMarkup: markup };
-}
-
-export function formatPreConditionMessage(cluster) {
-  const cardLines = formatCardLines(cluster.cards, { useDbFallback: true });
-  const text = [
-    `📣 *[Pre-Condition T-10] Sắp đến hạn thanh toán (${cluster.due_date}): ${cluster.cluster_name}*`,
-    `🏦 Bank nguồn dự kiến: *${cluster.source_bank_name || "Chưa gắn"}*`,
-    ``,
-    `Danh sách đầy đủ các thẻ trong cụm (kỳ \`${cluster.cycle_month}\`):`,
-    ...cardLines,
-    ``,
-    `👉 Bạn hãy nhắn Gemini Agent nhập Batch sao kê cho cụm này (ví dụ: *"Lưu batch ${cluster.cluster_name} kỳ ${cluster.cycle_month}..."*) để hệ thống tự động đối chiếu số dư vào ngày ${addDaysIso(cluster.due_date, -1)}.`,
-  ].join("\n");
-  return {
-    text,
-    replyMarkup: {
-      inline_keyboard: [[
-        { text: "⚪ Kỳ này không nợ (0đ)", callback_data: `autopay_skip:${cluster.cycle_id}` },
-      ]],
-    },
-  };
-}
-
-export function format17hConfirmMessage(cluster) {
-  const cardLines = formatCardLines(cluster.cards, { useDbFallback: false });
-  if (Number(cluster.total_amount) === 0) {
-    return {
-      text: [
-        `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
-        ...cardLines,
-        `──────────────`,
-        `ℹ️ Tổng Batch: *0 ₫*. Hãy kiểm tra sao kê trong ứng dụng ngân hàng.`,
-        `Nếu xác nhận không nợ kỳ này, bấm nút bên dưới; không tạo giao dịch Repay.`,
-      ].join("\n"),
-      replyMarkup: {
-        inline_keyboard: [[
-          { text: "⚪ Đã kiểm tra app — kỳ này không nợ", callback_data: `autopay_zero17_skip:${cluster.cycle_id}` },
-        ]],
-      },
-    };
-  }
-  const text = [
-    `🕔 *[17:00 - Kiểm tra Auto-Pay] ${cluster.cluster_name} (${cluster.cycle_month})*`,
-    `Ngân hàng đã quét auto-debit xong tất cả các thẻ chưa?`,
-    ...cardLines,
-    `──────────────`,
-    `💸 Tổng trích từ *${cluster.source_bank_name || "Bank nguồn"}*: *${fmtVnd(cluster.total_amount)}*`,
-    ``,
-    `Bấm xác nhận bên dưới để tự động tạo các luồng giao dịch Repay (Bank → Thẻ) trong Turso DB:`,
-  ].join("\n");
-  return {
-    text,
-    replyMarkup: {
-      inline_keyboard: [
-        [{ text: "✅ Đã trả xong — Tạo luồng Txn Repay", callback_data: `autopay_exec:${cluster.cycle_id}` }],
-        [{ text: "⏳ Chưa quét xong (Để sau)", callback_data: `autopay_snooze:${cluster.cycle_id}` }],
-      ],
-    },
-  };
 }
 
 export function parseVndInput(raw) {
@@ -208,8 +74,10 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     .reduce((sum, card) => sum + (["paid", "manual_paid"].includes(card.item_status)
       ? Number(card.statement_amount || 0) : Math.min(Number(card.statement_amount || 0), Number(card.confirmed_paid_amount || 0))), 0);
   const paidRows = clusters.filter((c) => c.status === "completed");
-  const pendingConfirmation = clusters.flatMap((c) => c.cards.filter((card) => card.item_status === "disbursed_pending_paid"));
-  const unverified = clusters.flatMap((c) => c.cards.filter((card) => card.item_status === "unverified_income"));
+  const pendingConfirmation = clusters.flatMap((c) => c.cards.filter((card) => Number(card.disbursed_pending_paid_amount || 0) > 0));
+  const unverified = clusters.flatMap((c) => c.cards.filter((card) => Number(card.unclassified_income_amount || 0) > 0));
+  const confirmedPaidAmount = clusters.flatMap((c) => c.cards)
+    .reduce((sum, card) => sum + Number(card.confirmed_paid_amount || 0), 0);
   const staleTotal = staleRows.reduce((sum, row) => sum + Number(row.total_amount || 0), 0);
 
   const text = [
@@ -218,6 +86,7 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     `📊 Tổng: *${clusters.length} cụm thẻ${navScope === "UPCOMING" ? " sắp tới hạn" : " trong kỳ"}*`,
     `• ⏳ Batch cần nhập/đã nhập: *${activeMissing + counts.ready}* | ⚠️ Thiếu tiền: *${shortageCount}*`,
     `• ✅ Đã paid: *${counts.done}* cụm (*${fmtVnd(paidAmount)}*) | 🗄️ Cũ/gỡ: *${oldCount}*`,
+    ...(confirmedPaidAmount > 0 ? [`• ✅ Confirmed paid: *${fmtVnd(confirmedPaidAmount)}*`] : []),
     `• ⏳ Chờ confirmed paid: *${pendingConfirmation.length}* thẻ`,
     ...(unverified.length ? [`• ⚠️ Income chưa xác minh: *${unverified.length}* thẻ`] : []),
     `• Đủ tiền chờ 17h: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | Archived: *${counts.archived}*`,
@@ -361,15 +230,54 @@ export function formatWizardStepPrompt(wiz) {
   };
 }
 
-export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBatchSheet, sendTgText, editTgText }) {
+export function createAutopayTelegram({ resolver, cycles, previewPayment, previewCreditPay, syncBatchSheet, sendTgText, editTgText }) {
+  const creditPayCandidates = (preview) => preview.items.flatMap((item) => item.unconfirmed_credit_pay_transactions || []);
+  function creditPayPicker(pending, page = 0) {
+    const pageSize = 8;
+    const pages = Math.ceil(pending.candidates.length / pageSize);
+    if (!Number.isInteger(page) || page < 0 || page >= pages) throw new Error("Trang lựa chọn không hợp lệ.");
+    const start = page * pageSize;
+    const slice = pending.candidates.slice(start, start + pageSize);
+    const lines = slice.map((txn, index) =>
+      `${start + index + 1}. ${txn.card_name} — ${fmtVnd(txn.amount)} — ${txn.settlement_stage || "none"}\n   \`${txn.id}\` • ${txn.occurred_at}`);
+    const buttons = slice.map((txn, index) => [{
+      text: `${start + index + 1}. ${txn.card_name} • ${fmtVnd(txn.amount)} • ${txn.id.slice(-8)}`.slice(0, 60),
+      callback_data: `autopay_pick:${pending.id}:${start + index}`,
+    }]);
+    const nav = [];
+    if (page > 0) nav.push({ text: "⬅️ Trước", callback_data: `autopay_page:${pending.id}:${page - 1}` });
+    if (page + 1 < pages) nav.push({ text: "Tiếp ➡️", callback_data: `autopay_page:${pending.id}:${page + 1}` });
+    if (nav.length) buttons.push(nav);
+    buttons.push([{ text: "❌ Hủy", callback_data: `autopay_pick_cancel:${pending.id}` }]);
+    return {
+      text: [`⚠️ *Chọn đúng giao dịch Credit Pay cần xác minh* (${page + 1}/${pages})`,
+        ...lines, "Chỉ chọn khi có chứng từ thanh toán; không tạo giao dịch mới."].join("\n"),
+      replyMarkup: { inline_keyboard: buttons },
+    };
+  }
   function settlementPreviewText(preview, note = "") {
     const actionLabel = preview.action === "mark_paid" ? "đánh dấu đã paid lẻ" : "gỡ khỏi batch/Sheet";
     const rows = preview.items.map((item) => `• ${item.card_name}: ${fmtVnd(item.statement_amount)}`);
+    const candidates = preview.items.flatMap((item) => (item.unconfirmed_credit_pay_transactions || []).map((txn) =>
+      `  • UUID \`${txn.id}\` — ${fmtVnd(txn.amount)} — ${txn.settlement_stage || "none"} — ${txn.occurred_at}`,
+    ));
+    if (preview.status === "payment_evidence_required") {
+      return [
+        `⚠️ *Chưa thể xác nhận paid:* ${preview.cycle.cluster_name}`,
+        `Kỳ \`${preview.cycle.cycle_month}\` có Credit Pay chưa confirmed.`,
+        ...preview.items.map((item) => `• ${item.card_name}: ${fmtVnd(item.statement_amount)}`),
+        ...candidates,
+        "Chọn đúng UUID, cung cấp chứng từ, xem preview rồi mới xác nhận qua update_finance_transaction.",
+        "Chưa sửa item/cycle, không tạo ledger transaction.",
+      ].join("\n");
+    }
     return [
       `📝 *Xác nhận ${actionLabel}:* ${preview.cycle.cluster_name}`,
       `Kỳ \`${preview.cycle.cycle_month}\``,
       ...rows,
-      note ? `🧾 Ghi chú/ref: ${note}` : "🧾 Reply một dòng ghi chú/mã tham chiếu trước khi confirm, hoặc xác nhận ngay.",
+      note ? `🧾 Bằng chứng/ref: ${note}` : (preview.action === "mark_paid"
+        ? "🧾 Reply mã tham chiếu hoặc mô tả chứng từ thanh toán trước khi xác nhận."
+        : "🧾 Reply ghi chú nếu cần, hoặc xác nhận gỡ batch."),
       "Thao tác này không sửa số dư, không tạo ledger transaction.",
     ].join("\n");
   }
@@ -385,12 +293,50 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
     if (action === "autopay_exec") return previewPayment(env, chatId, msgId, parts[1]);
     await cycles.ensureAutopayTables(env);
 
+    if (["autopay_pick", "autopay_page", "autopay_pick_cancel"].includes(action)) {
+      const session = await loadTgSession(env, chatId);
+      const pending = session?.pending_action;
+      if (pending?.type !== "autopay_credit_pay" || pending.id !== parts[1] || pending.msg_id !== msgId
+          || !(pending.expires_at > Date.now())) throw new Error("Lựa chọn đã hết hạn. Hãy mở lại Mark Paid.");
+      if (action === "autopay_pick_cancel") {
+        await saveTgSession(env, chatId, session.history || [], null);
+        return editTgText(env, chatId, msgId, "❎ Đã hủy. DB không thay đổi.");
+      }
+      const index = Number(parts[2]);
+      if (action === "autopay_page") {
+        const view = creditPayPicker(pending, index);
+        return editTgText(env, chatId, msgId, view.text, view.replyMarkup);
+      }
+      if (!Number.isInteger(index) || index < 0 || index >= pending.candidates.length) throw new Error("UUID lựa chọn không hợp lệ.");
+      const selected = pending.candidates[index];
+      const fresh = await cycles.previewSettlement(env, pending.cycle_id, "mark_paid");
+      const candidate = creditPayCandidates(fresh).find((row) => row.id === selected.id);
+      if (!candidate || JSON.stringify(candidate) !== JSON.stringify(selected)) throw new Error("Giao dịch đã thay đổi. Hãy mở lại Mark Paid.");
+      await saveTgSession(env, chatId, session.history || [], { ...pending, selected });
+      return editTgText(env, chatId, msgId,
+        `🧾 *Chứng từ thanh toán cho UUID* \`${selected.id}\`\n${selected.card_name} • ${fmtVnd(selected.amount)}\nReply mã tham chiếu hoặc mô tả bằng chứng thanh toán; chưa ghi DB.`,
+        { inline_keyboard: [[{ text: "❌ Hủy", callback_data: `autopay_pick_cancel:${pending.id}` }]] });
+    }
+
     if (action === "autopay_settle_preview") {
       const settlementAction = parts[1];
       const cycleId = parts[2];
       const preview = await cycles.previewSettlement(env, cycleId, settlementAction);
       if (preview.status === "nothing_to_settle") {
         await editTgText(env, chatId, msgId, "ℹ️ Batch này không còn item chờ xử lý.");
+        return;
+      }
+      if (preview.status === "payment_evidence_required") {
+        if (!loadTgSession || !saveTgSession || typeof previewCreditPay !== "function") {
+          await editTgText(env, chatId, msgId, settlementPreviewText(preview));
+          return;
+        }
+        const session = await loadTgSession(env, chatId);
+        const pending = { type: "autopay_credit_pay", id: crypto.randomUUID(), cycle_id: cycleId, msg_id: msgId,
+          expires_at: Date.now() + 5 * 60_000, candidates: creditPayCandidates(preview) };
+        await saveTgSession(env, chatId, session.history || [], pending);
+        const view = creditPayPicker(pending);
+        await editTgText(env, chatId, msgId, view.text, view.replyMarkup);
         return;
       }
       if (loadTgSession && saveTgSession) {
@@ -406,10 +352,12 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
         });
       }
       await editTgText(env, chatId, msgId, settlementPreviewText(preview), {
-        inline_keyboard: [
-          [{ text: "✅ Xác nhận", callback_data: `autopay_settle_confirm:${settlementAction}:${cycleId}` }],
-          [{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${settlementAction}:${cycleId}` }],
-        ],
+        inline_keyboard: settlementAction === "mark_paid"
+          ? [[{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${settlementAction}:${cycleId}` }]]
+          : [
+            [{ text: "✅ Xác nhận", callback_data: `autopay_settle_confirm:${settlementAction}:${cycleId}` }],
+            [{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${settlementAction}:${cycleId}` }],
+          ],
       });
       return;
     }
@@ -441,13 +389,18 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
         sheet = await syncBatchSheet(env, cycleRow.cycle_month, { bank: cycleRow.export_bank, cycle_id: cycleId });
       }
       if (saveTgSession) await saveTgSession(env, chatId, session?.history || [], null);
+      const refreshedClusters = cycleRow?.cycle_month ? await resolver.discoverCardClusters(env, cycleRow.cycle_month) : [];
+      const refreshedCluster = refreshedClusters.find((cluster) => cluster.cycle_id === cycleId);
+      const refreshedCard = refreshedCluster ? formatClusterDetailCard(refreshedCluster) : null;
       await editTgText(env, chatId, msgId, [
         `✅ *Đã ${settlementAction === "mark_paid" ? "Mark Paid lẻ" : "Remove khỏi batch"}:* ${cycleRow?.cluster_name || cycleId}`,
         `• Items: *${result.items.length}*`,
         `• Ledger writes: *0*`,
         `• Audit: *${result.audit ? "đã lưu" : "không"}*`,
         `• Sheet: *${sheet?.status || "skipped"}*`,
-      ].join("\n"));
+        "",
+        ...(refreshedCard ? [refreshedCard.text] : []),
+      ].join("\n"), refreshedCard?.replyMarkup);
       return;
     }
 
@@ -700,16 +653,34 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, syncBa
 
   async function handleAutopayTextInput(env, { chatId, text, session, saveTgSession }) {
     const wiz = session?.pending_action;
+    if (wiz?.type === "autopay_credit_pay") {
+      if (!(wiz.expires_at > Date.now()) || !wiz.selected) throw new Error("Chọn UUID còn hiệu lực trước khi nhập chứng từ.");
+      const evidence = String(text || "").trim();
+      if (!evidence || evidence.length > 500) throw new Error("Mã hoặc mô tả chứng từ phải có 1–500 ký tự.");
+      const fresh = await cycles.previewSettlement(env, wiz.cycle_id, "mark_paid");
+      const candidate = creditPayCandidates(fresh).find((row) => row.id === wiz.selected.id);
+      if (!candidate || JSON.stringify(candidate) !== JSON.stringify(wiz.selected)) throw new Error("Giao dịch đã thay đổi. Hãy mở lại Mark Paid.");
+      await previewCreditPay(env, chatId, wiz.msg_id, wiz.cycle_id, candidate, evidence, session.history || []);
+      return true;
+    }
     if (wiz?.type === "autopay_settlement") {
       const note = String(text || "").trim();
       const preview = await cycles.previewSettlement(env, wiz.cycle_id, wiz.action);
+      if (preview.status === "payment_evidence_required") {
+        await editTgText(env, chatId, wiz.msg_id, settlementPreviewText(preview, note), {
+          inline_keyboard: [[{ text: "❌ Đóng", callback_data: `autopay_settle_cancel:${wiz.action}:${wiz.cycle_id}` }]],
+        });
+        return true;
+      }
       const next = { ...wiz, note, reviewed_preview: preview, expires_at: Date.now() + 5 * 60_000 };
       await saveTgSession(env, chatId, session.history || [], next);
       await editTgText(env, chatId, wiz.msg_id, settlementPreviewText(preview, note), {
-        inline_keyboard: [
-          [{ text: "✅ Xác nhận", callback_data: `autopay_settle_confirm:${wiz.action}:${wiz.cycle_id}` }],
-          [{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${wiz.action}:${wiz.cycle_id}` }],
-        ],
+        inline_keyboard: (wiz.action === "mark_paid" && !note)
+          ? [[{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${wiz.action}:${wiz.cycle_id}` }]]
+          : [
+            [{ text: "✅ Xác nhận", callback_data: `autopay_settle_confirm:${wiz.action}:${wiz.cycle_id}` }],
+            [{ text: "❌ Hủy", callback_data: `autopay_settle_cancel:${wiz.action}:${wiz.cycle_id}` }],
+          ],
       });
       return true;
     }

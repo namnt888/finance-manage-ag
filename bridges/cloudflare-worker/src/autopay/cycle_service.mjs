@@ -371,14 +371,44 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
        ORDER BY i.id`,
       [cycleId, cycle.cycle_month],
     );
+    const creditPayTransactions = normalizedAction === "mark_paid" ? await queryPrimary(
+      env,
+      `SELECT t.id, t.account_id, t.amount, t.occurred_at, t.settlement_stage, t.settlement_ref, a.name AS card_name
+       FROM public.transactions t
+       JOIN public.categories cat ON cat.id = t.category_id
+       JOIN public.accounts a ON a.id = t.account_id
+       WHERE t.account_id IN (SELECT card_account_id FROM public.card_autopay_items WHERE cycle_id = $1)
+         AND t.type = 'income' AND t.status = 'posted' AND substr(t.occurred_at, 1, 7) = $2
+         AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
+         AND COALESCE(t.settlement_stage, 'none') <> 'confirmed_paid'
+       ORDER BY t.account_id, t.occurred_at, t.id`,
+      [cycleId, cycle.cycle_month],
+    ) : [];
+    const transactionsByCard = new Map();
+    for (const transaction of creditPayTransactions) {
+      if (!transactionsByCard.has(transaction.account_id)) transactionsByCard.set(transaction.account_id, []);
+      transactionsByCard.get(transaction.account_id).push(transaction);
+    }
+    for (const item of items) {
+      item.unconfirmed_credit_pay_transactions = transactionsByCard.get(item.card_account_id) || [];
+    }
     const selected = items.filter((item) => {
       const status = String(item.status || "").toLowerCase();
       return Number(item.statement_amount || 0) > 0
         && (normalizedAction === "remove" ? status !== "archived"
           : (!["paid", "manual_paid", "archived"].includes(status) || (status === "manual_paid" && item.settlement_source === "ledger_match")));
     });
-    if (normalizedAction === "mark_paid" && selected.some((item) => Number(item.unconfirmed_credit_pay_count) > 0)) {
-      throw new PublicError("Credit Pay chưa xác nhận: xem UUID từng giao dịch và dùng update_finance_transaction để preview/confirm settlement_stage trước.");
+    const evidenceRequiredItems = normalizedAction === "mark_paid"
+      ? selected.filter((item) => item.unconfirmed_credit_pay_transactions.length > 0)
+      : [];
+    if (evidenceRequiredItems.length) {
+      return {
+        status: "payment_evidence_required",
+        cycle: { id: cycle.id, cycle_month: cycle.cycle_month, cluster_name: cycle.cluster_name, status: cycle.status },
+        action: normalizedAction,
+        items: evidenceRequiredItems,
+        ledger_writes: 0,
+      };
     }
     if (!selected.length) {
       return {
@@ -400,6 +430,12 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
   async function settleItems(env, { cycleId, action, note = "", referenceTxnId = null, confirm = false, reviewedPreview = null }) {
     const preview = await previewSettlement(env, cycleId, action);
     if (!confirm) return preview;
+    if (action === "mark_paid" && !String(note || "").trim() && !referenceTxnId) {
+      throw new PublicError("Cần ghi mã tham chiếu hoặc mô tả chứng từ thanh toán trước khi Mark Paid.");
+    }
+    if (preview.status === "payment_evidence_required") {
+      throw new PublicError("Credit Pay chưa xác nhận. Chọn đúng UUID giao dịch, cập nhật bằng review/confirm kèm settlement_ref, rồi kiểm tra lại Auto-Pay.");
+    }
     if (!reviewedPreview || JSON.stringify(preview) !== JSON.stringify(reviewedPreview)) {
       throw new PublicError("Batch đã thay đổi hoặc bản xem trước hết hạn. Hãy xem lại trước khi xác nhận.");
     }
@@ -490,6 +526,87 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     };
   }
 
+  async function recheckConfirmedPayment(env, cycleId, txnId) {
+    await assertPrimaryWritable(env);
+    const coverage = `(SELECT COALESCE(SUM(t.amount),0) FROM public.transactions t
+      JOIN public.categories cat ON cat.id=t.category_id
+      JOIN public.card_autopay_cycles c ON c.id=i.cycle_id
+      WHERE t.account_id=i.card_account_id AND t.type='income' AND t.status='posted'
+        AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')=c.cycle_month AND t.settlement_stage='confirmed_paid'
+        AND (LOWER(COALESCE(cat.code,''))='credit_pay' OR LOWER(COALESCE(cat.name,''))='credit pay'))`;
+    const eligible = `i.cycle_id=$1 AND i.statement_amount>0 AND i.status IN ('pending','skipped')
+      AND ${coverage}>=i.statement_amount`;
+    await executeSqlTransaction(env, [
+      {
+        sql: `SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM public.transactions t
+          JOIN public.categories cat ON cat.id=t.category_id
+          JOIN public.card_autopay_items i ON i.card_account_id=t.account_id
+          JOIN public.card_autopay_cycles c ON c.id=i.cycle_id
+          WHERE c.id=$1 AND t.id=$2 AND t.type='income' AND t.status='posted'
+            AND t.settlement_stage='confirmed_paid' AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')=c.cycle_month
+            AND (LOWER(COALESCE(cat.code,''))='credit_pay' OR LOWER(COALESCE(cat.name,''))='credit pay')
+        ) THEN 1 ELSE json('stale Auto-Pay confirmation') END`,
+        params: [cycleId, txnId],
+      },
+      {
+        sql: `INSERT INTO public.admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor)
+          SELECT lower(hex(randomblob(16))), 'card_autopay_item', i.id, 'ledger_match',
+            json_object('status',i.status,'settlement_source',i.settlement_source),
+            json_object('status','manual_paid','settlement_source','ledger_match'),
+            'confirmed Credit Pay recheck', 'ledger'
+          FROM public.card_autopay_items i WHERE ${eligible}`,
+        params: [cycleId],
+      },
+      {
+        sql: `UPDATE public.card_autopay_items AS i SET status='manual_paid', settlement_source='ledger_match',
+          settled_amount=statement_amount, settled_at=COALESCE(settled_at,datetime('now'))
+          WHERE ${eligible}`,
+        params: [cycleId],
+      },
+      {
+        sql: `INSERT INTO public.admin_audit_log (id, resource, record_id, action, before_json, after_json, reason, actor)
+          SELECT lower(hex(randomblob(16))), 'card_autopay_cycle', c.id, 'ledger_match',
+            json_object('status',c.status), json_object('status','completed'), 'confirmed Credit Pay recheck', 'ledger'
+          FROM public.card_autopay_cycles c WHERE c.id=$1 AND c.status NOT IN ('completed','archived')
+            AND EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0 AND status IN ('paid','manual_paid'))
+            AND NOT EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0
+              AND status NOT IN ('paid','manual_paid','archived'))`,
+        params: [cycleId],
+      },
+      {
+        sql: `UPDATE public.card_autopay_cycles SET status='completed',
+          completed_at=COALESCE(completed_at,datetime('now')), updated_at=datetime('now')
+          WHERE id=$1 AND status NOT IN ('completed','archived')
+            AND EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0 AND status IN ('paid','manual_paid'))
+            AND NOT EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id=$1 AND statement_amount>0
+              AND status NOT IN ('paid','manual_paid','archived'))`,
+        params: [cycleId],
+      },
+    ]);
+    const cycle = (await getCycleRows(env, cycleId))[0];
+    const persistedItems = await queryPrimary(env,
+      `SELECT id, card_account_id, status, settlement_source FROM public.card_autopay_items WHERE cycle_id=$1 ORDER BY id`, [cycleId]);
+    const cluster = (await resolver.discoverCardClusters(env, cycle.cycle_month)).find((item) => item.cycle_id === cycleId);
+    return { cycle, persistedItems, cluster };
+  }
+
+  async function recheckConfirmedTransaction(env, txnId) {
+    const cycles = await queryPrimary(env,
+      `SELECT DISTINCT c.id FROM public.transactions t
+       JOIN public.categories cat ON cat.id=t.category_id
+       JOIN public.card_autopay_items i ON i.card_account_id=t.account_id
+       JOIN public.card_autopay_cycles c ON c.id=i.cycle_id
+       WHERE t.id=$1 AND t.type='income' AND t.status='posted'
+         AND t.settlement_stage='confirmed_paid' AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')=c.cycle_month
+         AND (LOWER(COALESCE(cat.code,''))='credit_pay' OR LOWER(COALESCE(cat.name,''))='credit pay')
+       ORDER BY c.id`, [txnId]);
+    if (cycles.length > 1) throw new PublicError("Credit Pay matches multiple Auto-Pay cycles; review the cycle before settlement.");
+    const checked = [];
+    for (const { id } of cycles) checked.push(await recheckConfirmedPayment(env, id, txnId));
+    return { status: cycles.length ? "ok" : "no_matching_cycle", cycles: checked };
+  }
+
   /** Telegram "Đã đủ tiền": absolute status=funded_ready; repeat clicks only refresh the timestamps. */
   async function markFunded(env, cycleId) {
     await executeSqlTransaction(env, [{
@@ -527,7 +644,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
 
   return {
     ensureAutopayTables, ensureCycleRow, handleGetCycles, handleUpsertBatch,
-    getCycleRows, previewSettlement, settleItems,
+    getCycleRows, previewSettlement, settleItems, recheckConfirmedPayment, recheckConfirmedTransaction,
     markFunded, markSkippedZero, markSkippedZeroIfEmpty, recordNotifiedStage,
   };
 }

@@ -26,6 +26,7 @@ import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mj
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
+import { createAutopayPreview } from "./telegram/autopay_preview.mjs";
 import { createTelegramAgent } from "./telegram/agent/runner.mjs";
 import { createTelegramImagePush } from "./telegram/image_push.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
@@ -53,21 +54,6 @@ import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay/index.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
-/**
- * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
- * =======================================================================================
- * Endpoints:
- * 1. GET  /ui                -> Mobile & iPadOS Web Dashboard (Alternate UI, zero .env.local needed on iOS!)
- * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 deterministic views (requires ?token=<BRIDGE_API_TOKEN> or Header)
- * 3. POST /api/submit-txn    -> Direct JSON transaction submission + auto Yield-Pocket routing + auto Google Sheet Sync (for Mistral Agent Function Calling)
- * 4. GET  /openapi.json      -> OpenAPI 3.1 spec for Mistral AI Studio / Le Chat Custom Connector
- * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> AI provider -> Turso/libSQL ledger + Sheet Sync)
- * 7. POST /mcp             -> MCP JSON-RPC (tools/list, tools/call). Database: Turso/libSQL primary, D1 read-only fallback.
- * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Turso/libSQL ledger + Sheet Sync)
- *
- * Composition root: finance/ledger services are injected into Telegram and HTTP transports; database adapters
- * retain the Turso-primary/D1-read-fallback policy. See plans/cloudflare-worker-modular-refactor/PLAN.md.
- */
 const BRIDGE_TOOLS = createBaseBridgeTools();
 const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => registryFingerprint(BRIDGE_TOOLS) });
 const fetchApi = (...args) => globalThis.fetch(...args);
@@ -83,6 +69,14 @@ const syncBatchSheetFromWorker = (env, cycleMonth, opts) => syncBatchSheet({ que
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
   runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
+  recheckAutopay: async (env, txnId) => {
+    try {
+      return await AUTOPAY_CYCLE.recheckConfirmedTransaction(env, txnId);
+    } catch (error) {
+      OBSERVE.failure({ route: "mcp", operation: "update_finance_transaction", phase: "tool", error, startedAt: performance.now() });
+      return { status: "error", error: "AUTOPAY_RECHECK_FAILED" };
+    }
+  },
   uuid: () => crypto.randomUUID(), clock: { now: () => performance.now(), todayVietnam: isoDateTodayVietnam },
 });
 const financeReads = createFinanceReads({
@@ -126,6 +120,8 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
     return showPaymentDecision(env, chatId, msgId, `Auto-Pay ${payment.cycle.cycle_month}\n${lines.join("\n")}`,
       { type: "submit_batch", args: { transactions, sync_sheet: false }, payment });
   },
+  previewCreditPay: createAutopayPreview({ ledger: LEDGER, approvals: TG_APPROVAL,
+    validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args), saveTgSession, editTgText }),
   syncBatchSheet: syncBatchSheetFromWorker,
   sendTgText,
   editTgText,

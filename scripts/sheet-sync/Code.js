@@ -513,7 +513,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 31, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 32, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -562,9 +562,18 @@ function handleBatchSync(ss, record) {
       throw new Error("Invalid batch export profile columns_json");
     }
   }
+  if (profile && profileColumns.length === 0) throw new Error("BATCH_SHEET_INVALID_PROFILE");
   if (profileColumns.length > 0) {
     return handleBankTemplateBatchSync(ss, record, items, profile, profileColumns);
   }
+  if (record.replace_scope && (record.replace_scope.cycle_id || record.replace_scope.cluster_key)) {
+    throw new Error("BATCH_SHEET_GENERIC_SCOPE_UNSUPPORTED");
+  }
+  items = items.filter(function (item) {
+    var amount = Number(item.amount);
+    if (!isFinite(amount)) throw new Error("BATCH_SHEET_INVALID_AMOUNT");
+    return Math.round(amount) > 0 && String(item.item_status || item.status || "").toLowerCase() !== "skipped";
+  });
 
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) sheet = ss.insertSheet(tabName);
@@ -700,7 +709,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var sheet = ss.getSheetByName(sheetName);
   if (!sheet) throw new Error("Batch template sheet not found: " + sheetName);
   var startRow = Number(profile.data_start_row || 0);
-  if (startRow < 2) throw new Error("Invalid batch template data_start_row");
+  if (!Number.isInteger(startRow) || startRow < 2 || startRow > sheet.getMaxRows()) throw new Error("Invalid batch template data_start_row");
 
   var sheetColumns = columns;
   if (profile && profile.sheet_columns_json) {
@@ -709,58 +718,121 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       : JSON.parse(String(profile.sheet_columns_json));
     if (Array.isArray(parsedSheetColumns) && parsedSheetColumns.length) sheetColumns = parsedSheetColumns;
   }
-  var visibleWidth = sheetColumns.reduce(function (max, column) {
-    return Math.max(max, sheetColumnNumber(column, max));
+  var usedColumns = Object.create(null);
+  var usedFields = Object.create(null);
+  var visibleWidth = sheetColumns.reduce(function (max, column, index) {
+    if (!column || !column.field || (column.col && !/^[A-Za-z]+$/.test(String(column.col).trim()))) {
+      throw new Error("BATCH_SHEET_INVALID_PROFILE");
+    }
+    var number = sheetColumnNumber(column, index + 1);
+    if (usedColumns[number] || (column.field !== "spacer" && usedFields[column.field])) {
+      throw new Error("BATCH_SHEET_INVALID_PROFILE");
+    }
+    usedColumns[number] = true;
+    usedFields[column.field] = true;
+    return Math.max(max, number);
   }, 1);
   var metaStartCol = visibleWidth + 2;
   var metaFields = ["cycle_id", "cluster_key", "cycle_month", "card_account_id", "item_id", "row_key"];
-  var totalWidth = metaStartCol + metaFields.length - 1;
-  var rowCount = Math.max(sheet.getMaxRows() - startRow + 1, 1);
-  var displayValues = sheet.getRange(startRow, 1, rowCount, visibleWidth).getDisplayValues();
-  var metadataValues = sheet.getRange(startRow, metaStartCol, rowCount, metaFields.length).getDisplayValues();
+  var rowCount = sheet.getMaxRows() - startRow + 1;
+  var scanWidth = Math.max(sheet.getLastColumn(), metaStartCol + metaFields.length - 1);
+  if (scanWidth > sheet.getMaxColumns()) throw new Error("BATCH_SHEET_INVALID_PROFILE");
+  var scanRange = sheet.getRange(startRow, 1, rowCount, scanWidth);
+  var displayValues = scanRange.getDisplayValues();
+  var formulas = scanRange.getFormulas();
   var bankNumberCol = sheetFieldColumn(sheetColumns, "bank_number");
   var noteCol = sheetFieldColumn(sheetColumns, "note");
   var indexCol = sheetFieldColumn(sheetColumns, "index");
   if (!bankNumberCol || !noteCol) throw new Error("Batch template lacks bank_number/note columns");
-  var rowByKey = {};
   var rows = [];
   var lastUsedRow = startRow - 1;
-  var removeKeys = {};
-  var removeLegacyKeys = {};
-  var requestedKeys = {};
-  items.forEach(function (item) {
-    var rowKey = batchRowKey(item);
-    if (rowKey) requestedKeys[rowKey] = true;
-  });
-  (record.remove_records || []).forEach(function (item) {
-    var key = batchRowKey(item);
-    if (key) removeKeys[key] = true;
-    var legacyKey = bankBatchKey(item.account_number, item.memo);
-    if (legacyKey) removeLegacyKeys[legacyKey] = true;
-  });
+  var byKey = Object.create(null);
+  var legacyRows = Object.create(null);
+  var keyedLegacy = Object.create(null);
   for (var r = 0; r < displayValues.length; r++) {
-    var hasData = displayValues[r].some(function (value) { return String(value || "").trim() !== ""; });
+    var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
+      || formulas[r].some(function (value) { return value !== ""; });
+    if (occupied) lastUsedRow = startRow + r;
+    var metadata = displayValues[r].slice(metaStartCol - 1, metaStartCol - 1 + metaFields.length);
+    var hasData = displayValues[r].slice(0, visibleWidth).some(function (value) { return String(value).trim() !== ""; });
+    if (!hasData && metadata.some(function (value) { return String(value) !== ""; })) {
+      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
+    }
     if (!hasData) continue;
-    var storedKey = String(metadataValues[r][5] || "").trim();
+    var storedKey = String(metadata[5] || "").trim();
     var legacyKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
-    var existingKey = storedKey || legacyKey;
+    var cycleId = String(metadata[0] || "").trim();
+    var cardId = String(metadata[3] || "").trim();
+    if ((cycleId || cardId || storedKey) && (!cycleId || !cardId || storedKey !== cycleId + ":" + cardId)) {
+      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
+    }
     var row = {
       row: startRow + r,
-      key: existingKey,
-      cycleId: String(metadataValues[r][0] || "").trim(),
-      cycleMonth: String(metadataValues[r][2] || "").trim()
+      key: storedKey,
+      cycleId: cycleId,
+      clusterKey: String(metadata[1] || "").trim(),
+      cycleMonth: String(metadata[2] || "").trim()
     };
     rows.push(row);
-    if (existingKey) rowByKey[existingKey] = row.row;
-    lastUsedRow = row.row;
+    if (storedKey) {
+      if (byKey[storedKey]) throw new Error("BATCH_SHEET_DUPLICATE_KEY at row " + row.row);
+      byKey[storedKey] = row;
+      if (legacyKey) keyedLegacy[legacyKey] = true;
+    } else if (legacyKey) {
+      (legacyRows[legacyKey] = legacyRows[legacyKey] || []).push(row);
+    }
   }
-  var removeRows = rows.filter(function (row) {
-    if (removeKeys[row.key] || removeLegacyKeys[row.key]) return true;
-    if (!record.replace_scope || !row.cycleId || !row.cycleMonth) return false;
-    if (String(record.replace_scope.cycle_month || "") !== row.cycleMonth) return false;
-    if (record.replace_scope.cycle_id && record.replace_scope.cycle_id !== row.cycleId) return false;
-    return !requestedKeys[row.key];
-  }).map(function (row) { return row.row; }).sort(function (a, b) { return b - a; });
+  var requestedKeys = Object.create(null);
+  var seenKeys = Object.create(null);
+  var legacyClaims = Object.create(null);
+  var upserts = [];
+  var removals = [];
+  function prepare(item, remove) {
+    var cycle = String(item.cycle_id || "").trim();
+    var card = String(item.card_account_id || "").trim();
+    var key = cycle && card ? cycle + ":" + card : "";
+    if ((cycle || card || item.row_key) && (!key || (item.row_key && String(item.row_key) !== key))) {
+      throw new Error("BATCH_SHEET_INVALID_KEY: missing cycle_id/card_account_id or mismatched row_key");
+    }
+    if (!remove && !key) throw new Error("BATCH_SHEET_INVALID_KEY: missing cycle_id/card_account_id");
+    if (key && seenKeys[key]) throw new Error("BATCH_SHEET_DUPLICATE_REQUEST_KEY");
+    if (key) seenKeys[key] = true;
+    var legacy = bankBatchKey(item.account_number, item.memo);
+    var candidates = legacy ? (legacyRows[legacy] || []) : [];
+    if (candidates.length > 1 || (candidates.length && (legacyClaims[legacy] || keyedLegacy[legacy]))) {
+      throw new Error("BATCH_SHEET_LEGACY_CONFLICT");
+    }
+    if (candidates.length) legacyClaims[legacy] = true;
+    var target = key && byKey[key];
+    if (target && candidates.length) throw new Error("BATCH_SHEET_LEGACY_CONFLICT");
+    target = target || candidates[0] || null;
+    if (remove) {
+      if (target) removals.push(target.row);
+    } else {
+      requestedKeys[key] = true;
+      upserts.push({ item: item, key: key, target: target });
+    }
+  }
+  items.forEach(function (item) {
+    var amount = Number(item.amount);
+    if (!isFinite(amount)) throw new Error("BATCH_SHEET_INVALID_AMOUNT");
+    var skipped = String(item.item_status || item.status || "").toLowerCase() === "skipped";
+    prepare(item, amount <= 0 || Math.round(amount) <= 0 || skipped);
+  });
+  (record.remove_records || []).forEach(function (item) { prepare(item, true); });
+  rows.forEach(function (row) {
+    var scope = record.replace_scope;
+    if (!scope || !row.key || !row.cycleMonth || !scope.cycle_month) return;
+    if (String(scope.cycle_month) !== row.cycleMonth) return;
+    if (scope.cycle_id && String(scope.cycle_id) !== row.cycleId) return;
+    if (scope.cluster_key && String(scope.cluster_key) !== row.clusterKey) return;
+    if (!requestedKeys[row.key]) removals.push(row.row);
+  });
+  var removeRows = removals.filter(function (row, index) { return removals.indexOf(row) === index; })
+    .sort(function (a, b) { return b - a; });
+  var appendCount = upserts.filter(function (entry) { return !entry.target; }).length;
+  var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
+  if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
   var shifted = 0;
   removeRows.forEach(function (rowNumber) {
     sheet.deleteRow(rowNumber);
@@ -771,32 +843,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var totalAmount = 0;
   var appended = 0;
   var updated = 0;
-  var refreshedRowCount = Math.max(sheet.getMaxRows() - startRow + 1, 1);
-  var refreshed = sheet.getRange(startRow, 1, refreshedRowCount, totalWidth).getDisplayValues();
-  rowByKey = {};
-  lastUsedRow = startRow - 1;
-  for (var rr = 0; rr < refreshed.length; rr++) {
-    var rowHasData = refreshed[rr].slice(0, visibleWidth).some(function (value) { return String(value || "").trim() !== ""; });
-    if (!rowHasData) continue;
-    lastUsedRow = startRow + rr;
-    var storedRowKey = String(refreshed[rr][metaStartCol - 1 + 5] || "").trim();
-    var refreshedLegacyKey = bankBatchKey(
-      refreshed[rr][bankNumberCol - 1],
-      refreshed[rr][noteCol - 1]
-    );
-    if (storedRowKey) rowByKey[storedRowKey] = startRow + rr;
-    if (refreshedLegacyKey) rowByKey[refreshedLegacyKey] = startRow + rr;
-  }
-  items.forEach(function (item) {
-    var amount = Math.round(Number(item.amount || 0));
+  var indexRows = rows.filter(function (row) { return removeRows.indexOf(row.row) < 0; })
+    .map(function (row) { return row.row - removeRows.filter(function (removed) { return removed < row.row; }).length; });
+  upserts.forEach(function (entry) {
+    var item = entry.item;
+    var amount = Math.round(Number(item.amount));
     totalAmount += amount;
-    var key = batchRowKey(item);
-    if (!key) throw new Error("Missing batch row key (cycle_id/card_account_id)");
-    var legacyKey = bankBatchKey(item.account_number, item.memo);
-    var targetRow = rowByKey[key] || rowByKey[legacyKey];
+    var key = entry.key;
+    var targetRow = entry.target && entry.target.row - removeRows.filter(function (row) { return row < entry.target.row; }).length;
     if (!targetRow) {
       targetRow = ++lastUsedRow;
-      rowByKey[key] = targetRow;
+      indexRows.push(targetRow);
       appended++;
     } else {
       updated++;
@@ -811,18 +868,18 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       note: item.memo || ""
     };
     var visibleRow = Array(visibleWidth).fill("");
-    sheetColumns.forEach(function (column) {
-      visibleRow[sheetColumnNumber(column, visibleWidth) - 1] = values[column.field] || "";
+    sheetColumns.forEach(function (column, index) {
+      visibleRow[sheetColumnNumber(column, index + 1) - 1] = values[column.field] || "";
     });
-    sheet.getRange(targetRow, 1, 1, visibleWidth).setValues([visibleRow]);
     sheet.getRange(targetRow, bankNumberCol, 1, 1).setNumberFormat("@");
+    sheet.getRange(targetRow, 1, 1, visibleWidth).setValues([visibleRow]);
     var metaRow = [item.cycle_id || "", item.cluster_key || "", item.cycle_month || record.cycle_month || "", item.card_account_id || "", item.item_id || "", key];
     sheet.getRange(targetRow, metaStartCol, 1, metaFields.length).setValues([metaRow]);
   });
   if (indexCol) {
-    for (var rowToIndex = startRow; rowToIndex <= lastUsedRow; rowToIndex++) {
+    indexRows.forEach(function (rowToIndex) {
       sheet.getRange(rowToIndex, indexCol, 1, 1).setValue(rowToIndex - startRow + 1);
-    }
+    });
   }
   sheet.hideColumns(metaStartCol, metaFields.length);
   return ContentService.createTextOutput(JSON.stringify({
@@ -831,7 +888,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     action: "batch_sync",
     tab: sheetName,
     cycle_month: String(record.cycle_month || record.cycle_tag || ""),
-    count: items.length,
+    count: upserts.length,
     removed: removeRows.length,
     appended: appended,
     updated: updated,
@@ -845,12 +902,6 @@ function bankBatchKey(accountNumber, note) {
   var account = String(accountNumber || "").replace(/^'/, "").trim();
   var memo = String(note || "").trim();
   return account && memo ? account + "|" + memo : "";
-}
-
-function batchRowKey(item) {
-  if (item.row_key) return String(item.row_key);
-  if (item.cycle_id && item.card_account_id) return String(item.cycle_id) + ":" + String(item.card_account_id);
-  return bankBatchKey(item.account_number, item.memo);
 }
 
 function sheetColumnNumber(column, fallback) {
