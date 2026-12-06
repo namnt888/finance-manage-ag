@@ -22,7 +22,8 @@ function dateCycleChanges(before, changes, normalizeOccurredAt) {
   } catch (error) {
     throw new BridgeError("VALIDATION_ERROR", error.message);
   }
-  if (changes.account_id !== undefined || changes.account_name !== undefined || changes.person_name !== undefined) {
+  if ((changes.account_id !== undefined || changes.account_name !== undefined || changes.person_name !== undefined)
+      && (changes.persisted_cycle_tag === undefined || changes.debt_cycle_tag === undefined)) {
     throw new BridgeError("VALIDATION_ERROR", "Review account or person changes separately from occurred_at.");
   }
   const mode = changes.cycle_update_mode;

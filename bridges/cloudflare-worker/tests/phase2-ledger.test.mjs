@@ -180,6 +180,8 @@ test("date changes require explicit cycle handling when stored tag provenance is
   const changes = { occurred_at: "2026-07-01T01:00:00+07:00" };
   await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId, changes, confirm: false }), /provenance/i);
   await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId,
+    changes: { ...changes, account_name: "VIB", persisted_cycle_tag: "2026-07" }, confirm: false }), /separately/i);
+  await assert.rejects(() => tool("update_finance_transaction", { txn_id: txnId,
     changes: { occurred_at: "2026-02-30", cycle_update_mode: "recalculate" }, confirm: false }), /valid date/i);
   const preview = await tool("update_finance_transaction", { txn_id: txnId,
     changes: { ...changes, cycle_update_mode: "recalculate" }, confirm: false });

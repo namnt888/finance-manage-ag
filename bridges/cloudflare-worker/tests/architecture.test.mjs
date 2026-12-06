@@ -130,7 +130,7 @@ test("transport modules use injected services, not ledger or infrastructure inte
 test("Auto-Pay modules depend only on core primitives, zod and Auto-Pay siblings", () => {
   const modules = [...graph.keys()].filter((file) => inDir(file, "autopay"));
   assert.deepEqual(modules.sort(), ["autopay/cron.mjs", "autopay/cycle_resolver.mjs", "autopay/cycle_service.mjs", "autopay/index.mjs",
-    "autopay/payment_service.mjs", "autopay/schemas.mjs", "autopay/telegram.mjs"]);
+    "autopay/payment_service.mjs", "autopay/schemas.mjs", "autopay/telegram.mjs", "autopay/telegram_messages.mjs"]);
   for (const file of modules) {
     for (const edge of graph.get(file)) assert.ok(inDir(edge, "core") || inDir(edge, "autopay"), `${file} -> ${edge}`);
     assert.deepEqual(external.get(file), file === "autopay/schemas.mjs" ? ["zod"] : [], `${file} packages`);

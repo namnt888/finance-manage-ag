@@ -11,7 +11,8 @@ import { createFinanceDiagnostics } from "./diagnostics.mjs";
 import { createFinanceHealth } from "./health.mjs";
 import { createIndexedSnapshotReads } from "./indexed_reads.mjs";
 import { isYieldPocket } from "../core/accounts.mjs";
-import { resolveAccountSelector } from "./account_lookup.mjs";
+import { accountLookup } from "./account_lookup.mjs";
+const { resolveAccountSelector } = accountLookup;
 
 export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBackend,
   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {

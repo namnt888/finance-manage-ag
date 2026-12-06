@@ -2,7 +2,7 @@
  * Phase 5B characterization: one deterministic Auto-Pay transcript driven through createAutopayCycleTools against an
  * in-memory SQLite/D1 double (never Live Turso, Telegram, GAS or an AI provider). It records MCP tool results, every
  * Telegram send/edit, every DML statement with parameters, read counts and the final cycle/item state. The golden was
- * captured from the pre-split autopay_cycle.mjs, so the extracted autopay/* modules must reproduce it byte-for-byte.
+ * reviewed for intentional contract changes, and autopay/* must reproduce it byte-for-byte.
  * Regenerate deliberately (and review the diff) with: UPDATE_PHASE5_AUTOPAY_GOLDEN=1 node --test tests/phase5-autopay.test.mjs
  */
 import assert from "node:assert/strict";
@@ -234,7 +234,7 @@ async function runTranscript() {
 before(() => mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-23T10:00:00+07:00") }));
 after(() => mock.timers.reset());
 
-test("Auto-Pay transcript matches the pre-split golden byte-for-byte", async () => {
+test("Auto-Pay transcript matches the reviewed golden byte-for-byte", async () => {
   const transcript = await runTranscript();
   if (updating) {
     fs.writeFileSync(goldenPath, `${JSON.stringify(transcript, null, 2)}\n`);
@@ -354,7 +354,7 @@ test("Auto-Pay does not infer confirmed payment from unclassified income or pers
     data: `autopay_settle_preview:mark_paid:${saved.cycle_id}`, ...f.session });
   assert.match(f.telegram.at(-1).text, /external-card-pay/);
   assert.match(f.telegram.at(-1).text, /update_finance_transaction/);
-  assert.equal(f.telegram.at(-1).replyMarkup.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)), false);
+  assert.equal(f.telegram.at(-1).replyMarkup?.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)) ?? false, false);
   f.db.prepare("UPDATE card_autopay_items SET status='manual_paid', settlement_source='ledger_match' WHERE cycle_id=?").run(saved.cycle_id);
   f.db.prepare("UPDATE card_autopay_cycles SET status='completed' WHERE id=?").run(saved.cycle_id);
   assert.equal((await f.tools.discoverCardClusters(f.env, "2026-12")).find((c) => c.cycle_id === saved.cycle_id).status, "batch_ready");
@@ -472,7 +472,7 @@ test("Telegram exposes exact UUIDs for equal-amount unconfirmed Credit Pay and n
   assert.equal(preview, undefined);
   for (const id of ids) assert.ok(message.text.includes(id), `missing exact transaction UUID ${id}`);
   assert.match(message.text, /495\.000 ₫/);
-  assert.equal(message.replyMarkup.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)), false);
+  assert.equal(message.replyMarkup?.inline_keyboard.flat().some((button) => /Xác nhận/.test(button.text)) ?? false, false);
   assert.equal((await f.session.loadTgSession(f.env, CHAT)).pending_action, null);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, beforeCount + 2);
   assert.equal(f.db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(saved.cycle_id).status, "pending");

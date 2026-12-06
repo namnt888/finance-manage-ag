@@ -26,8 +26,7 @@ import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mj
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
-import { approvalButtons } from "./telegram/drafts.mjs";
-import { escapeTelegramMarkdown } from "./telegram/draft_rules.mjs";
+import { createAutopayPreview } from "./telegram/autopay_preview.mjs";
 import { createTelegramAgent } from "./telegram/agent/runner.mjs";
 import { createTelegramImagePush } from "./telegram/image_push.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
@@ -55,21 +54,6 @@ import { createFinanceCreateTools } from "./finance_create.mjs";
 import { createAutopayCycleTools, getVnDateParts } from "./autopay/index.mjs";
 import { createSystemAutomation } from "./system_automation.mjs";
 import { assertMcpToolRegistry, registryFingerprint } from "./mcp_contract.mjs";
-/**
- * Zero-VPS Online Bridge & Mobile/iPad PWA UI (`bridges/cloudflare-worker/src/index.js`)
- * =======================================================================================
- * Endpoints:
- * 1. GET  /ui                -> Mobile & iPadOS Web Dashboard (Alternate UI, zero .env.local needed on iOS!)
- * 2. GET  /api/snapshot      -> Live JSON snapshot of 5 deterministic views (requires ?token=<BRIDGE_API_TOKEN> or Header)
- * 3. POST /api/submit-txn    -> Direct JSON transaction submission + auto Yield-Pocket routing + auto Google Sheet Sync (for Mistral Agent Function Calling)
- * 4. GET  /openapi.json      -> OpenAPI 3.1 spec for Mistral AI Studio / Le Chat Custom Connector
- * 5. POST /webhook/telegram  -> Telegram Bot (Text + Banking Screenshot Photo -> AI provider -> Turso/libSQL ledger + Sheet Sync)
- * 7. POST /mcp             -> MCP JSON-RPC (tools/list, tools/call). Database: Turso/libSQL primary, D1 read-only fallback.
- * 6. POST /webhook/samsung   -> Samsung Modes & Routines Webhook (Image base64/URL or Notification text -> Turso/libSQL ledger + Sheet Sync)
- *
- * Composition root: finance/ledger services are injected into Telegram and HTTP transports; database adapters
- * retain the Turso-primary/D1-read-fallback policy. See plans/cloudflare-worker-modular-refactor/PLAN.md.
- */
 const BRIDGE_TOOLS = createBaseBridgeTools();
 const OBSERVE = createBridgeObserver({ tools: BRIDGE_TOOLS, fingerprint: () => registryFingerprint(BRIDGE_TOOLS) });
 const fetchApi = (...args) => globalThis.fetch(...args);
@@ -136,24 +120,8 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
     return showPaymentDecision(env, chatId, msgId, `Auto-Pay ${payment.cycle.cycle_month}\n${lines.join("\n")}`,
       { type: "submit_batch", args: { transactions, sync_sheet: false }, payment });
   },
-  previewCreditPay: async (env, chatId, msgId, cycleId, candidate, evidence, history) => {
-    const args = { txn_id: candidate.id, changes: { settlement_stage: "confirmed_paid", settlement_ref: evidence } };
-    await validateWriteArgs(queryPrimary, env, "update_finance_transaction", args);
-    const reviewed = await LEDGER.previewUpdate(env, args);
-    const pending = await TG_APPROVAL.issue(env, chatId, {
-      type: "update_txn", args, reviewed, autopayCycleId: cycleId, autopayAccountId: candidate.account_id,
-    });
-    await saveTgSession(env, chatId, history, pending);
-    const text = [
-      "🧾 *Preview xác nhận thanh toán — chưa ghi DB*",
-      `• UUID: \`${candidate.id}\``,
-      `• Thẻ: ${escapeTelegramMarkdown(candidate.card_name)} • ${fmtVnd(candidate.amount)}`,
-      `• Trạng thái: \`${candidate.settlement_stage || "none"}\` → \`confirmed_paid\``,
-      `• Chứng từ: ${escapeTelegramMarkdown(evidence)}`,
-      "Kiểm tra chứng từ và bấm xác nhận trong 5 phút.",
-    ].join("\n");
-    return editTgText(env, chatId, msgId, text, approvalButtons("upd", pending.id, "✅ Xác nhận đã thanh toán"));
-  },
+  previewCreditPay: createAutopayPreview({ ledger: LEDGER, approvals: TG_APPROVAL,
+    validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args), saveTgSession, editTgText }),
   syncBatchSheet: syncBatchSheetFromWorker,
   sendTgText,
   editTgText,

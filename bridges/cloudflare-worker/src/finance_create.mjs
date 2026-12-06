@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { buildObsidianNote, deleteObsidianNoteFromGitHub, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
 import { PublicError } from "./core/errors.mjs";
-import { normalizeAccountNumber, normalizeAccountText, resolveAccountSelector } from "./finance/account_lookup.mjs";
+import { accountLookup } from "./finance/account_lookup.mjs";
+const { normalizeAccountNumber, normalizeAccountText, resolveAccountSelector } = accountLookup;
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);

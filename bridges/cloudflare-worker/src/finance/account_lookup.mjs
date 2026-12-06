@@ -1,15 +1,21 @@
+/**
+ * Purpose: Resolve account selectors and normalize account identifiers.
+ * Owns: Exact, alias and guarded partial account matching.
+ * Dependencies: Injected query adapter and core text/error helpers.
+ * Invariants: Ambiguous matches fail explicitly; account numbers retain leading zeroes.
+ */
 import { foldVietnameseText } from "../core/text.mjs";
 import { PublicError } from "../core/errors.mjs";
 
-export function normalizeAccountText(value) {
+function normalizeAccountText(value) {
   return foldVietnameseText(String(value ?? "").normalize("NFKC")).trim().replace(/\s+/g, " ");
 }
 
-export function normalizeAccountNumber(value) {
+function normalizeAccountNumber(value) {
   return normalizeAccountText(value).replace(/[\s-]+/g, "");
 }
 
-export async function resolveAccountSelector(query, env, selector, { partial = false, activeOnly = false, idOnly = false } = {}) {
+async function resolveAccountSelector(query, env, selector, { partial = false, activeOnly = false, idOnly = false } = {}) {
   const wanted = normalizeAccountText(selector);
   if (!wanted) throw new PublicError("account selector is required");
   const accounts = await query(env, `SELECT id, name, type, parent_id, initial_balance, credit_limit, billing_day,
@@ -36,3 +42,5 @@ export async function resolveAccountSelector(query, env, selector, { partial = f
   if (partial) return one(accounts.filter((row) => normalizeAccountText(row.name).includes(wanted)));
   return null;
 }
+
+export const accountLookup = { normalizeAccountText, normalizeAccountNumber, resolveAccountSelector };
