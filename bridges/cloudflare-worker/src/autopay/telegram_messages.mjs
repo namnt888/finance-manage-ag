@@ -12,6 +12,9 @@ export function fmtVnd(amount) {
 export function formatCardLines(cards, { useDbFallback = false } = {}) {
   return cards.map((c) => {
     const amt = c.has_statement ? c.statement_amount : (useDbFallback ? c.utilized_debt_db : 0);
+    if (amt <= 0 && Number(c.disbursed_pending_paid_amount || 0) > 0) {
+      return `• *${c.card_name}*: ⏳ Đã rải ${fmtVnd(c.disbursed_pending_paid_amount)} — chưa có sao kê, cần đối soát`;
+    }
     if (amt > 0) {
       if (Number(c.confirmed_paid_amount || 0) === 0 && Number(c.disbursed_pending_paid_amount || 0) > 0
           && Number(c.unclassified_income_amount || 0) === 0) {

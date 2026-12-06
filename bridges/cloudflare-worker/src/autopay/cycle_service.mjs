@@ -225,6 +225,9 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     const amountByCardId = new Map(resolvedItems.map((i) => [i.card_account_id, i.amount]));
     const fullClusterItems = matchedCluster.cards.map((c) => {
       const amt = amountByCardId.has(c.card_account_id) ? amountByCardId.get(c.card_account_id) : 0;
+      if (amt <= 0 && c.disbursed_pending_paid_amount > 0) {
+        throw new PublicError(`Cannot mark ${c.card_name} as zero while a disbursement awaits payment review.`);
+      }
       return {
         card_account_id: c.card_account_id,
         card_name: c.card_name,
@@ -259,6 +262,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     await assertPrimaryWritable(env);
     await ensureAutopayTables(env);
     const cycleId = matchedCluster.cycle_id || crypto.randomUUID();
+    const persistedClusterKey = matchedCluster.persisted_cluster_key || matchedCluster.cluster_key;
     const cycleSql = exportBank
       ? `INSERT INTO public.card_autopay_cycles
                 (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, export_bank, updated_at)
@@ -291,7 +295,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
         params: [
           cycleId,
           cycleMonth,
-          matchedCluster.cluster_key,
+          persistedClusterKey,
           matchedCluster.cluster_name,
           sourceBankId,
           matchedCluster.payment_due_day,
@@ -306,7 +310,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     const existingRow = await queryPrimary(
       env,
       "SELECT id FROM public.card_autopay_cycles WHERE cycle_month = $1 AND cluster_key = $2 LIMIT 1",
-      [cycleMonth, matchedCluster.cluster_key],
+      [cycleMonth, persistedClusterKey],
     );
     const effectiveCycleId = existingRow?.[0]?.id || cycleId;
 
@@ -615,21 +619,36 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
     }]);
   }
 
-  /** "Kỳ này không nợ" or a zero-total wizard batch: absolute status=skipped_zero, so 17:00 sends no reminder. */
-  async function markSkippedZero(env, cycleId) {
-    await executeSqlTransaction(env, [{
-      sql: "UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = $1",
-      params: [cycleId],
-    }]);
+  async function canSkipZero(env, cycleId) {
+    const row = (await getCycleRows(env, cycleId))[0];
+    if (!row) return false;
+    const cluster = (await resolver.discoverCardClusters(env, row.cycle_month)).find((item) => item.cycle_id === cycleId);
+    return cluster && cluster.total_amount === 0
+      && cluster.cards.every((card) => card.disbursed_pending_paid_amount === 0) ? cluster : null;
   }
 
-  async function markSkippedZeroIfEmpty(env, cycleId) {
+  /** "Kỳ này không nợ" or a zero-total wizard batch: absolute status=skipped_zero, so 17:00 sends no reminder. */
+  async function markSkippedZero(env, cycleId) {
+    if (!await markSkippedZeroIfEmpty(env, cycleId, true)) {
+      throw new PublicError("Cannot mark this cycle zero while its batch or disbursement requires review.");
+    }
+  }
+
+  async function markSkippedZeroIfEmpty(env, cycleId, allowMissing = false) {
     await assertPrimaryWritable(env);
+    const cluster = await canSkipZero(env, cycleId);
+    if (!cluster) return false;
+    const cardIds = cluster.cards.map((card) => card.card_account_id);
+    const cardRefs = cardIds.map((_, index) => `$${index + 2}`).join(", ");
+    const monthRef = `$${cardIds.length + 2}`;
     const rows = await queryPrimary(env,
       `UPDATE public.card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now')
-       WHERE id = $1 AND status IN ('batch_ready', 'funded_ready', 'skipped_zero') AND total_amount = 0
+       WHERE id = $1 AND status IN ('batch_ready', 'funded_ready', 'skipped_zero'${allowMissing ? ", 'missing_batch'" : ""}) AND total_amount = 0
          AND NOT EXISTS (SELECT 1 FROM public.card_autopay_items WHERE cycle_id = $1 AND statement_amount > 0)
-       RETURNING id`, [cycleId]);
+         AND NOT EXISTS (SELECT 1 FROM public.transactions t WHERE t.account_id IN (${cardRefs})
+           AND t.type='income' AND t.status='posted' AND t.settlement_stage='disbursed_pending_paid'
+           AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = ${monthRef})
+      RETURNING id`, [cycleId, ...cardIds, cluster.cycle_month]);
     return rows.length > 0;
   }
 
