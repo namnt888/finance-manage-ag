@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 25 (M3-S21 — Flow Logs now record app-driven `db_sync` actions (was menu-only, making app Sync look silent)) (orig: M3-S18 — Recon col K always visible; Src/SortKey hidden right after summary)
- * Last Updated: 2026-10-20 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
+  * Version: 32 (people_sync protects array-formula columns and deduplicates FULL_SYNC records)
+ * Last Updated: 2026-12-06 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -298,13 +298,13 @@ function fullSyncYear(record) {
   applyBankInfoDisplay(sheet, record);
 }
 function syncSheetData(sheet, records) {
-  if (!records || records.length === 0) return;
+  var uniqueRecords = dedupeSyncRecords(records || []);
 
-  // 1. Save summary table (N:P)
+  // 1. Save summary table (M:O)
   var summaryData = sheet.getRange("M1:O5").getValues();
 
   // 2. Sort by date + slot (NOT services-first — date priority)
-  var sorted = records.slice().sort(function(a, b) {
+  var sorted = uniqueRecords.slice().sort(function(a, b) {
     var aDate = (a.occurred_at || "").split("T")[0];
     var bDate = (b.occurred_at || "").split("T")[0];
     if (aDate !== bDate) return aDate < bDate ? -1 : 1;
@@ -335,8 +335,8 @@ function syncSheetData(sheet, records) {
         "",                              // J: Final Price (ARRAYFORMULA)
         r.recon || ""                   // K: Recon (2-way: written from DB)
       ],
-      src: r.shop_source || "",          // Q: Src
-      sortKey: parseSortKey(r.notes)     // R: [SMART SORT] SortKey
+      src: r.shop_source || "",          // P: Src
+      sortKey: parseSortKey(r.notes)     // Q: [SMART SORT] SortKey
     };
   });
 
@@ -346,7 +346,7 @@ function syncSheetData(sheet, records) {
   if (totalRows > minRows) {
     sheet.deleteRows(minRows + 1, totalRows - minRows);
   }
-  sheet.getRange(2, 1, minRows, DATA_MAIN_COLS).clearContent().clearFormat();
+  clearWritableDataRows(sheet, 2, minRows, true);
   sheet.getRange(2, COL_SRC, minRows, 2).clearContent().clearFormat();
   if (rows.length > 0) {
     writeDataRows(sheet, rows);
@@ -380,8 +380,7 @@ function syncSheetData(sheet, records) {
   sheet.getRange("O4").setFormula("=SUM(I:I)");
   sheet.getRange("O5").setFormula("=SUM(J:J)");
 
-  // 9b. Re-apply array formulas (D1 Shop lookup, I1 Σ Back, J1 Final Price)
-  //     FULL_SYNC clears A:K + P:Q including formulas in row 1, and ensureSetup only writes plain text labels
+  // 9b. Restore only missing, outdated, or broken array formulas.
   applyArrayFormulas(sheet);
 
   // 10. Apply alignment
@@ -406,7 +405,26 @@ function syncSheetData(sheet, records) {
   sheet.setConditionalFormatRules(newRules);
 
   // 12. Toast
-  SpreadsheetApp.getActive().toast('Full sync: ' + records.length + ' rows written.', 'Flow', 5);
+  SpreadsheetApp.getActive().toast('Full sync: ' + rows.length + ' rows written.', 'Flow', 5);
+  return rows.length;
+}
+
+function dedupeSyncRecords(records) {
+  var uniqueRecords = [];
+  var indexesById = Object.create(null);
+  records.forEach(function(record) {
+    if (!record || record.id === undefined || record.id === null || record.id === "") {
+      throw new Error("FULL_SYNC record is missing txn_id");
+    }
+    var id = String(record.id);
+    if (Object.prototype.hasOwnProperty.call(indexesById, id)) {
+      uniqueRecords[indexesById[id]] = record;
+    } else {
+      indexesById[id] = uniqueRecords.length;
+      uniqueRecords.push(record);
+    }
+  });
+  return uniqueRecords;
 }
 
 function doPost(e) {
@@ -1028,7 +1046,7 @@ function handleSheetRequest(e) {
 
     // 4b. FULL_SYNC — clear and rewrite all data
     if (action === "FULL_SYNC" && record.records) {
-      syncSheetData(sheet, record.records);
+      var syncedCount = syncSheetData(sheet, record.records);
       applyBankInfoDisplay(sheet, record);
       applyAllFormatting(sheet);
       applyArrayFormulas(sheet);
@@ -1036,7 +1054,7 @@ function handleSheetRequest(e) {
         success: true,
         action: "full_sync",
         target_tab: tabName,
-        count: record.records.length,
+        count: syncedCount,
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1078,11 +1096,11 @@ function handleSheetRequest(e) {
         var existingRecon = sheet.getRange(rowIndex, 11).getValue();
         mainRow[10] = existingRecon === null || existingRecon === undefined ? "" : existingRecon;
       }
-      sheet.getRange(rowIndex, 1, 1, DATA_MAIN_COLS).setValues([mainRow]);
+      writeMainRows(sheet, rowIndex, [mainRow]);
       sheet.getRange(rowIndex, COL_SRC, 1, 2).setValues([[srcVal, sortKeyVal]]);
     } else {
       var nextRow = getNextDataRow(sheet);
-      sheet.getRange(nextRow, 1, 1, DATA_MAIN_COLS).setValues([mainRow]);
+      writeMainRows(sheet, nextRow, [mainRow]);
       sheet.getRange(nextRow, COL_SRC, 1, 2).setValues([[srcVal, sortKeyVal]]);
     }
 
@@ -1173,18 +1191,28 @@ function readDataRows(sheet, numRows) {
   return rows;
 }
 
-/** Write data rows back to A..K and Q:R (D/I/J are ARRAYFORMULA — always blank). */
+function clearWritableDataRows(sheet, startRow, numRows, clearFormats) {
+  var ranges = [[1, 3], [5, 4], [11, 1]];
+  for (var i = 0; i < ranges.length; i++) {
+    var range = sheet.getRange(startRow, ranges[i][0], numRows, ranges[i][1]);
+    range.clearContent();
+    if (clearFormats) range.clearFormat();
+  }
+}
+
+function writeMainRows(sheet, startRow, mainRows) {
+  if (!mainRows || mainRows.length === 0) return;
+  sheet.getRange(startRow, 1, mainRows.length, 3).setValues(mainRows.map(function(row) { return row.slice(0, 3); }));
+  sheet.getRange(startRow, 5, mainRows.length, 4).setValues(mainRows.map(function(row) { return row.slice(4, 8); }));
+  sheet.getRange(startRow, 11, mainRows.length, 1).setValues(mainRows.map(function(row) { return [row[10]]; }));
+}
+
+/** Write only data-owned columns; D, I, and J are reserved for array formulas. */
 function writeDataRows(sheet, rows) {
   if (!rows || rows.length === 0) return;
-  var main = rows.map(function (r) {
-    var m = r.main.slice();
-    m[3] = "";  // D: Shop (ARRAYFORMULA)
-    m[8] = "";  // I: Σ Back (ARRAYFORMULA)
-    m[9] = "";  // J: Final Price (ARRAYFORMULA)
-    return m;
-  });
+  var main = rows.map(function (r) { return r.main; });
   var extra = rows.map(function (r) { return [r.src, r.sortKey]; });
-  sheet.getRange(2, 1, rows.length, DATA_MAIN_COLS).setValues(main);
+  writeMainRows(sheet, 2, main);
   sheet.getRange(2, COL_SRC, rows.length, 2).setValues(extra);
 }
 
@@ -1318,7 +1346,9 @@ function ensureSetup(sheet) {
 
   // === HEADER ROW (always rewrite to pick up new layout) ===
   var headers = ["ID", "Type", "Date", "Shop", "Notes", "Amount", "% Back", "đ Back", "Σ Back", "Final Price", "Recon"];
-  sheet.getRange("A1:K1").setValues([headers]);
+  sheet.getRange("A1:C1").setValues([headers.slice(0, 3)]);
+  sheet.getRange("E1:H1").setValues([headers.slice(4, 8)]);
+  sheet.getRange("K1").setValue(headers[10]);
   sheet.getRange("L1").clearContent();                     // L: thin gap
   sheet.getRange("P1:Q1").setValues([["Src", "SortKey"]]); // hidden helper columns
   sheet.setFrozenRows(1);
@@ -1531,27 +1561,22 @@ function applyBankInfoDisplay(sheet, record) {
 }
 
 function applyArrayFormulas(sheet) {
-  // Clear target columns below header BEFORE setting array formulas
-  // (ARRAYFORMULA spill fails with #REF! if target cells already have data)
-  sheet.getRange("D2:D1000").clearContent();
-  sheet.getRange("I2:I1000").clearContent();
-  sheet.getRange("J2:J1000").clearContent();
-
-  // D: Shop — VLOOKUP from Q (Src) via Shop sheet
-  sheet.getRange("D1").setFormula(
+  var formulas = [
+    { header: "D1", label: "Shop", output: "D2:D1000", formula:
     '={"Shop"; ARRAYFORMULA(IF(P2:P=""; ""; LET(' +
     'mappedRaw; IFERROR(VLOOKUP(TRIM(P2:P); Shop!A:B; 2; FALSE); ""); ' +
     'mapped; IF(mappedRaw=""; TRIM(P2:P); mappedRaw); ' +
-    'IF(LEFT(mapped; 4)="http"; IMAGE(mapped; 1); mapped))))}'
-  );
-
-  // I: Σ Back
-  sheet.getRange("I1").setFormula(
-    '={"Σ Back"; ARRAYFORMULA(IF(F2:F=""; ""; (F2:F * G2:G / 100) + H2:H))}'
-  );
-
-  // J: Final Price
-  sheet.getRange("J1").setFormula(
-    '={"Final Price"; ARRAYFORMULA(IF(F2:F=""; ""; IF(B2:B="In"; (-F2:F) + I2:I; F2:F - I2:I)))}'
-  );
+    'IF(LEFT(mapped; 4)="http"; IMAGE(mapped; 1); mapped))))}' },
+    { header: "I1", label: "Σ Back", output: "I2:I1000", formula:
+    '={"Σ Back"; ARRAYFORMULA(IF(F2:F=""; ""; (F2:F * G2:G / 100) + H2:H))}' },
+    { header: "J1", label: "Final Price", output: "J2:J1000", formula:
+    '={"Final Price"; ARRAYFORMULA(IF(F2:F=""; ""; IF(B2:B="In"; (-F2:F) + I2:I; F2:F - I2:I)))}' }
+  ];
+  for (var i = 0; i < formulas.length; i++) {
+    var definition = formulas[i];
+    var formulaCell = sheet.getRange(definition.header);
+    if (formulaCell.getFormula() === definition.formula && formulaCell.getDisplayValue() === definition.label) continue;
+    sheet.getRange(definition.output).clearContent();
+    formulaCell.setFormula(definition.formula);
+  }
 }
