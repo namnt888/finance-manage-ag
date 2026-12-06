@@ -252,7 +252,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
             return;
           }
         }
-        if (pending && ["autopay_input", "autopay_settlement"].includes(pending.type) && !imageUrl) {
+        if (pending && ["autopay_input", "autopay_settlement", "autopay_credit_pay"].includes(pending.type) && !imageUrl) {
           const handled = await AUTOPAY_CYCLE.handleAutopayTextInput(env, { chatId, text, session, saveTgSession });
           if (handled) {
             if (placeholderMsgId) {

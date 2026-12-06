@@ -2,6 +2,7 @@
  * Dependencies: obsidian_templates.mjs, injected credentials and fetch; Invariants: no ledger SQL or raw upstream error bodies.
  */
 export { slugify, buildObsidianNote } from "./obsidian_templates.mjs";
+import { PublicError } from "./core/errors.mjs";
 
 const DEFAULT_GITHUB_BRANCH = "main";
 const ALLOWED_GITHUB_REPO = "namnt888/finance-manage-ag";
@@ -85,7 +86,7 @@ export async function syncObsidianNoteToGitHub(settings, note, { fetchImpl = fet
 export function previewObsidianMarkdownUpsert({ filePath, content, commitMessage, existingSha = null, existingContent = null }) {
     const path = validateObsidianMarkdownPath(filePath);
     const nextContent = String(content ?? "");
-    if (!nextContent.trim()) throw new Error("Markdown content is required");
+    if (!nextContent.trim()) throw new PublicError("Markdown content is required");
     const message = String(commitMessage || `docs(obsidian): upsert ${path} via MCP`).trim()
       || `docs(obsidian): upsert ${path} via MCP`;
     return {
@@ -106,11 +107,11 @@ export function validateObsidianMarkdownPath(filePath) {
     const segments = path.split("/");
     if (!path || path.startsWith("/") || /[\\\u0000-\u001f\u007f%?#]/.test(path)
       || segments.some((segment) => !segment || segment === "." || segment === "..")) {
-      throw new Error("file_path must be a relative vault Markdown path");
+      throw new PublicError("file_path must be a relative vault Markdown path");
     }
-    if (!/\.md$/i.test(path)) throw new Error("file_path must end with .md");
+    if (!/\.md$/i.test(path)) throw new PublicError("file_path must end with .md");
     if (!/^(?:accounts\/(?:cards|banks|yield-pockets)|people|shops|dashboards)\/.+\.md$/i.test(path)) {
-      throw new Error("file_path is outside the allowed Obsidian vault directories");
+      throw new PublicError("file_path is outside the allowed Obsidian vault directories");
     }
     return path;
   }
@@ -118,27 +119,31 @@ export function validateObsidianMarkdownPath(filePath) {
 export async function upsertObsidianMarkdownPage(settings, input, { fetchImpl = fetch } = {}) {
     const filePath = validateObsidianMarkdownPath(input?.file_path);
     const token = settings?.token;
-    if (!token) throw new Error("FINANCE_GITHUB_TOKEN not configured");
+    if (!token) throw new PublicError("FINANCE_GITHUB_TOKEN not configured");
     const repo = String(settings?.repo || "").trim();
-    if (repo !== ALLOWED_GITHUB_REPO) throw new Error(repo ? "GITHUB_REPO is not the allowed Finance OS repository" : "GITHUB_REPO not configured");
+    if (repo !== ALLOWED_GITHUB_REPO) throw new PublicError(repo ? "GITHUB_REPO is not the allowed Finance OS repository" : "GITHUB_REPO not configured");
     const branch = settings?.branch || DEFAULT_GITHUB_BRANCH;
     const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`;
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "User-Agent": "finance-manage-ag-bridge",
-      "X-GitHub-Data-Version": "2022-11-28",
+      "X-GitHub-Api-Version": "2022-11-28",
     };
-    const getResp = await fetchImpl(`${apiUrl}?ref=${encodeURIComponent(branch)}`, {
-      method: "GET",
-      headers,
-      signal: AbortSignal.timeout(8000),
-    });
+    let getResp;
+    try {
+      getResp = await fetchImpl(`${apiUrl}?ref=${encodeURIComponent(branch)}`, {
+        method: "GET", headers, signal: AbortSignal.timeout(8000),
+      });
+    } catch { throw new PublicError("GitHub GET request failed or timed out"); }
     let existingSha = null;
     let existingContent = null;
     if (getResp.status === 200) {
-      const existing = await getResp.json();
+      let existing;
+      try { existing = await getResp.json(); }
+      catch { throw new PublicError("GitHub GET returned an invalid response"); }
       existingSha = existing?.sha || null;
+      if (!existingSha) throw new PublicError("GitHub GET returned a file without a SHA");
       if (typeof existing?.content === "string") {
         try {
           const bytes = atob(existing.content.replace(/\n/g, ""));
@@ -146,7 +151,7 @@ export async function upsertObsidianMarkdownPage(settings, input, { fetchImpl = 
         } catch { existingContent = null; }
       }
     } else if (getResp.status !== 404) {
-      throw new Error(`GitHub GET ${getResp.status}`);
+      throw new PublicError(`GitHub GET ${getResp.status}`);
     }
     const preview = previewObsidianMarkdownUpsert({
       filePath,
@@ -165,7 +170,7 @@ export async function upsertObsidianMarkdownPage(settings, input, { fetchImpl = 
     if (input.preview_existing_sha !== existingSha
       || input.preview_content_sha256 !== nextContentHash
       || input.preview_commit_message !== preview.commit_message) {
-      throw new Error("Obsidian preview changed; review a new preview before confirm");
+      throw new PublicError("Obsidian preview changed; review a new preview before confirm");
     }
     const putBody = {
       message: preview.commit_message,
@@ -173,14 +178,17 @@ export async function upsertObsidianMarkdownPage(settings, input, { fetchImpl = 
       branch,
       ...(existingSha ? { sha: existingSha } : {}),
     };
-    const putResp = await fetchImpl(apiUrl, {
-      method: "PUT",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(putBody),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!putResp.ok) throw new Error(`GitHub PUT ${putResp.status}`);
-    const created = await putResp.json();
+    let putResp;
+    try {
+      putResp = await fetchImpl(apiUrl, {
+        method: "PUT", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(putBody), signal: AbortSignal.timeout(10000),
+      });
+    } catch { throw new PublicError("GitHub PUT outcome unknown; check the file before retrying"); }
+    if (!putResp.ok) throw new PublicError(`GitHub PUT ${putResp.status}`);
+    let created;
+    try { created = await putResp.json(); }
+    catch { throw new PublicError("GitHub PUT outcome unknown; check the file before retrying"); }
     return {
       status: "committed",
       file_path: filePath,

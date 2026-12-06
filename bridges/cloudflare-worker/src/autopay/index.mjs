@@ -26,13 +26,14 @@ export function createAutopayCycleTools({
   executeSqlTransaction,
   assertPrimaryWritable,
   previewPayment,
+  previewCreditPay,
   syncBatchSheet,
   sendTgText,
   editTgText,
 }) {
   const resolver = createCycleResolver({ queryPrimary });
   const cycles = createCycleService({ queryPrimary, executeSqlTransaction, assertPrimaryWritable, resolver });
-  const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, syncBatchSheet, sendTgText, editTgText });
+  const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, previewCreditPay, syncBatchSheet, sendTgText, editTgText });
   const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet });
 
   return {
@@ -47,5 +48,7 @@ export function createAutopayCycleTools({
     formatAutopayOverviewCard: telegram.formatAutopayOverviewCard,
     formatAutopayOverviewText: telegram.formatAutopayOverviewText,
     discoverCardClusters: resolver.discoverCardClusters,
+    recheckConfirmedPayment: cycles.recheckConfirmedPayment,
+    recheckConfirmedTransaction: cycles.recheckConfirmedTransaction,
   };
 }

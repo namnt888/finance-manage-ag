@@ -208,7 +208,7 @@ test("upsert_card_autopay_batch waits for confirmed MBB/VIB Sheet sync and retur
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     calls.push({ url: String(url), body: JSON.parse(init.body || "{}") });
-    if (init.method === "GET") return Response.json({ status: "ok", version: 31 });
+    if (init.method === "GET") return Response.json({ status: "ok", version: 32 });
     return Response.json({ success: true, status: "ok", count: 1, action: "batch_sync" });
   });
 

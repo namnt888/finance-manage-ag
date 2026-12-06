@@ -26,6 +26,8 @@ import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mj
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
 import { createTelegramDecisions } from "./telegram/callbacks.mjs";
+import { approvalButtons } from "./telegram/drafts.mjs";
+import { escapeTelegramMarkdown } from "./telegram/draft_rules.mjs";
 import { createTelegramAgent } from "./telegram/agent/runner.mjs";
 import { createTelegramImagePush } from "./telegram/image_push.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
@@ -83,6 +85,14 @@ const syncBatchSheetFromWorker = (env, cycleMonth, opts) => syncBatchSheet({ que
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
   runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
+  recheckAutopay: async (env, txnId) => {
+    try {
+      return await AUTOPAY_CYCLE.recheckConfirmedTransaction(env, txnId);
+    } catch (error) {
+      OBSERVE.failure({ route: "mcp", operation: "update_finance_transaction", phase: "tool", error, startedAt: performance.now() });
+      return { status: "error", error: "AUTOPAY_RECHECK_FAILED" };
+    }
+  },
   uuid: () => crypto.randomUUID(), clock: { now: () => performance.now(), todayVietnam: isoDateTodayVietnam },
 });
 const financeReads = createFinanceReads({
@@ -125,6 +135,24 @@ const AUTOPAY_CYCLE = createAutopayCycleTools({
     const lines = transactions.map((txn) => `• ${txn.account_name}: ${txn.type === "expense" ? "−" : "+"}${fmtVnd(txn.amount)}`);
     return showPaymentDecision(env, chatId, msgId, `Auto-Pay ${payment.cycle.cycle_month}\n${lines.join("\n")}`,
       { type: "submit_batch", args: { transactions, sync_sheet: false }, payment });
+  },
+  previewCreditPay: async (env, chatId, msgId, cycleId, candidate, evidence, history) => {
+    const args = { txn_id: candidate.id, changes: { settlement_stage: "confirmed_paid", settlement_ref: evidence } };
+    await validateWriteArgs(queryPrimary, env, "update_finance_transaction", args);
+    const reviewed = await LEDGER.previewUpdate(env, args);
+    const pending = await TG_APPROVAL.issue(env, chatId, {
+      type: "update_txn", args, reviewed, autopayCycleId: cycleId, autopayAccountId: candidate.account_id,
+    });
+    await saveTgSession(env, chatId, history, pending);
+    const text = [
+      "🧾 *Preview xác nhận thanh toán — chưa ghi DB*",
+      `• UUID: \`${candidate.id}\``,
+      `• Thẻ: ${escapeTelegramMarkdown(candidate.card_name)} • ${fmtVnd(candidate.amount)}`,
+      `• Trạng thái: \`${candidate.settlement_stage || "none"}\` → \`confirmed_paid\``,
+      `• Chứng từ: ${escapeTelegramMarkdown(evidence)}`,
+      "Kiểm tra chứng từ và bấm xác nhận trong 5 phút.",
+    ].join("\n");
+    return editTgText(env, chatId, msgId, text, approvalButtons("upd", pending.id, "✅ Xác nhận đã thanh toán"));
   },
   syncBatchSheet: syncBatchSheetFromWorker,
   sendTgText,

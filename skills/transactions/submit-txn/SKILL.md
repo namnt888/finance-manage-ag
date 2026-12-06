@@ -34,6 +34,7 @@ triggers:
    - **Preview/Approval:** cả `submit_finance_transaction` và `submit_finance_transactions_batch` chỉ preview khi `confirm` bị bỏ trống hoặc `false`. Sau khi user duyệt mới gọi lại cùng payload với `confirm=true`.
    - **Strict Idempotency:** request retry dùng lại đúng `idempotency_key`. Bridge tự khóa fingerprint `(account_id, type, amount, occurred_at, notes)`; nếu nhận `DUPLICATE_TRANSACTION_SKIPPED`, trả UUID gốc và không báo đã ghi mới. Không dùng `allow_duplicate=true` trừ khi user xác nhận rõ.
    - **MCP timeout:** nếu quá 10 giây, dừng; không retry write bằng key mới.
+   - **Sửa ngày:** `update_finance_transaction` nhận `changes.occurred_at`. Nếu ngày mới đổi kỳ và tag cũ không có provenance, chọn rõ `cycle_update_mode: "preserve"` để giữ tag thủ công hoặc `"recalculate"` để tính lại theo billing day/giờ Việt Nam; cũng có thể truyền tag cần sửa trực tiếp. Xem `before`/`after_preview` trước khi duyệt. Đổi account/người và ngày phải review riêng; giao dịch locked/linked vẫn tuân thủ guard.
    - **Bank ↔ Yield:** preview a single `transfer` with `Internal Transfer` and the real source and `target_account_name`; it creates two legs. Do not add a compensating income. A real external expense is separate and belongs to the account that actually paid.
    - **MCP Batch (2+ txns, no Python CLI needed):** Call `submit_finance_transactions_batch` with `{ "transactions": [...] }` (supports `occurred_at`, `category_name`, `is_sync_sheet` and consolidated Google Sheet sync).
    - **CLI Batch (2+ txns in 1 call):**

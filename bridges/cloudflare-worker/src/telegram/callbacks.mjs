@@ -102,6 +102,24 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
       if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");
       const out = await TG_APPROVAL.confirm(env, chatId, pending);
       if (type === "delete_txn" && !pending.args.txn_ids) return await editTgText(env, chatId, msgId, formatDeleteResultMessage(out));
+      if (pending.autopayCycleId && type === "update_txn") {
+        let summary;
+        try {
+          const checked = out.autopay_recheck?.cycles?.find((row) => row.cycle?.id === pending.autopayCycleId);
+          if (!checked) throw new PublicError("Không xác minh được cycle Auto-Pay sau ghi.");
+          const item = checked.persistedItems.find((row) => row.card_account_id === pending.autopayAccountId);
+          const projectedItem = checked.cluster?.cards.find((row) => row.card_account_id === pending.autopayAccountId);
+          summary = [
+            `• DB item: \`${item?.status || "unknown"}\` • cycle: \`${checked.cycle?.status || "unknown"}\``,
+            `• Hiển thị item: \`${projectedItem?.item_status || "unknown"}\` • cycle: \`${checked.cluster?.status || "unknown"}\``,
+          ].join("\n");
+        } catch (error) {
+          observer.failure({ route: "telegram", operation: "autopay_recheck", phase: "post_commit", error, startedAt });
+          summary = "⚠️ Đã cập nhật giao dịch nhưng kiểm tra Auto-Pay thất bại; đối soát DB, không xác nhận lại giao dịch.";
+        }
+        return await editTgText(env, chatId, msgId,
+          `✅ *Đã xác nhận Credit Pay:* \`${pending.args.txn_id}\`\n${summary}`);
+      }
       const receipts = extractWriteReceipts(approvalTools[type], pending.draft || pending.args, out);
       const reply = receipts.length ? `${formatCompactWriteSummary(receipts)}\n\n_⚡ Fast-Path (0 token • Đã xác nhận)_`
         : `Kết quả:\n\`\`\`json\n${JSON.stringify(out).slice(0, 1200)}\n\`\`\``;

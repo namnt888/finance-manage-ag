@@ -187,12 +187,12 @@ export function createFinanceDiagnostics({
     return { months, periods, coverage, warnings, warning_count: warnings.length };
   }
 
-  async function getCashbackStatus(env, accountFilter = null) {
+  async function getCashbackStatus(env, accountFilter = null, accountId = null) {
     const params = [];
     let predicate = "a.type = 'credit_card' AND COALESCE(a.is_active, true) = true";
-    if (accountFilter) {
-      params.push(`%${String(accountFilter).trim()}%`);
-      predicate += " AND LOWER(a.name) LIKE LOWER($1)";
+    if (accountFilter || accountId) {
+      params.push(accountId || `%${String(accountFilter).trim()}%`);
+      predicate += accountId ? " AND a.id = $1" : " AND LOWER(a.name) LIKE LOWER($1)";
     }
     const rows = await queryNeon(
       env,

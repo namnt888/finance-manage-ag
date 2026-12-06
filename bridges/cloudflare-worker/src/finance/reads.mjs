@@ -11,6 +11,7 @@ import { createFinanceDiagnostics } from "./diagnostics.mjs";
 import { createFinanceHealth } from "./health.mjs";
 import { createIndexedSnapshotReads } from "./indexed_reads.mjs";
 import { isYieldPocket } from "../core/accounts.mjs";
+import { resolveAccountSelector } from "./account_lookup.mjs";
 
 export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBackend,
   DATABASE_RUNTIME, recordDatabaseSuccess, BRIDGE_TOOLS, config }) {
@@ -248,7 +249,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
   }
 
   async function getFinanceSnapshot(env, args = {}) {
-    const acctFilter = args.account_name ? String(args.account_name).trim() : null;
+    const acctFilter = args.account_id || args.account_name ? String(args.account_id || args.account_name).trim() : null;
     const personFilter = args.person_name ? String(args.person_name).trim() : null;
     const cycleTag = args.cycle_tag ? String(args.cycle_tag).trim() : null;
     const cashbackCycles = clampLimit(args.cashback_cycles, 1, 12);
@@ -257,9 +258,15 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
     if (cycleTag && !/^\d{4}-\d{2}$/.test(cycleTag)) {
       throw new PublicError("cycle_tag must use YYYY-MM format");
     }
+    const account = acctFilter ? await resolveAccountSelector(queryNeon, env, acctFilter, { partial: !args.account_id, idOnly: Boolean(args.account_id), activeOnly: true }) : null;
+    if (acctFilter && !account) throw new PublicError(`Account not found: ${acctFilter}`);
+    if (args.account_id && args.account_name) {
+      const named = await resolveAccountSelector(queryNeon, env, args.account_name, { activeOnly: true });
+      if (!named || named.id !== account.id) throw new PublicError("account_id and account_name do not identify the same account");
+    }
 
     const balancesPromise = acctFilter
-      ? indexedReads.readFilteredBalances(env, acctFilter)
+      ? indexedReads.readFilteredBalances(env, acctFilter, account.id)
       : queryNeon(
           env,
           "SELECT account_id, parent_id, account_name, type, account_number, own_balance, available_balance, CASE WHEN type = 'credit_card' THEN (COALESCE(effective_credit_limit, 0) - COALESCE(available_balance, 0)) ELSE NULL END AS utilized_debt, CASE WHEN type = 'credit_card' THEN effective_credit_limit ELSE NULL END AS effective_credit_limit, billing_day, payment_due_day FROM public.v_account_available_balance WHERE is_active = true ORDER BY available_balance DESC",
@@ -267,7 +274,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
         );
 
     const cashbackPromise = acctFilter
-      ? indexedReads.readFilteredCashback(env, acctFilter, cycleTag, cashbackCycles)
+      ? indexedReads.readFilteredCashback(env, acctFilter, cycleTag, cashbackCycles, account.id)
       : (() => {
         const cashbackParams = [];
         const cashbackFilters = ["cycle_tag IS NOT NULL"];
@@ -327,7 +334,7 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
     for (const balance of balances) balance.is_yield_pocket = isYieldPocket(balance);
     const result = { balances, cashback };
     if (debts) result.debts = debts;
-    result.cashback_status = await getCashbackStatus(env, acctFilter);
+    result.cashback_status = await getCashbackStatus(env, acctFilter, account?.id);
     const clusterRows = balances.map((row) => ({
       row,
       cluster_key: row.type === "credit_card"
@@ -380,18 +387,13 @@ export function createFinanceReads({ queryNeon, queryPrimary, executeD1, getDbBa
     const id = String(args.account_id || "").trim();
     const name = String(args.account_name || "").trim();
     if (!id && !name) throw new PublicError("account_id or account_name is required");
-    const rows = await queryNeon(
-      env,
-      `SELECT id, name, type, parent_id, initial_balance, credit_limit, billing_day,
-            payment_due_day, is_active, account_number
-     FROM public.accounts
-     WHERE ${id ? "id = $1" : "LOWER(name) = LOWER(TRIM($1))"}
-     LIMIT 2`,
-      [id || name]
-    );
-    if (!rows.length) throw new PublicError(`Account not found: ${id || name}`);
-    if (rows.length > 1) throw new PublicError(`Account lookup is ambiguous: ${id || name}`);
-    return rows[0];
+    const account = await resolveAccountSelector(queryNeon, env, id || name, { idOnly: Boolean(id) });
+    if (!account) throw new PublicError(`Account not found: ${id || name}`);
+    if (id && name) {
+      const named = await resolveAccountSelector(queryNeon, env, name);
+      if (!named || named.id !== account.id) throw new PublicError("account_id and account_name do not identify the same account");
+    }
+    return account;
   }
 
   async function resolveReconciliationScope(env, account) {

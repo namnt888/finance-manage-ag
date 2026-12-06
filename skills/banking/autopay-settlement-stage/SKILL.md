@@ -11,7 +11,7 @@ triggers:
 
 ## Meaning and safety
 
-`none` means unclassified, not paid. `disbursed_pending_paid` means Credit Pay card income was recorded but the card payment has not been confirmed. `confirmed_paid` means the user approved confirmation backed by evidence; `confirmed_paid_at` and optional `settlement_ref` record it. None of these fields changes `amount`, `final_price`, or account balances.
+`none` means unclassified, not paid. `disbursed_pending_paid` means Credit Pay card income was recorded but the card payment has not been confirmed. `confirmed_paid` means the user approved confirmation backed by a payment reference; `confirmed_paid_at` and `settlement_ref` record it. None of these fields changes `amount`, `final_price`, or account balances.
 
 New posted `Credit Pay` card income defaults to `disbursed_pending_paid`; request `confirmed_paid` at creation only when evidence has already been reviewed and the user approves the preview. For an Auto-Pay bank-to-card pair the separate signed Telegram payment approval remains the evidence; do not generate another pair if income already exists.
 
@@ -19,14 +19,14 @@ New posted `Credit Pay` card income defaults to `disbursed_pending_paid`; reques
 
 ## Review and confirm one transaction
 
-1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event.
+1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event; two equal payments must be reviewed separately.
 2. With the exact UUID, preview `finance_write`:
    ```json
    {"operation":"update_finance_transaction","arguments":{"txn_id":"<UUID>","changes":{"settlement_stage":"confirmed_paid","settlement_ref":"<reviewed evidence reference>"},"idempotency_key":"settlement:<stable-key>"},"confirm":false}
    ```
-3. Show `before` / `after_preview`, obtain explicit approval, then repeat the same arguments and key with top-level `confirm:true`. Print the actual `txn_id` and `updated_account`. Retry after timeout only with the same key. Verify with a filtered cycle read; no new ledger row is required. Locked or linked rows follow existing ledger guards.
+3. Show `before` / `after_preview`, obtain explicit approval, then repeat the same arguments and key with top-level `confirm:true`. Print the actual `txn_id` and `updated_account`. Check `autopay_recheck`: an error or `no_matching_cycle` does not mean the ledger write failed, and requires review rather than another transaction. Retry after timeout only with the same key. Verify with a filtered cycle read; no new ledger row is required. Locked or linked rows follow existing ledger guards. Recheck and splash group payments by Vietnam-local calendar month, including timestamps near UTC month boundaries.
 
-Telegram's **Mark Paid lẻ** changes cycle-item metadata, not transaction settlement fields. When unconfirmed Credit Pay exists the button is blocked: confirm the exact transaction via the guarded operation above. Sheet re-sync is only needed if the user requests it or the row was not previously removed; report the actual sync response, not an assumed success.
+Telegram's **Mark Paid lẻ** lists unconfirmed Credit Pay UUIDs for selection; review one transaction, provide payment evidence, and confirm the preview before it changes the transaction and re-checks the cycle. Never select by amount alone. Sheet re-sync is only needed if the user requests it or the row was not previously removed; report the actual sync response, not an assumed success.
 
 ## Migration and historical backfill
 

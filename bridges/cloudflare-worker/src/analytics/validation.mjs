@@ -58,10 +58,17 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       throw new BridgeError("VALIDATION_ERROR", `${field} must be 8-128 chars of letters, digits, '.', '_', ':' or '-'`);
     }
   };
+  const assertSettlementEvidence = (item, prefix = "") => {
+    if (item.settlement_stage !== "confirmed_paid") return;
+    if (typeof item.settlement_ref !== "string" || !item.settlement_ref.trim() || item.settlement_ref.trim().length > 500) {
+      throw new BridgeError("VALIDATION_ERROR", `${prefix}settlement_ref is required payment evidence before confirming paid`);
+    }
+  };
 
   if (toolName === "submit_finance_transaction") {
     validateAmount(args.amount, "amount");
     validateType(args.type, "type");
+    assertSettlementEvidence(args);
     assertIdempotencyKey(args.idempotency_key, "idempotency_key");
     await assertAccount(args.account_name, "account_name");
     await assertCategory(args.category_name, "category_name");
@@ -105,6 +112,7 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
       assertIdempotencyKey(item.idempotency_key, `transactions[${index}].idempotency_key`);
       validateAmount(item.amount, `transactions[${index}].amount`);
       validateType(item.type, `transactions[${index}].type`);
+      assertSettlementEvidence(item, `transactions[${index}].`);
       await assertAccount(item.account_name, `transactions[${index}].account_name`);
       const category = item.category_name || item.category;
       if (!String(category || "").trim()) throw new BridgeError("VALIDATION_ERROR", `transactions[${index}].category_name is required`);
@@ -130,6 +138,16 @@ export async function validateWriteArgs(queryNeon, env, toolName, args) {
     const validateUpdateFields = async (item, prefix = "") => {
       const changes = item.changes && typeof item.changes === "object" && !Array.isArray(item.changes) ? item.changes : {};
       const changeValue = (field) => Object.prototype.hasOwnProperty.call(changes, field) ? changes[field] : item[field];
+      const settlementStage = changeValue("settlement_stage");
+      if (settlementStage !== undefined) {
+        const txnId = String(item.txn_id || item.transaction_id || "").trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(txnId)) {
+          throw new BridgeError("VALIDATION_ERROR", `${prefix}settlement_stage requires an exact transaction UUID`);
+        }
+        if (settlementStage === "confirmed_paid") {
+          assertSettlementEvidence({ settlement_stage: settlementStage, settlement_ref: changeValue("settlement_ref") }, prefix);
+        }
+      }
       const amountUpdate = changeValue("amount");
       const finalPriceUpdate = changeValue("final_price");
       if (amountUpdate !== undefined && amountUpdate !== null) validateAmount(amountUpdate, `${prefix}amount`);

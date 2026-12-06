@@ -409,6 +409,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     }
     exportProfile = profileRows[0];
   }
+  if (!exportProfile && (sourceFilter || cycleFilter || clusterKey || clusterFilter || options.purge_scope === true)) {
+    return { status: "error", error: "GENERIC_BATCH_SCOPE_UNSUPPORTED", cycle_month: month };
+  }
 
   const rows = await queryPrimary(
     env,
@@ -500,12 +503,15 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       row_key: r.cycle_id && r.card_account_id ? `${r.cycle_id}:${r.card_account_id}` : "",
     };
   });
+  if (mappedRows.some((row) => !Number.isFinite(row.amount) || !Number.isFinite(row.paid_in_month))) {
+    return { status: "error", error: "BATCH_AMOUNT_INVALID", cycle_month: month };
+  }
   let records = exportProfile
     ? mappedRows.filter((row) => row.item_status === "pending" && row.amount > 0 && row.paid_in_month === 0)
-    : mappedRows.filter((row) => row.amount > 0);
+    : mappedRows.filter((row) => row.amount > 0 && row.item_status !== "skipped");
   let removeRecords = exportProfile
     ? mappedRows.filter((row) => row.item_status !== "pending" || row.amount <= 0 || row.paid_in_month > 0)
-    : mappedRows.filter((row) => row.amount <= 0);
+    : mappedRows.filter((row) => row.amount <= 0 || row.item_status === "skipped");
   if (options.purge_scope === true) {
     records = [];
     removeRecords = mappedRows;
@@ -549,12 +555,12 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     });
     const health = await readBoundedJson(healthRes);
     const gasVersion = Number(health?.version || 0);
-    if (healthRes.ok && gasVersion > 0 && gasVersion < 31) {
+    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < 32) {
       return {
         status: "error",
         error: "GAS_BATCH_SYNC_VERSION_UNSUPPORTED",
-        required_version: 31,
-        deployed_version: gasVersion,
+        required_version: 32,
+        deployed_version: gasVersion || null,
         cycle_month: month,
         target_tab: targetTab,
         spreadsheet_url: spreadsheetUrl,
@@ -576,7 +582,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           export_profile: exportProfile,
           records,
           remove_records: removeRecords,
-          replace_scope: {
+          replace_scope: (sourceFilter || clusterFilter) ? null : {
             cycle_month: month,
             cycle_id: options.cycle_id || null,
             cluster_key: options.cluster_key || null,
@@ -608,6 +614,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         total_amount: totalAmount,
         http_status: gasRes.status,
         error: "GAS_BATCH_SYNC_FAILED",
+        gas_error_code: typeof gasJson?.error === "string"
+          ? (gasJson.error.match(/\bBATCH_SHEET_[A-Z_]+\b/)?.[0] || null)
+          : null,
       };
     }
     return {

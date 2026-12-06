@@ -12,14 +12,14 @@ function computeOwnBalance(acct, income, expense) {
 }
 
 export function createIndexedSnapshotReads({ queryNeon }) {
-  async function readFilteredBalances(env, acctFilter) {
+  async function readFilteredBalances(env, acctFilter, accountId = null) {
     const matched = await queryNeon(
       env,
       `SELECT id, parent_id, name, type, is_active, account_number, initial_balance,
               credit_limit, billing_day, payment_due_day
        FROM public.accounts
-       WHERE is_active = true AND LOWER(name) LIKE LOWER($1)`,
-      [`%${acctFilter}%`]
+       WHERE is_active = true AND ${accountId ? "id = $1" : "LOWER(name) LIKE LOWER($1)"}`,
+      [accountId || `%${acctFilter}%`]
     );
     if (!matched.length) return [];
 
@@ -93,17 +93,17 @@ export function createIndexedSnapshotReads({ queryNeon }) {
           effective_credit_limit: effectiveCreditLimit,
           billing_day: a.billing_day,
           payment_due_day: a.payment_due_day,
-          is_exact_match: String(a.name || "").toLowerCase() === lowerFilter ? 1 : 0,
+          is_exact_match: accountId || String(a.name || "").toLowerCase() === lowerFilter ? 1 : 0,
         };
       })
       .sort((a, b) => (b.is_exact_match - a.is_exact_match) || (b.available_balance - a.available_balance));
   }
 
-  async function readFilteredCashback(env, acctFilter, cycleTag, cashbackCycles) {
+  async function readFilteredCashback(env, acctFilter, cycleTag, cashbackCycles, accountId = null) {
     const cards = await queryNeon(
       env,
-      `SELECT id, name FROM public.accounts WHERE type = 'credit_card' AND LOWER(name) LIKE LOWER($1)`,
-      [`%${acctFilter}%`]
+      `SELECT id, name FROM public.accounts WHERE type = 'credit_card' AND ${accountId ? "id = $1" : "LOWER(name) LIKE LOWER($1)"}`,
+      [accountId || `%${acctFilter}%`]
     );
     if (!cards.length) return [];
     const cardIds = cards.map((c) => c.id);
