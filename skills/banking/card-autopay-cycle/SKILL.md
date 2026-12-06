@@ -17,6 +17,8 @@ triggers:
 
 Telegram `/autopay 2026-12 MBB` lọc theo kỳ và ngân hàng xuất batch; `/autopay` không tham số hiển thị kỳ sắp tới. Dashboard chỉ tính đã paid khi có bằng chứng xác nhận; income cũ `none` cần đối soát, không tự backfill.
 
+Nếu liên kết bank thay đổi cluster key, hệ thống chỉ khôi phục cycle cũ khi cùng kỳ, hạn và tập UUID thẻ khớp duy nhất; giữ cycle, số sao kê, export bank và bank nguồn đã lưu. Nếu nhiều cycle hoặc tập thẻ xung đột, dừng để đối soát, không tự gộp. Income đã rải mà thiếu sao kê hiển thị `income_review_required`, không suy ra số sao kê hay kỳ không nợ.
+
 ---
 
 ## 1. Tổng Quan Kiến Trúc & 3 Giai Đoạn Vận Hành

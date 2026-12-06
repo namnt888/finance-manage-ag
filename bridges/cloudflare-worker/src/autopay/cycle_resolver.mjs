@@ -7,6 +7,8 @@
  * last day. Saved cycle/item rows and posted card income only annotate the computed clusters; cluster keys are
  * `<bank id | STANDALONE_<card id>>_DUE<dd>` and ordering is stable.
  */
+import { PublicError } from "../core/errors.mjs";
+
 export const ZERO_DEBT_NOTE = "Không có dư nợ kỳ này (💡 nhớ vô app check lại)";
 export function roundUpTopup(exactShortfall) {
   const val = Number(exactShortfall || 0);
@@ -159,7 +161,31 @@ export function createCycleResolver({ queryPrimary }) {
 
     const clusters = [];
     for (const raw of clusterMap.values()) {
-      const saved = cycleByKey.get(raw.cluster_key) || null;
+      const current = cycleByKey.get(raw.cluster_key) || null;
+      const cardIds = new Set(raw.cards.map((card) => card.id));
+      const candidates = savedCycles.filter((cycle) => cycle.id !== current?.id && cycle.status !== "archived"
+        && cycle.due_date === raw.due_date
+        && [...(itemsByCycleId.get(cycle.id)?.values() || [])]
+          .some((item) => item.status !== "archived" && cardIds.has(item.card_account_id)));
+      const currentItems = current ? itemsByCycleId.get(current.id) : null;
+      let saved = current;
+      if (candidates.length) {
+        const oldItems = itemsByCycleId.get(candidates[0].id);
+        const exactCards = oldItems?.size === cardIds.size
+          && [...oldItems.values()].every((item) => item.status !== "archived" && cardIds.has(item.card_account_id));
+        if (candidates.length !== 1 || !exactCards
+          || (current && (current.status !== "missing_batch" || Number(current.total_amount || 0) !== 0 || currentItems?.size))) {
+          throw new PublicError(`Conflicting Auto-Pay cycles for ${raw.cluster_key} in ${cycleMonth}; review saved cycle items before continuing.`);
+        }
+        saved = candidates[0];
+      }
+      const recovered = saved && saved.cluster_key !== raw.cluster_key;
+      const savedSourceBank = recovered && saved.source_bank_id
+        ? banks.find((bank) => bank.id === saved.source_bank_id) : null;
+      if (recovered && saved.source_bank_id && !savedSourceBank) {
+        throw new PublicError(`Saved source bank for Auto-Pay cycle ${saved.id} is unavailable; review before continuing.`);
+      }
+      const sourceBank = recovered ? savedSourceBank : raw.source_bank;
       const savedItemMap = saved ? (itemsByCycleId.get(saved.id) || new Map()) : new Map();
       const clusterName = saved?.cluster_name || (
         raw.cards.length > 1
@@ -203,7 +229,7 @@ export function createCycleResolver({ queryPrimary }) {
           ...(savedItem?.settlement_source ? { settlement_source: savedItem.settlement_source } : {}),
           bank_out_txn_id: savedItem?.bank_out_txn_id || null,
           card_in_txn_id: savedItem?.card_in_txn_id || null,
-          zero_debt_reminder: statementAmount <= 0 ? ZERO_DEBT_NOTE : null,
+          zero_debt_reminder: statementAmount <= 0 && paidInMonth <= 0 ? ZERO_DEBT_NOTE : null,
         };
       });
 
@@ -217,9 +243,14 @@ export function createCycleResolver({ queryPrimary }) {
       const allDirectPaid = totalBatch > 0 && remainingUnpaid === 0;
       const archivedOnly = allDirectPaid
         && cardDetails.every((card) => card.item_status === "archived" || card.statement_amount <= 0);
-      const savedStatus = ["completed", "archived"].includes(saved?.status) ? "batch_ready" : saved?.status;
+      let savedStatus = ["completed", "archived"].includes(saved?.status) ? "batch_ready" : saved?.status;
+      if (totalBatch === 0 && cardDetails.some((card) => card.disbursed_pending_paid_amount > 0)) {
+        savedStatus = "income_review_required";
+      } else if (totalBatch > 0 && (!savedStatus || savedStatus === "missing_batch" || savedStatus === "skipped_zero")) {
+        savedStatus = "batch_ready";
+      }
       const effectiveStatus = archivedOnly ? "archived" : (allDirectPaid ? "completed" : (savedStatus || "missing_batch"));
-      const bankBal = raw.source_bank ? balById.get(raw.source_bank.id) : null;
+      const bankBal = sourceBank ? balById.get(sourceBank.id) : null;
       const bankOwnBalance = bankBal ? Number(bankBal.own_balance || 0) : 0;
       const bankAvailableBalance = bankBal ? Number(bankBal.available_balance || 0) : 0;
       const bankYieldBalance = Math.max(0, bankAvailableBalance - bankOwnBalance);
@@ -234,9 +265,10 @@ export function createCycleResolver({ queryPrimary }) {
         cycle_id: saved?.id || null,
         cycle_month: cycleMonth,
         cluster_key: raw.cluster_key,
+        ...(recovered ? { persisted_cluster_key: saved.cluster_key, cycle_identity_recovered: true } : {}),
         cluster_name: clusterName,
-        source_bank_id: raw.source_bank?.id || null,
-        source_bank_name: raw.source_bank?.name || null,
+        source_bank_id: sourceBank?.id || null,
+        source_bank_name: sourceBank?.name || null,
         ...(saved?.export_bank ? { export_bank: saved.export_bank } : {}),
         payment_due_day: raw.payment_due_day,
         due_date: raw.due_date,

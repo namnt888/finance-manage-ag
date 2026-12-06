@@ -51,6 +51,7 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     skipped: clusters.filter((c) => c.status === "skipped_zero").length,
     done: clusters.filter((c) => c.status === "completed").length,
     archived: clusters.filter((c) => c.status === "archived").length,
+    review: clusters.filter((c) => c.status === "income_review_required").length,
   };
   const totalPendingAmt = clusters
     .filter((c) => c.status !== "completed" && c.status !== "skipped_zero")
@@ -62,6 +63,7 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     skipped_zero: "⚪",
     completed: "🎉",
     archived: "🗄️",
+    income_review_required: "⚠️",
   };
   const today = getVnDateParts().isoDate;
   const shortageCount = clusters.filter((c) => Number(c.exact_shortfall || 0) > 0
@@ -89,8 +91,10 @@ export function formatAutopayHomeCard(clusters, displayLabel, navScope = "UPCOMI
     ...(confirmedPaidAmount > 0 ? [`• ✅ Confirmed paid: *${fmtVnd(confirmedPaidAmount)}*`] : []),
     `• ⏳ Chờ confirmed paid: *${pendingConfirmation.length}* thẻ`,
     ...(unverified.length ? [`• ⚠️ Income chưa xác minh: *${unverified.length}* thẻ`] : []),
+    ...(counts.review ? [`• ⚠️ Đã rải, thiếu sao kê: *${counts.review}* cụm — cần đối soát`] : []),
     `• Đủ tiền chờ 17h: *${counts.funded}* | ⚪ Không nợ: *${counts.skipped}* | Archived: *${counts.archived}*`,
     `💰 Tổng chưa xác nhận paid: *${fmtVnd(totalPendingAmt)}*`,
+    ...(counts.review ? ["⚠️ _Tổng trên chưa gồm cụm đã rải nhưng thiếu sao kê._"] : []),
     ...(paidRows.length ? [
       `✅ Đã paid: ${paidRows.map((row) => `${row.cluster_name} (${fmtVnd(row.cards.filter((card) => ["paid", "manual_paid"].includes(card.item_status)).reduce((sum, card) => sum + Number(card.statement_amount || 0), 0))})`).join("; ")}`,
     ] : []),
@@ -132,6 +136,7 @@ export function formatClusterDetailCard(cluster, { missingCycleIndex = null, nav
     skipped_zero: "⚪ Kỳ này không nợ (0đ)",
     completed: "🎉 Đã tất toán xong",
     archived: "🗄️ Đã gỡ khỏi batch",
+    income_review_required: "⚠️ Đã rải, thiếu sao kê — cần đối soát",
   }[cluster.status] || cluster.status;
 
   const cardLines = formatCardLines(cluster.cards, { useDbFallback: cluster.status === "missing_batch" });
@@ -142,7 +147,9 @@ export function formatClusterDetailCard(cluster, { missingCycleIndex = null, nav
     `────────────────────`,
     ...cardLines,
     `────────────────────`,
-    `∑ *Tổng Batch:* *${fmtVnd(cluster.total_amount)}*`,
+    cluster.status === "income_review_required"
+      ? "∑ *Tổng Batch:* _Chưa xác định — cần đối soát sao kê_"
+      : `∑ *Tổng Batch:* *${fmtVnd(cluster.total_amount)}*`,
     `🏦 *Số dư riêng \`${bankLabel}\`:* *${fmtVnd(cluster.bank_own_balance)}*`,
   ];
   if (cluster.bank_yield_balance > 0) {
@@ -179,6 +186,12 @@ export function formatClusterDetailCard(cluster, { missingCycleIndex = null, nav
       { text: "⚪ Không nợ (0đ)", callback_data: `autopay_skip:${cluster.cycle_id}` },
     ],
   ];
+  if (cluster.status === "income_review_required") {
+    return {
+      text: lines.join("\n"),
+      replyMarkup: { inline_keyboard: [[{ text: "⬅️ Tất cả cụm", callback_data: `autopay_home:${cluster.cycle_month}` }]] },
+    };
+  }
   if (cluster.total_amount > 0 && cluster.status !== "completed") {
     kb.push([{ text: "💳 Đã trả xong — Tạo luồng Txn Repay", callback_data: `autopay_exec:${cluster.cycle_id}` }]);
   }
@@ -496,6 +509,10 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, previe
         await editTgText(env, chatId, msgId, "⚠️ Không tìm thấy cụm thẻ.");
         return;
       }
+      if (cluster.cycle_id !== cycleId) {
+        await editTgText(env, chatId, msgId, "⚠️ Cycle đã thay đổi. Hãy mở lại /autopay trước khi thao tác.");
+        return;
+      }
       const wiz = {
         type: "autopay_input",
         cycle_id: cycleId,
@@ -529,6 +546,13 @@ export function createAutopayTelegram({ resolver, cycles, previewPayment, previe
       return;
     }
     const cycleRow = cycleRows[0];
+    const activeClusters = await resolver.discoverCardClusters(env, cycleRow.cycle_month);
+    const activeCluster = activeClusters.find((cluster) =>
+      cluster.cycle_id === cycleId || cluster.cluster_key === cycleRow.cluster_key);
+    if (!activeCluster || activeCluster.cycle_id !== cycleId) {
+      await editTgText(env, chatId, msgId, "⚠️ Cycle đã thay đổi. Hãy mở lại /autopay trước khi thao tác.");
+      return;
+    }
 
     if (action === "autopay_funded") {
       await cycles.markFunded(env, cycleId);
