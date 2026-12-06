@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { callTool, loadWorker, TEST_TOKEN } from "./helpers/worker.mjs";
 import { createFinanceCreateTools } from "../src/finance_create.mjs";
+import { createFinanceAdmin } from "../src/finance/admin.mjs";
 import { queryPrimary, executeSqlTransaction } from "../src/infrastructure/database/repository.mjs";
 
 function fixture(t) {
@@ -46,12 +47,31 @@ test("filtered snapshot resolves exact identities and rejects ambiguous selector
   assert.equal(stateFingerprint(db), before);
 });
 
-test("account creation checks normalized names and same-type numbers without conflating bank and card", async (t) => {
-  const { env } = fixture(t);
+test("account creation rejects duplicate names but allows account numbers reused by another bank", async (t) => {
+  const { db, env } = fixture(t);
   const worker = await loadWorker();
   const preview = (args) => callTool(worker, env, "create_finance_account", args);
   await assert.rejects(() => preview({ name: "  HDBANK   EZCARD #REI ", type: "bank" }), /DUPLICATE_RESOURCE/);
-  await assert.rejects(() => preview({ name: "Another bank", type: "bank", account_number: "0123-456" }), /DUPLICATE_RESOURCE/);
+  db.prepare("INSERT INTO accounts (id, name, type, account_number, receiver_name) VALUES (?, ?, ?, ?, ?)")
+    .run("msb-mom", "MSB Mom", "bank", "0362790199", "NGUYEN THI THAO TRANG");
+  const vpbankPreview = await preview({
+    name: "Vpbank mom",
+    type: "bank",
+    account_number: "0362790199",
+    receiver_name: "NGUYEN THI THAO TRANG",
+  });
+  assert.equal(vpbankPreview.status, "confirmation_required");
+  const vpbank = await preview({
+    name: "Vpbank mom",
+    type: "bank",
+    account_number: "0362790199",
+    receiver_name: "NGUYEN THI THAO TRANG",
+    confirm: true,
+  });
+  assert.equal(vpbank.status, "created");
+  assert.equal(vpbank.record.name, "Vpbank mom");
+  assert.equal(vpbank.record.account_number, "0362790199");
+  await assert.rejects(() => preview({ name: " VPBANK MOM ", type: "bank", account_number: "another" }), /DUPLICATE_RESOURCE/);
   const result = await preview({
     name: "New card", type: "credit_card", account_number: "another-number",
     parent_name: "  HDBANK ", credit_limit: 100, billing_day: 1, payment_due_day: 2,
@@ -103,7 +123,42 @@ test("account creation rejects same-count account-number changes before insert",
   const args = { name: "Separate bank", type: "bank", account_number: "７７７ ８８８", confirm: true };
   await assert.rejects(() => service.handlers.create_finance_account(env, args), /catalog changed/i);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE name = ?").get(args.name).n, 0);
-  await assert.rejects(() => service.handlers.create_finance_account(env, args), /DUPLICATE_RESOURCE/);
+  const created = await service.handlers.create_finance_account(env, args);
+  assert.equal(created.status, "created");
+  assert.equal(db.prepare("SELECT account_number FROM accounts WHERE id = ?").get(created.id).account_number, "７７７ ８８８");
+});
+
+test("account updates can link VPBank debit and card accounts to the VPBank bank account", async (t) => {
+  const { db, env } = fixture(t);
+  const worker = await loadWorker();
+  const bank = await callTool(worker, env, "create_finance_account", {
+    name: "Vpbank mom",
+    type: "bank",
+    account_number: "0362790199",
+    receiver_name: "NGUYEN THI THAO TRANG",
+    confirm: true,
+  });
+  db.exec(`
+    INSERT INTO accounts (id, name, type) VALUES ('vpbank-debit-mom', 'Vpbank Debit Mom', 'bank');
+    INSERT INTO accounts (id, name, type, credit_limit, billing_day, payment_due_day)
+    VALUES ('vpbank-lady-mom', 'Vpbank Lady Mom', 'credit_card', 10000000, 1, 15);
+  `);
+  const admin = createFinanceAdmin({
+    queryNeon: queryPrimary,
+    clampLimit: (value, fallback) => value ?? fallback,
+  });
+
+  for (const accountId of ["vpbank-debit-mom", "vpbank-lady-mom"]) {
+    const updated = await admin.updateAdminRecord(env, "account", {
+      account_id: accountId,
+      changes: { parent_id: bank.id },
+      confirm: true,
+      reason: "Link account to VPBank mom",
+    });
+    assert.equal(updated.status, "updated");
+    assert.equal(updated.after.parent_id, bank.id);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_audit_log WHERE resource = 'account' AND action = 'update'").get().n, 2);
 });
 
 test("Obsidian MCP preview and confirm keep bindings and expose safe upstream failures", async (t) => {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { buildObsidianNote, deleteObsidianNoteFromGitHub, syncObsidianNoteToGitHub } from "./obsidian_sync.mjs";
 import { PublicError } from "./core/errors.mjs";
 import { accountLookup } from "./finance/account_lookup.mjs";
-const { normalizeAccountNumber, normalizeAccountText, resolveAccountSelector } = accountLookup;
+const { normalizeAccountText, resolveAccountSelector } = accountLookup;
 
 const id = z.string().trim().uuid("must be a valid UUID");
 const nonempty = (field) => z.string({ required_error: `${field} is required` }).trim().min(1, `${field} cannot be empty`);
@@ -324,9 +324,7 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
     if (resource === "account") {
       const accounts = await queryPrimary(env, "SELECT id, name, type, account_number FROM public.accounts");
       accountSnapshot = accounts;
-      const number = normalizeAccountNumber(input.account_number);
-      duplicate = accounts.filter((account) => normalizeAccountText(account.name) === normalizeAccountText(input.name)
-        || (number && account.type === input.type && normalizeAccountNumber(account.account_number) === number));
+      duplicate = accounts.filter((account) => normalizeAccountText(account.name) === normalizeAccountText(input.name));
     } else if (resource === "person") {
       duplicate = await queryPrimary(env, "SELECT id, name FROM public.people WHERE LOWER(name) = LOWER(TRIM($1)) LIMIT 1", [input.name]);
     } else if (resource === "category") {
@@ -388,14 +386,10 @@ export function createFinanceCreateTools({ queryPrimary, executeSqlTransaction, 
       ? [payload.name, payload.code || null]
       : resource === "cashback_rule"
         ? [payload.account_id, payload.category_id, payload.merchant_match || null]
-        : resource === "account"
-          ? [payload.name, payload.type, normalizeAccountNumber(payload.account_number)]
-          : [payload.name];
+        : [payload.name];
     let duplicateWhere;
     if (resource === "account") {
-      duplicateWhere = `LOWER(REPLACE(TRIM(name), ' ', '')) = LOWER(REPLACE(TRIM($${insertParams.length + 1}), ' ', ''))
-        OR ($${insertParams.length + 3} <> '' AND type = $${insertParams.length + 2}
-          AND LOWER(REPLACE(REPLACE(COALESCE(account_number, ''), ' ', ''), '-', '')) = $${insertParams.length + 3})`;
+      duplicateWhere = `LOWER(REPLACE(TRIM(name), ' ', '')) = LOWER(REPLACE(TRIM($${insertParams.length + 1}), ' ', ''))`;
     } else if (resource === "person" || resource === "shop") {
       duplicateWhere = `LOWER(name) = LOWER(TRIM($${insertParams.length + 1}))`;
     } else if (resource === "category") {
