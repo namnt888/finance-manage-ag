@@ -358,7 +358,7 @@
               "item_status": "unverified_income",
               "bank_out_txn_id": null,
               "card_in_txn_id": null,
-              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+              "zero_debt_reminder": null
             },
             {
               "card_account_id": "acc-vib-child",
@@ -573,7 +573,7 @@
               "item_status": "unverified_income",
               "bank_out_txn_id": null,
               "card_in_txn_id": null,
-              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+              "zero_debt_reminder": null
             },
             {
               "card_account_id": "acc-vib-child",
@@ -788,7 +788,7 @@
               "item_status": "unverified_income",
               "bank_out_txn_id": null,
               "card_in_txn_id": null,
-              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+              "zero_debt_reminder": null
             },
             {
               "card_account_id": "acc-vib-child",
@@ -919,7 +919,7 @@
               "item_status": "unverified_income",
               "bank_out_txn_id": null,
               "card_in_txn_id": null,
-              "zero_debt_reminder": "Không có dư nợ kỳ này (💡 nhớ vô app check lại)"
+              "zero_debt_reminder": null
             },
             {
               "card_account_id": "acc-vib-child",
@@ -2065,7 +2065,7 @@
   {
     "step": "callback funded VIB",
     "result": null,
-    "reads": 1,
+    "reads": 7,
     "writes": [
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'funded_ready', funded_confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
@@ -2088,7 +2088,7 @@
   {
     "step": "callback funded VIB double click",
     "result": null,
-    "reads": 1,
+    "reads": 7,
     "writes": [
       {
         "sql": "UPDATE card_autopay_cycles SET status = 'funded_ready', funded_confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
@@ -2505,7 +2505,7 @@
   {
     "step": "callback refresh VIB",
     "result": null,
-    "reads": 7,
+    "reads": 13,
     "writes": [],
     "telegram": [
       {
@@ -2540,7 +2540,7 @@
   {
     "step": "callback snooze VIB",
     "result": null,
-    "reads": 1,
+    "reads": 7,
     "writes": [],
     "telegram": [
       {
@@ -2617,7 +2617,7 @@
   {
     "step": "callback unknown action",
     "result": null,
-    "reads": 1,
+    "reads": 7,
     "writes": [],
     "telegram": [],
     "previews": []
@@ -2846,7 +2846,7 @@
   {
     "step": "callback wizard db",
     "result": null,
-    "reads": 14,
+    "reads": 22,
     "writes": [
       {
         "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
@@ -2873,9 +2873,12 @@
         ]
       },
       {
-        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ? AND status IN ('batch_ready', 'funded_ready', 'skipped_zero', 'missing_batch') AND total_amount = 0 AND NOT EXISTS (SELECT 1 FROM card_autopay_items WHERE cycle_id = ? AND statement_amount > 0) AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id IN (?) AND t.type='income' AND t.status='posted' AND t.settlement_stage='disbursed_pending_paid' AND strftime('%Y-%m', datetime(t.occurred_at, '+7 hours')) = ?) RETURNING id",
         "params": [
-          "<uuid:12>"
+          "<uuid:12>",
+          "<uuid:12>",
+          "acc-tcb-mom-card",
+          "2026-12"
         ]
       }
     ],
@@ -3007,12 +3010,15 @@
     "result": {
       "cleared": null
     },
-    "reads": 1,
+    "reads": 15,
     "writes": [
       {
-        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ? AND status IN ('batch_ready', 'funded_ready', 'skipped_zero', 'missing_batch') AND total_amount = 0 AND NOT EXISTS (SELECT 1 FROM card_autopay_items WHERE cycle_id = ? AND statement_amount > 0) AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id IN (?) AND t.type='income' AND t.status='posted' AND t.settlement_stage='disbursed_pending_paid' AND strftime('%Y-%m', datetime(t.occurred_at, '+7 hours')) = ?) RETURNING id",
         "params": [
-          "<uuid:8>"
+          "<uuid:8>",
+          "<uuid:8>",
+          "acc-tcb-mom-card",
+          "2026-11"
         ]
       }
     ],
@@ -3042,38 +3048,10 @@
   },
   {
     "step": "callback skip double click",
-    "result": null,
-    "reads": 1,
-    "writes": [
-      {
-        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
-        "params": [
-          "<uuid:9>"
-        ]
-      }
-    ],
-    "telegram": [
-      {
-        "method": "edit",
-        "chatId": "424242",
-        "msgId": 903,
-        "text": "⚪ *Đã đánh dấu kỳ này không nợ (0đ):* *VCB Visa Signature* (`2026-12`)\n🔕 Tin nhắn nhắc lúc 17:00 chiều sẽ không hiển thị cho cụm này.",
-        "replyMarkup": {
-          "inline_keyboard": [
-            [
-              {
-                "text": "➡️ Cụm 0đ tiếp theo",
-                "callback_data": "autopay_wiz_next:2026-12"
-              },
-              {
-                "text": "⬅️ Tất cả cụm",
-                "callback_data": "autopay_home:2026-12"
-              }
-            ]
-          ]
-        }
-      }
-    ],
+    "error": "Cannot mark this cycle zero while its batch or disbursement requires review.",
+    "reads": 15,
+    "writes": [],
+    "telegram": [],
     "previews": []
   },
   {
@@ -3098,7 +3076,7 @@
       "history": [],
       "pending_action": null
     },
-    "reads": 21,
+    "reads": 29,
     "writes": [
       {
         "sql": "INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, source_bank_id, payment_due_day, due_date, status, total_amount, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'batch_ready', ?, ?, datetime('now')) ON CONFLICT(cycle_month, cluster_key) DO UPDATE SET cluster_name = excluded.cluster_name, source_bank_id = excluded.source_bank_id, payment_due_day = excluded.payment_due_day, due_date = excluded.due_date, total_amount = excluded.total_amount, status = CASE WHEN card_autopay_cycles.status IN ('completed', 'archived') THEN card_autopay_cycles.status ELSE 'batch_ready' END, notes = COALESCE(excluded.notes, card_autopay_cycles.notes), updated_at = datetime('now')",
@@ -3125,9 +3103,12 @@
         ]
       },
       {
-        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ?",
+        "sql": "UPDATE card_autopay_cycles SET status = 'skipped_zero', updated_at = datetime('now') WHERE id = ? AND status IN ('batch_ready', 'funded_ready', 'skipped_zero', 'missing_batch') AND total_amount = 0 AND NOT EXISTS (SELECT 1 FROM card_autopay_items WHERE cycle_id = ? AND statement_amount > 0) AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id IN (?) AND t.type='income' AND t.status='posted' AND t.settlement_stage='disbursed_pending_paid' AND strftime('%Y-%m', datetime(t.occurred_at, '+7 hours')) = ?) RETURNING id",
         "params": [
-          "<uuid:8>"
+          "<uuid:8>",
+          "<uuid:8>",
+          "acc-tcb-mom-card",
+          "2026-11"
         ]
       }
     ],
@@ -3216,7 +3197,7 @@
   {
     "step": "overview default",
     "result": {
-      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch cần nhập/đã nhập: *1* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• ⏳ Chờ confirmed paid: *0* thẻ\n• ⚠️ Income chưa xác minh: *1* thẻ\n• Đủ tiền chờ 17h: *1* | ⚪ Không nợ: *2* | Archived: *0*\n💰 Tổng chưa xác nhận paid: *5.700.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
+      "text": "💳 *Auto-Pay Dashboard — Từ 2026-11-23*\n────────────────────\n📊 Tổng: *4 cụm thẻ sắp tới hạn*\n• ⏳ Batch cần nhập/đã nhập: *2* | ⚠️ Thiếu tiền: *0*\n• ✅ Đã paid: *0* cụm (*0 ₫*) | 🗄️ Cũ/gỡ: *0*\n• ⏳ Chờ confirmed paid: *0* thẻ\n• ⚠️ Income chưa xác minh: *1* thẻ\n• Đủ tiền chờ 17h: *1* | ⚪ Không nợ: *1* | Archived: *0*\n💰 Tổng chưa xác nhận paid: *8.200.000 ₫*\n\n👇 *Chọn 1 cụm thẻ để xem chi tiết & thao tác:*",
       "replyMarkup": {
         "inline_keyboard": [
           [
@@ -3235,7 +3216,7 @@
               "callback_data": "autopay_view:UPCOMING:2"
             },
             {
-              "text": "⚪ 15/12•VCB Visa Signa",
+              "text": "📦 15/12•VCB Visa Signa",
               "callback_data": "autopay_view:UPCOMING:3"
             }
           ],
@@ -3256,7 +3237,7 @@
   {
     "step": "overview filter single",
     "result": {
-      "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *⚪ Kỳ này không nợ (0đ)*\n────────────────────\n• *VCB Visa Signature*: *2.500.000 ₫*\n────────────────────\n∑ *Tổng Batch:* *2.500.000 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n✅ *Số dư `Vcb Salad` đã đủ!*",
+      "text": "💳 *VCB Visa Signature*\n📅 Hạn TT: *2026-12-15* • Trạng thái: *📦 Đã nhập Batch*\n────────────────────\n• *VCB Visa Signature*: *2.500.000 ₫*\n────────────────────\n∑ *Tổng Batch:* *2.500.000 ₫*\n🏦 *Số dư riêng `Vcb Salad`:* *20.000.000 ₫*\n✅ *Số dư `Vcb Salad` đã đủ!*",
       "replyMarkup": {
         "inline_keyboard": [
           [
@@ -3624,7 +3605,7 @@
           "source_bank_id": "acc-vcb",
           "payment_due_day": 15,
           "due_date": "2026-12-15",
-          "status": "skipped_zero",
+          "status": "batch_ready",
           "total_amount": 2500000,
           "notes": null,
           "last_notified_stage": "T-10",
