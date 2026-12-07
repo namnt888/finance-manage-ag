@@ -1121,6 +1121,32 @@
       },
       "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
     },
+    "autopay_sheet_prune": {
+      "simulated": true,
+      "scenario": "autopay_sheet_prune",
+      "delay_ms": 0,
+      "result": {
+        "simulated": true,
+        "operation": "prune_autopay_sheet_rows",
+        "preview_only": true,
+        "database_touched": false,
+        "result": {
+          "status": "confirmation_required",
+          "cycle_month": "2026-12",
+          "before": [
+            {
+              "row": 3,
+              "key": "sim-cycle:sim-card"
+            }
+          ],
+          "after_preview": {
+            "removed_count": 1,
+            "remaining_count": 2
+          }
+        }
+      },
+      "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
+    },
     "account_crud": {
       "simulated": true,
       "scenario": "account_crud",
@@ -1238,6 +1264,26 @@
                 "statement_amount": 8608133
               }
             ]
+          }
+        },
+        "autopay_sheet_prune": {
+          "simulated": true,
+          "operation": "prune_autopay_sheet_rows",
+          "preview_only": true,
+          "database_touched": false,
+          "result": {
+            "status": "confirmation_required",
+            "cycle_month": "2026-12",
+            "before": [
+              {
+                "row": 3,
+                "key": "sim-cycle:sim-card"
+              }
+            ],
+            "after_preview": {
+              "removed_count": 1,
+              "remaining_count": 2
+            }
           }
         },
         "account_crud": {
@@ -1528,11 +1574,11 @@
         "registry_fingerprint": "fnv1a-91b730d1"
       },
       "tool_count": 1,
-      "tools_sha256": "133d6da6ca57c6bfffabb56e8fcd9a545024dc5136f10f669e30dd1e3b792b2f",
+      "tools_sha256": "e9b53e7926d8cb90a18b0565f958e9c6566ac86b9720dc7f992c95a5050d7492",
       "tools": [
         [
           "finance_write",
-          "ee6586b92ee2e4ca"
+          "f88e3c4c39261056"
         ]
       ]
     },
@@ -1553,11 +1599,11 @@
         "registry_fingerprint": "fnv1a-2df47c44"
       },
       "tool_count": 1,
-      "tools_sha256": "c27b92522ce5ff3c3131800d1ec2747b1e588887dea43eb6b6dc054c2979bd99",
+      "tools_sha256": "4bc05934db04746711fc543ee3d4609da585ef188fcfd19d362ee5843ed319f4",
       "tools": [
         [
           "finance_simulate",
-          "fcda701e0630642f"
+          "8b7721b1f3711be3"
         ]
       ]
     }

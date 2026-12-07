@@ -150,7 +150,7 @@ const FULL_POWER = createFullPowerTools({
 });
 BRIDGE_TOOLS.push(...FULL_POWER.tools);
 assertMcpToolRegistry(BRIDGE_TOOLS);
-const handleMcpRoute = createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer: OBSERVE });
+const handleMcpRoute = createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer: OBSERVE, syncBatchSheet: syncBatchSheetFromWorker });
 const { runTelegramAgent } = createTelegramAgent({
   BRIDGE_TOOLS, LEDGER, executeBridgeTool, buildTelegramProviderList, parseImageDraft: parseSamsungDraft, reads: telegramReads, fetch: fetchApi, config,
 });

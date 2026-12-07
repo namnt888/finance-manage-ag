@@ -1,5 +1,11 @@
 # Batch Sheet / Apps Script Deployment
 
+## Prune review v33
+
+MBB GAS v33 advertises `BATCH_PRUNE` for the MCP `prune_autopay_sheet_rows` preview/confirm flow. The Worker refuses this operation against an older GAS or a different template tab; normal `BATCH_SYNC` retains its existing v32 minimum. The deployment workflow verifies both version 33 and `BATCH_PRUNE`. It deploys MBB on a `main` push; VIB or other Apps Script projects require their own configured deployment and are not implied by the MBB success.
+
+Preview is read-only and returns exact keyed Sheet rows. Confirmation requires the signed, unexpired review token, rechecks DB eligibility and the Sheet row snapshot, and refuses legacy or unmanaged-content rows. A timeout after POST has an unknown outcome; independently inspect the Sheet before any retry.
+
 ## Hiện trạng transport
 
 - Worker không gọi Google Sheets REST API và không dùng Drive OAuth client.
