@@ -441,7 +441,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
                  FROM public.transactions t
                  WHERE t.account_id = i.card_account_id
                    AND t.status = 'posted' AND t.type = 'income'
-                   AND substr(t.occurred_at, 1, 7) = c.cycle_month), 0) AS paid_in_month,
+                   AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = c.cycle_month), 0) AS paid_in_month,
        COALESCE(i.bank_out_txn_id, i.card_in_txn_id, '') AS txn_uuid
      FROM public.card_autopay_items i
      JOIN public.card_autopay_cycles c ON c.id = i.cycle_id

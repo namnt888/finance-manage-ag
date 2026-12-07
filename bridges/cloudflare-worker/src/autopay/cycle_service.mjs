@@ -365,7 +365,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
       `SELECT i.id, i.card_account_id, i.statement_amount, i.status, i.settlement_source, i.bank_out_txn_id, i.card_in_txn_id,
               (SELECT COUNT(*) FROM public.transactions t JOIN public.categories cat ON cat.id = t.category_id
                WHERE t.account_id = i.card_account_id AND t.type = 'income' AND t.status = 'posted'
-                 AND substr(t.occurred_at, 1, 7) = $2
+                 AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = $2
                  AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
                  AND t.settlement_stage <> 'confirmed_paid') AS unconfirmed_credit_pay_count,
               a.name AS card_name
@@ -382,7 +382,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
        JOIN public.categories cat ON cat.id = t.category_id
        JOIN public.accounts a ON a.id = t.account_id
        WHERE t.account_id IN (SELECT card_account_id FROM public.card_autopay_items WHERE cycle_id = $1)
-         AND t.type = 'income' AND t.status = 'posted' AND substr(t.occurred_at, 1, 7) = $2
+         AND t.type = 'income' AND t.status = 'posted' AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = $2
          AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')
          AND COALESCE(t.settlement_stage, 'none') <> 'confirmed_paid'
        ORDER BY t.account_id, t.occurred_at, t.id`,
@@ -460,7 +460,7 @@ export function createCycleService({ queryPrimary, executeSqlTransaction, assert
         WHERE i.id=$1 AND i.cycle_id=$2 AND i.statement_amount=$3 AND i.status=$4
           AND i.card_account_id=$5 AND i.settlement_source IS $6 AND i.bank_out_txn_id IS $7 AND i.card_in_txn_id IS $8)
         ${action === "mark_paid" ? `AND NOT EXISTS (SELECT 1 FROM public.transactions t JOIN public.categories cat ON cat.id=t.category_id
-          WHERE t.account_id=$5 AND t.type='income' AND t.status='posted' AND substr(t.occurred_at,1,7)=$9
+          WHERE t.account_id=$5 AND t.type='income' AND t.status='posted' AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')=$9
             AND (LOWER(COALESCE(cat.code,''))='credit_pay' OR LOWER(COALESCE(cat.name,''))='credit pay')
             AND t.settlement_stage <> 'confirmed_paid')` : ""}
         THEN 1 ELSE json('stale Auto-Pay settlement') END`,

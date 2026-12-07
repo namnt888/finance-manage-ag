@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { syncBatchSheet } from "../src/infrastructure/gas.mjs";
+import { createSchemaDatabase } from "./helpers/d1.mjs";
+import { translatePgToSqlite } from "../src/sql_compat.mjs";
 
 const code = fs.readFileSync(new URL("../../../scripts/sheet-sync/Code.js", import.meta.url), "utf8");
 const columns = [
@@ -122,6 +124,23 @@ test("zero and skipped requests remove their keyed rows and never insert; scoped
   assert.equal(grid[2][7], "b");
 });
 
+test("explicit prior-cycle removal preserves other cycles and repeated next-cycle sync is idempotent", () => {
+  const { grid, run } = fixture();
+  const paid = { ...item("nov-paid", "card-paid"), cycle_month: "2026-11", account_number: "001" };
+  const pending = { ...item("nov-pending", "card-pending"), cycle_month: "2026-11", account_number: "002" };
+  const next = { ...item("dec", "card-next"), account_number: "003" };
+  run([paid, pending]);
+  const first = run([next], { remove_records: [paid], replace_scope: { cycle_month: "2026-12" } });
+  assert.equal(first.removed, 1);
+  assert.equal(first.appended, 1);
+  const second = run([next], { remove_records: [paid], replace_scope: { cycle_month: "2026-12" } });
+  assert.equal(second.removed, 0);
+  assert.equal(second.appended, 0);
+  assert.equal(second.updated, 1);
+  const keys = grid.map((row) => row[12]).filter(Boolean);
+  assert.deepEqual(keys.sort(), ["dec:card-next", "nov-pending:card-pending"]);
+});
+
 test("unique legacy rows migrate, but ambiguous or duplicate keys fail before any mutation", () => {
   const { grid, run } = fixture();
   grid[2][1] = "001"; grid[2][5] = "memo";
@@ -191,4 +210,46 @@ test("Worker partial filters disable replacement and generic skipped rows are no
   await syncBatchSheet({ queryPrimary, fetchApi }, env, "2026-12");
   assert.equal(body.record.records.length, 0);
   assert.equal(body.record.remove_records.length, 2);
+});
+
+test("Sheet projection uses Vietnam-local month and removes paid, disbursed and unverified incomes", async (t) => {
+  const db = createSchemaDatabase();
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO card_autopay_cycles (id, cycle_month, cluster_key, cluster_name, payment_due_day, due_date, status)
+      VALUES ('cycle', '2026-12', 'cluster', 'Cluster', 9, '2026-12-09', 'batch_ready');
+    INSERT INTO accounts (id, name, type, receiver_name, account_number, bank_receive) VALUES
+      ('paid', 'Paid card', 'credit_card', 'Receiver', '001', 'MBB'),
+      ('disbursed', 'Disbursed card', 'credit_card', 'Receiver', '002', 'MBB'),
+      ('unknown', 'Unknown card', 'credit_card', 'Receiver', '003', 'MBB'),
+      ('pending', 'Pending card', 'credit_card', 'Receiver', '004', 'MBB');
+    INSERT INTO card_autopay_items (id, cycle_id, card_account_id, statement_amount, status) VALUES
+      ('item-paid', 'cycle', 'paid', 100, 'pending'),
+      ('item-disbursed', 'cycle', 'disbursed', 100, 'pending'),
+      ('item-unknown', 'cycle', 'unknown', 100, 'pending'),
+      ('item-pending', 'cycle', 'pending', 100, 'pending');
+    INSERT INTO transactions (id, account_id, amount, type, status, occurred_at, settlement_stage) VALUES
+      ('paid-income', 'paid', 100, 'income', 'posted', '2026-11-30T18:00:00Z', 'confirmed_paid'),
+      ('held-income', 'disbursed', 100, 'income', 'posted', '2026-12-01T10:00:00+07:00', 'disbursed_pending_paid'),
+      ('unknown-income', 'unknown', 100, 'income', 'posted', '2026-11-30T23:59:59Z', 'none'),
+      ('next-month-income', 'pending', 100, 'income', 'posted', '2026-12-31T17:00:00Z', 'confirmed_paid');
+  `);
+  let payload;
+  const queryPrimary = async (_env, sql, params = []) => {
+    if (sql.includes("batch_export_profiles")) return [{ sheet_name: "eMB_BulkPayment", columns_json: "[]" }];
+    if (sql.includes("bank_mappings")) return [];
+    const translated = translatePgToSqlite(sql, params);
+    return db.prepare(translated.sql).all(...translated.params);
+  };
+  const fetchApi = async (_url, init) => {
+    if (init.method === "GET") return Response.json({ version: 32 });
+    payload = JSON.parse(init.body).record;
+    return Response.json({ success: true });
+  };
+  const result = await syncBatchSheet({ queryPrimary, fetchApi }, { BATCH_SHEET_GAS_URL: "https://fixture.invalid" }, "2026-12", { bank: "MBB" });
+  assert.equal(result.status, "ok");
+  assert.deepEqual(payload.records.map((row) => row.card_account_id), ["pending"]);
+  assert.deepEqual(payload.remove_records.map((row) => row.card_account_id).sort(), ["disbursed", "paid", "unknown"]);
+  assert.equal(result.filtered_rows.find((row) => row.card_account_id === "paid").paid_in_month, 100);
+  assert.equal(result.filtered_rows.find((row) => row.card_account_id === "pending").paid_in_month, 0);
 });

@@ -20,11 +20,23 @@ const newId = "a0000000-0000-4000-8000-000000000002";
 const tx1 = "b0000000-0000-4000-8000-000000000001";
 const tx2 = "b0000000-0000-4000-8000-000000000002";
 
-async function fixture(t, { oldBatch = true, oldStage = "none" } = {}) {
+async function fixture(t, { oldBatch = true, oldStage = "none", sheet = false, sheetFailure = false } = {}) {
   const db = createSchemaDatabase([seed]);
   const env = { DB: createD1Binding(db), DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN,
     TELEGRAM_BOT_TOKEN: "fixture", TELEGRAM_CHAT_ID: "424242", TELEGRAM_WEBHOOK_SECRET: "fixture-webhook" };
-  const network = installFetchRecorder([telegramRoute()]);
+  if (sheet) {
+    env.BATCH_SHEET_GAS_URL = "https://gas.fixture/sync";
+    db.exec(`INSERT INTO batch_export_profiles
+      (bank_type,template_path,template_sha256,profile_version,target_sheet_xml,header_row,start_row,bank_name_field,columns_json,note_template,is_active)
+      VALUES ('MBB','fixture','fixture',1,'fixture',1,3,'mbb_name','[]','{card_name}',1);
+      INSERT INTO batch_export_sheet_profiles (bank_type,sheet_name,data_start_row) VALUES ('MBB','eMB_BulkPayment',3);`);
+  }
+  const network = installFetchRecorder([
+    telegramRoute(),
+    { match: (call) => call.host === "gas.fixture", respond: (call) => call.method === "GET"
+      ? Response.json({ version: 32 })
+      : (sheetFailure ? Response.json({ error: "failure" }, { status: 500 }) : Response.json({ success: true, removed: 1 })) },
+  ]);
   t.after(() => { network.restore(); db.close(); });
   db.prepare(`INSERT INTO card_autopay_cycles
     (id,cycle_month,cluster_key,cluster_name,source_bank_id,payment_due_day,due_date,status,total_amount,export_bank)
@@ -91,6 +103,37 @@ test("two same-amount posted transactions can be classified separately without c
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, count);
 });
 
+for (const sheetFailure of [false, true]) {
+  test(`confirmed Credit Pay updates cycle and reports scoped Sheet ${sheetFailure ? "failure" : "removal"}`, async (t) => {
+    const { db, env, worker, network, tool } = await fixture(t, { oldStage: "disbursed_pending_paid", sheet: true, sheetFailure });
+    const beforeCount = db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+    const simulation = await callTool(worker, env, "finance_simulate", { scenario: "write_guard_reject" }, { path: "/mcp/simulate" });
+    assert.equal(simulation.result.database_touched, false);
+    const args = { txn_id: tx1, changes: { settlement_stage: "confirmed_paid", settlement_ref: "fixture receipt" } };
+    const preview = await tool("update_finance_transaction", { ...args, confirm: false });
+    assert.equal(preview.status, "confirmation_required");
+    assert.equal(network.calls.filter((call) => call.host === "gas.fixture").length, 0);
+    assert.equal(db.prepare("SELECT settlement_stage FROM transactions WHERE id=?").get(tx1).settlement_stage, "disbursed_pending_paid");
+
+    const confirmed = await tool("update_finance_transaction", { ...args, confirm: true });
+    assert.equal(confirmed.status, "updated");
+    const checked = confirmed.autopay_recheck.cycles[0];
+    assert.equal(checked.cycle.id, oldId);
+    assert.equal(checked.cycle.status, "completed");
+    assert.equal(checked.persistedItems[0].status, "manual_paid");
+    assert.equal(checked.sheet_sync.status, sheetFailure ? "error" : "ok");
+    if (sheetFailure) assert.equal(checked.sheet_sync.error, "GAS_BATCH_SYNC_FAILED");
+    const posts = network.calls.filter((call) => call.host === "gas.fixture" && call.method === "POST");
+    assert.equal(posts.length, 1);
+    const payload = JSON.parse(posts[0].body).record;
+    assert.equal(payload.replace_scope.cycle_id, oldId);
+    assert.equal(payload.records.length, 0);
+    assert.equal(payload.remove_records.length, 1);
+    assert.equal(payload.remove_records[0].card_account_id, card);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n, beforeCount);
+  });
+}
+
 test("five posted disbursements are previewed and classified independently", async (t) => {
   const { db, tool } = await fixture(t);
   const ids = [tx1, tx2];
@@ -133,6 +176,19 @@ test("a disbursement without a saved batch requires review, not a zero-debt remi
   db.prepare("UPDATE card_autopay_cycles SET status='batch_ready' WHERE id=?").run(newId);
   const updated = (await resolver.discoverCardClusters(env, "2026-12")).find((c) => c.cluster_key === newKey);
   assert.equal(updated.status, "income_review_required");
+});
+
+test("Mark Paid preview detects unconfirmed Credit Pay at the Vietnam month boundary", async (t) => {
+  const { db, env, cycles } = await fixture(t, { oldStage: "disbursed_pending_paid" });
+  db.prepare("UPDATE transactions SET occurred_at='2026-11-30T18:00:00Z' WHERE id=?").run(tx1);
+  db.prepare("DELETE FROM transactions WHERE id=?").run(tx2);
+  const preview = await cycles.previewSettlement(env, oldId, "mark_paid");
+  assert.equal(preview.status, "payment_evidence_required");
+  assert.equal(preview.items[0].unconfirmed_credit_pay_transactions[0].id, tx1);
+  await assert.rejects(() => cycles.settleItems(env, {
+    cycleId: oldId, action: "mark_paid", note: "fixture receipt", confirm: true, reviewedPreview: preview,
+  }), /Credit Pay chưa xác nhận/);
+  assert.equal(db.prepare("SELECT status FROM card_autopay_items WHERE cycle_id=?").get(oldId).status, "pending");
 });
 
 test("a stored statement takes precedence over an incorrect missing-batch status", async (t) => {

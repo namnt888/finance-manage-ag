@@ -36,6 +36,23 @@ export function createAutopayCycleTools({
   const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, previewCreditPay, syncBatchSheet, sendTgText, editTgText });
   const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet });
 
+  async function recheckConfirmedTransaction(env, txnId) {
+    const result = await cycles.recheckConfirmedTransaction(env, txnId);
+    for (const entry of result.cycles || []) {
+      const cycle = entry.cycle;
+      if (!cycle?.export_bank || !cycle?.cycle_month || !cycle?.id || typeof syncBatchSheet !== "function") {
+        entry.sheet_sync = { status: "skipped", reason: "Auto-Pay Sheet sync is not configured" };
+        continue;
+      }
+      try {
+        entry.sheet_sync = await syncBatchSheet(env, cycle.cycle_month, { bank: cycle.export_bank, cycle_id: cycle.id });
+      } catch {
+        entry.sheet_sync = { status: "error", error: "GAS_BATCH_SYNC_FAILED" };
+      }
+    }
+    return result;
+  }
+
   return {
     tools: AUTOPAY_TOOL_DEFINITIONS,
     handlers: {
@@ -49,6 +66,6 @@ export function createAutopayCycleTools({
     formatAutopayOverviewText: telegram.formatAutopayOverviewText,
     discoverCardClusters: resolver.discoverCardClusters,
     recheckConfirmedPayment: cycles.recheckConfirmedPayment,
-    recheckConfirmedTransaction: cycles.recheckConfirmedTransaction,
+    recheckConfirmedTransaction,
   };
 }
