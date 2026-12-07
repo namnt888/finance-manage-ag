@@ -12,8 +12,8 @@ test("batch prune requires a signed preview for the exact cycle and card", async
   const calls = [];
   const syncBatchSheet = async (_env, month, options) => {
     calls.push({ month, options });
-    if (options.preview_only) return { status: "preview", before: [{ key: "fixture" }],
-      after_preview: { removed_count: 1, remaining_count: 2 }, filtered_rows: [{ eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" };
+    if (options.preview_only) return { status: "preview", before: [{ key: "fixture", signature: "Ngân hàng thụ hưởng" }],
+      after_preview: { removed_count: 1, remaining_count: 2 }, filtered_rows: [{ card_name: "Thẻ HDBank", eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" };
     return { status: "ok", removed_count: 1, remaining_count: 2, filtered_rows: options.reviewed_filtered_rows };
   };
   const prune = createBatchPruneHandler({ syncBatchSheet, config: { bridgeToken: () => TEST_TOKEN } });
