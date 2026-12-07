@@ -10,9 +10,11 @@ import { isValidBridgeToken, mcpJsonResponse } from "../../mcp/protocol.mjs";
 import { MCP_RESOURCE_URL, MCP_OS_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE_RESOURCE_URL,
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 import { runFinanceSimulator, SIMULATOR_SCENARIOS } from "../../mcp/simulator.mjs";
+import { createBatchPruneHandler } from "../../mcp/batch_prune.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
-export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer }) {
+export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer, syncBatchSheet }) {
+  const pruneAutopaySheetRows = createBatchPruneHandler({ syncBatchSheet, config });
   const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
     name === "ping"
     || name === "get_finance_health"
@@ -40,6 +42,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     "create_finance_shop",
     "delete_finance_account",
     "upsert_card_autopay_batch",
+    "prune_autopay_sheet_rows",
     "upsert_obsidian_markdown_page",
   ]);
 
@@ -99,7 +102,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       required: ["operation"],
       properties: {
         operation: { type: "string", enum: WRITE_FACADE_OPERATIONS },
-        arguments: { type: "object", default: {} },
+        arguments: { type: "object", default: {}, description: "For prune_autopay_sheet_rows: cycle_month YYYY-MM, cycle_id UUID and card_account_id UUID; on confirm include the unexpired review_token from preview." },
         confirm: { type: "boolean", default: false, description: "false=preview only; true=execute after explicit approval" },
       },
     },
@@ -232,7 +235,9 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       return {
         operation,
         preview_only: operationArgs.confirm !== true,
-        result: await executeBridgeTool(env, operation, operationArgs, ctx),
+        result: operation === "prune_autopay_sheet_rows"
+          ? await pruneAutopaySheetRows(env, operationArgs, { signal: AbortSignal.timeout(Math.max(1, toolTimeoutMs - 20)) })
+          : await executeBridgeTool(env, operation, operationArgs, ctx),
       };
     }
     if (profile.kind !== "full") {

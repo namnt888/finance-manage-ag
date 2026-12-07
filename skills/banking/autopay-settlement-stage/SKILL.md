@@ -23,6 +23,22 @@ After a confirmed Credit Pay update or submission, the bridge rechecks the match
 
 Bank-template Sheet rows use `cycle_id:card_account_id` and are updated or removed by exact key. A sync for a new month does not automatically purge older months; review and sync the exact older cycle when removal is required. Do not blanket-delete old pending rows or manual/ambiguous rows. GAS can report a legacy conflict or partial outcome; inspect rather than blindly retry.
 
+## Remove an ineligible MBB Sheet row
+
+Use the `/mcp/simulate` scenario `autopay_sheet_prune` first; it is fake and does not access the database or Sheet. On production, read `get_card_autopay_cycles` and obtain the exact `cycle_id` and `card_account_id` for the relevant `cycle_month`. The operation below supports only one exact MBB cycle/card and only targets `eMB_BulkPayment`; it never marks a payment paid or writes the ledger.
+
+Preview via `/mcp/write`:
+
+```json
+{"operation":"prune_autopay_sheet_rows","confirm":false,"arguments":{"cycle_month":"2026-12","cycle_id":"<cycle UUID>","card_account_id":"<card UUID>"}}
+```
+
+Review `filtered_rows`, actual Sheet `before`, and `after_preview`. A positive unconfirmed or disbursed income may make the item ineligible for export to prevent duplicate transfers, but that does not prove payment. Confirm only after explicit user approval by sending the same scope with `confirm:true` and `arguments.review_token` exactly as returned by the preview; the token expires after five minutes. The Worker rechecks DB eligibility and GAS checks the reviewed row snapshot before deleting. GAS v33 with `BATCH_PRUNE` is mandatory; older GAS fails closed. Legacy rows without matching cycle/card metadata are not guessed or deleted.
+
+Report `sheet_sync.status`, `removed_count`, `remaining_count`, `spreadsheet_url`, and the DB item/cycle statuses separately. A timeout or invalid receipt is an unknown/incomplete outcome, not proof of removal; do not retry until the prior request has finished and the Sheet has been independently inspected. This operation does not auto-purge other cycles or unrelated manual rows.
+
+DB and Google Sheets do not share a transaction: a concurrent DB change after the Worker recheck and before GAS deletion is still a race. Avoid concurrent cycle/transaction edits while a prune request is in flight, and independently inspect/reconcile if either side changes during that window.
+
 ## Review and confirm one transaction
 
 1. Use `get_finance_transactions` with exact card, `category_name: "Credit Pay"`, date range and pagination; compare UUID, amount, date and evidence against `get_card_autopay_cycles`. A name and amount alone do not prove a unique transaction or a paid event; two equal payments must be reviewed separately.

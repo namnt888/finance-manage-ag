@@ -451,7 +451,7 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
 
 test("GAS Code.js writes profile data without rebuilding headers (v32)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*32/);
+  assert.match(code, /version:\s*33/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
   assert.match(code, /clearContent\(\)/);

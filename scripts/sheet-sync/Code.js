@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 32 (people_sync protects array-formula columns and deduplicates FULL_SYNC records)
- * Last Updated: 2026-12-06 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
+  * Version: 33 (batch prune preview and exact row snapshot validation)
+ * Last Updated: 2026-12-07 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 32, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC'] })
+        JSON.stringify({ status: 'ok', version: 33, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -789,7 +789,8 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       key: storedKey,
       cycleId: cycleId,
       clusterKey: String(metadata[1] || "").trim(),
-      cycleMonth: String(metadata[2] || "").trim()
+      cycleMonth: String(metadata[2] || "").trim(),
+      signature: JSON.stringify([displayValues[r], formulas[r]])
     };
     rows.push(row);
     if (storedKey) {
@@ -805,6 +806,9 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var legacyClaims = Object.create(null);
   var upserts = [];
   var removals = [];
+  if (record.prune_only && (items.length || record.replace_scope)) {
+    throw new Error("BATCH_SHEET_INVALID_PRUNE_SCOPE");
+  }
   function prepare(item, remove) {
     var cycle = String(item.cycle_id || "").trim();
     var card = String(item.card_account_id || "").trim();
@@ -815,6 +819,16 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (!remove && !key) throw new Error("BATCH_SHEET_INVALID_KEY: missing cycle_id/card_account_id");
     if (key && seenKeys[key]) throw new Error("BATCH_SHEET_DUPLICATE_REQUEST_KEY");
     if (key) seenKeys[key] = true;
+    if (record.prune_only) {
+      if (!remove || !key) throw new Error("BATCH_SHEET_INVALID_KEY: missing cycle_id/card_account_id");
+      var keyedTarget = byKey[key];
+      if (keyedTarget && ((item.cluster_key && String(item.cluster_key) !== keyedTarget.clusterKey)
+          || (item.cycle_month && String(item.cycle_month) !== keyedTarget.cycleMonth))) {
+        throw new Error("BATCH_SHEET_PRUNE_SCOPE_MISMATCH");
+      }
+      if (keyedTarget) removals.push(keyedTarget.row);
+      return;
+    }
     var legacy = bankBatchKey(item.account_number, item.memo);
     var candidates = legacy ? (legacyRows[legacy] || []) : [];
     if (candidates.length > 1 || (candidates.length && (legacyClaims[legacy] || keyedLegacy[legacy]))) {
@@ -848,6 +862,33 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   });
   var removeRows = removals.filter(function (row, index) { return removals.indexOf(row) === index; })
     .sort(function (a, b) { return b - a; });
+  if (record.prune_only) {
+    var before = rows.filter(function (row) { return removeRows.indexOf(row.row) >= 0; });
+    before.forEach(function (row) {
+      var index = row.row - startRow;
+      for (var column = 1; column <= scanWidth; column++) {
+        var metadataColumn = column >= metaStartCol && column < metaStartCol + metaFields.length;
+        if (formulas[index][column - 1] || (!usedColumns[column] && !metadataColumn && String(displayValues[index][column - 1]) !== "")) {
+          throw new Error("BATCH_SHEET_PRUNE_UNMANAGED_CONTENT");
+        }
+      }
+    });
+    if (record.preview_only) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true, status: "preview", action: "batch_prune", tab: sheetName,
+        before: before, after_preview: { removed_count: before.length, remaining_count: rows.length - before.length }
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (!Array.isArray(record.expected_before) || JSON.stringify(record.expected_before) !== JSON.stringify(before)) {
+      throw new Error("BATCH_SHEET_STALE_PREVIEW");
+    }
+    if (!before.length) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true, status: "ok", action: "batch_sync", tab: sheetName,
+        count: 0, removed: 0, remaining_count: rows.length, appended: 0, updated: 0, shifted: 0
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
   var appendCount = upserts.filter(function (entry) { return !entry.target; }).length;
   var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
   if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
@@ -908,6 +949,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     cycle_month: String(record.cycle_month || record.cycle_tag || ""),
     count: upserts.length,
     removed: removeRows.length,
+    remaining_count: record.prune_only ? rows.length - removeRows.length : undefined,
     appended: appended,
     updated: updated,
     shifted: shifted,
@@ -943,6 +985,7 @@ function sheetFieldColumn(columns, field) {
  */
 function handleSheetRequest(e) {
   var lock = LockService.getScriptLock();
+  var readOnlyPreview = false;
   if (!lock.tryLock(30000)) {
     return ContentService.createTextOutput(JSON.stringify({ error: "Server busy" })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -951,6 +994,7 @@ function handleSheetRequest(e) {
 
     var action = payload.type;
     var record = payload.record;
+    readOnlyPreview = action === "BATCH_SYNC" && record && record.prune_only === true && record.preview_only === true;
 
     if (action !== "FULL_SYNC" && action !== "FULL_SYNC_YEAR" && action !== "BATCH_SYNC" && (!record || !record.id)) {
       throw new Error("Invalid record data: " + JSON.stringify(payload));
@@ -959,7 +1003,7 @@ function handleSheetRequest(e) {
     // v25: log every app-driven sheet op (previously only menu actions were
     // visible, so app Sync attempts looked like "nothing happened").
     var logRows = record && record.records ? record.records.length : (record && record.id ? 1 : 0);
-    appendFlowLog('db_sync', 'ok', String(action || '?') + ' sync rows=' + logRows);
+    if (!readOnlyPreview) appendFlowLog('db_sync', 'ok', String(action || '?') + ' sync rows=' + logRows);
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
@@ -1120,7 +1164,7 @@ function handleSheetRequest(e) {
     return ContentService.createTextOutput(JSON.stringify({ success: true })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
-    appendFlowLog('db_sync', 'fail', String(err && err.message ? err.message : err).slice(0, 400));
+    if (!readOnlyPreview) appendFlowLog('db_sync', 'fail', String(err && err.message ? err.message : err).slice(0, 400));
     return ContentService.createTextOutput(JSON.stringify({ error: err.message })).setMimeType(ContentService.MimeType.JSON);
   } finally {
     lock.releaseLock();

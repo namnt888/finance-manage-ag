@@ -1,11 +1,110 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker from "../src/index.js";
-import { createD1Binding, createSchemaDatabase } from "./helpers/d1.mjs";
+import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { callTool, mcpRequest, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
+import { createBatchPruneHandler } from "../src/mcp/batch_prune.mjs";
 
 const TXN_1 = "a1000000-0000-4000-8000-000000000001";
 const TXN_2 = "a1000000-0000-4000-8000-000000000002";
+
+test("batch prune requires a signed preview for the exact cycle and card", async () => {
+  const calls = [];
+  const syncBatchSheet = async (_env, month, options) => {
+    calls.push({ month, options });
+    if (options.preview_only) return { status: "preview", before: [{ key: "fixture" }],
+      after_preview: { removed_count: 1, remaining_count: 2 }, filtered_rows: [{ eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" };
+    return { status: "ok", removed_count: 1, remaining_count: 2, filtered_rows: options.reviewed_filtered_rows };
+  };
+  const prune = createBatchPruneHandler({ syncBatchSheet, config: { bridgeToken: () => TEST_TOKEN } });
+  const scope = { cycle_month: "2026-12", cycle_id: "a1000000-0000-4000-8000-000000000001", card_account_id: "a1000000-0000-4000-8000-000000000002" };
+  await assert.rejects(() => prune({}, { ...scope, confirm: true }), /review_token/);
+  assert.equal(calls.length, 0);
+  const preview = await prune({}, scope);
+  assert.equal(preview.status, "confirmation_required");
+  assert.equal(calls[0].options.preview_only, true);
+  await assert.rejects(() => prune({}, { ...scope, card_account_id: scope.cycle_id, confirm: true, review_token: preview.review_token }), /review_token/);
+  assert.equal(calls.length, 1);
+  const result = await prune({}, { ...scope, confirm: true, review_token: preview.review_token });
+  assert.equal(result.status, "completed");
+  assert.equal(result.sheet_sync.removed_count, 1);
+  assert.deepEqual(calls[1].options.expected_before, preview.before);
+  assert.deepEqual(calls[1].options.reviewed_filtered_rows, preview.filtered_rows);
+});
+
+test("prune simulator returns a fake preview without database or network access", async (t) => {
+  const { db, env, binding } = createFastpathFixture();
+  t.after(() => db.close());
+  let fetchCount = 0;
+  t.mock.method(globalThis, "fetch", async () => { fetchCount++; throw new Error("unexpected network"); });
+  const result = await callTool(worker, env, "finance_simulate", { scenario: "autopay_sheet_prune" }, { path: "/mcp/simulate" });
+  assert.equal(result.result.operation, "prune_autopay_sheet_rows");
+  assert.equal(result.result.preview_only, true);
+  assert.equal(result.result.database_touched, false);
+  assert.equal(result.result.result.after_preview.removed_count, 1);
+  assert.equal(binding.log.length, 0);
+  assert.equal(fetchCount, 0);
+});
+
+test("finance_write prunes only a reviewed ineligible MBB row and fails closed on stale DB", async (t) => {
+  const { db, env } = createFastpathFixture();
+  t.after(() => db.close());
+  const cycleId = "a1000000-0000-4000-8000-000000000003";
+  const cardId = "a1000000-0000-4000-8000-000000000004";
+  db.exec(`
+    INSERT INTO accounts (id,name,type,is_active) VALUES ('${cardId}','Fixture Card','credit_card',1);
+    INSERT INTO card_autopay_cycles (id,cycle_month,cluster_key,cluster_name,payment_due_day,due_date,status,export_bank)
+      VALUES ('${cycleId}','2026-12','fixture','Fixture',5,'2026-12-05','completed','MBB');
+    INSERT INTO card_autopay_items (id,cycle_id,card_account_id,statement_amount,status)
+      VALUES ('item','${cycleId}','${cardId}',100,'manual_paid');
+    INSERT INTO batch_export_profiles (bank_type,template_path,template_sha256,profile_version,target_sheet_xml,header_row,start_row,bank_name_field,columns_json,note_template,is_active)
+      VALUES ('MBB','fixture','fixture',1,'fixture',1,3,'mbb_name','[{"field":"bank_number"},{"field":"note"}]','{card_name}',1);
+    INSERT INTO batch_export_sheet_profiles (bank_type,sheet_name,data_start_row) VALUES ('MBB','eMB_BulkPayment',3);
+  `);
+  env.BATCH_SHEET_GAS_URL = "https://gas.fixture/sync";
+  let version = 32;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push({ method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    if (init.method === "GET") return Response.json({ version, features: version >= 33 ? ["BATCH_PRUNE"] : [] });
+    const record = JSON.parse(init.body).record;
+    if (record.preview_only) return Response.json({ success: true, status: "preview", action: "batch_prune", tab: "eMB_BulkPayment", before: [{ row: 3, key: `${cycleId}:${cardId}` }], after_preview: { removed_count: 1, remaining_count: 0 } });
+    return Response.json({ success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment", removed: 1, remaining_count: 0 });
+  });
+  const scope = { cycle_month: "2026-12", cycle_id: cycleId, card_account_id: cardId };
+  const invoke = (confirm, extra = {}) => callTool(worker, env, "finance_write", {
+    operation: "prune_autopay_sheet_rows", arguments: { ...scope, ...extra }, confirm,
+  }, { path: "/mcp/write" });
+  const beforePreview = stateFingerprint(db);
+  const unsupported = await invoke(false);
+  assert.equal(unsupported.result.error, "GAS_BATCH_SYNC_VERSION_UNSUPPORTED");
+  assert.equal(calls.filter((call) => call.method === "POST").length, 0);
+  version = 33;
+  const preview = await invoke(false);
+  assert.equal(preview.preview_only, true);
+  assert.equal(preview.result.status, "confirmation_required");
+  assert.equal(preview.result.filtered_rows[0].eligible_for_sheet, false);
+  assert.equal(calls.at(-1).body.record.preview_only, true);
+  assert.equal(stateFingerprint(db), beforePreview);
+  db.prepare("UPDATE card_autopay_items SET status='pending' WHERE id='item'").run();
+  const stale = await invoke(true, { review_token: preview.result.review_token });
+  assert.equal(stale.result.status, "sheet_sync_incomplete");
+  assert.equal(stale.result.sheet_sync.error, "BATCH_PRUNE_ITEM_ELIGIBLE");
+  assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+  db.prepare("UPDATE card_autopay_items SET status='manual_paid' WHERE id='item'").run();
+  db.prepare("UPDATE card_autopay_items SET id='replacement-item' WHERE id='item'").run();
+  const replaced = await invoke(true, { review_token: preview.result.review_token });
+  assert.equal(replaced.result.sheet_sync.error, "BATCH_PRUNE_STALE_DB");
+  assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+  db.prepare("UPDATE card_autopay_items SET id='item' WHERE id='replacement-item'").run();
+  const confirmed = await invoke(true, { review_token: preview.result.review_token });
+  assert.equal(confirmed.result.status, "completed");
+  assert.equal(confirmed.result.sheet_sync.removed_count, 1);
+  assert.equal(confirmed.result.sheet_sync.remaining_count, 0);
+  assert.equal(calls.at(-1).body.record.prune_only, true);
+  assert.equal(calls.at(-1).body.record.records.length, 0);
+  assert.equal(calls.at(-1).body.record.replace_scope, null);
+});
 
 function createFastpathFixture() {
   const db = createSchemaDatabase();

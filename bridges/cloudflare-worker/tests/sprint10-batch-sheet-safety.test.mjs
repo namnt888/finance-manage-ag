@@ -50,7 +50,7 @@ function fixture({ failInsert = false } = {}) {
   const run = (records, extra = {}) => JSON.parse(context.handleBankTemplateBatchSync(
     { getSheetByName: () => sheet }, { cycle_month: "2026-12", ...extra }, records, profile, columns,
   ).text);
-  return { grid, formulas, events, run };
+  return { grid, formulas, events, run, context, sheet };
 }
 
 test("bank number is formatted as text before both append and update writes", () => {
@@ -141,6 +141,83 @@ test("explicit prior-cycle removal preserves other cycles and repeated next-cycl
   assert.deepEqual(keys.sort(), ["dec:card-next", "nov-pending:card-pending"]);
 });
 
+test("prune preview reads exact cycle/card rows without changing the sheet or using legacy matches", () => {
+  const { grid, events, run } = fixture();
+  const paid = item("paid-cycle", "paid-card");
+  run([paid]);
+  grid[3][1] = "002";
+  grid[3][5] = "legacy";
+  const before = JSON.stringify(grid);
+  const eventCount = events.length;
+  const preview = run([], { prune_only: true, preview_only: true, remove_records: [paid] });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.before[0].key, "paid-cycle:paid-card");
+  assert.equal(preview.after_preview.removed_count, 1);
+  assert.equal(preview.after_preview.remaining_count, 1);
+  assert.equal(JSON.stringify(grid), before);
+  assert.equal(events.length, eventCount);
+  const legacy = { ...item("other-cycle", "other-card"), account_number: "002", memo: "legacy" };
+  assert.equal(run([], { prune_only: true, preview_only: true, remove_records: [legacy] }).before.length, 0);
+  const missing = run([], { prune_only: true, remove_records: [legacy], expected_before: [] });
+  assert.equal(missing.removed, 0);
+  assert.equal(missing.remaining_count, 2);
+  assert.equal(events.length, eventCount);
+  assert.throws(() => run([], { prune_only: true, preview_only: true, remove_records: [{ ...paid, cycle_month: "2026-11" }] }), /BATCH_SHEET_PRUNE_SCOPE_MISMATCH/);
+  assert.equal(JSON.stringify(grid), before);
+});
+
+test("prune confirmation rejects changed rows and removes only a fresh reviewed key", () => {
+  const { grid, run } = fixture();
+  const paid = item("paid-cycle", "paid-card");
+  const other = { ...item("other-cycle", "other-card"), account_number: "002" };
+  run([paid, other]);
+  const options = { prune_only: true, remove_records: [paid] };
+  const preview = run([], { ...options, preview_only: true });
+  grid[2][4] = 125;
+  assert.throws(() => run([], { ...options, expected_before: preview.before }), /BATCH_SHEET_STALE_PREVIEW/);
+  assert.equal(grid[2][12], "paid-cycle:paid-card");
+  const refreshed = run([], { ...options, preview_only: true });
+  const result = run([], { ...options, expected_before: refreshed.before });
+  assert.equal(result.removed, 1);
+  assert.equal(result.remaining_count, 1);
+  assert.equal(grid[2][12], "other-cycle:other-card");
+});
+
+test("prune refuses to delete a row containing unmanaged values or formulas", () => {
+  const { grid, formulas, run } = fixture();
+  const paid = item("paid-cycle", "paid-card");
+  run([paid]);
+  const options = { prune_only: true, preview_only: true, remove_records: [paid] };
+  grid[2][6] = "manual note";
+  assert.throws(() => run([], options), /BATCH_SHEET_PRUNE_UNMANAGED_CONTENT/);
+  assert.equal(grid[2][6], "manual note");
+  grid[2][6] = "";
+  formulas[2][4] = "=1+1";
+  assert.throws(() => run([], options), /BATCH_SHEET_PRUNE_UNMANAGED_CONTENT/);
+  assert.equal(formulas[2][4], "=1+1");
+});
+
+test("GAS request handler never writes Flow Logs for prune preview, including errors", () => {
+  const { grid, run, context, sheet } = fixture();
+  const paid = item("paid-cycle", "paid-card");
+  run([paid]);
+  let logs = 0;
+  context.appendFlowLog = () => { logs++; };
+  context.LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) };
+  context.SpreadsheetApp = { getActiveSpreadsheet: () => ({ getSheetByName: () => sheet }) };
+  const payload = { type: "BATCH_SYNC", record: { cycle_month: "2026-12", prune_only: true, preview_only: true,
+    records: [], remove_records: [paid], export_profile: { ...profile, columns_json: JSON.stringify(columns) } } };
+  const before = JSON.stringify(grid);
+  const response = JSON.parse(context.handleSheetRequest({ postData: { contents: JSON.stringify(payload) } }).text);
+  assert.equal(response.status, "preview");
+  assert.equal(logs, 0);
+  payload.record.remove_records[0].cycle_month = "2026-11";
+  const error = JSON.parse(context.handleSheetRequest({ postData: { contents: JSON.stringify(payload) } }).text);
+  assert.match(error.error, /BATCH_SHEET_PRUNE_SCOPE_MISMATCH/);
+  assert.equal(logs, 0);
+  assert.equal(JSON.stringify(grid), before);
+});
+
 test("unique legacy rows migrate, but ambiguous or duplicate keys fail before any mutation", () => {
   const { grid, run } = fixture();
   grid[2][1] = "001"; grid[2][5] = "memo";
@@ -210,6 +287,24 @@ test("Worker partial filters disable replacement and generic skipped rows are no
   await syncBatchSheet({ queryPrimary, fetchApi }, env, "2026-12");
   assert.equal(body.record.records.length, 0);
   assert.equal(body.record.remove_records.length, 2);
+});
+
+test("an aborted prune never starts a GAS request and reports removal as unknown", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let fetchCount = 0;
+  const queryPrimary = async (_env, sql) => {
+    if (sql.includes("batch_export_profiles")) return [{ sheet_name: "eMB_BulkPayment", columns_json: "[]" }];
+    if (sql.includes("bank_mappings")) return [];
+    return [{ cycle_id: "cycle", card_account_id: "card", cycle_status: "completed", export_bank: "MBB",
+      cycle_month: "2026-12", amount: 100, item_status: "manual_paid", paid_in_month: 100 }];
+  };
+  const result = await syncBatchSheet({ queryPrimary, fetchApi: async () => { fetchCount++; } },
+    { BATCH_SHEET_GAS_URL: "https://fixture.invalid" }, "2026-12",
+    { bank: "MBB", cycle_id: "cycle", prune_card_account_id: "card", preview_only: false, signal: controller.signal });
+  assert.equal(result.status, "timeout");
+  assert.equal(result.removed_count, null);
+  assert.equal(fetchCount, 0);
 });
 
 test("Sheet projection uses Vietnam-local month and removes paid, disbursed and unverified incomes", async (t) => {

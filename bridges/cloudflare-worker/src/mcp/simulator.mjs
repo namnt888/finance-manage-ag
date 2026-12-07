@@ -12,6 +12,7 @@ export const SIMULATOR_SCENARIOS = Object.freeze([
   "read_batch",
   "write_preview",
   "autopay_batch",
+  "autopay_sheet_prune",
   "account_crud",
   "transaction_pair",
   "all",
@@ -75,6 +76,18 @@ export async function runFinanceSimulator(args = {}, { toolTimeoutMs = 8500 } = 
           card_name: "VCB Visa Signature",
           statement_amount: 8608133,
         }],
+      },
+    },
+    autopay_sheet_prune: {
+      simulated: true,
+      operation: "prune_autopay_sheet_rows",
+      preview_only: true,
+      database_touched: false,
+      result: {
+        status: "confirmation_required",
+        cycle_month: "2026-12",
+        before: [{ row: 3, key: "sim-cycle:sim-card" }],
+        after_preview: { removed_count: 1, remaining_count: 2 },
       },
     },
     account_crud: {

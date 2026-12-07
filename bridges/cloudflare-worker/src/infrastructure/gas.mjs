@@ -379,6 +379,16 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     params.push(cycleFilter);
     cycleClause = ` AND c.id = $${params.length}`;
   }
+  const pruneCardId = String(options.prune_card_account_id || "").trim();
+  const pruneOnly = Boolean(pruneCardId);
+  if (pruneOnly && (!cycleFilter || String(options.bank || "").toUpperCase() !== "MBB")) {
+    return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };
+  }
+  let pruneCardClause = "";
+  if (pruneOnly) {
+    params.push(pruneCardId);
+    pruneCardClause = ` AND i.card_account_id = $${params.length}`;
+  }
   const clusterKey = String(options.cluster_key || "").trim();
   let clusterKeyClause = "";
   if (clusterKey) {
@@ -409,6 +419,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     }
     exportProfile = profileRows[0];
   }
+  if (pruneOnly && exportProfile?.sheet_name !== "eMB_BulkPayment") {
+    return { status: "error", error: "BATCH_PRUNE_TAB_MISMATCH" };
+  }
   if (!exportProfile && (sourceFilter || cycleFilter || clusterKey || clusterFilter || options.purge_scope === true)) {
     return { status: "error", error: "GENERIC_BATCH_SCOPE_UNSUPPORTED", cycle_month: month };
   }
@@ -427,6 +440,18 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        c.cycle_month,
        c.cluster_name,
        c.status AS cycle_status,
+      c.export_bank,
+       ${pruneOnly ? `c.due_date, c.funded_confirmed_at,
+       COALESCE((SELECT SUM(t.amount) FROM public.transactions t JOIN public.categories cat ON cat.id = t.category_id
+         WHERE t.account_id = i.card_account_id AND t.status = 'posted' AND t.type = 'income'
+           AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = c.cycle_month
+           AND t.settlement_stage = 'confirmed_paid'
+           AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')), 0) AS confirmed_paid_amount,
+       COALESCE((SELECT SUM(t.amount) FROM public.transactions t JOIN public.categories cat ON cat.id = t.category_id
+         WHERE t.account_id = i.card_account_id AND t.status = 'posted' AND t.type = 'income'
+           AND to_char(t.occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = c.cycle_month
+           AND t.settlement_stage = 'disbursed_pending_paid'
+           AND (LOWER(COALESCE(cat.code, '')) = 'credit_pay' OR LOWER(COALESCE(cat.name, '')) = 'credit pay')), 0) AS disbursed_pending_paid_amount,` : ""}
        c.payment_due_day,
        COALESCE(sb.name, '') AS source_bank_name,
        card.name AS card_name,
@@ -437,6 +462,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
        i.card_account_id,
        i.statement_amount AS amount,
        i.status AS item_status,
+      ${pruneOnly ? "i.settlement_source, i.bank_out_txn_id, i.card_in_txn_id," : ""}
        COALESCE((SELECT SUM(t.amount)
                  FROM public.transactions t
                  WHERE t.account_id = i.card_account_id
@@ -450,7 +476,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      LEFT JOIN public.accounts dest ON dest.id = COALESCE(hist.cleared_account_id, card.id)
      LEFT JOIN public.accounts sb ON sb.id = c.source_bank_id
      WHERE c.cycle_month = $1
-       ${sourceClause}${cycleClause}${clusterKeyClause}${clusterClause}
+      ${sourceClause}${cycleClause}${pruneCardClause}${clusterKeyClause}${clusterClause}
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
@@ -483,6 +509,12 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cluster_name: r.cluster_name || "",
       source_bank_name: r.source_bank_name || "",
       card_name: r.card_name || "",
+      ...(pruneOnly ? { cycle_status: r.cycle_status || null, export_bank: r.export_bank || null,
+        due_date: r.due_date || null, funded_confirmed_at: r.funded_confirmed_at || null,
+        settlement_source: r.settlement_source || null, bank_out_txn_id: r.bank_out_txn_id || null,
+        card_in_txn_id: r.card_in_txn_id || null,
+        confirmed_paid_amount: Number(r.confirmed_paid_amount || 0),
+        disbursed_pending_paid_amount: Number(r.disbursed_pending_paid_amount || 0) } : {}),
       receiver_name: r.receiver_name || "",
       account_number: r.account_number || "",
       bank_name: resolvedMapping.bank_code || r.bank_code || r.bank_receive || "",
@@ -524,6 +556,11 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     amount: row.amount,
     paid_in_month: row.paid_in_month,
     item_status: row.item_status,
+    ...(pruneOnly ? { item_id: row.item_id, row_key: row.row_key, cycle_status: row.cycle_status,
+      settlement_source: row.settlement_source, bank_out_txn_id: row.bank_out_txn_id, card_in_txn_id: row.card_in_txn_id,
+      export_bank: row.export_bank, due_date: row.due_date,
+      funded_confirmed_at: row.funded_confirmed_at, confirmed_paid_amount: row.confirmed_paid_amount,
+      disbursed_pending_paid_amount: row.disbursed_pending_paid_amount } : {}),
     eligible_for_sheet: records.some((candidate) =>
       candidate.cycle_id === row.cycle_id && candidate.card_account_id === row.card_account_id),
     remove_reason: row.amount <= 0
@@ -534,6 +571,15 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           ? "income_requires_reconciliation"
           : null,
   }));
+  if (pruneOnly) {
+    if (mappedRows.length !== 1) return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
+    if (String(mappedRows[0].export_bank || "").toUpperCase() !== "MBB") return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
+    if (records.length) return { status: "error", error: "BATCH_PRUNE_ITEM_ELIGIBLE", filtered_rows: filteredRows };
+    if (options.reviewed_filtered_rows && JSON.stringify(options.reviewed_filtered_rows) !== JSON.stringify(filteredRows)) {
+      return { status: "error", error: "BATCH_PRUNE_STALE_DB" };
+    }
+    records = [];
+  }
   const totalAmount = records.reduce((sum, r) => sum + r.amount, 0);
   const incomplete = records.flatMap((row) => {
     const missing = ["receiver_name", "account_number", "mapped_bank_name"].filter((field) => !String(row[field] || "").trim());
@@ -546,6 +592,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   const gasTimeoutMs = gasSyncTimeoutMs(env);
 
   try {
+    options.signal?.throwIfAborted();
     const healthRes = await fetchApi(gasUrl, {
       method: "GET",
       redirect: "follow",
@@ -555,17 +602,19 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     });
     const health = await readBoundedJson(healthRes);
     const gasVersion = Number(health?.version || 0);
-    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < 32) {
+    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < (pruneOnly ? 33 : 32)
+      || (pruneOnly && (!Array.isArray(health?.features) || !health.features.includes("BATCH_PRUNE")))) {
       return {
         status: "error",
         error: "GAS_BATCH_SYNC_VERSION_UNSUPPORTED",
-        required_version: 32,
+        required_version: pruneOnly ? 33 : 32,
         deployed_version: gasVersion || null,
         cycle_month: month,
         target_tab: targetTab,
         spreadsheet_url: spreadsheetUrl,
       };
     }
+    options.signal?.throwIfAborted();
     const gasRes = await fetchApi(gasUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -582,7 +631,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           export_profile: exportProfile,
           records,
           remove_records: removeRecords,
-          replace_scope: (sourceFilter || clusterFilter) ? null : {
+          ...(pruneOnly ? { prune_only: true, preview_only: options.preview_only === true,
+            expected_before: options.expected_before } : {}),
+          replace_scope: (pruneOnly || sourceFilter || clusterFilter) ? null : {
             cycle_month: month,
             cycle_id: options.cycle_id || null,
             cluster_key: options.cluster_key || null,
@@ -610,7 +661,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         cycle_month: month,
         target_tab: targetTab,
         count: records.length,
-        removed_count: removeRecords.length,
+        removed_count: pruneOnly ? null : removeRecords.length,
         total_amount: totalAmount,
         http_status: gasRes.status,
         error: "GAS_BATCH_SYNC_FAILED",
@@ -618,6 +669,21 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           ? (gasJson.error.match(/\bBATCH_SHEET_[A-Z_]+\b/)?.[0] || null)
           : null,
       };
+    }
+    if (pruneOnly) {
+      if (gasJson.tab !== "eMB_BulkPayment") {
+        return { status: "error", error: "BATCH_PRUNE_INVALID_RECEIPT", cycle_month: month };
+      }
+      if (options.preview_only === true && (gasJson.action !== "batch_prune" || !Array.isArray(gasJson.before) || !gasJson.after_preview)) {
+        return { status: "error", error: "BATCH_PRUNE_INVALID_PREVIEW", cycle_month: month };
+      }
+      if (options.preview_only !== true && (gasJson.action !== "batch_sync" || !Number.isSafeInteger(gasJson.removed) || !Number.isSafeInteger(gasJson.remaining_count))) {
+        return { status: "error", error: "BATCH_PRUNE_INVALID_RECEIPT", cycle_month: month };
+      }
+      return { status: options.preview_only === true ? "preview" : "ok", cycle_month: month, target_tab: targetTab,
+        spreadsheet_url: spreadsheetUrl, filtered_rows: filteredRows,
+        ...(options.preview_only === true ? { before: gasJson.before, after_preview: gasJson.after_preview }
+          : { removed_count: gasJson.removed, remaining_count: gasJson.remaining_count }) };
     }
     return {
       status: "ok",
@@ -641,7 +707,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       cycle_month: month,
       target_tab: targetTab,
       count: records.length,
-      removed_count: removeRecords.length,
+      removed_count: pruneOnly ? null : removeRecords.length,
       total_amount: totalAmount,
       timeout_ms: gasTimeoutMs,
       error: timedOut ? "GAS_SYNC_TIMEOUT" : "GAS_BATCH_SYNC_FAILED",

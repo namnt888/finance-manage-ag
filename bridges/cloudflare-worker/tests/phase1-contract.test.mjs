@@ -214,7 +214,7 @@ test("alias facade preview does not save even with a nested confirmation", async
 test("finance_simulate scenarios never touch the database, network or providers", async () => {
   const { env, binding } = createFixtureEnv();
   const snapshot = {};
-  for (const scenario of ["health", "read_batch", "write_preview", "autopay_batch", "account_crud", "transaction_pair", "all"]) {
+  for (const scenario of ["health", "read_batch", "write_preview", "autopay_batch", "autopay_sheet_prune", "account_crud", "transaction_pair", "all"]) {
     snapshot[scenario] = await callTool(worker, env, "finance_simulate", { scenario }, { path: "/mcp/simulate" });
     assert.equal(snapshot[scenario].simulated, true);
   }
@@ -222,6 +222,7 @@ test("finance_simulate scenarios never touch the database, network or providers"
   assert.equal(network.calls.length, 0, "simulator must not perform outbound network calls");
   assert.equal(snapshot.autopay_batch.result.result.due_date, "2026-12-15");
   assert.equal(snapshot.autopay_batch.result.preview_only, true);
+  assert.equal(snapshot.autopay_sheet_prune.result.preview_only, true);
   expectGolden("contract.simulate", snapshot);
 });
 
