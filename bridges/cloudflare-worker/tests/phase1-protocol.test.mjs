@@ -62,6 +62,10 @@ test("oauthHmacSign matches HMAC-SHA256/base64url computed independently", async
 test("oauthSignCode produces tokens an independent signer would produce", async () => {
   const claims = { kind: "access_token", client_id: "c1", exp: 4102444800000 };
   assert.equal(await oauthSignCode(claims, SECRET), reference.token(claims));
+  const unicodeClaims = { kind: "batch_prune_review", name: "Thẻ HDBank", signature: "Ngân hàng thụ hưởng", exp: 4102444800000 };
+  const token = await oauthSignCode(unicodeClaims, SECRET);
+  assert.equal(token, reference.token(unicodeClaims));
+  assert.deepEqual(await oauthVerifySignedToken(token, SECRET), unicodeClaims);
 });
 
 test("oauthVerifySignedToken accepts only authentic, unexpired JSON-object tokens and never throws", async () => {

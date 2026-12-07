@@ -56,7 +56,7 @@ export async function oauthHmacSign(payload, secret) {
  * Side effects: none. Read/write: n/a.
  */
 export async function oauthSignCode(data, secret) {
-  const payload = base64UrlEncode(JSON.stringify(data));
+  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(data)));
   return `${payload}.${await oauthHmacSign(payload, secret)}`;
 }
 
