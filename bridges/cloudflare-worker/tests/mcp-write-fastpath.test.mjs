@@ -25,6 +25,7 @@ test("batch prune requires a signed preview for the exact cycle and card", async
   assert.equal(calls.length, 0);
   const preview = await prune({}, { ...scope, cycle_month: "2026\u201112", cycle_id: scope.cycle_id.toUpperCase(), card_account_id: scope.card_account_id.toUpperCase() });
   assert.equal(preview.status, "confirmation_required");
+  assert.ok(preview.review_token_expires_at - Date.now() > 14 * 60_000);
   assert.equal(preview.cycle_month, "2026-12");
   assert.equal(calls[0].options.preview_only, true);
   await assert.rejects(() => prune({}, { ...scope, card_account_id: scope.cycle_id, confirm: true, review_token: preview.review_token }), /review_token/);
@@ -76,6 +77,26 @@ test("batch prune rejects a signing-key rotation and normalizes preview scope", 
   const preview = await prune({}, scope);
   signingKey = `${TEST_TOKEN}:review-2`;
   await assert.rejects(() => prune({}, { ...scope, confirm: true, review_token: preview.review_token }), /review_token/);
+});
+
+test("batch prune stops before confirmation when the exact Sheet row cannot be found", async () => {
+  const prune = createBatchPruneHandler({
+    syncBatchSheet: async () => ({
+      status: "preview",
+      before: [],
+      after_preview: { removed_count: 0, remaining_count: 2 },
+      filtered_rows: [{ card_name: "HDBank EzCard #Rei", eligible_for_sheet: false }],
+      spreadsheet_url: "https://sheet.fixture",
+    }),
+    config: { batchPruneSigningKey: () => TEST_TOKEN },
+  });
+  const preview = await prune({}, {
+    cycle_month: "2026-12",
+    cycle_id: "A1000000-0000-4000-8000-000000000001",
+    card_account_id: "A1000000-0000-4000-8000-000000000002",
+  });
+  assert.equal(preview.status, "sheet_row_not_found");
+  assert.equal(preview.review_token, null);
 });
 
 test("finance_write prunes only a reviewed ineligible MBB row and fails closed on stale DB", async (t) => {
@@ -142,6 +163,14 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   assert.equal(calls.at(-1).body.record.prune_only, true);
   assert.equal(calls.at(-1).body.record.records.length, 0);
   assert.equal(calls.at(-1).body.record.replace_scope, null);
+
+  const topLevelToken = await callTool(worker, env, "finance_write", {
+    operation: "prune_autopay_sheet_rows",
+    arguments: scope,
+    review_token: preview.result.review_token,
+    confirm: true,
+  }, { path: "/mcp/write" });
+  assert.equal(topLevelToken.result.status, "completed");
 });
 
 function createFastpathFixture() {

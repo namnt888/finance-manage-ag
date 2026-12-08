@@ -8,6 +8,7 @@ import { BridgeError } from "../core/errors.mjs";
 import { oauthSignCode, oauthVerifySignedToken } from "./protocol.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REVIEW_TTL_MS = 15 * 60_000;
 
 function normalizeCycleMonth(value) {
   return String(value || "").trim().replace(/[\u2010\u2011\u2012\u2013\u2014]/g, "-");
@@ -38,8 +39,20 @@ export function createBatchPruneHandler({ syncBatchSheet, config }) {
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;
-      const expiresAt = Date.now() + 5 * 60_000;
-      const reviewToken = await oauthSignCode({ kind: "batch_prune_review", scope,
+      if (!Array.isArray(preview.before) || preview.before.length !== 1) {
+        return {
+          status: "sheet_row_not_found",
+          ...scope,
+          filtered_rows: preview.filtered_rows,
+          before: preview.before || [],
+          after_preview: preview.after_preview,
+          spreadsheet_url: preview.spreadsheet_url,
+          review_token: null,
+          warning: "No unique Sheet row matched this cycle/card. Nothing changed; inspect the exact STK, amount and transfer memo before retrying.",
+        };
+      }
+      const expiresAt = Date.now() + REVIEW_TTL_MS;
+      const reviewToken = await oauthSignCode({ version: 1, kind: "batch_prune_review", scope,
         filtered_rows: preview.filtered_rows, before: preview.before, spreadsheet_url: preview.spreadsheet_url,
         nonce: crypto.randomUUID(), exp: expiresAt }, secret);
       return { status: "confirmation_required", ...scope, filtered_rows: preview.filtered_rows,
@@ -47,7 +60,11 @@ export function createBatchPruneHandler({ syncBatchSheet, config }) {
         review_token: reviewToken, review_token_expires_at: expiresAt,
         warning: "No data changed. Confirm only after reviewing the exact Sheet rows." };
     }
-    const reviewed = await oauthVerifySignedToken(args.review_token, secret);
+    const token = String(args.review_token || "").trim();
+    if (!token) {
+      throw new BridgeError("VALIDATION_ERROR", "A valid, unexpired review_token for this exact scope is required; repeat confirm=false and copy arguments.review_token");
+    }
+    const reviewed = await oauthVerifySignedToken(token, secret);
     const reviewedScope = reviewed?.scope ? normalizeScope(
       reviewed.scope.cycle_month,
       reviewed.scope.cycle_id,
@@ -59,7 +76,7 @@ export function createBatchPruneHandler({ syncBatchSheet, config }) {
         || reviewedScope.cycle_id !== scope.cycle_id
         || reviewedScope.card_account_id !== scope.card_account_id
         || !Array.isArray(reviewed.filtered_rows) || !Array.isArray(reviewed.before)) {
-      throw new BridgeError("VALIDATION_ERROR", "A valid, unexpired review_token for this exact scope is required");
+      throw new BridgeError("VALIDATION_ERROR", "A valid, unexpired review_token for this exact scope is required; the token may be malformed, expired, scope-changed, or from a rotated signing key");
     }
     const sheetSync = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: false,
       reviewed_filtered_rows: reviewed.filtered_rows, expected_before: reviewed.before });
