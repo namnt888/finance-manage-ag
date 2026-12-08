@@ -5,6 +5,7 @@ import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpe
 import { callTool, mcpRequest, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
 import { createBatchPruneHandler } from "../src/mcp/batch_prune.mjs";
 import { runtimeConfig } from "../src/infrastructure/config.mjs";
+import { oauthSignCode } from "../src/mcp/protocol.mjs";
 
 const TXN_1 = "a1000000-0000-4000-8000-000000000001";
 const TXN_2 = "a1000000-0000-4000-8000-000000000002";
@@ -29,13 +30,82 @@ test("batch prune requires a signed preview for the exact cycle and card", async
   assert.ok(preview.review_token_expires_at - Date.now() > 14 * 60_000);
   assert.equal(preview.cycle_month, "2026-12");
   assert.equal(calls[0].options.preview_only, true);
+  // v2 token is a compact opaque HMAC token: short, base64url payload+sig,
+  // and NEVER embeds the long `before`/`signature` rows (that was the v1 bug).
+  assert.equal(preview.review_token_version, 2);
+  // v2 is a FIXED-SIZE opaque token (~720 chars: 3x64 hex hashes + scope +
+  // HMAC). The v1 bug was embedding the full `before` rows, whose size grew
+  // unboundedly with row count/signatures and broke LLM copy-through.
+  assert.ok(preview.review_token.length < 800, `v2 review_token must stay fixed-size compact, got ${preview.review_token.length} chars`);
+  assert.match(preview.review_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  const tokenClaims = JSON.parse(Buffer.from(preview.review_token.split(".")[0], "base64url").toString("utf8"));
+  assert.equal(tokenClaims.version, 2);
+  assert.equal(tokenClaims.kind, "batch_prune_review");
+  assert.deepEqual(Object.keys(tokenClaims).sort(),
+    ["before_hash", "exp", "filtered_rows_hash", "kind", "nonce", "scope", "spreadsheet_url_hash", "version"]);
+  assert.match(tokenClaims.before_hash, /^[0-9a-f]{64}$/);
   await assert.rejects(() => prune({}, { ...scope, card_account_id: scope.cycle_id, confirm: true, review_token: preview.review_token }), /review_token/);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 1, "scope mismatch must be rejected before any Sheet call");
   const result = await prune({}, { ...scope, confirm: true, review_token: preview.review_token });
   assert.equal(result.status, "completed");
   assert.equal(result.sheet_sync.removed_count, 1);
-  assert.deepEqual(calls[1].options.expected_before, preview.before);
-  assert.deepEqual(calls[1].options.reviewed_filtered_rows, preview.filtered_rows);
+  // Confirm flow: [0]=preview, [1]=fresh re-preview before delete, [2]=mutating call.
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].options.preview_only, true, "confirm must re-read live preview state before deleting");
+  assert.deepEqual(calls[2].options.expected_before, preview.before);
+  assert.deepEqual(calls[2].options.reviewed_filtered_rows, preview.filtered_rows);
+  assert.equal(calls[2].options.expected_before_hash, tokenClaims.before_hash);
+});
+
+test("batch prune v2 refuses confirmation when Sheet state changed after preview (stale hash)", async () => {
+  const calls = [];
+  const syncBatchSheet = async (_env, month, options) => {
+    calls.push({ month, options });
+    if (options.preview_only) {
+      // Second preview (the confirm re-read) sees a DIFFERENT before snapshot.
+      const mutated = calls.filter((c) => c.options.preview_only).length > 1;
+      return {
+        status: "preview",
+        before: mutated ? [{ key: "fixture", signature: "CHANGED AFTER PREVIEW" }] : [{ key: "fixture", signature: "Ngân hàng thụ hưởng" }],
+        after_preview: { removed_count: 1, remaining_count: 2 },
+        filtered_rows: [{ card_name: "Thẻ HDBank", eligible_for_sheet: false }],
+        spreadsheet_url: "https://sheet.fixture",
+      };
+    }
+    return { status: "ok", removed_count: 1, remaining_count: 2 };
+  };
+  const prune = createBatchPruneHandler({ syncBatchSheet, config: { batchPruneSigningKey: () => TEST_TOKEN } });
+  const scope = { cycle_month: "2026-12", cycle_id: "a1000000-0000-4000-8000-000000000003", card_account_id: "a1000000-0000-4000-8000-000000000004" };
+  const preview = await prune({}, scope);
+  const result = await prune({}, { ...scope, confirm: true, review_token: preview.review_token });
+  assert.equal(result.status, "sheet_sync_incomplete");
+  assert.equal(result.sheet_sync.error, "BATCH_PRUNE_STALE_PREVIEW");
+  assert.equal(calls.length, 2, "stale confirm must stop after the fresh preview, never reach the mutating call");
+  assert.ok(calls.every((c) => c.options.preview_only === true));
+});
+
+test("batch prune v2 rejects legacy v1 tokens (embedded before/filtered_rows)", async () => {
+  const calls = [];
+  const syncBatchSheet = async (_env, month, options) => {
+    calls.push({ month, options });
+    return { status: "preview", before: [{ key: "fixture", signature: "Ngân hàng thụ hưởng" }],
+      after_preview: { removed_count: 1, remaining_count: 2 }, filtered_rows: [{ card_name: "Thẻ HDBank", eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" };
+  };
+  const prune = createBatchPruneHandler({ syncBatchSheet, config: { batchPruneSigningKey: () => TEST_TOKEN } });
+  const scope = { cycle_month: "2026-12", cycle_id: "a1000000-0000-4000-8000-000000000003", card_account_id: "a1000000-0000-4000-8000-000000000004" };
+  // Forged/signed with the same secret but in the old v1 shape: no version,
+  // embeds the full before/filtered_rows instead of hashes.
+  const legacyToken = await oauthSignCode({
+    kind: "batch_prune_review",
+    scope,
+    filtered_rows: [{ card_name: "Thẻ HDBank", eligible_for_sheet: false }],
+    before: [{ key: "fixture", signature: "Ngân hàng thụ hưởng" }],
+    spreadsheet_url: "https://sheet.fixture",
+    nonce: crypto.randomUUID(),
+    exp: Date.now() + 5 * 60_000,
+  }, TEST_TOKEN);
+  await assert.rejects(() => prune({}, { ...scope, confirm: true, review_token: legacyToken }), /review_token/);
+  assert.equal(calls.length, 0, "legacy token must be rejected before any Sheet call");
 });
 
 test("prune simulator returns a fake preview without database or network access", async (t) => {
@@ -128,7 +198,7 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   const calls = [];
   t.mock.method(globalThis, "fetch", async (_url, init) => {
     calls.push({ method: init.method, body: init.body ? JSON.parse(init.body) : null });
-    if (init.method === "GET") return Response.json({ version, features: version >= 34 ? ["BATCH_PRUNE"] : [] });
+    if (init.method === "GET") return Response.json({ version, features: version >= 35 ? ["BATCH_PRUNE"] : [] });
     const record = JSON.parse(init.body).record;
     if (record.preview_only) return Response.json({ success: true, status: "preview", action: "batch_prune", tab: "eMB_BulkPayment", before: [{ row: 3, key: `${cycleId}:${cardId}` }], after_preview: { removed_count: 1, remaining_count: 0 } });
     return Response.json({ success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment", removed: 1, remaining_count: 0 });
@@ -141,7 +211,7 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   const unsupported = await invoke(false);
   assert.equal(unsupported.result.error, "GAS_BATCH_SYNC_VERSION_UNSUPPORTED");
   assert.equal(calls.filter((call) => call.method === "POST").length, 0);
-  version = 34;
+  version = 35;
   const preview = await invoke(false);
   assert.equal(preview.preview_only, true);
   assert.equal(preview.result.status, "confirmation_required");
@@ -158,12 +228,18 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   const stale = await invoke(true, { review_token: preview.result.review_token });
   assert.equal(stale.result.status, "sheet_sync_incomplete");
   assert.equal(stale.result.sheet_sync.error, "BATCH_PRUNE_ITEM_ELIGIBLE");
+  // POSTs so far: initial preview + confirm's fresh re-preview (stopped by the
+  // DB eligibility check inside it; no mutating POST).
   assert.equal(calls.filter((call) => call.method === "POST").length, 2);
+  assert.ok(calls.filter((call) => call.method === "POST").every((call) => call.body.record.preview_only === true));
   db.prepare("UPDATE card_autopay_items SET status='manual_paid' WHERE id='item'").run();
   db.prepare("UPDATE card_autopay_items SET id='replacement-item' WHERE id='item'").run();
   const replaced = await invoke(true, { review_token: preview.result.review_token });
-  assert.equal(replaced.result.sheet_sync.error, "BATCH_PRUNE_STALE_DB");
-  assert.equal(calls.filter((call) => call.method === "POST").length, 2);
+  // v2: DB drift is caught by the filtered_rows_hash comparison on the fresh
+  // re-preview before syncBatchSheet's own STALE_DB guard can fire.
+  assert.equal(replaced.result.sheet_sync.error, "BATCH_PRUNE_STALE_PREVIEW");
+  // Stale-DB is detected inside the confirm path before any mutating POST.
+  assert.equal(calls.filter((call) => call.method === "POST" && call.body.record.preview_only !== true).length, 0);
   db.prepare("UPDATE card_autopay_items SET id='item' WHERE id='replacement-item'").run();
   const confirmed = await invoke(true, { review_token: preview.result.review_token });
   assert.equal(confirmed.result.status, "completed");
@@ -172,6 +248,9 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   assert.equal(calls.at(-1).body.record.prune_only, true);
   assert.equal(calls.at(-1).body.record.records.length, 0);
   assert.equal(calls.at(-1).body.record.replace_scope, null);
+  // v2: the mutating payload carries the reviewed snapshot AND its signed hash.
+  assert.deepEqual(calls.at(-1).body.record.expected_before, [{ row: 3, key: `${cycleId}:${cardId}` }]);
+  assert.match(calls.at(-1).body.record.expected_before_hash, /^[0-9a-f]{64}$/);
 
   const topLevelToken = await callTool(worker, env, "finance_write", {
     operation: "prune_autopay_sheet_rows",
