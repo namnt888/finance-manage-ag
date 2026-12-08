@@ -4,6 +4,7 @@ import worker from "../src/index.js";
 import { createD1Binding, createSchemaDatabase, stateFingerprint } from "./helpers/d1.mjs";
 import { callTool, mcpRequest, TEST_ORIGIN, TEST_TOKEN } from "./helpers/worker.mjs";
 import { createBatchPruneHandler } from "../src/mcp/batch_prune.mjs";
+import { runtimeConfig } from "../src/infrastructure/config.mjs";
 
 const TXN_1 = "a1000000-0000-4000-8000-000000000001";
 const TXN_2 = "a1000000-0000-4000-8000-000000000002";
@@ -77,6 +78,14 @@ test("batch prune rejects a signing-key rotation and normalizes preview scope", 
   const preview = await prune({}, scope);
   signingKey = `${TEST_TOKEN}:review-2`;
   await assert.rejects(() => prune({}, { ...scope, confirm: true, review_token: preview.review_token }), /review_token/);
+});
+
+test("batch prune signing key is dedicated when configured and otherwise keeps the live bridge key", () => {
+  assert.equal(runtimeConfig.batchPruneSigningKey({ BRIDGE_API_TOKEN: "bridge-key" }), "bridge-key");
+  assert.equal(runtimeConfig.batchPruneSigningKey({
+    BRIDGE_API_TOKEN: "bridge-key",
+    BATCH_PRUNE_REVIEW_SIGNING_KEY: "dedicated-key",
+  }), "dedicated-key");
 });
 
 test("batch prune stops before confirmation when the exact Sheet row cannot be found", async () => {
