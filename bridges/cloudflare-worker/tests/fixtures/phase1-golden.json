@@ -1142,7 +1142,9 @@
           "after_preview": {
             "removed_count": 1,
             "remaining_count": 2
-          }
+          },
+          "review_token": "sim-review-only",
+          "review_token_expires_at": 4102444800000
         }
       },
       "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
@@ -1283,7 +1285,9 @@
             "after_preview": {
               "removed_count": 1,
               "remaining_count": 2
-            }
+            },
+            "review_token": "sim-review-only",
+            "review_token_expires_at": 4102444800000
           }
         },
         "account_crud": {

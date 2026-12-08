@@ -81,14 +81,27 @@ export async function runFinanceSimulator(args = {}, { toolTimeoutMs = 8500 } = 
     autopay_sheet_prune: {
       simulated: true,
       operation: "prune_autopay_sheet_rows",
-      preview_only: true,
+      preview_only: args.confirm !== true,
       database_touched: false,
-      result: {
-        status: "confirmation_required",
-        cycle_month: "2026-12",
-        before: [{ row: 3, key: "sim-cycle:sim-card" }],
-        after_preview: { removed_count: 1, remaining_count: 2 },
-      },
+      result: args.confirm === true
+        ? (args.review_token === "sim-review-only"
+            ? {
+                status: "completed",
+                cycle_month: "2026-12",
+                removed_count: 1,
+                remaining_count: 2,
+                review_token: "sim-review-only",
+                note: "Simulator confirmation; no Live DB or GAS mutation.",
+              }
+            : (() => { throw new BridgeError("VALIDATION_ERROR", "Simulator confirm requires the fake preview review_token"); })())
+        : {
+            status: "confirmation_required",
+            cycle_month: "2026-12",
+            before: [{ row: 3, key: "sim-cycle:sim-card" }],
+            after_preview: { removed_count: 1, remaining_count: 2 },
+            review_token: "sim-review-only",
+            review_token_expires_at: 4102444800000,
+          },
     },
     account_crud: {
       simulated: true,

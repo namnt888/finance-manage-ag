@@ -147,6 +147,7 @@ test("prune preview reads exact cycle/card rows without changing the sheet or us
   run([paid]);
   grid[3][1] = "002";
   grid[3][5] = "legacy";
+  grid[3][4] = 100;
   const before = JSON.stringify(grid);
   const eventCount = events.length;
   const preview = run([], { prune_only: true, preview_only: true, remove_records: [paid] });
@@ -157,13 +158,88 @@ test("prune preview reads exact cycle/card rows without changing the sheet or us
   assert.equal(JSON.stringify(grid), before);
   assert.equal(events.length, eventCount);
   const legacy = { ...item("other-cycle", "other-card"), account_number: "002", memo: "legacy" };
-  assert.equal(run([], { prune_only: true, preview_only: true, remove_records: [legacy] }).before.length, 0);
-  const missing = run([], { prune_only: true, remove_records: [legacy], expected_before: [] });
+  assert.equal(run([], { prune_only: true, preview_only: true, remove_records: [legacy] }).before.length, 1);
+  const missing = run([], {
+    prune_only: true,
+    remove_records: [{ ...legacy, account_number: "003" }],
+    expected_before: [],
+  });
   assert.equal(missing.removed, 0);
   assert.equal(missing.remaining_count, 2);
   assert.equal(events.length, eventCount);
   assert.throws(() => run([], { prune_only: true, preview_only: true, remove_records: [{ ...paid, cycle_month: "2026-11" }] }), /BATCH_SHEET_PRUNE_SCOPE_MISMATCH/);
   assert.equal(JSON.stringify(grid), before);
+});
+
+test("prune removes a unique HDB legacy row and reindexes only the remaining row", () => {
+  const { grid, run } = fixture();
+  const hdb = {
+    ...item("hdb-cycle-2026-12", "hdb-card-rei", 5941974),
+    account_number: "014704070009500",
+    memo: "HDBank EzCard #Rei Before 5 Dec2026 by Mbb",
+  };
+  const other = {
+    ...item("other-cycle", "other-card", 495000),
+    account_number: "060389191959",
+    memo: "Sacombank O2 Due 2 Dec2026 by Mbb",
+  };
+  grid[2][0] = 1;
+  grid[2][1] = hdb.account_number;
+  grid[2][2] = "NGUYEN THANH NAM";
+  grid[2][3] = "HDBank";
+  grid[2][4] = hdb.amount;
+  grid[2][5] = hdb.memo;
+  grid[3][0] = 2;
+  grid[3][1] = other.account_number;
+  grid[3][2] = "NGUYEN THANH NAM";
+  grid[3][3] = "Sacombank";
+  grid[3][4] = other.amount;
+  grid[3][5] = other.memo;
+
+  const before = JSON.stringify(grid);
+  const preview = run([], {
+    prune_only: true,
+    preview_only: true,
+    remove_records: [hdb],
+  });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.before.length, 1);
+  assert.equal(preview.before[0].row, 3);
+  assert.equal(preview.after_preview.removed_count, 1);
+  assert.equal(JSON.stringify(grid), before);
+
+  const confirmed = run([], {
+    prune_only: true,
+    remove_records: [hdb],
+    expected_before: preview.before,
+  });
+  assert.equal(confirmed.removed, 1);
+  assert.equal(confirmed.remaining_count, 1);
+  assert.equal(grid[2][1], other.account_number);
+  assert.equal(grid[2][5], other.memo);
+  assert.equal(grid[2][0], 1);
+  assert.equal(grid.some((row) => row[1] === hdb.account_number && row[5] === hdb.memo), false);
+
+  grid[2][1] = hdb.account_number;
+  grid[2][5] = hdb.memo;
+  grid[2][4] = hdb.amount + 1;
+  assert.equal(run([], {
+    prune_only: true,
+    preview_only: true,
+    remove_records: [hdb],
+  }).before.length, 0);
+  grid[2][4] = hdb.amount;
+  grid[2][1] = hdb.account_number;
+  grid[2][5] = hdb.memo;
+  grid[2][4] = hdb.amount;
+  grid[3][1] = hdb.account_number;
+  grid[3][5] = hdb.memo;
+  grid[3][4] = hdb.amount;
+  assert.throws(() => run([], {
+    prune_only: true,
+    preview_only: true,
+    remove_records: [hdb],
+  }), /BATCH_SHEET_LEGACY_CONFLICT/);
 });
 
 test("prune confirmation rejects changed rows and removes only a fresh reviewed key", () => {

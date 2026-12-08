@@ -1,6 +1,6 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 33 (batch prune preview and exact row snapshot validation)
+  * Version: 34 (exact prune legacy fallback and exact row snapshot validation)
  * Last Updated: 2026-12-07 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 33, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 34, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -761,7 +761,8 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var bankNumberCol = sheetFieldColumn(sheetColumns, "bank_number");
   var noteCol = sheetFieldColumn(sheetColumns, "note");
   var indexCol = sheetFieldColumn(sheetColumns, "index");
-  if (!bankNumberCol || !noteCol) throw new Error("Batch template lacks bank_number/note columns");
+  var amountCol = sheetFieldColumn(sheetColumns, "amount");
+  if (!bankNumberCol || !noteCol || !amountCol) throw new Error("Batch template lacks bank_number/note/amount columns");
   var rows = [];
   var lastUsedRow = startRow - 1;
   var byKey = Object.create(null);
@@ -790,6 +791,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       cycleId: cycleId,
       clusterKey: String(metadata[1] || "").trim(),
       cycleMonth: String(metadata[2] || "").trim(),
+      amount: String(displayValues[r][amountCol - 1] || "").trim(),
       signature: JSON.stringify([displayValues[r], formulas[r]])
     };
     rows.push(row);
@@ -826,7 +828,16 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
           || (item.cycle_month && String(item.cycle_month) !== keyedTarget.cycleMonth))) {
         throw new Error("BATCH_SHEET_PRUNE_SCOPE_MISMATCH");
       }
-      if (keyedTarget) removals.push(keyedTarget.row);
+      if (keyedTarget) {
+        removals.push(keyedTarget.row);
+        return;
+      }
+      var legacy = bankBatchKey(item.account_number, item.memo);
+      var candidates = legacy ? (legacyRows[legacy] || []).filter(function (row) {
+        return normalizeBatchAmount(row.amount) === normalizeBatchAmount(item.amount);
+      }) : [];
+      if (candidates.length > 1) throw new Error("BATCH_SHEET_LEGACY_CONFLICT");
+      if (candidates.length === 1) removals.push(candidates[0].row);
       return;
     }
     var legacy = bankBatchKey(item.account_number, item.memo);
@@ -962,6 +973,10 @@ function bankBatchKey(accountNumber, note) {
   var account = String(accountNumber || "").replace(/^'/, "").trim();
   var memo = String(note || "").trim();
   return account && memo ? account + "|" + memo : "";
+}
+
+function normalizeBatchAmount(value) {
+  return String(value || "").replace(/[\s,.]/g, "").replace(/^'/, "").trim();
 }
 
 function sheetColumnNumber(column, fallback) {

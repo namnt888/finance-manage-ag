@@ -602,7 +602,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     });
     const health = await readBoundedJson(healthRes);
     const gasVersion = Number(health?.version || 0);
-    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < (pruneOnly ? 33 : 32)
+    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < (pruneOnly ? 34 : 32)
       || (pruneOnly && (!Array.isArray(health?.features) || !health.features.includes("BATCH_PRUNE")))) {
       return {
         status: "error",

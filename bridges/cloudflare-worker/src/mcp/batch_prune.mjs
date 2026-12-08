@@ -9,32 +9,55 @@ import { oauthSignCode, oauthVerifySignedToken } from "./protocol.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function normalizeCycleMonth(value) {
+  return String(value || "").trim().replace(/[\u2010\u2011\u2012\u2013\u2014]/g, "-");
+}
+
+function normalizeScope(cycleMonth, cycleId, cardId) {
+  return {
+    cycle_month: normalizeCycleMonth(cycleMonth),
+    cycle_id: String(cycleId || "").trim().toLowerCase(),
+    card_account_id: String(cardId || "").trim().toLowerCase(),
+  };
+}
+
 export function createBatchPruneHandler({ syncBatchSheet, config }) {
   return async function pruneAutopaySheetRows(env, args = {}, { signal } = {}) {
-    const cycleMonth = String(args.cycle_month || "").trim();
-    const cycleId = String(args.cycle_id || "").trim();
-    const cardId = String(args.card_account_id || "").trim();
+    const cycleMonth = normalizeCycleMonth(args.cycle_month);
+    const cycleId = String(args.cycle_id || "").trim().toLowerCase();
+    const cardId = String(args.card_account_id || "").trim().toLowerCase();
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cycleMonth) || !UUID.test(cycleId) || !UUID.test(cardId)) {
       throw new BridgeError("VALIDATION_ERROR", "cycle_month, cycle_id and card_account_id are required for an exact MBB row");
     }
-    const secret = config.bridgeToken(env);
+    const secret = String(config.batchPruneSigningKey?.(env) || "").trim();
     if (!secret || typeof syncBatchSheet !== "function") {
       throw new BridgeError("VALIDATION_ERROR", "Batch Sheet review is not configured");
     }
-    const scope = { cycle_month: cycleMonth, cycle_id: cycleId, card_account_id: cardId };
+    const scope = normalizeScope(cycleMonth, cycleId, cardId);
     const options = { bank: "MBB", cycle_id: cycleId, prune_card_account_id: cardId, signal };
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;
+      const expiresAt = Date.now() + 5 * 60_000;
       const reviewToken = await oauthSignCode({ kind: "batch_prune_review", scope,
         filtered_rows: preview.filtered_rows, before: preview.before, spreadsheet_url: preview.spreadsheet_url,
-        exp: Date.now() + 5 * 60_000 }, secret);
+        nonce: crypto.randomUUID(), exp: expiresAt }, secret);
       return { status: "confirmation_required", ...scope, filtered_rows: preview.filtered_rows,
         before: preview.before, after_preview: preview.after_preview, spreadsheet_url: preview.spreadsheet_url,
-        review_token: reviewToken, warning: "No data changed. Confirm only after reviewing the exact Sheet rows." };
+        review_token: reviewToken, review_token_expires_at: expiresAt,
+        warning: "No data changed. Confirm only after reviewing the exact Sheet rows." };
     }
     const reviewed = await oauthVerifySignedToken(args.review_token, secret);
-    if (!reviewed || reviewed.kind !== "batch_prune_review" || JSON.stringify(reviewed.scope) !== JSON.stringify(scope)
+    const reviewedScope = reviewed?.scope ? normalizeScope(
+      reviewed.scope.cycle_month,
+      reviewed.scope.cycle_id,
+      reviewed.scope.card_account_id,
+    ) : null;
+    if (!reviewed || reviewed.kind !== "batch_prune_review"
+        || !reviewedScope
+        || reviewedScope.cycle_month !== scope.cycle_month
+        || reviewedScope.cycle_id !== scope.cycle_id
+        || reviewedScope.card_account_id !== scope.card_account_id
         || !Array.isArray(reviewed.filtered_rows) || !Array.isArray(reviewed.before)) {
       throw new BridgeError("VALIDATION_ERROR", "A valid, unexpired review_token for this exact scope is required");
     }

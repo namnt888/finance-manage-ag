@@ -71,10 +71,26 @@ export async function oauthVerifySignedToken(token, secret) {
   const parts = String(token).split(".");
   if (parts.length !== 2) return null;
   const expected = await oauthHmacSign(parts[0], secret);
-  if (parts[1] !== expected) return null;
+  let suppliedBytes;
+  let expectedBytes;
+  try {
+    suppliedBytes = base64UrlDecode(parts[1]);
+    expectedBytes = base64UrlDecode(expected);
+  } catch {
+    return null;
+  }
+  if (suppliedBytes.length !== expectedBytes.length) return null;
+  let mismatch = 0;
+  for (let index = 0; index < suppliedBytes.length; index++) {
+    mismatch |= suppliedBytes[index] ^ expectedBytes[index];
+  }
+  if (mismatch !== 0) return null;
   try {
     const data = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[0])));
-    if (!data || typeof data !== "object" || data.exp < Date.now()) return null;
+    if (!data || typeof data !== "object"
+        || typeof data.exp !== "number"
+        || !Number.isSafeInteger(data.exp)
+        || Number(data.exp) <= Date.now()) return null;
     return data;
   } catch {
     return null;
