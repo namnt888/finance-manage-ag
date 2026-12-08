@@ -167,8 +167,15 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
       ] };
       else if (name === "finance_simulate") {
         const autopay = { simulated: true, preview_only: true, database_touched: scenario === "unsafe_simulator" };
+        const prune = args.confirm === true
+          ? { status: "completed", removed_count: 1, review_token: "sim-review-only" }
+          : { status: "confirmation_required", review_token: "sim-review-only" };
         payload = { simulated: true, scenario: args.scenario,
-          result: args.scenario === "all" ? { health: { database_touched: false }, autopay_batch: autopay } : autopay };
+          result: args.scenario === "all"
+            ? { health: { database_touched: false }, autopay_batch: autopay }
+            : args.scenario === "autopay_sheet_prune"
+              ? { ...autopay, result: prune, preview_only: args.confirm !== true }
+              : autopay };
       } else if (name === "get_card_autopay_cycles") {
         payload = { clusters: [{ due_date: "2026-12-15", cards: [{ card_name: "Fixture card" }] }] };
       } else if (name === "upsert_card_autopay_batch") {
@@ -225,9 +232,10 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
     assert.equal(result.code, ["ok", "telegram_historical_error", "rollout_build", "rollout_facade_build"].includes(variant) ? 0 : 1, `${variant}: ${result.stderr}`);
     assert.ok(!result.stdout.includes(TEST_TOKEN) && !result.stderr.includes(TEST_TOKEN));
     assert.ok(!result.stdout.includes(privateBody) && !result.stderr.includes(privateBody));
-    assert.ok(requests.every((request) => request.args?.confirm !== true));
+    assert.ok(requests.every((request) => request.name !== "upsert_card_autopay_batch" || request.args?.confirm !== true));
     if (variant === "ok") {
-      assert.deepEqual(JSON.parse(result.stdout).simulator.scenarios, ["all", "autopay_batch"]);
+      assert.deepEqual(JSON.parse(result.stdout).simulator.scenarios, ["all", "autopay_batch", "autopay_sheet_prune"]);
+      assert.equal(JSON.parse(result.stdout).simulator.prune_preview_confirm, "confirmation_required->completed");
       assert.equal(requests.filter((request) => request.name === "upsert_card_autopay_batch").length, 1);
       assert.equal(requests.find((request) => request.name === "upsert_card_autopay_batch").args.confirm, false);
     }

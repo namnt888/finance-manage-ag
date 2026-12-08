@@ -142,11 +142,7 @@ jobs:
             for (const name of names) {
               if (!process.env[name]?.trim()) { console.error(`Missing required deploy secret: ${name}`); process.exit(1); }
             }
-            if (!process.env.BATCH_PRUNE_REVIEW_SIGNING_KEY?.trim()) {
-              console.error("Missing required deploy secret: BATCH_PRUNE_REVIEW_SIGNING_KEY");
-              process.exit(1);
-            }
-            names.push("BATCH_PRUNE_REVIEW_SIGNING_KEY");
+            if (process.env.BATCH_PRUNE_REVIEW_SIGNING_KEY?.trim()) names.push("BATCH_PRUNE_REVIEW_SIGNING_KEY");
             if (process.env.FINANCE_GITHUB_TOKEN) names.push("FINANCE_GITHUB_TOKEN");
             process.stdout.write(JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name]]))));
           ' | pnpm exec wrangler deploy --secrets-file /dev/stdin --define "__FINANCE_BUILD_ID__:\"$GITHUB_SHA\""

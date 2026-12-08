@@ -148,6 +148,12 @@ const status = await callTool("get_finance_database_status");
 const health = await callTool("get_finance_health");
 const simulated = await callTool("finance_simulate", { scenario: "all" }, `${endpoint}/simulate`);
 const simulatedAutopay = await callTool("finance_simulate", { scenario: "autopay_batch" }, `${endpoint}/simulate`);
+const simulatedPrunePreview = await callTool("finance_simulate", { scenario: "autopay_sheet_prune" }, `${endpoint}/simulate`);
+const simulatedPruneConfirm = await callTool("finance_simulate", {
+  scenario: "autopay_sheet_prune",
+  confirm: true,
+  review_token: simulatedPrunePreview.result?.result?.review_token,
+}, `${endpoint}/simulate`);
 const autopay = await callTool("get_card_autopay_cycles", {});
 const previewCard = autopay.clusters?.[0]?.cards?.[0];
 if (!previewCard?.card_name) throw new Error("Autopay read did not return a card for preview verification");
@@ -261,7 +267,11 @@ const telegramDurationMs = Math.round(performance.now() - telegramStarted);
 if (simulated.simulated !== true || simulated.scenario !== "all" || simulated.result?.health?.database_touched !== false
     || simulated.result?.autopay_batch?.preview_only !== true || simulated.result?.autopay_batch?.database_touched !== false
     || simulatedAutopay.simulated !== true || simulatedAutopay.scenario !== "autopay_batch" || simulatedAutopay.result?.preview_only !== true
-    || simulatedAutopay.result?.database_touched !== false) {
+    || simulatedAutopay.result?.database_touched !== false
+    || simulatedPrunePreview.result?.result?.status !== "confirmation_required"
+    || simulatedPrunePreview.result?.database_touched !== false
+    || simulatedPruneConfirm.result?.result?.status !== "completed"
+    || simulatedPruneConfirm.result?.database_touched !== false) {
   throw new Error("Read-only simulator did not return the expected safe scenarios");
 }
 const facadeStatus = readFacade.results?.find((item) => item.name === "get_finance_database_status")?.result;
@@ -325,7 +335,11 @@ console.log(JSON.stringify({
     pending_update_count: telegramAdmin.webhook.pending_update_count,
     duration_ms: telegramDurationMs,
   },
-  simulator: { scenarios: [simulated.scenario, simulatedAutopay.scenario], database_touched: false },
+  simulator: {
+    scenarios: [simulated.scenario, simulatedAutopay.scenario, "autopay_sheet_prune"],
+    prune_preview_confirm: `${simulatedPrunePreview.result.result.status}->${simulatedPruneConfirm.result.result.status}`,
+    database_touched: false,
+  },
   autopay: {
     cycle_month: autopay.cycle_month,
     cluster_count: autopay.cluster_count,

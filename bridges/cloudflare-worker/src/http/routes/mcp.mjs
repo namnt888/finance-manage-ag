@@ -103,6 +103,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       properties: {
         operation: { type: "string", enum: WRITE_FACADE_OPERATIONS },
         arguments: { type: "object", default: {}, description: "For prune_autopay_sheet_rows: cycle_month YYYY-MM, cycle_id UUID and card_account_id UUID; on confirm include the unexpired review_token from preview." },
+        review_token: { type: "string", description: "Compatibility alias for prune_autopay_sheet_rows; preferred location is arguments.review_token." },
         confirm: { type: "boolean", default: false, description: "false=preview only; true=execute after explicit approval" },
       },
     },
@@ -128,6 +129,8 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
           enum: SIMULATOR_SCENARIOS,
         },
         delay_ms: { type: "integer", minimum: 0, maximum: 1500, default: 0 },
+        confirm: { type: "boolean", default: false },
+        review_token: { type: "string", description: "Required for autopay_sheet_prune confirmation; use sim-review-only from preview." },
       },
     },
   }];
@@ -229,6 +232,9 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       const hasTopLevelConfirm = Object.prototype.hasOwnProperty.call(args, "confirm");
       if (operation === "prune_autopay_sheet_rows") {
         operationArgs.confirm = hasTopLevelConfirm ? args.confirm === true : false;
+        if (!operationArgs.review_token && typeof args.review_token === "string") {
+          operationArgs.review_token = args.review_token;
+        }
       } else if (hasTopLevelConfirm || operation === "upsert_obsidian_markdown_page") {
         operationArgs.confirm = args.confirm === true;
       } else {
