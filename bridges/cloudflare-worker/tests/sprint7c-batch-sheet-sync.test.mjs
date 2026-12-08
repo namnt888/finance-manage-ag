@@ -449,11 +449,15 @@ test("Telegram /syncbatch command invokes syncBatchSheet and reports tab + total
   assert.match(sent[0], /19\.900\.258/);
 });
 
-test("GAS Code.js writes profile data without rebuilding headers (v34)", () => {
+test("GAS Code.js writes profile data without rebuilding headers (v35)", () => {
   const code = fs.readFileSync(path.join(REPO_ROOT, "scripts/sheet-sync/Code.js"), "utf8");
-  assert.match(code, /version:\s*34/);
+  assert.match(code, /version:\s*35/);
   assert.match(code, /function handleBatchSync\(ss, record\)/);
   assert.match(code, /function handleBankTemplateBatchSync/);
+  // v35 domain split: Bulk Payment has its own entry handler; Person Debt
+  // Sheet Sync stays in handleSheetRequest and must delegate BATCH_SYNC out.
+  assert.match(code, /function handleBatchSheetRequest\(e\)/);
+  assert.match(code, /if \(action === "BATCH_SYNC"\) \{\s*return handleBatchSheetRequest\(e\);/);
   assert.match(code, /clearContent\(\)/);
   const helper = code.match(/function handleBankTemplateBatchSync[\s\S]*?\n}\n\n\/\*\*/)?.[0] || "";
   assert.doesNotMatch(helper, /clearFormats\(\)|setValues\(\[headers\]\)/);

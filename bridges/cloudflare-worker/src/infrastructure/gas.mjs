@@ -1,10 +1,17 @@
 /**
- * Purpose: Refresh a person/cycle sheet from committed primary data.
- * Owns: GAS timeout policy, bounded response and FULL_SYNC payload.
+ * Purpose: Refresh a person/cycle sheet or the Auto-Pay batch projection from committed primary data.
+ * Owns: GAS timeout policy, bounded response, FULL_SYNC (person debt) payload and BATCH_SYNC/prune payload.
  * Dependencies: Injected primary query/receipt parser, core date formatting and fetch.
  * Invariants: Never mutates or retries the ledger. Called after commit or by explicit sync request.
+ *
+ * Domain split (Worker side mirrors the GAS side in scripts/sheet-sync/Code.js):
+ *  - `syncPersonSheet` — Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR). Person/cycle tabs only.
+ *  - `syncBatchSheet` — Bulk Payment / Auto-Pay Sheet Sync & Prune (BATCH_SYNC, `eMB_BulkPayment`).
+ * Business logic of the two flows is kept separate; only low-level helpers
+ * (bounded JSON read, timeout) are shared so editing one flow cannot break the other.
  */
 import { formatVietnamTimestamp } from "../core/dates.mjs";
+import { stableStringify } from "../core/canonical_json.mjs";
 
 export function gasSyncTimeoutMs(env) {
   const configured = Number.parseInt(String(env?.GAS_SYNC_TIMEOUT_MS || ""), 10);
@@ -575,7 +582,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     if (mappedRows.length !== 1) return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
     if (String(mappedRows[0].export_bank || "").toUpperCase() !== "MBB") return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
     if (records.length) return { status: "error", error: "BATCH_PRUNE_ITEM_ELIGIBLE", filtered_rows: filteredRows };
-    if (options.reviewed_filtered_rows && JSON.stringify(options.reviewed_filtered_rows) !== JSON.stringify(filteredRows)) {
+    if (options.reviewed_filtered_rows && stableStringify(options.reviewed_filtered_rows) !== stableStringify(filteredRows)) {
       return { status: "error", error: "BATCH_PRUNE_STALE_DB" };
     }
     records = [];
@@ -602,12 +609,12 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     });
     const health = await readBoundedJson(healthRes);
     const gasVersion = Number(health?.version || 0);
-    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < (pruneOnly ? 34 : 32)
+    if (!healthRes.ok || !Number.isInteger(gasVersion) || gasVersion < (pruneOnly ? 35 : 32)
       || (pruneOnly && (!Array.isArray(health?.features) || !health.features.includes("BATCH_PRUNE")))) {
       return {
         status: "error",
         error: "GAS_BATCH_SYNC_VERSION_UNSUPPORTED",
-        required_version: pruneOnly ? 33 : 32,
+        required_version: pruneOnly ? 35 : 32,
         deployed_version: gasVersion || null,
         cycle_month: month,
         target_tab: targetTab,
@@ -632,7 +639,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           records,
           remove_records: removeRecords,
           ...(pruneOnly ? { prune_only: true, preview_only: options.preview_only === true,
-            expected_before: options.expected_before } : {}),
+            expected_before: options.expected_before,
+            ...(options.expected_before_hash ? { expected_before_hash: options.expected_before_hash } : {}) } : {}),
           replace_scope: (pruneOnly || sourceFilter || clusterFilter) ? null : {
             cycle_month: month,
             cycle_id: options.cycle_id || null,

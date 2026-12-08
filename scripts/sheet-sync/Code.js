@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 34 (exact prune legacy fallback and exact row snapshot validation)
- * Last Updated: 2026-12-07 | Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
+  * Version: 35 (domain split: Person Sheet Sync vs Bulk Payment/Batch Sheet Sync handlers; prune hash check)
+ * Last Updated: 2026-12-08 | Domain split V35: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 34, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 35, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -893,6 +893,12 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (!Array.isArray(record.expected_before) || JSON.stringify(record.expected_before) !== JSON.stringify(before)) {
       throw new Error("BATCH_SHEET_STALE_PREVIEW");
     }
+    // v35: also verify the Worker's signed `before_hash` (canonical-JSON
+    // SHA-256) when present. This binds the delete to the exact preview the
+    // reviewer approved, independent of JSON key ordering during transport.
+    if (record.expected_before_hash && String(record.expected_before_hash) !== batchBeforeHash(before)) {
+      throw new Error("BATCH_SHEET_STALE_PREVIEW");
+    }
     if (!before.length) {
       return ContentService.createTextOutput(JSON.stringify({
         success: true, status: "ok", action: "batch_sync", tab: sheetName,
@@ -975,6 +981,40 @@ function bankBatchKey(accountNumber, note) {
   return account && memo ? account + "|" + memo : "";
 }
 
+/**
+ * Canonical JSON + SHA-256 hex for prune confirmation (v35).
+ * Must mirror the Worker exactly: `stableStringify` (sorted object keys,
+ * array order preserved, `undefined` -> "null") from
+ * `bridges/cloudflare-worker/src/core/canonical_json.mjs`, then SHA-256 hex
+ * of the UTF-8 bytes. The Worker signs `before_hash` into the v2 review
+ * token and sends it as `expected_before_hash`; GAS recomputes it from the
+ * freshly-read `before` rows and refuses to delete on any mismatch
+ * (`BATCH_SHEET_STALE_PREVIEW`), independent of the raw snapshot compare.
+ */
+function batchStableStringify(value) {
+  if (Array.isArray(value)) {
+    return "[" + value.map(batchStableStringify).join(",") + "]";
+  }
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map(function (key) {
+      return JSON.stringify(key) + ":" + batchStableStringify(value[key]);
+    }).join(",") + "}";
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+function batchSha256Hex(text) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8);
+  return bytes.map(function (b) {
+    var hex = (b < 0 ? b + 256 : b).toString(16);
+    return hex.length === 1 ? "0" + hex : hex;
+  }).join("");
+}
+
+function batchBeforeHash(before) {
+  return batchSha256Hex(batchStableStringify(before === undefined ? null : before));
+}
+
 function normalizeBatchAmount(value) {
   return String(value || "").replace(/[\s,.]/g, "").replace(/^'/, "").trim();
 }
@@ -995,6 +1035,44 @@ function sheetFieldColumn(columns, field) {
 }
 
 /**
+ * Bulk Payment / Auto-Pay Batch Sheet Sync entry handler (domain: BATCH_SYNC).
+ *
+ * Domain split (v35): Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/
+ * INSERT/UPDATE/DELETE/settings) lives in `handleSheetRequest` below, while
+ * every Bulk Payment flow (`BATCH_SYNC` on `eMB_BulkPayment`, incl. prune
+ * preview/confirm) is routed here into `handleBatchSync`. The two domains
+ * share ONLY low-level helpers (script lock, Flow Log append); their business
+ * logic is fully separate so a change to one flow cannot break the other.
+ * Read-only prune previews never write Flow Logs (see `readOnlyPreview`).
+ */
+function handleBatchSheetRequest(e) {
+  var lock = LockService.getScriptLock();
+  var readOnlyPreview = false;
+  if (!lock.tryLock(30000)) {
+    return ContentService.createTextOutput(JSON.stringify({ error: "Server busy" })).setMimeType(ContentService.MimeType.JSON);
+  }
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var record = payload.record;
+    readOnlyPreview = record && record.prune_only === true && record.preview_only === true;
+    var logRows = record && record.records ? record.records.length : 0;
+    if (!readOnlyPreview) appendFlowLog('db_sync', 'ok', 'BATCH_SYNC sync rows=' + logRows);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    return handleBatchSync(ss, record || {});
+  } catch (err) {
+    if (!readOnlyPreview) appendFlowLog('db_sync', 'fail', String(err && err.message ? err.message : err).slice(0, 400));
+    return ContentService.createTextOutput(JSON.stringify({ error: err.message })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Person Debt Sheet Sync handler (domain: FULL_SYNC / FULL_SYNC_YEAR /
+ * INSERT / UPDATE / DELETE / person settings). Bulk Payment actions
+ * (`BATCH_SYNC`) are delegated to `handleBatchSheetRequest` above and never
+ * reach the person-debt logic below.
+ *
  * Shared handler for both GET/POST — Sprint 35.2 refactor
  * (doPost delegates here so GET can use health check while POST runs full sync)
  */
@@ -1022,9 +1100,11 @@ function handleSheetRequest(e) {
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-    // 0a. Sprint 7C: Batch Excel / Auto-Pay Projection Sync
+    // 0a. Sprint 7C: Batch Excel / Auto-Pay Projection Sync — Bulk Payment
+    // domain. Routed to its own handler (v35 domain split); lock/log policy
+    // for BATCH_SYNC lives in handleBatchSheetRequest, not here.
     if (action === "BATCH_SYNC") {
-      return handleBatchSync(ss, record || {});
+      return handleBatchSheetRequest(e);
     }
 
     // 0. Person settings update (FULL_SYNC without records) → apply bank/QR toggles to ALL cycle tabs + year tabs

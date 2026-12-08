@@ -1,10 +1,14 @@
 # Batch Sheet / Apps Script Deployment
 
-## Prune review v34
+## Prune review v35 (hash-only token + GAS domain split)
 
-MBB GAS v34 advertises `BATCH_PRUNE` for the MCP `prune_autopay_sheet_rows` preview/confirm flow. The Worker refuses this operation against an older GAS or a different template tab; normal `BATCH_SYNC` retains its existing v32 minimum. The deployment workflow verifies both version 34 and `BATCH_PRUNE`. It deploys MBB on a `main` push; VIB or other Apps Script projects require their own configured deployment and are not implied by the MBB success.
+MBB GAS v35 advertises `BATCH_PRUNE` for the MCP `prune_autopay_sheet_rows` preview/confirm flow. The Worker refuses this operation against an older GAS or a different template tab; normal `BATCH_SYNC` retains its existing v32 minimum. The deployment workflow verifies both version 35 and `BATCH_PRUNE`. It deploys MBB on a `main` push; VIB or other Apps Script projects require their own configured deployment and are not implied by the MBB success.
+
+v35 also splits the GAS handlers by domain: `handleBatchSheetRequest` owns every Bulk Payment flow (`BATCH_SYNC` on `eMB_BulkPayment`, incl. prune preview/confirm), while `handleSheetRequest` below it owns Person Debt Sheet Sync (`FULL_SYNC`/`FULL_SYNC_YEAR`/CRUD/settings). The two flows share only low-level helpers (script lock, Flow Log). Worker-side mirrors this: `syncPersonSheet` vs `syncBatchSheet` in `src/infrastructure/gas.mjs`.
 
 Preview is read-only and returns exact keyed Sheet rows. Confirmation requires the signed, unexpired review token, rechecks DB eligibility and the Sheet row snapshot, and refuses ambiguous legacy or unmanaged-content rows. A legacy row may be removed only when STK plus exact nội dung chuyển khoản identifies exactly one unkeyed row. A timeout after POST has an unknown outcome; independently inspect the Sheet before any retry.
+
+Review token v2 is hash-only: the signed payload is `{ version, kind, scope, before_hash, filtered_rows_hash, spreadsheet_url_hash, nonce, exp }` — the full `before` rows are no longer embedded (that made v1 tokens long and easy to corrupt while passing through an LLM). On confirm, the Worker re-runs a read-only preview, recomputes the three SHA-256 hashes (canonical JSON via `stableStringify`) and only then POSTs the delete, passing `expected_before` + `expected_before_hash`; GAS re-verifies both under its script lock (`BATCH_SHEET_STALE_PREVIEW` on any mismatch). Legacy v1 tokens are rejected — request a fresh preview after upgrade.
 
 The Worker prefers a dedicated `BATCH_PRUNE_REVIEW_SIGNING_KEY` Worker secret. It must remain unchanged across preview and confirm deployments. If the optional key is not configured, the Worker uses the stable `BRIDGE_API_TOKEN` fallback so a missing optional secret cannot block deployment or split preview/confirm signing across code versions. Do not add the dedicated secret unless it will be kept stable; rotating it invalidates outstanding prune previews.
 

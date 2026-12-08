@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 import { syncBatchSheet } from "../src/infrastructure/gas.mjs";
+import { stableStringify } from "../src/core/canonical_json.mjs";
 import { createSchemaDatabase } from "./helpers/d1.mjs";
 import { translatePgToSqlite } from "../src/sql_compat.mjs";
 
@@ -45,7 +47,15 @@ function fixture({ failInsert = false } = {}) {
     },
     hideColumns: () => {},
   };
-  const context = { ContentService: { MimeType: { JSON: "json" }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) } };
+  const context = {
+    ContentService: { MimeType: { JSON: "json" }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
+    // GAS Utilities mock (node:crypto backs computeDigest) for the v35 hash check.
+    Utilities: {
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      Charset: { UTF_8: "UTF_8" },
+      computeDigest: (_algo, text) => Array.from(crypto.createHash("sha256").update(String(text), "utf8").digest()),
+    },
+  };
   vm.runInNewContext(code, context);
   const run = (records, extra = {}) => JSON.parse(context.handleBankTemplateBatchSync(
     { getSheetByName: () => sheet }, { cycle_month: "2026-12", ...extra }, records, profile, columns,
@@ -257,6 +267,116 @@ test("prune confirmation rejects changed rows and removes only a fresh reviewed 
   assert.equal(result.removed, 1);
   assert.equal(result.remaining_count, 1);
   assert.equal(grid[2][12], "other-cycle:other-card");
+});
+
+test("prune confirm verifies the Worker-signed before_hash (v35) and rejects a mismatched hash", () => {
+  const { grid, run } = fixture();
+  const paid = item("paid-cycle", "paid-card");
+  run([paid]);
+  const options = { prune_only: true, remove_records: [paid] };
+  const preview = run([], { ...options, preview_only: true });
+  // Worker computes before_hash = SHA-256 hex of stableStringify(before).
+  const workerHash = crypto.createHash("sha256").update(stableStringify(preview.before), "utf8").digest("hex");
+  // Wrong hash -> refuse before any deletion.
+  assert.throws(() => run([], {
+    ...options,
+    expected_before: preview.before,
+    expected_before_hash: "a".repeat(64),
+  }), /BATCH_SHEET_STALE_PREVIEW/);
+  assert.equal(grid[2][12], "paid-cycle:paid-card", "row must survive a hash mismatch");
+  // Correct hash -> delete proceeds and reindexes.
+  const result = run([], {
+    ...options,
+    expected_before: preview.before,
+    expected_before_hash: workerHash,
+  });
+  assert.equal(result.removed, 1);
+  assert.equal(result.remaining_count, 0);
+});
+
+test("handleBatchSheetRequest routes BATCH_SYNC to the batch domain only (v35 split)", () => {
+  const grid = Array.from({ length: 12 }, () => Array(13).fill(""));
+  const formulas = Array.from({ length: 12 }, () => Array(13).fill(""));
+  const sheet = {
+    getName: () => "Bank",
+    getMaxRows: () => grid.length,
+    getMaxColumns: () => 13,
+    getLastColumn: () => 13,
+    getRange(row, col, nr = 1, nc = 1) {
+      return {
+        getDisplayValues: () => grid.slice(row - 1, row - 1 + nr).map((r) => r.slice(col - 1, col - 1 + nc).map(String)),
+        getFormulas: () => formulas.slice(row - 1, row - 1 + nr).map((r) => r.slice(col - 1, col - 1 + nc)),
+        setValues: (values) => values.forEach((r, i) => r.forEach((v, j) => { grid[row - 1 + i][col - 1 + j] = v; })),
+        setValue: (v) => { grid[row - 1][col - 1] = v; },
+        setNumberFormat: () => {},
+      };
+    },
+    deleteRow: (row) => { grid.splice(row - 1, 1); formulas.splice(row - 1, 1); },
+    insertRowsAfter: (_row, count) => { for (let i = 0; i < count; i++) { grid.push(Array(13).fill("")); formulas.push(Array(13).fill("")); } },
+    hideColumns: () => {},
+  };
+  const logRows = [];
+  const logSheet = {
+    getRange: () => {
+      const range = { setValues: () => range, setFontWeight: () => range };
+      return range;
+    },
+    setFrozenRows: () => {},
+    setColumnWidth: () => {},
+    appendRow: (row) => logRows.push(row),
+  };
+  const context = {
+    ContentService: { MimeType: { JSON: "json" }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      Charset: { UTF_8: "UTF_8" },
+      computeDigest: (_a, text) => Array.from(crypto.createHash("sha256").update(String(text), "utf8").digest()),
+    },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getSheetByName: (name) => (name === "Bank" ? sheet : null),
+        getSheets: () => [sheet],
+        insertSheet: () => logSheet,
+      }),
+      getActive: () => ({ toast: () => {} }),
+    },
+  };
+  vm.runInNewContext(code, context);
+
+  const paid = item("paid-cycle", "paid-card");
+  const post = (record) => JSON.parse(context.handleBatchSheetRequest({
+    postData: { contents: JSON.stringify({ type: "BATCH_SYNC", record }) },
+  }).text);
+
+  // Seed the sheet through the batch handler itself.
+  const seed = post({
+    cycle_month: "2026-12",
+    export_profile: { sheet_name: "Bank", data_start_row: 3, columns_json: JSON.stringify(columns) },
+    records: [paid],
+  });
+  assert.equal(seed.status, "ok");
+  assert.equal(logRows.length, 1, "mutating sync must append one Flow Log");
+
+  const preview = post({
+    cycle_month: "2026-12",
+    prune_only: true,
+    preview_only: true,
+    remove_records: [paid],
+    export_profile: { sheet_name: "Bank", data_start_row: 3, columns_json: JSON.stringify(columns) },
+  });
+  assert.equal(preview.status, "preview");
+  assert.equal(logRows.length, 1, "read-only prune preview must not append Flow Logs");
+
+  const confirmed = post({
+    cycle_month: "2026-12",
+    prune_only: true,
+    remove_records: [paid],
+    expected_before: preview.before,
+    export_profile: { sheet_name: "Bank", data_start_row: 3, columns_json: JSON.stringify(columns) },
+  });
+  assert.equal(confirmed.removed, 1);
+  assert.equal(logRows.length, 2, "confirmed prune must append a Flow Log");
 });
 
 test("prune refuses to delete a row containing unmanaged values or formulas", () => {

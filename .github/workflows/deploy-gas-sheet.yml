@@ -1,4 +1,4 @@
-name: "Deploy Google Apps Script Sheet v34"
+name: "Deploy Google Apps Script Sheet v35"
 
 on:
   push:
@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   deploy-gas:
-    name: Deploy ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'MBB' }} GAS v34
+    name: Deploy ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'MBB' }} GAS v35
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -108,7 +108,7 @@ jobs:
             }
           '
 
-      - name: Push and redeploy Apps Script version 34
+      - name: Push and redeploy Apps Script version 35
         shell: bash
         env:
           SCRIPT_ID: ${{ steps.config.outputs.script_id }}
@@ -118,7 +118,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/gas-sheet"
           npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" push --force
-          VERSION_OUTPUT="$(npx --yes @google/clasp@3.4.1 --json --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" create-version "Finance OS GAS v34 ${GITHUB_SHA}")"
+          VERSION_OUTPUT="$(npx --yes @google/clasp@3.4.1 --json --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" create-version "Finance OS GAS v35 ${GITHUB_SHA}")"
           VERSION_NUMBER="$(printf '%s\n' "$VERSION_OUTPUT" | node -e '
             let input = "";
             process.stdin.on("data", (chunk) => input += chunk);
@@ -142,7 +142,7 @@ jobs:
           npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project "$RUNNER_TEMP/gas-sheet/.clasp.json" deploy \
             --versionNumber "$VERSION_NUMBER" \
             --deploymentId "$DEPLOYMENT_ID" \
-            --description "Finance OS ${TARGET} GAS v34 ${GITHUB_SHA}"
+            --description "Finance OS ${TARGET} GAS v35 ${GITHUB_SHA}"
           echo "$VERSION_NUMBER" > "$RUNNER_TEMP/gas-version.txt"
 
       - name: Verify deployed Web App
@@ -155,8 +155,8 @@ jobs:
             "https://script.google.com/macros/s/${DEPLOYMENT_ID}/exec")"
           RESPONSE="$RESPONSE" node -e '
             const payload = JSON.parse(process.env.RESPONSE);
-            if (payload.version !== 34) {
-              throw new Error(`Expected GAS v34, received ${payload.version ?? "unknown"}`);
+            if (payload.version !== 35) {
+              throw new Error(`Expected GAS v35, received ${payload.version ?? "unknown"}`);
             }
             if (!Array.isArray(payload.features) || !payload.features.includes("BATCH_SYNC")) {
               throw new Error("BATCH_SYNC feature is missing from deployed GAS");
