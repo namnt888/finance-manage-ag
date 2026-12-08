@@ -16,12 +16,16 @@ test("batch prune requires a signed preview for the exact cycle and card", async
       after_preview: { removed_count: 1, remaining_count: 2 }, filtered_rows: [{ card_name: "Thẻ HDBank", eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" };
     return { status: "ok", removed_count: 1, remaining_count: 2, filtered_rows: options.reviewed_filtered_rows };
   };
-  const prune = createBatchPruneHandler({ syncBatchSheet, config: { bridgeToken: () => TEST_TOKEN } });
+  const prune = createBatchPruneHandler({
+    syncBatchSheet,
+    config: { batchPruneSigningKey: () => TEST_TOKEN },
+  });
   const scope = { cycle_month: "2026-12", cycle_id: "a1000000-0000-4000-8000-000000000001", card_account_id: "a1000000-0000-4000-8000-000000000002" };
   await assert.rejects(() => prune({}, { ...scope, confirm: true }), /review_token/);
   assert.equal(calls.length, 0);
-  const preview = await prune({}, scope);
+  const preview = await prune({}, { ...scope, cycle_month: "2026\u201112", cycle_id: scope.cycle_id.toUpperCase(), card_account_id: scope.card_account_id.toUpperCase() });
   assert.equal(preview.status, "confirmation_required");
+  assert.equal(preview.cycle_month, "2026-12");
   assert.equal(calls[0].options.preview_only, true);
   await assert.rejects(() => prune({}, { ...scope, card_account_id: scope.cycle_id, confirm: true, review_token: preview.review_token }), /review_token/);
   assert.equal(calls.length, 1);
@@ -44,6 +48,34 @@ test("prune simulator returns a fake preview without database or network access"
   assert.equal(result.result.result.after_preview.removed_count, 1);
   assert.equal(binding.log.length, 0);
   assert.equal(fetchCount, 0);
+
+  const confirmed = await callTool(worker, env, "finance_simulate",
+    { scenario: "autopay_sheet_prune", confirm: true, review_token: "sim-review-only" },
+    { path: "/mcp/simulate" });
+  assert.equal(confirmed.result.preview_only, false);
+  assert.equal(confirmed.result.database_touched, false);
+  assert.equal(confirmed.result.result.status, "completed");
+  assert.equal(confirmed.result.result.removed_count, 1);
+});
+
+test("batch prune rejects a signing-key rotation and normalizes preview scope", async () => {
+  let signingKey = `${TEST_TOKEN}:review-1`;
+  const syncBatchSheet = async (_env, _month, options) => options.preview_only
+    ? { status: "preview", before: [{ row: 3 }], after_preview: { removed_count: 1, remaining_count: 0 },
+        filtered_rows: [{ eligible_for_sheet: false }], spreadsheet_url: "https://sheet.fixture" }
+    : { status: "ok", removed_count: 1, remaining_count: 0 };
+  const prune = createBatchPruneHandler({
+    syncBatchSheet,
+    config: { bridgeToken: () => TEST_TOKEN, batchPruneSigningKey: () => signingKey },
+  });
+  const scope = {
+    cycle_month: "2026-12",
+    cycle_id: "A1000000-0000-4000-8000-000000000001",
+    card_account_id: "A1000000-0000-4000-8000-000000000002",
+  };
+  const preview = await prune({}, scope);
+  signingKey = `${TEST_TOKEN}:review-2`;
+  await assert.rejects(() => prune({}, { ...scope, confirm: true, review_token: preview.review_token }), /review_token/);
 });
 
 test("finance_write prunes only a reviewed ineligible MBB row and fails closed on stale DB", async (t) => {
@@ -66,7 +98,7 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   const calls = [];
   t.mock.method(globalThis, "fetch", async (_url, init) => {
     calls.push({ method: init.method, body: init.body ? JSON.parse(init.body) : null });
-    if (init.method === "GET") return Response.json({ version, features: version >= 33 ? ["BATCH_PRUNE"] : [] });
+    if (init.method === "GET") return Response.json({ version, features: version >= 34 ? ["BATCH_PRUNE"] : [] });
     const record = JSON.parse(init.body).record;
     if (record.preview_only) return Response.json({ success: true, status: "preview", action: "batch_prune", tab: "eMB_BulkPayment", before: [{ row: 3, key: `${cycleId}:${cardId}` }], after_preview: { removed_count: 1, remaining_count: 0 } });
     return Response.json({ success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment", removed: 1, remaining_count: 0 });
@@ -79,23 +111,29 @@ test("finance_write prunes only a reviewed ineligible MBB row and fails closed o
   const unsupported = await invoke(false);
   assert.equal(unsupported.result.error, "GAS_BATCH_SYNC_VERSION_UNSUPPORTED");
   assert.equal(calls.filter((call) => call.method === "POST").length, 0);
-  version = 33;
+  version = 34;
   const preview = await invoke(false);
   assert.equal(preview.preview_only, true);
   assert.equal(preview.result.status, "confirmation_required");
   assert.equal(preview.result.filtered_rows[0].eligible_for_sheet, false);
   assert.equal(calls.at(-1).body.record.preview_only, true);
   assert.equal(stateFingerprint(db), beforePreview);
+  const nestedConfirm = await callTool(worker, env, "finance_write", {
+    operation: "prune_autopay_sheet_rows",
+    arguments: { ...scope, confirm: true, review_token: preview.result.review_token },
+  }, { path: "/mcp/write" });
+  assert.equal(nestedConfirm.preview_only, true);
+  assert.equal(nestedConfirm.result.status, "confirmation_required");
   db.prepare("UPDATE card_autopay_items SET status='pending' WHERE id='item'").run();
   const stale = await invoke(true, { review_token: preview.result.review_token });
   assert.equal(stale.result.status, "sheet_sync_incomplete");
   assert.equal(stale.result.sheet_sync.error, "BATCH_PRUNE_ITEM_ELIGIBLE");
-  assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+  assert.equal(calls.filter((call) => call.method === "POST").length, 2);
   db.prepare("UPDATE card_autopay_items SET status='manual_paid' WHERE id='item'").run();
   db.prepare("UPDATE card_autopay_items SET id='replacement-item' WHERE id='item'").run();
   const replaced = await invoke(true, { review_token: preview.result.review_token });
   assert.equal(replaced.result.sheet_sync.error, "BATCH_PRUNE_STALE_DB");
-  assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+  assert.equal(calls.filter((call) => call.method === "POST").length, 2);
   db.prepare("UPDATE card_autopay_items SET id='item' WHERE id='replacement-item'").run();
   const confirmed = await invoke(true, { review_token: preview.result.review_token });
   assert.equal(confirmed.result.status, "completed");
@@ -134,7 +172,12 @@ function createFastpathFixture() {
   return {
     db,
     binding,
-    env: { DB: binding, DB_BACKEND: "d1", BRIDGE_API_TOKEN: TEST_TOKEN },
+    env: {
+      DB: binding,
+      DB_BACKEND: "d1",
+      BRIDGE_API_TOKEN: TEST_TOKEN,
+      BATCH_PRUNE_REVIEW_SIGNING_KEY: `${TEST_TOKEN}:batch-prune-review`,
+    },
   };
 }
 

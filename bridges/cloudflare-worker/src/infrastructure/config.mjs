@@ -46,6 +46,7 @@ function telegramStatus(env) {
 export const runtimeConfig = Object.freeze({
   sensitiveValues,
   bridgeToken: (env) => env.BRIDGE_API_TOKEN,
+  batchPruneSigningKey: (env) => env.BATCH_PRUNE_REVIEW_SIGNING_KEY,
   mcpToolTimeoutMs: (env) => {
     const configured = Number.parseInt(String(env?.MCP_TOOL_TIMEOUT_MS || ""), 10);
     return Number.isFinite(configured) ? Math.min(15000, Math.max(25, configured)) : 8500;
