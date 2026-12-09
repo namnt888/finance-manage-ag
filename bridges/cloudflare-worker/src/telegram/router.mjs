@@ -9,6 +9,7 @@ import { PublicError, publicTelegramError } from "../core/errors.mjs";
 import { detectImageMime } from "../core/image_hash.mjs";
 import { fmtVnd } from "./formatters.mjs";
 import { approvalButtons, approvalPrefixes, cascadePreviewText, reviewedTransferText } from "./drafts.mjs";
+import { escapeTelegramMarkdown } from "./draft_rules.mjs";
 
 const MAX_TELEGRAM_PHOTO_BYTES = 20 * 1024 * 1024;
 const PHOTO_TOO_LARGE = "Ảnh Telegram vượt giới hạn 20 MiB; hãy gửi ảnh nhỏ hơn.";
@@ -112,7 +113,7 @@ async function telegramPhotoDataUrl(fetchApi, botToken, photo) {
 
 export function createTelegramRouter({ handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport, syncBatchSheet, fetch: fetchApi, config, observer }) {
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport, syncBatchSheet, pruneBatchSheetRows, fetch: fetchApi, config, observer }) {
   /** Receives an authenticated, authorized update; may schedule session, provider and reviewed ledger work. */
   return async function handleTelegramUpdate(env, update, ctx) {
     if (update.callback_query) return handleTelegramCallback(env, update, ctx);
@@ -139,6 +140,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         "• `/batch [YYYY-MM] [MBB|VIB] [tên thẻ/cụm]` — Xem batch Auto-Pay, không gọi AI",
         "• `/exportbatch [VIB|MBB] [YYYY-MM]` — Xuất file `.xlsx` chuẩn ngân hàng gửi thẳng về Telegram",
         "• `/syncbatch [YYYY-MM] [VIB|MBB] [tên thẻ/cụm]` — Đẩy đúng batch lên Sheet (`BATCH_SYNC`)",
+        "• `/prunebatch [VIB|MBB|VPB] YYYY-MM <JSON rows>` — Preview/xóa dòng Batch chính xác sau xác nhận",
         "• `/undo` — Hoàn tác (xoá) giao dịch gần nhất",
         "• `/reset` — Xoá ngữ cảnh chat",
         "",
@@ -185,6 +187,43 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
         await sendTgText(env, chatId, `ℹ️ Bỏ qua đồng bộ Sheet Batch kỳ \`${cycleMonth}\`: ${out.reason}`);
       } else {
         await sendTgText(env, chatId, `⚠️ Đồng bộ Sheet Batch kỳ \`${cycleMonth}\` thất bại (${out.error || out.status}). Dữ liệu Turso vẫn an toàn.`);
+      }
+      return new Response("OK");
+    }
+
+    const pruneBatchMatch = text.match(/^\/prunebatch\s+(MBB|VIB|VPB)\s+(\d{4}-\d{2})\s+([\s\S]+)$/i);
+    if (pruneBatchMatch && typeof pruneBatchSheetRows === "function") {
+      let rows;
+      try {
+        const parsed = JSON.parse(pruneBatchMatch[3]);
+        rows = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        await sendTgText(env, chatId, "Dùng `/prunebatch VIB 2026-12 [{\"account_number\":\"...\",\"memo\":\"...\",\"amount\":100000}]`.");
+        return new Response("OK");
+      }
+      const request = { bank: pruneBatchMatch[1].toUpperCase(), cycle_month: pruneBatchMatch[2], rows };
+      try {
+        const out = await pruneBatchSheetRows(env, { ...request, confirm: false });
+        if (out.status !== "confirmation_required") {
+          await sendTgText(env, chatId, `⚠️ Không preview được dòng Batch: ${out.warning || out.error || out.status}. Không có thay đổi.`);
+          return new Response("OK");
+        }
+        const session = await loadTgSession(env, chatId);
+        const pending = await TG_APPROVAL.issue(env, chatId, {
+          type: "prune_batch_sheet_rows",
+          args: { ...request, review_token: out.review_token },
+          reviewed: out,
+        });
+        await saveTgSession(env, chatId, session.history, pending);
+        const rowNumbers = out.before.map((row) => row.row).join(", ");
+        const rowLabels = request.rows.map((row) => escapeTelegramMarkdown(
+          row.row_key || `${row.account_number} • ${fmtVnd(row.amount)} • ${row.memo || ""}`,
+        )).join("\n");
+        await sendTgText(env, chatId,
+          `🧾 Xem trước xóa ${out.before.length} dòng ${request.bank} tại tab \`${out.target_tab || "Sheet"}\`, hàng: ${rowNumbers}.\n${rowLabels}\nChưa có thay đổi.\n${out.spreadsheet_url || ""}`,
+          approvalButtons("rows", pending.id, "✅ Xác nhận xóa đúng dòng"));
+      } catch (error) {
+        await sendTgText(env, chatId, `⚠️ Preview xóa dòng Batch thất bại: ${publicTelegramError(error, config.sensitiveValues(env))}. Không có thay đổi.`);
       }
       return new Response("OK");
     }
@@ -236,7 +275,7 @@ export function createTelegramRouter({ handleTelegramCallback, handleTelegramFas
           // A standalone “ok” cannot identify the reviewed version. Reply to that preview or tap its button.
           const cancel = /^(không|khong|ko|no|n|huỷ|hủy|huy|cancel|thôi|thoi)$/i.test(norm);
           const decision = msg.reply_to_message?.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)
-            .find((d) => new RegExp(`^(draft|upd|del|batch)_${cancel ? "cancel" : "ok"}:`).test(d));
+            .find((d) => new RegExp(`^(draft|upd|del|batch|rows)_${cancel ? "cancel" : "ok"}:`).test(d));
           if (decision) await applyTelegramDecision(env, chatId, placeholderMsgId, decision);
           else await editTgText(env, chatId, placeholderMsgId, "Hãy dùng nút xác nhận hoặc trả lời trực tiếp bản xem trước.");
           return;

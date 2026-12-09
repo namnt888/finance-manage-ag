@@ -30,3 +30,9 @@ Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 1. Diagnose the Worker production smoke JSON-RPC error and configure missing VIB GAS deployment variables.
 2. Restore authenticated MCP access, then preview/confirm the exact VIB rows 5–6 prune once.
 3. Verify the Sheet, re-sync VPB if needed, and reconcile Shinhan from Live DB.
+
+## Current continuation — 2026-12-09
+- PR #106 merged. Current working branch is `docs/batch-vib-deploy-blockers-2026-12-09` (PR #108), HEAD `1ba5dfe`; implementation changes are uncommitted/unpushed. Preserve them.
+- #108 is not complete. Shared signed `prune_batch_sheet_rows` handler, GAS manual-row projection, MCP facade route, Telegram `/prunebatch`, CLI `batch-sheet`, and tests have been started. Simulator create/read/update/delete lifecycle is not implemented.
+- First fix: `mcp-write-fastpath.test.mjs` currently fails parsing with `Unexpected end of input` at line 652. Then run its focused regression and complete Telegram/CLI/MCP tests before full suite.
+- Live DB, MCP and Sheet access remain blocked (Turso direct read HTTP 404, MCP `tools/list` HTTP 401, browser signed out). No production data was changed.

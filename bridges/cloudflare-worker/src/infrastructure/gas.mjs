@@ -1,3 +1,4 @@
+import { mapManualBatchSheetRows } from "./gas_batch_rows.mjs";
 /**
  * Purpose: Refresh a person/cycle sheet or the Auto-Pay batch projection from committed primary data.
  * Owns: GAS timeout policy, bounded response, FULL_SYNC (person debt) payload and BATCH_SYNC/prune payload.
@@ -404,10 +405,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     params.push(cycleFilter);
     cycleClause = ` AND c.id = $${params.length}`;
   }
-  const pruneCardId = String(options.prune_card_account_id || "").trim();
-  const pruneOnly = Boolean(pruneCardId);
+  const manualRemoveRecords = Array.isArray(options.manual_remove_records) ? options.manual_remove_records : []; const manualPruneOnly = manualRemoveRecords.length > 0;
+  const pruneCardId = String(options.prune_card_account_id || "").trim(); const pruneOnly = Boolean(pruneCardId) || manualPruneOnly;
   const allowedPruneBanks = ["MBB", "VIB", "VPB"];
-  if (pruneOnly && (!cycleFilter || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
+  if (pruneOnly && ((!cycleFilter && !manualPruneOnly) || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
     return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };
   }
   let pruneCardClause = "";
@@ -449,7 +450,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     return { status: "error", error: "GENERIC_BATCH_SCOPE_UNSUPPORTED", cycle_month: month };
   }
 
-  const rows = await queryPrimary(
+  const rows = manualPruneOnly ? [] : await queryPrimary(
     env,
     `WITH latest_destination AS (
        SELECT bi.target_account_id, bi.cleared_account_id,
@@ -524,7 +525,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     }
   }
 
-  const mappedRows = rows.map((r) => {
+  const mappedRows = manualPruneOnly
+    ? mapManualBatchSheetRows(manualRemoveRecords, month, bankTag)
+    : rows.map((r) => {
     const itemStatus = String(r.item_status || "").toLowerCase();
     const cycleStatus = String(r.cycle_status || "").toLowerCase();
     const resolvedMapping = resolveBatchBankMapping(bankTag, r.bank_receive, r.card_name, mappingRows);
@@ -607,7 +610,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           : null,
   }));
   if (pruneOnly) {
-    if (mappedRows.length !== 1) return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
+    if ((!manualPruneOnly && mappedRows.length !== 1) || (manualPruneOnly && mappedRows.length !== manualRemoveRecords.length)) {
+      return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
+    }
     const allowedBanks = ["MBB", "VIB", "VPB"];
     if (!allowedBanks.includes(String(options.bank || "").toUpperCase())) return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
     if (records.length) return { status: "error", error: "BATCH_PRUNE_ITEM_ELIGIBLE", filtered_rows: filteredRows };
@@ -679,7 +684,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
           idempotency_key: [
             "batch-sheet",
             month,
-            options.cycle_id || options.cluster_key || "all",
+              options.cycle_id || options.cluster_key || options.manual_prune_key || "all",
             bankTag || "generic",
           ].join(":"),
         },

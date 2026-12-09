@@ -37,7 +37,7 @@ import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs"; i
 import { createTelegramClient } from "./telegram/client.mjs";
 import { createTelegramSessions } from "./telegram/sessions.mjs";
 import { fmtVnd } from "./telegram/formatters.mjs";
-import { gasSyncTimeoutMs, syncBatchSheet, syncPersonSheet } from "./infrastructure/gas.mjs";
+import { gasSyncTimeoutMs, syncBatchSheet, syncPersonSheet } from "./infrastructure/gas.mjs"; import { createBatchSheetPruneHandler } from "./mcp/batch_sheet_prune.mjs";
 import { runtimeConfig as config } from "./infrastructure/config.mjs";
 import { createLedgerService } from "./ledger/service.mjs";
 import { createTelegramApprovals } from "./telegram/approvals.mjs";
@@ -65,7 +65,7 @@ const telegramReads = createTelegramReads({ queryNeon, queryPrimary });
 const handleTelegramBalanceFastPath = createTelegramBalanceFastPath({ reads: telegramReads });
 const syncPersonSheetFromWorker = (env, person, cycle, signal, personId) =>
   syncPersonSheet({ queryPrimary, parseJsonObject }, env, person, cycle, signal, personId);
-const syncBatchSheetFromWorker = (env, cycleMonth, opts) => syncBatchSheet({ queryPrimary, fetchApi }, env, cycleMonth, opts);
+const syncBatchSheetFromWorker = (env, cycleMonth, opts) => syncBatchSheet({ queryPrimary, fetchApi }, env, cycleMonth, opts); const pruneBatchSheetRows = createBatchSheetPruneHandler({ syncBatchSheet: syncBatchSheetFromWorker, config });
 const LEDGER = createLedgerService({
   queryNeon, queryPrimary, executeSqlTransaction, getDbBackend, normalizeOccurredAt, foldVietnameseText,
   runSubmissionPipeline, syncPersonSheet: syncPersonSheetFromWorker, gasSyncTimeoutMs, runIdempotent,
@@ -98,6 +98,7 @@ const CREATE_FINANCE = createFinanceCreateTools({
 });
 const TG_APPROVAL = createTelegramApprovals({
   ledger: LEDGER, queryPrimary, execute: executeBridgeTool, normalizeOccurredAt, config, reads: telegramReads,
+  pruneBatchSheetRows,
   validate: (env, name, args) => validateWriteArgs(queryPrimary, env, name, args),
   onAutopayCommitted: (env, m) => OBSERVE.watch(syncBatchSheetFromWorker(env, m), { route: "autopay", operation: "batch_sheet_sync", phase: "post_commit" }),
 });
@@ -166,7 +167,7 @@ const batchExportService = createBatchExportService({ queryNeon, config, fetchAp
 const handleTelegramUpdate = createTelegramRouter({
   handleTelegramCallback, handleTelegramFastPaths, handleTelegramBalanceFastPath,
   tgApi, sendTgText, editTgText, loadTgSession, saveTgSession, LEDGER, SYSTEM_AUTO, AUTOPAY_CYCLE,
-  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, syncBatchSheet: syncBatchSheetFromWorker, fetch: fetchApi, config, observer: OBSERVE,
+  TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, syncBatchSheet: syncBatchSheetFromWorker, pruneBatchSheetRows, fetch: fetchApi, config, observer: OBSERVE,
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });

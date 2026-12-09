@@ -47,6 +47,15 @@ Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-a
 - VIB GAS run `48338805051` stopped before upload: Actions lacks `GAS_VIB_SCRIPT_ID` and `GAS_VIB_DEPLOYMENT_ID`. Do not retry until configured.
 - MCP `tools/list` returned HTTP 401. No VIB prune, re-sync, Sheet verification, or Shinhan reconciliation was performed; rows 5–6 remain unverified and the user still reports them present.
 
+## Continuation checkpoint — 2026-12-09
+- Current branch: `docs/batch-vib-deploy-blockers-2026-12-09`, open PR #108. Local HEAD `1ba5dfe` includes a merge of latest `origin/main` after PR #106; implementation edits below are uncommitted and have not been pushed. Preserve them; do not reset/checkout over this work.
+- User's broader target for #108: merge #106 (done), shared batch Sheet row CRUD/removal for local CLI, MCP agents and Telegram, plus simulator create/read/update/delete of one fake row, and verify via the provided Google Sheet.
+- Implemented but incomplete: `mcp/batch_sheet_prune.mjs` signs exact row selection and re-previews before one delete; `infrastructure/gas.mjs` accepts `manual_remove_records`; `infrastructure/gas_batch_rows.mjs` projects unkeyed identities; `finance_write` dispatches `prune_batch_sheet_rows` without adding a raw registry tool; Telegram `/prunebatch` and approval callback; CLI `batch-sheet` preview/confirm; tests for Worker projection and handler signing.
+- Immediate blocker: `node --test --test-name-pattern='finance_write prunes one exact unkeyed VIB draft' tests/mcp-write-fastpath.test.mjs` fails to parse with `SyntaxError: Unexpected end of input` at line 652. Fix the test file structure first, then rerun the focused test.
+- Completed local checks before stopping: `architecture.test.mjs` 17/17; `phase1-contract.test.mjs` 18/18 after updating the finance_write schema golden; `sprint7c-batch-sheet-sync.test.mjs` 15/15; isolated signed-prune handler test 1/1; `neon_cli.py batch-sheet --help` works.
+- Not implemented/verified: simulator CRUD lifecycle; final full tests/diagnostics; commit/push to PR #108. Do not claim all agents have CRUD until MCP, Telegram, and CLI paths have integration tests.
+- Live blockers unchanged: Google Sheet browser is signed out; MCP `tools/list` returned 401; `neon_cli.py sql --direct` returned Turso HTTP 404; VIB GAS dispatch lacks `GAS_VIB_SCRIPT_ID` and `GAS_VIB_DEPLOYMENT_ID`; Worker deploy step succeeded but production `tools/call` verification returned a JSON-RPC error. No DB config update, Sheet prune, sync, or reconciliation was performed.
+
 ## Remaining steps
 1. Diagnose the Worker production smoke JSON-RPC failure without retrying deployments blindly.
 2. Configure the VIB Apps Script ID and deployment ID in GitHub Actions, then deploy GAS v35 once.
