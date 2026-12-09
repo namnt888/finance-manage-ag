@@ -39,3 +39,6 @@ reconcile/backups/*statement*
 reconcile/backups/*.json
 reconcile/active/*.csv
 
+
+# ignore node_modules symlink (worktree dev aid)
+node_modules

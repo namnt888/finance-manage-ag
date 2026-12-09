@@ -1,0 +1,61 @@
+# HANDOVER — Batch Sheet: note format, VPB BANKID, VIB/VPB prune
+
+Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-ag.git`, PR → `main`).
+
+## Repo layout
+- `finance-manage-ag/` — main checkout (docs, Obsidian, database/, scripts/).
+- `finance-manage-ag-gas/` — second worktree of the SAME repo used for Worker/GAS work. Both share one origin; do not treat them as two projects. The PR branch below lives in this worktree.
+
+## What this branch fixes
+1. **Note format v2** — `{due_label} {card_name} by {bank_label}` (e.g. `10 Dec26 Shinhan Supreme by Mbb`), driven by `batch_export_profiles.note_template`.
+2. **VPB BANKID** — mapping `batch_export_bank_mappings.bank_id` flows DB → Worker → GAS column F (`bank_id=73` for Shinhan).
+3. **VIB/VPB prune** — `prune_autopay_sheet_rows` no longer restricted to MBB.
+4. **Placeholder-row safety** — VPB ships prefilled rows (A2:A201, BANKID=0); prune must clear those in place, but VIB/MBB real rows must be deleted so no stale STT/gap remains.
+
+## Code changes
+- `scripts/sheet-sync/Code.js`
+  - `preserveTemplateRows = prune_only && placeholderRows.length > 0` (was: any profile sheet). VPB prefill → clear in place; VIB/MBB → `deleteRow` + reindex.
+  - clear-in-place block gated by `preserveTemplateRows` (before, it ran after deleteRow and wiped the shifted row).
+- `bridges/cloudflare-worker/src/infrastructure/gas.mjs`
+  - prune scope accepts `MBB|VIB|VPB` (two checks, `options.bank`).
+  - when prune has no `options.bank`, resolve the card's `export_bank` from `card_autopay_cycles` before GAS config selection.
+  - `bank_id` select has a fallback query (`NULL AS bank_id`) for databases that predate migration 21.
+  - note helpers + VPB `bank_id` payload (committed earlier in `8582ab1`).
+- `bridges/cloudflare-worker/src/mcp/batch_prune.mjs`
+  - optional explicit `export_bank` argument; no SQL in the MCP layer (architecture test enforces this).
+- `bridges/cloudflare-worker/src/http/routes/mcp.mjs`
+  - `createBatchPruneHandler({ syncBatchSheet, config })` (no queryPrimary).
+- `database/d1/01_schema.sql`, `database/schema/01_tables.sql`
+  - add `bank_id INTEGER` to `batch_export_bank_mappings`.
+- `database/d1/21_add_batch_export_bank_id.sql`, `database/schema/21_add_batch_export_bank_id.sql`
+  - new migration: add `bank_id`, seed Shinhan VPB `bank_id=73`.
+- `bridges/cloudflare-worker/tests/sprint10-batch-sheet-safety.test.mjs`
+  - GAS sheet mock implements `clearContent()` (v35 prune path).
+
+## Verification
+- `node --test tests/architecture.test.mjs tests/sprint10-batch-sheet-safety.test.mjs tests/sprint10b-batch-placeholder-rows.test.mjs tests/sprint7c-batch-sheet-sync.test.mjs` → **53/53 pass**.
+- `node --test tests/mcp-write-fastpath.test.mjs` → **14/14 pass**.
+- Full local suite: only the libSQL/Turso backup-preview files fail, and they fail identically on `origin/main` in this environment (Node 26 + iCloud path containing spaces). CI uses Node 22 on Ubuntu and is expected to be green.
+
+## Remaining manual steps (after merge/deploy)
+1. **Apply migration 21** to Turso (`ALTER TABLE ... ADD COLUMN bank_id`); production already has it, but run for parity.
+2. **Deploy GAS v35** for `VIB`, `VPB`, `MBB` (`deploy-gas-sheet.yml` `workflow_dispatch`, target each) so `Code.js` prune fix is live.
+3. **Deploy Worker** (push to `main` or `workflow_dispatch` → `deploy-finance-bridge.yml`).
+4. **Prune VIB template rows** via MCP (or Telegram):
+   ```
+   finance_write → prune_autopay_sheet_rows
+   { cycle_month: "2026-12",
+     cycle_id: "44d42301-7019-45f1-91b7-f8e4abb6a47b",
+     card_account_id: "435a79c3-7476-4789-acbc-284cbfd4e55b",
+     export_bank: "VIB" }  // optional; DB resolves when omitted
+   confirm: true
+   ```
+   Expect rows 5-6 (Nguyễn Văn A/B) deleted, STT reindexed, Shinhan row kept.
+5. **Re-sync VPB** so row 2 is the Shinhan row with `BANKID=73` and note `10 Dec26 Shinhan Supreme by Vpb`. `upsert_card_autopay_batch` with `sync_sheet=true` can exceed the MCP 8.5s deadline; queue with `sync_sheet=false` or let the scheduled sync run.
+6. **Reconcile** Shinhan after the sheet is clean (bank account `0389191959` own_balance `-26,447,794`; Shinhan Supreme card own_balance `-89,706,696`, available `11,444,890`).
+
+## Gotchas
+- Two worktrees, one origin. Push the branch from `finance-manage-ag-gas`, not both.
+- Never commit `bridges/cloudflare-worker/node_modules` (symlink); `.gitignore` now ignores it.
+- GAS deploy workflow runs on `main` push or manual dispatch; dispatch can target this branch.
+- MCP `finance_write` preview requires a fresh `review_token`; confirmation re-previews and compares hashes.

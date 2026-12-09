@@ -302,6 +302,23 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     return { status: "skipped", reason: `Invalid cycle_month: ${month}`, cycle_month: month };
   }
 
+  // Prune needs the card's export bank to select the correct GAS deployment and
+  // sheet profile. When the caller omits it, resolve it from the ledger.
+  const pruneBanks = ["MBB", "VIB", "VPB"];
+  const requestedBank = String(options.bank || "").trim().toUpperCase();
+  if (String(options.prune_card_account_id || "").trim() && !pruneBanks.includes(requestedBank)) {
+    const scopedCycleId = String(options.cycle_id || "").trim();
+    if (scopedCycleId) {
+      const cardRows = await queryPrimary(
+        env,
+        "SELECT export_bank FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1",
+        [scopedCycleId],
+      ).catch(() => []);
+      const dbBank = String(cardRows?.[0]?.export_bank || "").trim().toUpperCase();
+      if (pruneBanks.includes(dbBank)) options = { ...options, bank: dbBank };
+    }
+  }
+
   function resolveBatchBankMapping(bankTag, bankReceive, cardName, rows) {
     const receive = String(bankReceive || "").trim().toLowerCase();
     const card = String(cardName || "").trim().toLowerCase();
@@ -385,7 +402,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   let cycleClause = "";
   if (cycleFilter) {
     params.push(cycleFilter);
-    const pruneCardId = String(options.prune_card_account_id || "").trim();
+    cycleClause = ` AND c.id = $${params.length}`;
+  }
+  const pruneCardId = String(options.prune_card_account_id || "").trim();
   const pruneOnly = Boolean(pruneCardId);
   const allowedPruneBanks = ["MBB", "VIB", "VPB"];
   if (pruneOnly && (!cycleFilter || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
@@ -487,18 +506,26 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
-  const mappingRows = bankTag
-    ? await queryPrimary(env, `
+  let mappingRows = [];
+  if (bankTag) {
+    const mappingSelect = (withBankId) => `
         SELECT bm.bank_code, bm.short_name, bm.mbb_name, bm.vib_name, bm.aliases,
-               export_map.display_name, export_map.bank_id
+               export_map.display_name, ${withBankId ? "export_map.bank_id" : "NULL AS bank_id"}
         FROM public.bank_mappings bm
         LEFT JOIN public.batch_export_bank_mappings export_map
           ON export_map.export_bank_type = $1 AND export_map.bank_code = bm.bank_code
         WHERE export_map.display_name IS NOT NULL
            OR bm.mbb_name IS NOT NULL
            OR bm.vib_name IS NOT NULL
-        ORDER BY bm.bank_code`, [bankTag])
-    : [];
+        ORDER BY bm.bank_code`;
+    try {
+      mappingRows = await queryPrimary(env, mappingSelect(true), [bankTag]);
+    } catch {
+      // Older databases may predate batch_export_bank_mappings.bank_id; retry
+      // without it so MBB/VIB sync keeps working until the migration is applied.
+      mappingRows = await queryPrimary(env, mappingSelect(false), [bankTag]).catch(() => []);
+    }
+  }
 
   const mappedRows = rows.map((r) => {
     const itemStatus = String(r.item_status || "").toLowerCase();

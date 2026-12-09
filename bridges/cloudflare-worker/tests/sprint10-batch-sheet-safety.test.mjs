@@ -37,6 +37,12 @@ function fixture({ failInsert = false } = {}) {
           values.forEach((r, i) => r.forEach((v, j) => { grid[row - 1 + i][col - 1 + j] = v; }));
         },
         setValue: (v) => { grid[row - 1][col - 1] = v; },
+        clearContent: () => {
+          for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
+            grid[row - 1 + i][col - 1 + j] = "";
+            formulas[row - 1 + i][col - 1 + j] = "";
+          }
+        },
         setNumberFormat: (format) => events.push({ type: "format", row, col, format }),
       };
     },
@@ -308,6 +314,12 @@ test("handleBatchSheetRequest routes BATCH_SYNC to the batch domain only (v35 sp
         getFormulas: () => formulas.slice(row - 1, row - 1 + nr).map((r) => r.slice(col - 1, col - 1 + nc)),
         setValues: (values) => values.forEach((r, i) => r.forEach((v, j) => { grid[row - 1 + i][col - 1 + j] = v; })),
         setValue: (v) => { grid[row - 1][col - 1] = v; },
+        clearContent: () => {
+          for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
+            grid[row - 1 + i][col - 1 + j] = "";
+            formulas[row - 1 + i][col - 1 + j] = "";
+          }
+        },
         setNumberFormat: () => {},
       };
     },

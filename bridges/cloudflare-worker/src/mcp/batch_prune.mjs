@@ -62,7 +62,7 @@ function sameScope(left, right) {
     && left.card_account_id === right.card_account_id;
 }
 
-export function createBatchPruneHandler({ syncBatchSheet, config, queryPrimary }) {
+export function createBatchPruneHandler({ syncBatchSheet, config }) {
   return async function pruneAutopaySheetRows(env, args = {}, { signal } = {}) {
     const cycleMonth = normalizeCycleMonth(args.cycle_month);
     const cycleId = String(args.cycle_id || "").trim().toLowerCase();
@@ -74,19 +74,12 @@ export function createBatchPruneHandler({ syncBatchSheet, config, queryPrimary }
     if (!secret || typeof syncBatchSheet !== "function") {
       throw new BridgeError("VALIDATION_ERROR", "Batch Sheet review is not configured");
     }
-    // Determine bank: prefer DB export_bank, fall back to args.export_bank, then MBB
-    let bankFromDb = "MBB";
-    try {
-      const cardRows = await queryPrimary(env,
-        "SELECT export_bank FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1",
-        [cycleId]);
-      bankFromDb = cardRows?.[0]?.export_bank || "MBB";
-    } catch { /* keep default MBB */ }
+    // Optional explicit bank tag; when absent, syncBatchSheet resolves it from
+    // the card's export_bank in Turso (prune needs the exact bank deployment).
     const explicitBank = String(args.export_bank || "").trim().toUpperCase();
-    const allowedBanks = ["MBB", "VIB", "VPB"];
-    bankFromDb = explicitBank && allowedBanks.includes(explicitBank) ? explicitBank : bankFromDb;
+    const bankFromArgs = ["MBB", "VIB", "VPB"].includes(explicitBank) ? explicitBank : "";
     const scope = normalizeScope(cycleMonth, cycleId, cardId);
-    const options = { bank: bankFromDb, cycle_id: cycleId, prune_card_account_id: cardId, signal };
+    const options = { bank: bankFromArgs, cycle_id: cycleId, prune_card_account_id: cardId, signal };
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;
