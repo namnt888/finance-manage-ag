@@ -36,6 +36,7 @@ Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-a
 ## Verification
 - `node --test tests/architecture.test.mjs tests/sprint10-batch-sheet-safety.test.mjs tests/sprint10b-batch-placeholder-rows.test.mjs tests/sprint7c-batch-sheet-sync.test.mjs` → **54/54 pass** (includes VIB/VPB prune-preview coverage).
 - `node --test tests/mcp-write-fastpath.test.mjs` → **14/14 pass**.
+- GitHub Actions run `48336604931` failed during dependency install, before tests: a tracked absolute `bridges/cloudflare-worker/node_modules` symlink caused `ENOTDIR`. The symlink was removed from Git's index; the local link is preserved and ignored. CI rerun is pending.
 - 2026-12-09 MCP `tools/list` smoke returned HTTP 401; no retry and no production operation was run. Resolve bridge authentication before MCP operations.
 - Full local suite: only the libSQL/Turso backup-preview files fail, and they fail identically on `origin/main` in this environment (Node 26 + iCloud path containing spaces). CI uses Node 22 on Ubuntu and is expected to be green.
 

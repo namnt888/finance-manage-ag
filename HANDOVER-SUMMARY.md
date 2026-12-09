@@ -21,6 +21,7 @@ Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 
 ## Verification
 - 54/54 batch/architecture tests pass, including VIB/VPB prune-preview coverage; `mcp-write-fastpath` 14/14 (68 total).
+- GitHub Actions run `48336604931` failed at dependency install before tests because a tracked absolute `node_modules` symlink caused `ENOTDIR`; the symlink is now untracked, and CI rerun is pending.
 - 2026-12-09 MCP `tools/list` smoke returned HTTP 401; no retry or production operation. Resolve bridge authentication before MCP operations.
 - Full local suite: only libSQL backup/preview files fail, identically on `origin/main` (Node 26 + iCloud path spaces). CI Node 22 expected green.
 
