@@ -19,8 +19,8 @@ File này là bảng đăng ký để agent biết "bank X dùng deployment nào
 | bank_type | Mục đích | Script project | Deployment ID | Spreadsheet / Sheet tab | GAS min version | Trạng thái | Ghi chú |
 |---|---|---|---|---|---|---|---|
 | `MBB` | `batch_sync` | `GAS_MBB_SCRIPT_ID` | `GAS_MBB_DEPLOYMENT_ID` | `eMB_BulkPayment` | 35 | live | MBB card autopay |
-| `VIB` | `batch_sync` | `GAS_VIB_SCRIPT_ID` | `GAS_VIB_DEPLOYMENT_ID` | `Chuyển tiền nhanh 247` | 35 | chờ xác nhận | đã có profile + mapping, chưa xác nhận deploy |
-| `VPB` | `batch_sync` | `GAS_VPB_SCRIPT_ID` | `GAS_VPB_DEPLOYMENT_ID` | *(chờ template)* | 35 | chưa có | đang intake |
+| `VIB` | `batch_sync` | `GAS_VIB_SCRIPT_ID` | `GAS_VIB_DEPLOYMENT_ID` | `Danh sách chuyển tiền` | 35 | live (đã verify 1 row) | Tab thật là `Danh sách chuyển tiền`, không phải tên tab trong template `.xlsx` |
+| `VPB` | `batch_sync` | `GAS_VPB_SCRIPT_ID` | `GAS_VPB_DEPLOYMENT_ID` | `Batch` | 35 | live (đã verify 1 row) | Profile VPB đã tạo: `Batch`/data từ row 2, cột F BANKID để trống (template không có formula) |
 | `OCB` | `batch_sync` | `GAS_OCB_SCRIPT_ID` | `GAS_OCB_DEPLOYMENT_ID` | *(chưa có)* | 35 | chưa có | onboard sau |
 
 Cột "Script project"/"Deployment ID" ghi **tên biến**, không ghi giá trị. Giá trị thật chỉ điền
