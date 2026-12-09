@@ -9,6 +9,19 @@ triggers:
 
 # Skill: Statement Reconciliation (`reconcile-statement`)
 
+## 0. Fast Path — Chống suy nghĩ lan man (BẮT BUỘC)
+- Câu hỏi dạng **"số dư X hiện tại?"** → **đúng 1 lệnh** `python3 scripts/neon_cli.py balances` (hoặc 1 call MCP `get_finance_snapshot`), lọc account liên quan, trả lời ngắn. **KHÔNG** parse CSV, **KHÔNG** pull lịch sử, **KHÔNG** gọi CLI + MCP + SQL cùng lúc.
+- Cross-check chỉ khi: (a) user nói số liệu lệch/sai, (b) chuẩn bị ghi/xoá DB, (c) đang đối soát chính thức cần chứng minh. Đọc-only bình thường ≤ 2 tool calls.
+- 6 lệnh kiểm tra chéo cho một câu "số dư" là **lỗi quy trình**, không phải cẩn thận.
+- Không mở đầu bằng kế hoạch dài: chạy lệnh, rồi báo 3–4 dòng (số dư own/available + nguồn).
+
+## 0b. Rebuild một kỳ từ sao kê — luật kỹ thuật
+- Xoá theo nhóm: leg của transfer có `[txn:<root>]` phải xoá kèm root trong **cùng** call (`txn_ids: [...]`); xoá lẻ bị `DELETE_REJECTED`.
+- Nếu đối tác của cặp nằm ở account khác (VIB/Sacombank/Vcb Digi), **đừng xoá** — giữ nguyên cặp đó và **loại trừ** đúng dòng sao kê tương ứng (khớp `date + amount + chiều`) khỏi danh sách insert.
+- Insert chuyển nội bộ phải dùng `type: "transfer"` + `target_account_name` (Bridge tự tạo 2 leg có link). Insert 2 leg riêng lẻ bị chặn với lỗi "…expense separately".
+- `submit-batch`: chỉ dùng **một** trong hai (`--json` **hoặc** `--file`); truyền cả hai → `VALIDATION_ERROR`.
+- Kết thúc rebuild: `set_account_opening_balance` (`opening_date`, `target_balance`, `confirm: true`) để khoá số dư đầu kỳ về số thực, rồi `sync-snapshot`.
+
 ## 1. Reconciliation Steps
 1. **Query Recorded Transactions for Card & Cycle:**
    - Prefer MCP: `get_finance_transactions(account_name, cycle_tag, from_date?, to_date?, limit=20)` with `limit <= 50`.

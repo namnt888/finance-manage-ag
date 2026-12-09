@@ -5,6 +5,8 @@ description: Master Skill for Finance OS (finance-manage-ag) — Tri-Backend DB 
 
 # 💎 Finance OS (`finance-manage-ag`) — Master Skill
 
+> **Fast path (chống lan man):** câu hỏi số dư/tra cứu đơn lẻ = **1 lệnh** `python3 scripts/neon_cli.py balances` (hoặc 1 call MCP) rồi trả lời 3–4 dòng. Không kiểm tra chéo CLI + MCP + CSV + lịch sử cho cùng một câu; chỉ cross-check khi user báo lệch hoặc trước khi ghi/xoá DB. Chi tiết: `name: reconcile-statement` mục 0.
+
 > **Gemini upload ≤10 file:** dùng bộ mới [finance-os-gemini-upload/SKILL.md](finance-os-gemini-upload/SKILL.md) gồm 1 master + 7 bundle. File này vẫn là master cho bộ legacy 19 file; không trộn hai bộ trong cùng Gem.
 
 > **Gemini entry point:** Trong mỗi chat, chỉ cần `@` file tổng này (`name: finance-manage-ag`). Upload sẵn cả master và 18 skill chi tiết vào Knowledge của cùng Gem, hoặc nguồn tài liệu mà chat hiện tại thực sự truy cập được. Master định tuyến theo **`name` duy nhất bên trong tài liệu**, không theo tên file `SKILL.md` bị trùng hay hậu tố Gemini tự đặt.

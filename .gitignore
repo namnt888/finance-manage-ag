@@ -31,3 +31,11 @@ client_secret*.json
 
 # Local runtime debug logs (Obsidian Live DB)
 logs/*.log
+
+# Bank statements & local reconcile snapshots — NEVER commit/push (PII: STK, số tiền, tên)
+reconcile/active/*statement*
+reconcile/archive/*statement*
+reconcile/backups/*statement*
+reconcile/backups/*.json
+reconcile/active/*.csv
+
