@@ -22,6 +22,16 @@ triggers:
 - `submit-batch`: chỉ dùng **một** trong hai (`--json` **hoặc** `--file`); truyền cả hai → `VALIDATION_ERROR`.
 - Kết thúc rebuild: `set_account_opening_balance` (`opening_date`, `target_balance`, `confirm: true`) để khoá số dư đầu kỳ về số thực, rồi `sync-snapshot`.
 
+## 0c. Seal + audit "txn ảo" sau rebuild
+- `seal_account_reconciliation` bắt buộc: `account_name`, `as_of_at`, `reconciled_by`, `verified_available_balance` (available của cả cụm, gồm hũ), tuỳ chọn `verified_own_balance`. Preview trả `difference` — chỉ confirm khi cả 3 = 0. Seal khoá **toàn bộ** txn của cụm (VPBank + hũ) đến `as_of_at`, nên sau đó sửa phải `override_lock`.
+- Xuất danh sách đã reconcile: `SELECT ... WHERE recon_checkpoint_id='<checkpoint>'` (có `reconciled_at`, `recon_status='locked'`), ghi ra `reconcile/active/reconciled-<date>-<account>.csv` (đã ignore).
+- Bộ kiểm tra "txn ảo" tối thiểu 4 test:
+  1. **Multiset compare** sao kê vs DB theo `(ngày local, amount, chiều)` — thừa/thiếu phải bằng 0 (trừ dòng Balance Adjustment).
+  2. **Duplicate**: `GROUP BY account, type, amount, substr(occurred_at,1,16) HAVING COUNT(*)>1`.
+  3. **Orphan leg**: leg có `from_account_id` mà không có leg đối ứng — nhưng so với **cửa sổ ±3 ngày và ±3% số tiền** (sao kê/DB lệch ngày do đi qua nửa đêm), nếu so exact sẽ báo sai.
+  4. `amount<=0`, `status<>'posted'`, và đếm cặp `Internal Transfer` khớp số dòng chuyển hũ trong sao kê.
+- Backup trước khi xoá: `reconcile/backups/*.json` **không được track git** (`git rm --cached` nếu lỡ commit) vì chứa số tiền + nội dung giao dịch.
+
 ## 1. Reconciliation Steps
 1. **Query Recorded Transactions for Card & Cycle:**
    - Prefer MCP: `get_finance_transactions(account_name, cycle_tag, from_date?, to_date?, limit=20)` with `limit <= 50`.
