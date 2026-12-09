@@ -52,6 +52,10 @@ export const runtimeConfig = Object.freeze({
     return Number.isFinite(configured) ? Math.min(15000, Math.max(25, configured)) : 8500;
   },
   samsungSigningKey: (env) => env.SAMSUNG_DRAFT_SIGNING_KEY,
+  // Kill switch for scheduled Telegram reminders (Worker cron only; webhook bot and Bridge unaffected).
+  // Set AUTOPAY_CRON_TELEGRAM=off when Hermes cron owns the reminders.
+  telegramCronSendsEnabled: (env) => !/^(off|0|false|no)$/i.test(String(env?.AUTOPAY_CRON_TELEGRAM ?? "").trim()),
+  telegramCronSilent: (env) => env?.TELEGRAM_CRON_SILENT === "1",
   telegramBotToken: (env) => env.TELEGRAM_BOT_TOKEN,
   telegramWebhookSecret: (env) => String(env?.TELEGRAM_WEBHOOK_SECRET ?? "").trim(),
   telegramWebhookSecrets: (env) => [

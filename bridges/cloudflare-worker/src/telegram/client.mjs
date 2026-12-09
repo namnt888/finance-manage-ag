@@ -66,6 +66,8 @@ export function createTelegramClient({ fetch: fetchApi, config }) {
   }
 
   async function sendTgText(env, chatId, text, replyMarkup = null) {
+    // Scheduled runs marked silent (AUTOPAY_CRON_TELEGRAM=off) still execute, they just don't notify.
+    if (config.telegramCronSilent(env)) return null;
     const enrichedMarkup = attachAutoCopyUuidButtons(text, replyMarkup);
     const payload = { chat_id: chatId, text, parse_mode: "Markdown" };
     if (enrichedMarkup) payload.reply_markup = enrichedMarkup;

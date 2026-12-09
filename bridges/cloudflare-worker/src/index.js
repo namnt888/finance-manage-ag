@@ -276,16 +276,18 @@ export default {
   },
   async scheduled(event, env, ctx) {
     const tasks = [];
+    // AUTOPAY_CRON_TELEGRAM=off: cron still executes, only its Telegram notifications are dropped.
+    const cronEnv = config.telegramCronSendsEnabled(env) ? env : { ...env, TELEGRAM_CRON_SILENT: "1" };
     if (useTurso(env)) {
       tasks.push(OBSERVE.watch(Promise.resolve().then(() => getTursoClient(env).execute("SELECT 1 AS ok")), { route: "cron", operation: "primary_probe", phase: "scheduled" }));
     }
     const cronExpr = String(event?.cron || "");
     if (cronExpr === "0 * * * *") {
-      tasks.push(OBSERVE.watch(SYSTEM_AUTO.runHourlySystemCron(env, { autopayCycle: AUTOPAY_CYCLE }), { route: "cron", operation: "hourly_cron", phase: "scheduled" }));
+      tasks.push(OBSERVE.watch(SYSTEM_AUTO.runHourlySystemCron(cronEnv, { autopayCycle: AUTOPAY_CYCLE }), { route: "cron", operation: "hourly_cron", phase: "scheduled" }));
     } else if (cronExpr === "0 1 * * *") {
-      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "08h" }), { route: "cron", operation: "autopay_08h", phase: "scheduled" }));
+      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(cronEnv, { stage: "08h" }), { route: "cron", operation: "autopay_08h", phase: "scheduled" }));
     } else if (cronExpr === "0 10 * * *") {
-      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(env, { stage: "17h" }), { route: "cron", operation: "autopay_17h", phase: "scheduled" }));
+      tasks.push(OBSERVE.watch(AUTOPAY_CYCLE.runAutopayCron(cronEnv, { stage: "17h" }), { route: "cron", operation: "autopay_17h", phase: "scheduled" }));
     }
     if (tasks.length) {
       ctx.waitUntil(Promise.all(tasks));
