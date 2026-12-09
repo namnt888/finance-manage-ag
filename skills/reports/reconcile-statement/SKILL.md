@@ -37,7 +37,9 @@ triggers:
 - Nguồn khôi phục duy nhất là `transaction_audit_log`: `SELECT before_json FROM transaction_audit_log WHERE created_at>='<ngày rebuild>' AND operation='delete'` → lọc `before_json` có `person_id`.
 - Ghép row cũ ↔ row thay thế bằng `type + amount + ngày ±1`; khi có nhiều ứng viên (vd 2 dòng cùng số tiền trong 1 ngày) **ưu tiên note sao kê chứa tên người** ("Tuan ck nam") chứ không lấy dòng đầu.
 - Gán lại bằng MCP `update_finance_transaction` với `updates[]` (tối đa 50/lần; mỗi item `{txn_id, changes:{person_name, debt_cycle_tag, category_name, is_sync_sheet}, override_lock:true}`) — `neon_cli.py update-txn` **không có** `--person`. Preview trước (`confirm` bỏ trống) rồi mới confirm.
-- Update này tự queue sync sheet cho **từng cycle bị đổi** (`sheet_syncs[].status = queued`), nên **không** gọi `sync-sheet` thêm lần nữa.
+- Update này có queue sync sheet cho từng cycle bị đổi (`sheet_syncs[].status = queued`) nhưng **background sync không đảm bảo chạy xong** — vẫn phải xác minh bằng `python3 scripts/neon_cli.py sync-sheet --person <tên> --cycle <kỳ>` (chạy 1 lần/cycle) và đọc `gas_response.count` (số dòng GAS ghi vào tab) so với số row DB thoả `status='posted' AND is_sync_sheet=1 AND COALESCE(debt_cycle_tag,persisted_cycle_tag)='<kỳ>'`.
+- Tab sheet **không** hiện row `is_sync_sheet=0` (đơn huỷ chờ hoàn, cặp chuyển nội bộ ẩn) — chênh lệch count là bình thường, phải liệt kê row ẩn trước khi báo lỗi.
+- MCP `sync_person_sheet` bị deadline 8.5s nên thường trả `MCP_TOOL_TIMEOUT` dù GAS vẫn chạy; dùng CLI cho việc này.
 - Sau khi xong, kiểm tra `neon_cli.py debts` theo person: `net_debt` từng cycle phải về ~0 (hoặc đúng số còn nợ), `txn_count` tăng tương ứng số dòng đã gán.
 
 ## 1. Reconciliation Steps
