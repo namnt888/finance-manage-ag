@@ -145,6 +145,33 @@ columns:
 
 ---
 
+## 2b. VPB (`batches/templates/vpbank/`) — ⏳ chờ template
+
+Chưa có file `.xlsx`. Không tự đoán cấu trúc: mọi giá trị dưới đây phải lấy từ
+`python3 scripts/batch_xlsx.py inspect` trên file gốc, không sao chép từ VIB.
+
+```yaml
+bank_type: VPB
+template_file: batches/templates/vpbank/<file>.xlsx   # TODO
+target_sheet_xml: xl/worksheets/sheet1.xml            # TODO xác nhận
+sheet_name: TODO
+header_row: TODO
+start_row: TODO
+clear_existing_data_rows: true # số dòng sample: TODO
+bank_name_field: vpb_name      # TODO xác nhận dropdown/sheet lookup
+bank_lookup_sheet: TODO
+bank_lookup_col: TODO
+columns: TODO   # col -> field/type/style_id/header, lấy nguyên từ inspect
+```
+
+Checklist intake + khác biệt dự kiến so với VIB: [`vpbank/README.md`](vpbank/README.md).
+Format `note` dùng chung cho mọi bank: [`_NOTE_FORMAT.md`](_NOTE_FORMAT.md).
+
+Sau khi template có: migration `batch_export_profiles` / `batch_export_sheet_profiles` /
+`batch_export_bank_mappings` cho `VPB`, đăng ký deploy tại [`deployments/README.md`](../../deployments/README.md).
+
+---
+
 ## 3. Quy trình thêm Template Ngân Hàng Mới (Zero-Code Onboarding)
 
 Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` có cấu trúc hoàn toàn khác (ví dụ: dữ liệu bắt đầu từ dòng 10, cột Số tiền ở cột C, cột Ngân hàng ở cột G, hoặc có 3 dòng tổng kết ở cuối bảng):
@@ -164,4 +191,4 @@ Giả sử sau này bạn thêm `batches/templates/tcb.xlsx` hoặc `vcb.xlsx` c
 2. `BATCH_SYNC` ghi đúng tab cố định của template (`eMB_BulkPayment` hoặc `Chuyển tiền nhanh 247`) từ `data_start_row`; không tạo tab, header hay format mới. Layout Google Sheet có thể tách khỏi profile `.xlsx` qua `batch_export_sheet_profiles.columns_json`.
 3. File upload ngân hàng được `batch_xlsx.py` clone từ template gốc; Sheet không phải nguồn file.
 4. Worker dispatch giữ `profile_version` và fingerprint `(item_id, amount)`. Payload Sheet luôn mang `cycle_id`, `cluster_key`, `cycle_month`, `card_account_id`, `item_id`, `row_key`; row hiện hữu được cập nhật đủ visible cells thay vì delete/recreate.
-5. Khi GAS URL/spreadsheet được cung cấp, chỉ cập nhật `BATCH_SHEET_GAS_URL` hoặc `deploy_configs(type='batch_sync')`; không hardcode trong code.
+5. Khi GAS URL/spreadsheet được cung cấp, chỉ cập nhật `BATCH_SHEET_GAS_URL` hoặc `deploy_configs(type='batch_sync')`; không hardcode trong code. Mỗi bank một row + một deployment riêng: xem [`deployments/README.md`](../../deployments/README.md).
