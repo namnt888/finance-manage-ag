@@ -27,6 +27,11 @@ on:
         description: "Optional one-time Web App deployment ID override"
         required: false
         type: string
+      dump_remote_files:
+        description: "Diagnostics: pull and list the remote project files (no deploy)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +88,29 @@ jobs:
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
           echo "script_id=$SCRIPT_ID" >> "$GITHUB_OUTPUT"
           echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Dump remote project files (diagnostics)
+        if: ${{ inputs.dump_remote_files }}
+        shell: bash
+        env:
+          SCRIPT_ID: ${{ steps.config.outputs.script_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/inspect"
+          cd "$RUNNER_TEMP/inspect"
+          printf '%s' "$CLASPRC" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync(".clasp.json", JSON.stringify({ scriptId: process.env.SCRIPT_ID, rootDir: "." }, null, 2));
+          '
+          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project . pull --force || true
+          echo "=== REMOTE FILES ==="
+          find . -type f -not -name ".clasp.json" -not -name "appsscript.json" | sort
+          echo "=== DEFINITIONS ==="
+          for f in $(find . -type f \( -name "*.gs" -o -name "*.js" \) | sort); do
+            echo "$f handleBankTemplateBatchSync=$(grep -c 'function handleBankTemplateBatchSync' "$f" || true) doPost=$(grep -c 'function doPost' "$f" || true) v35=$(grep -c 'version: 35' "$f" || true) placeholders=$(grep -c 'placeholderColumns' "$f" || true)"
+          done
 
       - name: Prepare isolated clasp project
         shell: bash
