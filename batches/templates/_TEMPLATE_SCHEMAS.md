@@ -145,14 +145,16 @@ columns:
 
 ---
 
-## 2b. VPB (`batches/templates/vpbank/`) — ⏳ chờ template
+## 2b. VPB (`batches/templates/vpbank.xlsx`) — ⏳ chờ template
 
-Chưa có file `.xlsx`. Không tự đoán cấu trúc: mọi giá trị dưới đây phải lấy từ
-`python3 scripts/batch_xlsx.py inspect` trên file gốc, không sao chép từ VIB.
+Chưa có file `.xlsx` (folder `batches/templates/vpbank/` hiện chỉ có README intake).
+Đặt file gốc phẳng như `mbb.xlsx` / `vib.xlsx`: `batches/templates/vpbank.xlsx`.
+Không tự đoán cấu trúc: mọi giá trị dưới đây phải lấy từ
+`python3 scripts/batch_xlsx.py inspect batches/templates/vpbank.xlsx`, không sao chép từ VIB.
 
 ```yaml
 bank_type: VPB
-template_file: batches/templates/vpbank/<file>.xlsx   # TODO
+template_file: batches/templates/vpbank.xlsx
 target_sheet_xml: xl/worksheets/sheet1.xml            # TODO xác nhận
 sheet_name: TODO
 header_row: TODO

@@ -8,12 +8,20 @@ status: intake (chưa có template)
 
 # VPBank — intake template batch
 
-Thư mục này là chỗ đặt template `.xlsx` gốc của VPBank. **Chưa có file** — chờ user gửi.
+File template gốc đặt **phẳng** cạnh các bank khác, giống `mbb.xlsx` / `vib.xlsx`:
+
+```
+batches/templates/vpbank.xlsx      <-- file bạn tải từ VPBank
+batches/templates/vpbank/README.md <-- checklist này
+```
+
+**Chưa có file** — chờ user gửi. Không tạo file rỗng: `batch_xlsx.py` sẽ clone nguyên bản,
+file rỗng sẽ sinh batch không style.
 
 Khi file có mặt:
 
 ```bash
-python3 scripts/batch_xlsx.py inspect batches/templates/vpbank/<file>.xlsx
+python3 scripts/batch_xlsx.py inspect batches/templates/vpbank.xlsx
 ```
 
 Kết quả `inspect` được dán vào `_TEMPLATE_SCHEMAS.md` mục `## 2b. VPB`.
