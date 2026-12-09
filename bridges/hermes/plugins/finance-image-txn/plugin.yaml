@@ -1,0 +1,6 @@
+name: finance-image-txn
+version: 1.0.0
+description: Parse a pasted bank screenshot via the Finance OS Bridge vision router and confirm the drafted transaction from chat text.
+author: rei
+provides_hooks:
+  - post_gateway_admission
