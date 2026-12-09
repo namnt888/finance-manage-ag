@@ -18,6 +18,7 @@ on:
         options:
           - MBB
           - VIB
+          - VPB
       script_id:
         description: "Optional one-time Apps Script project ID override"
         required: false
@@ -44,6 +45,8 @@ jobs:
       GAS_MBB_DEPLOYMENT_ID: ${{ vars.GAS_MBB_DEPLOYMENT_ID || secrets.GAS_MBB_DEPLOYMENT_ID }}
       GAS_VIB_SCRIPT_ID: ${{ vars.GAS_VIB_SCRIPT_ID || secrets.GAS_VIB_SCRIPT_ID }}
       GAS_VIB_DEPLOYMENT_ID: ${{ vars.GAS_VIB_DEPLOYMENT_ID || secrets.GAS_VIB_DEPLOYMENT_ID }}
+      GAS_VPB_SCRIPT_ID: ${{ vars.GAS_VPB_SCRIPT_ID || secrets.GAS_VPB_SCRIPT_ID }}
+      GAS_VPB_DEPLOYMENT_ID: ${{ vars.GAS_VPB_DEPLOYMENT_ID || secrets.GAS_VPB_DEPLOYMENT_ID }}
     steps:
       - uses: actions/checkout@v7
 
@@ -61,8 +64,10 @@ jobs:
           DEPLOYMENT_ID="$INPUT_DEPLOYMENT_ID"
           if [[ -z "$SCRIPT_ID" && "$TARGET" == "MBB" ]]; then SCRIPT_ID="$GAS_MBB_SCRIPT_ID"; fi
           if [[ -z "$SCRIPT_ID" && "$TARGET" == "VIB" ]]; then SCRIPT_ID="$GAS_VIB_SCRIPT_ID"; fi
+          if [[ -z "$SCRIPT_ID" && "$TARGET" == "VPB" ]]; then SCRIPT_ID="$GAS_VPB_SCRIPT_ID"; fi
           if [[ -z "$DEPLOYMENT_ID" && "$TARGET" == "MBB" ]]; then DEPLOYMENT_ID="$GAS_MBB_DEPLOYMENT_ID"; fi
           if [[ -z "$DEPLOYMENT_ID" && "$TARGET" == "VIB" ]]; then DEPLOYMENT_ID="$GAS_VIB_DEPLOYMENT_ID"; fi
+          if [[ -z "$DEPLOYMENT_ID" && "$TARGET" == "VPB" ]]; then DEPLOYMENT_ID="$GAS_VPB_DEPLOYMENT_ID"; fi
           if [[ -z "$CLASP_CREDENTIALS_JSON" ]]; then
             echo "::error::Missing Actions secret CLASP_CREDENTIALS_JSON (content of ~/.clasprc.json)."
             exit 1
