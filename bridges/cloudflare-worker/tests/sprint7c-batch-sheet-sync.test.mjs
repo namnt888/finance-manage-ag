@@ -536,7 +536,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   assert.deepEqual(JSON.parse(first.text), {
     success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment",
     cycle_month: "2026-12", count: 1, appended: 1, updated: 0, removed: 0, shifted: 0,
-    total_amount: 495000, idempotency_key: "",
+    placeholders_cleared: 0, total_amount: 495000, idempotency_key: "",
   });
   assert.equal(grid[3][2], "060389191959");
   assert.equal(grid[3][1], 2);

@@ -751,6 +751,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     return Math.max(max, number);
   }, 1);
   var metaStartCol = visibleWidth + 2;
+  if (profile && profile.sheet_name === "Danh sách chuyển tiền") metaStartCol++; // VIB: removed F column (formula), metadata starts at H
   var metaFields = ["cycle_id", "cluster_key", "cycle_month", "card_account_id", "item_id", "row_key"];
   var rowCount = sheet.getMaxRows() - startRow + 1;
   var scanWidth = Math.max(sheet.getLastColumn(), metaStartCol + metaFields.length - 1);
@@ -763,21 +764,49 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var indexCol = sheetFieldColumn(sheetColumns, "index");
   var amountCol = sheetFieldColumn(sheetColumns, "amount");
   if (!bankNumberCol || !noteCol || !amountCol) throw new Error("Batch template lacks bank_number/note/amount columns");
+  // Content columns decide whether a row is a real transfer. Template prefill
+  // (STT/index, BANKID/spacer, mapped bank name) must not count as data:
+  // vpbank.xlsx ships A2:A201 = 1..200 and BANKID 0, so counting them would
+  // append the first real payment at row 202 instead of row 2.
+  var dataColumns = ["bank_number", "receiver_name", "amount", "note"].map(function (field) {
+    return sheetFieldColumn(sheetColumns, field);
+  }).filter(function (column) { return column > 0; });
+  if (!dataColumns.length) throw new Error("BATCH_SHEET_INVALID_PROFILE");
+  var placeholderColumns = Object.create(null);
+  sheetColumns.forEach(function (column, index) {
+    if (column.field === "index" || column.field === "spacer"
+        || column.field === "mapped_bank_name" || column.field === "bank_id") {
+      placeholderColumns[sheetColumnNumber(column, index + 1)] = true;
+    }
+  });
   var rows = [];
+  var placeholderRows = [];
+  var writtenRows = Object.create(null);
   var lastUsedRow = startRow - 1;
   var byKey = Object.create(null);
   var legacyRows = Object.create(null);
   var keyedLegacy = Object.create(null);
   for (var r = 0; r < displayValues.length; r++) {
-    var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
-      || formulas[r].some(function (value) { return value !== ""; });
-    if (occupied) lastUsedRow = startRow + r;
     var metadata = displayValues[r].slice(metaStartCol - 1, metaStartCol - 1 + metaFields.length);
-    var hasData = displayValues[r].slice(0, visibleWidth).some(function (value) { return String(value).trim() !== ""; });
+    var hasData = dataColumns.some(function (column) { return String(displayValues[r][column - 1] || "").trim() !== ""; });
     if (!hasData && metadata.some(function (value) { return String(value) !== ""; })) {
       throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
     }
-    if (!hasData) continue;
+    if (!hasData) {
+      var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
+        || formulas[r].some(function (value) { return value !== ""; });
+      var rowHasFormula = formulas[r].some(function (value) { return value !== ""; });
+      var placeholderOnly = occupied && !rowHasFormula && displayValues[r].every(function (value, columnIndex) {
+        if (String(value) === "") return true;
+        var columnNumber = columnIndex + 1;
+        if (columnNumber >= metaStartCol && columnNumber < metaStartCol + metaFields.length) return false;
+        return placeholderColumns[columnNumber] === true;
+      });
+      if (placeholderOnly) placeholderRows.push(startRow + r);
+      else if (occupied) lastUsedRow = startRow + r;
+      continue;
+    }
+    lastUsedRow = startRow + r;
     var storedKey = String(metadata[5] || "").trim();
     var legacyKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
     var cycleId = String(metadata[0] || "").trim();
@@ -951,11 +980,33 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     sheet.getRange(targetRow, 1, 1, visibleWidth).setValues([visibleRow]);
     var metaRow = [item.cycle_id || "", item.cluster_key || "", item.cycle_month || record.cycle_month || "", item.card_account_id || "", item.item_id || "", key];
     sheet.getRange(targetRow, metaStartCol, 1, metaFields.length).setValues([metaRow]);
+    writtenRows[targetRow] = true;
   });
   if (indexCol) {
     indexRows.forEach(function (rowToIndex) {
       sheet.getRange(rowToIndex, indexCol, 1, 1).setValue(rowToIndex - startRow + 1);
     });
+  }
+  var clearedPlaceholders = 0;
+  if (!record.prune_only && upserts.length && placeholderRows.length) {
+    var clearRows = placeholderRows.filter(function (rowNumber) { return !writtenRows[rowNumber]; });
+    var runStart = 0;
+    var runEnd = 0;
+    var flushRun = function () {
+      if (!runStart) return;
+      sheet.getRange(runStart, 1, runEnd - runStart + 1, visibleWidth).clearContent();
+      clearedPlaceholders += runEnd - runStart + 1;
+      runStart = 0;
+      runEnd = 0;
+    };
+    for (var q = 0; q < clearRows.length; q++) {
+      if (!runStart) { runStart = clearRows[q]; runEnd = clearRows[q]; continue; }
+      if (clearRows[q] === runEnd + 1) { runEnd = clearRows[q]; continue; }
+      flushRun();
+      runStart = clearRows[q];
+      runEnd = clearRows[q];
+    }
+    flushRun();
   }
   sheet.hideColumns(metaStartCol, metaFields.length);
   return ContentService.createTextOutput(JSON.stringify({
@@ -970,6 +1021,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     appended: appended,
     updated: updated,
     shifted: shifted,
+    placeholders_cleared: clearedPlaceholders,
     idempotency_key: record.idempotency_key || "",
     total_amount: totalAmount
   })).setMimeType(ContentService.MimeType.JSON);
