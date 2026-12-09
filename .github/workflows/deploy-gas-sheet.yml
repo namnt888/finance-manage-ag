@@ -104,7 +104,9 @@ jobs:
             const fs = require("fs");
             fs.writeFileSync(".clasp.json", JSON.stringify({ scriptId: process.env.SCRIPT_ID, rootDir: "." }, null, 2));
           '
-          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project . pull --force || true
+          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project . pull --force 2>&1 || true
+          echo "=== LS ==="
+          ls -la
           echo "=== REMOTE FILES ==="
           find . -type f -not -name ".clasp.json" -not -name "appsscript.json" | sort
           echo "=== DEFINITIONS ==="
