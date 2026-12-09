@@ -81,6 +81,24 @@ BUILTIN_SCHEMAS = {
             {"col": "F", "field": "mapped_bank_name", "type": "string", "style": "37"},
         ],
     },
+    "VPB": {
+        "bank_type": "VPB",
+        "template_file": os.path.join(REPO_ROOT, "batches", "templates", "vpbank.xlsx"),
+        "target_sheet_xml": "xl/worksheets/sheet1.xml",
+        "header_row": 1,
+        "start_row": 2,
+        "bank_name_field": "vpb_name",
+        "row_spans": "1:7",
+        "columns": [
+            {"col": "A", "field": "index", "type": "number", "style": "2"},
+            {"col": "B", "field": "bank_number", "type": "string", "style": "3"},
+            {"col": "C", "field": "receiver_name", "type": "string", "style": "4"},
+            {"col": "D", "field": "amount", "type": "number", "style": "5"},
+            {"col": "E", "field": "mapped_bank_name", "type": "string", "style": "4"},
+            {"col": "F", "field": "bank_id", "type": "number", "style": "2"},
+            {"col": "G", "field": "note", "type": "string", "style": "4"},
+        ],
+    },
 }
 
 
@@ -102,6 +120,15 @@ def split_col_row(cell_ref):
     return col, row
 
 
+def col_num_to_letter(n):
+    """Convert 1-based column index to Excel column letters (1 -> A, 27 -> AA)."""
+    result = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        result = chr(ord("A") + rem) + result
+    return result
+
+
 def read_shared_strings(zf):
     if "xl/sharedStrings.xml" not in zf.namelist():
         return []
@@ -116,13 +143,15 @@ def read_shared_strings(zf):
 
 def classify_header_field(header_text):
     h = header_text.lower()
-    if "stt" in h or "ord." in h or h.strip() == "no" or "số thứ tự" in h:
+    if h.strip() in ("#", "stt", "no") or h.strip() == "ord." or "số thứ tự" in h:
         return ("index", "number")
     if "số tài khoản" in h or "account no" in h or "stk" in h or "tài khoản nhận" in h:
         return ("bank_number", "string")
-    if "người nhận" in h or "thụ hưởng" in h or "beneficiary" in h or "tên tài khoản" in h:
+    if "người nhận" in h or "thụ hưởng" in h or "beneficiary" in h or "tên tài khoản" in h or "account name" in h:
         if "ngân hàng" not in h and "bank" not in h:
             return ("receiver_name", "string")
+    if "bank id" in h or "bankid" in h or "bank_code" in h:
+        return ("bank_id", "number")
     if "ngân hàng" in h or "bank" in h or "chi nhánh" in h:
         return ("mapped_bank_name", "string")
     if "số tiền" in h or "amount" in h:
@@ -132,10 +161,81 @@ def classify_header_field(header_text):
     return ("unknown", "string")
 
 
+def inspect_xls(xls_path):
+    """Auto-discover structure of a legacy .xls template using xlrd."""
+    import xlrd
+    wb = xlrd.open_workbook(xls_path)
+    sheet = wb.sheet_by_index(0)
+    rows_summary = []
+    for r_idx in range(sheet.nrows):
+        row_data = {}
+        for c_idx in range(sheet.ncols):
+            col_letter = col_num_to_letter(c_idx + 1)  # xlrd columns are 0-indexed, convert to 1-based
+            val = sheet.cell_value(r_idx, c_idx)
+            if val and str(val).strip():
+                row_data[col_letter] = str(val)
+        if row_data:
+            rows_summary.append({"row": r_idx + 1, "cells": row_data, "styles": {}})
+
+    # Detect header row (look for typical fields)
+    header_row_info = None
+    for r_info in rows_summary[:15]:
+        joined = " | ".join(str(v) for v in r_info["cells"].values()).lower()
+        if ("stt" in joined or "số tài khoản" in joined or "#" in joined) and ("số tiền" in joined or "amount" in joined or "tiền" in joined):
+            header_row_info = r_info
+            break
+    if not header_row_info and rows_summary:
+        header_row_info = rows_summary[0]
+
+    if header_row_info:
+        h_row = header_row_info["row"]
+        start_row = h_row + 1
+        sample_row = next((r for r in rows_summary if r["row"] == start_row), header_row_info)
+        cols_config = []
+        for col_letter, h_text in sorted(header_row_info["cells"].items()):
+            field_name, field_type = classify_header_field(str(h_text))
+            style_id = sample_row["styles"].get(col_letter) or header_row_info["styles"].get(col_letter) or "0"
+            cols_config.append({
+                "col": col_letter,
+                "field": field_name,
+                "type": field_type,
+                "style": style_id,
+                "header": h_text,
+            })
+
+        return {
+            "file": xls_path,
+            "sheet_names": [s.name for s in wb.sheets()],
+            "sheets": {
+                "xl/worksheets/sheet1.xml": {
+                    "non_empty_rows": len(rows_summary),
+                    "preview_rows": rows_summary[:10],
+                }
+            },
+            "detected_schema": {
+                "sheet_name": wb.sheet_by_index(0).name,
+                "header_row": h_row,
+                "start_row": start_row,
+                "columns": cols_config,
+            },
+        }
+
+    return {
+        "file": xls_path,
+        "sheet_names": [s.name for s in wb.sheets()],
+        "sheets": {},
+        "detected_schema": None,
+    }
+
+
 def inspect_xlsx(xlsx_path):
-    """Auto-discover structure of any bank .xlsx template."""
+    """Auto-discover structure of any bank .xlsx or .xls template."""
     if not os.path.exists(xlsx_path):
         raise FileNotFoundError(f"File not found: {xlsx_path}")
+
+    # Handle legacy .xls format via xlrd
+    if xlsx_path.lower().endswith(".xls"):
+        return inspect_xls(xlsx_path)
 
     with zipfile.ZipFile(xlsx_path, "r") as zf:
         strings = read_shared_strings(zf)

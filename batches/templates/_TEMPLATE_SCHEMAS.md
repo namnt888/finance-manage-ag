@@ -145,25 +145,55 @@ columns:
 
 ---
 
-## 2b. VPB (`batches/templates/vpbank.xlsx`) — ⏳ chờ template
-
-Chưa có file `.xlsx` (folder `batches/templates/vpbank/` hiện chỉ có README intake).
-Đặt file gốc phẳng như `mbb.xlsx` / `vib.xlsx`: `batches/templates/vpbank.xlsx`.
-Không tự đoán cấu trúc: mọi giá trị dưới đây phải lấy từ
-`python3 scripts/batch_xlsx.py inspect batches/templates/vpbank.xlsx`, không sao chép từ VIB.
+## 2b. VPB (`batches/templates/vpbank.xlsx`)
 
 ```yaml
 bank_type: VPB
 template_file: batches/templates/vpbank.xlsx
-target_sheet_xml: xl/worksheets/sheet1.xml            # TODO xác nhận
-sheet_name: TODO
-header_row: TODO
-start_row: TODO
-clear_existing_data_rows: true # số dòng sample: TODO
-bank_name_field: vpb_name      # TODO xác nhận dropdown/sheet lookup
-bank_lookup_sheet: TODO
-bank_lookup_col: TODO
-columns: TODO   # col -> field/type/style_id/header, lấy nguyên từ inspect
+target_sheet_xml: xl/worksheets/sheet1.xml
+sheet_name: Batch
+header_row: 1
+start_row: 2
+clear_existing_data_rows: true # 200 dòng mẫu số sẵn từ sheet gốc, được xóa khi export
+bank_name_field: vpb_name
+bank_lookup_sheet: xl/worksheets/sheet2.xml
+bank_lookup_col: D
+columns:
+  A:
+    field: index
+    type: number
+    style_id: "2"
+    header: "#"
+  B:
+    field: bank_number
+    type: string
+    style_id: "3"
+    header: "Số Tài Khoản"
+  C:
+    field: receiver_name
+    type: string
+    style_id: "4"
+    header: "Tên Tài Khoản"
+  D:
+    field: amount
+    type: number
+    style_id: "5"
+    header: "Số Tiền"
+  E:
+    field: mapped_bank_name
+    type: string
+    style_id: "4"
+    header: "Ngân Hàng Hưởng"
+  F:
+    field: bank_id
+    type: number
+    style_id: "2"
+    header: "BANKID"
+  G:
+    field: note
+    type: string
+    style_id: "4"
+    header: "Nội Dung"
 ```
 
 Checklist intake + khác biệt dự kiến so với VIB: [`vpbank/README.md`](vpbank/README.md).
