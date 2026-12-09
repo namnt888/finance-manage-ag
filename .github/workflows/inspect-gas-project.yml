@@ -1,0 +1,65 @@
+name: "Inspect Apps Script project files"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which project to inspect"
+        required: true
+        type: choice
+        default: MBB
+        options:
+          - MBB
+          - VIB
+          - VPB
+      script_id:
+        description: "Optional script ID override"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ inputs.target }}
+      INPUT_SCRIPT_ID: ${{ inputs.script_id }}
+      CLASP_CREDENTIALS_JSON: ${{ secrets.CLASP_CREDENTIALS_JSON }}
+      GAS_MBB_SCRIPT_ID: ${{ vars.GAS_MBB_SCRIPT_ID || secrets.GAS_MBB_SCRIPT_ID }}
+      GAS_VIB_SCRIPT_ID: ${{ vars.GAS_VIB_SCRIPT_ID || secrets.GAS_VIB_SCRIPT_ID }}
+      GAS_VPB_SCRIPT_ID: ${{ vars.GAS_VPB_SCRIPT_ID || secrets.GAS_VPB_SCRIPT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - name: Pull and list remote files
+        shell: bash
+        run: |
+          set -euo pipefail
+          SCRIPT_ID="$INPUT_SCRIPT_ID"
+          if [[ -z "$SCRIPT_ID" && "$TARGET" == "MBB" ]]; then SCRIPT_ID="$GAS_MBB_SCRIPT_ID"; fi
+          if [[ -z "$SCRIPT_ID" && "$TARGET" == "VIB" ]]; then SCRIPT_ID="$GAS_VIB_SCRIPT_ID"; fi
+          if [[ -z "$SCRIPT_ID" && "$TARGET" == "VPB" ]]; then SCRIPT_ID="$GAS_VPB_SCRIPT_ID"; fi
+          if [[ -z "$SCRIPT_ID" ]]; then echo "::error::Missing script id"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/inspect"
+          cd "$RUNNER_TEMP/inspect"
+          printf '%s' "$CLASP_CREDENTIALS_JSON" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync(".clasp.json", JSON.stringify({ scriptId: process.env.SCRIPT_ID, rootDir: "." }, null, 2));
+          '
+          npx --yes @google/clasp@3.4.1 --auth "$HOME/.clasprc.json" --project . pull --force || true
+          echo "=== FILES ==="
+          find . -type f -not -name ".clasp.json" -not -name "*.json" | sort
+          echo "=== DEFINITIONS ==="
+          for f in $(find . -type f \( -name "*.gs" -o -name "*.js" \) | sort); do
+            echo "--- $f: $(grep -c 'function handleBankTemplateBatchSync' "$f" || true) handleBankTemplateBatchSync, $(grep -c 'function doPost' "$f" || true) doPost, version35=$(grep -c 'version: 35' "$f" || true)"
+          done
+      - name: Cleanup
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
