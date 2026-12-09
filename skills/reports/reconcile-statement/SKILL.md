@@ -32,6 +32,14 @@ triggers:
   4. `amount<=0`, `status<>'posted'`, và đếm cặp `Internal Transfer` khớp số dòng chuyển hũ trong sao kê.
 - Backup trước khi xoá: `reconcile/backups/*.json` **không được track git** (`git rm --cached` nếu lỡ commit) vì chứa số tiền + nội dung giao dịch.
 
+## 0d. Rebuild làm mất chủ nợ (person/cycle) — cách khôi phục
+- Rebuild insert lại txn **không kèm `person_id` / `debt_cycle_tag`** → row thành vô chủ, sheet công nợ (lọc theo person) mất dòng dù DB vẫn đủ tiền. Dấu hiệu: `SELECT COUNT(*) FROM transactions WHERE occurred_at>='<start>' AND account_id=<acct> AND person_id IS NULL`.
+- Nguồn khôi phục duy nhất là `transaction_audit_log`: `SELECT before_json FROM transaction_audit_log WHERE created_at>='<ngày rebuild>' AND operation='delete'` → lọc `before_json` có `person_id`.
+- Ghép row cũ ↔ row thay thế bằng `type + amount + ngày ±1`; khi có nhiều ứng viên (vd 2 dòng cùng số tiền trong 1 ngày) **ưu tiên note sao kê chứa tên người** ("Tuan ck nam") chứ không lấy dòng đầu.
+- Gán lại bằng MCP `update_finance_transaction` với `updates[]` (tối đa 50/lần; mỗi item `{txn_id, changes:{person_name, debt_cycle_tag, category_name, is_sync_sheet}, override_lock:true}`) — `neon_cli.py update-txn` **không có** `--person`. Preview trước (`confirm` bỏ trống) rồi mới confirm.
+- Update này tự queue sync sheet cho **từng cycle bị đổi** (`sheet_syncs[].status = queued`), nên **không** gọi `sync-sheet` thêm lần nữa.
+- Sau khi xong, kiểm tra `neon_cli.py debts` theo person: `net_debt` từng cycle phải về ~0 (hoặc đúng số còn nợ), `txn_count` tăng tương ứng số dòng đã gán.
+
 ## 1. Reconciliation Steps
 1. **Query Recorded Transactions for Card & Cycle:**
    - Prefer MCP: `get_finance_transactions(account_name, cycle_tag, from_date?, to_date?, limit=20)` with `limit <= 50`.
