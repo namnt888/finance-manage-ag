@@ -385,11 +385,10 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   let cycleClause = "";
   if (cycleFilter) {
     params.push(cycleFilter);
-    cycleClause = ` AND c.id = $${params.length}`;
-  }
-  const pruneCardId = String(options.prune_card_account_id || "").trim();
+    const pruneCardId = String(options.prune_card_account_id || "").trim();
   const pruneOnly = Boolean(pruneCardId);
-  if (pruneOnly && (!cycleFilter || String(options.bank || "").toUpperCase() !== "MBB")) {
+  const allowedPruneBanks = ["MBB", "VIB", "VPB"];
+  if (pruneOnly && (!cycleFilter || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
     return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };
   }
   let pruneCardClause = "";
@@ -585,7 +584,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   }));
   if (pruneOnly) {
     if (mappedRows.length !== 1) return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
-    if (String(mappedRows[0].export_bank || "").toUpperCase() !== "MBB") return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
+    const allowedBanks = ["MBB", "VIB", "VPB"];
+    if (!allowedBanks.includes(String(options.bank || "").toUpperCase())) return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
     if (records.length) return { status: "error", error: "BATCH_PRUNE_ITEM_ELIGIBLE", filtered_rows: filteredRows };
     if (options.reviewed_filtered_rows && stableStringify(options.reviewed_filtered_rows) !== stableStringify(filteredRows)) {
       return { status: "error", error: "BATCH_PRUNE_STALE_DB" };

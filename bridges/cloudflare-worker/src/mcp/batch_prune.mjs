@@ -62,20 +62,31 @@ function sameScope(left, right) {
     && left.card_account_id === right.card_account_id;
 }
 
-export function createBatchPruneHandler({ syncBatchSheet, config }) {
+export function createBatchPruneHandler({ syncBatchSheet, config, queryPrimary }) {
   return async function pruneAutopaySheetRows(env, args = {}, { signal } = {}) {
     const cycleMonth = normalizeCycleMonth(args.cycle_month);
     const cycleId = String(args.cycle_id || "").trim().toLowerCase();
     const cardId = String(args.card_account_id || "").trim().toLowerCase();
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cycleMonth) || !UUID.test(cycleId) || !UUID.test(cardId)) {
-      throw new BridgeError("VALIDATION_ERROR", "cycle_month, cycle_id and card_account_id are required for an exact MBB row");
+      throw new BridgeError("VALIDATION_ERROR", "cycle_month, cycle_id and card_account_id are required");
     }
     const secret = String(config.batchPruneSigningKey?.(env) || "").trim();
     if (!secret || typeof syncBatchSheet !== "function") {
       throw new BridgeError("VALIDATION_ERROR", "Batch Sheet review is not configured");
     }
+    // Determine bank: prefer DB export_bank, fall back to args.export_bank, then MBB
+    let bankFromDb = "MBB";
+    try {
+      const cardRows = await queryPrimary(env,
+        "SELECT export_bank FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1",
+        [cycleId]);
+      bankFromDb = cardRows?.[0]?.export_bank || "MBB";
+    } catch { /* keep default MBB */ }
+    const explicitBank = String(args.export_bank || "").trim().toUpperCase();
+    const allowedBanks = ["MBB", "VIB", "VPB"];
+    bankFromDb = explicitBank && allowedBanks.includes(explicitBank) ? explicitBank : bankFromDb;
     const scope = normalizeScope(cycleMonth, cycleId, cardId);
-    const options = { bank: "MBB", cycle_id: cycleId, prune_card_account_id: cardId, signal };
+    const options = { bank: bankFromDb, cycle_id: cycleId, prune_card_account_id: cardId, signal };
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;

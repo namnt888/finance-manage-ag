@@ -14,7 +14,7 @@ import { createBatchPruneHandler } from "../../mcp/batch_prune.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
 export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer, syncBatchSheet }) {
-  const pruneAutopaySheetRows = createBatchPruneHandler({ syncBatchSheet, config });
+  const pruneAutopaySheetRows = createBatchPruneHandler({ syncBatchSheet, config, queryPrimary });
   const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
     name === "ping"
     || name === "get_finance_health"
