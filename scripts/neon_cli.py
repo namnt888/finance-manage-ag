@@ -72,6 +72,48 @@ def run_bridge_sql(query, params=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def run_direct_sql(query, params=None):
+    """Execute SQL directly against Turso via libsql client (bypasses Worker Bridge).
+    Uses the same translatePgToSqlite logic as the bridge for compatibility.
+    """
+    turso_url = load_env_var("TURSO_DATABASE_URL", "")
+    turso_token = load_env_var("TURSO_AUTH_TOKEN", "")
+    if not turso_url or not turso_token:
+        raise RuntimeError("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN required in .env.local for --direct mode")
+    
+    # Path to the Node.js script that uses @libsql/client with translation
+    script_path = os.path.join(os.path.dirname(__file__), "..", "bridges", "cloudflare-worker", "scripts", "turso_sql.mjs")
+    
+    input_data = json.dumps({"query": query, "params": params or []}).encode("utf-8")
+    env = os.environ.copy()
+    env["TURSO_DATABASE_URL"] = turso_url
+    env["TURSO_AUTH_TOKEN"] = turso_token
+    
+    try:
+        result = subprocess.run(
+            ["node", script_path],
+            input=input_data,
+            capture_output=True,
+            timeout=30,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Direct Turso query timed out after 30s")
+    except FileNotFoundError:
+        raise RuntimeError("Node.js not found; install Node.js to use --direct mode")
+    
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace") if result.stderr else ""
+        raise RuntimeError(f"Direct Turso query failed (exit {result.returncode}): {stderr}")
+    
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    try:
+        data = json.loads(stdout)
+        return {"rows": data.get("rows", [])}
+    except json.JSONDecodeError:
+        raise RuntimeError(f"Direct Turso returned invalid JSON: {stdout[:500]}")
+
+
 def _bridge_auth():
     bridge_url = load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
     tok = load_env_var("BRIDGE_API_TOKEN", "")
@@ -190,7 +232,10 @@ def run_turso_sql(query, params=None):
     return json.loads(result.stdout)
 
 
-def run_sql(query, params=None):
+def run_sql(query, params=None, direct=False):
+    """Execute SQL query. If direct=True, bypass bridge and query Turso directly."""
+    if direct:
+        return run_direct_sql(query, params)
     backend = (load_env_var("DB_BACKEND", "turso") or "turso").lower()
     if backend in {"turso", "libsql"}:
         return run_turso_sql(query, params)
@@ -779,7 +824,7 @@ def sync_person_sheet(person_query, cycle_tag=None):
     }
 
 
-def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None):
+def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None, use_direct=False):
     """Build a ready-to-paste Markdown Balance Receipt Card for chat responses after submitting a transaction."""
     req_acct = txn_result.get("requested_account")
     exec_acct = txn_result.get("executed_account")
@@ -791,9 +836,9 @@ def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None
                    v.effective_credit_limit, a.image_url
             FROM public.v_account_available_balance v
             JOIN public.accounts a ON a.id = v.account_id
-            WHERE v.account_name = ANY($1::text[])
+            WHERE v.account_name IN (SELECT unnest(?))
             ORDER BY v.account_name
-        """, [names]).get("rows", [])
+        """, [names], direct=use_direct).get("rows", [])
 
     debt_row = None
     cycle_tag = txn_result.get("debt_cycle_tag") or txn_result.get("persisted_cycle_tag")
@@ -801,10 +846,10 @@ def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None
         d_rows = run_sql("""
             SELECT person_name, debt_cycle_tag, total_final_price, total_repaid, net_debt, txn_count
             FROM public.v_person_cycle_debt
-            WHERE (LOWER(person_name) = LOWER(TRIM($1)) OR LOWER(COALESCE(person_label,'')) = LOWER(TRIM($1)))
+            WHERE LOWER(person_name) = LOWER(TRIM(?))
               AND debt_cycle_tag = $2
             LIMIT 1
-        """, [person_name, cycle_tag]).get("rows", [])
+        """, [person_name, cycle_tag], direct=use_direct).get("rows", [])
         if d_rows:
             debt_row = d_rows[0]
 
@@ -836,7 +881,7 @@ def cmd_sql(args):
     if not q:
         raise SystemExit("Usage: neon_cli.py sql <SQL_QUERY> (or --query <SQL_QUERY>)")
     params = json.loads(args.params) if args.params else []
-    res = run_sql(q, params)
+    res = run_sql(q, params, direct=getattr(args, "direct", False))
     print(json.dumps(res.get("rows", []), ensure_ascii=False, indent=2))
 
 
@@ -1308,6 +1353,8 @@ def cmd_confirm_refund(args):
 
 def cmd_submit_txn(args):
     occurred = args.occurred_at or datetime.now(timezone.utc).isoformat()
+    use_direct = getattr(args, "direct", False)
+    
     payload = {
         "amount": args.amount,
         "type": args.type,
@@ -1341,7 +1388,11 @@ def cmd_submit_txn(args):
     except Exception as e:
         sys.stderr.write(f"[warn] Snapshot refresh skipped: {e}\n")
 
-    chat_card = build_chat_balance_card(txn_result, args.person, sheet_sync_result)
+    # Skip chat card in direct mode: Turso libsql doesn't handle PostgreSQL ANY($1::text[])
+    if not use_direct:
+        chat_card = build_chat_balance_card(txn_result, args.person, sheet_sync_result, use_direct=use_direct)
+    else:
+        chat_card = f"*✅ Direct mode: transaction submitted*"
 
     print(json.dumps({
         "transaction": txn_result,
@@ -1569,6 +1620,7 @@ def main():
     p_sql.add_argument("query", nargs="?", default=None, help="SQL query string")
     p_sql.add_argument("--query", dest="query_opt", default=None, help="SQL query string (flag alias)")
     p_sql.add_argument("--params", help="JSON array of parameters", default=None)
+    p_sql.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
     p_sql.set_defaults(func=cmd_sql)
 
     p_ctx = sub.add_parser("context", help="One-shot preflight context: active accounts, people, categories, shops & conventions")
@@ -1654,6 +1706,7 @@ def main():
     p_sub.add_argument("--dry-run", action="store_true", help="Preview only (confirm=false), do not write to DB")
     p_sub.add_argument("--allow-duplicate", action="store_true", help="Explicitly allow duplicate transaction inside 10-min window")
     p_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
+    p_sub.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql (use when bridge returns 500)")
     p_sub.set_defaults(func=cmd_submit_txn)
 
     p_upd = sub.add_parser("update-txn", help="Update an existing transaction (type, subtype, target_account, occurred_at, amount, notes, category, is_sync_sheet)")
@@ -1667,7 +1720,8 @@ def main():
     p_upd.add_argument("--shop", default=None)
     p_upd.add_argument("--category", default=None)
     p_upd.add_argument("--is-sync-sheet", choices=["true", "false"], default=None)
-    p_upd.add_argument("--no-sync-sheet", action="store_true")
+    p_upd.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
+    p_upd.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
     p_upd.add_argument("--no-snapshot", action="store_true")
     p_upd.set_defaults(func=cmd_update_txn)
 
@@ -1676,6 +1730,8 @@ def main():
     p_del.add_argument("--reason", default=None, help="Optional deletion reason")
     p_del.add_argument("--dry-run", action="store_true", help="Preview only (confirm=false)")
     p_del.add_argument("--override-lock", action="store_true", help="Override reconciliation lock after review")
+    p_del.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
+    p_del.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
     p_del.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
     p_del.set_defaults(func=cmd_delete_txn)
 

@@ -103,7 +103,7 @@ giảm dần để dồn dòng bên dưới lên.
 bank_type: VIB
 template_file: batches/templates/vib.xlsx
 target_sheet_xml: xl/worksheets/sheet1.xml
-sheet_name: Chuyển tiền nhanh 247
+sheet_name: Danh sách chuyển tiền  # tab thật trong Google Sheet; tên trong template .xlsx có thể khác
 header_row: 4
 start_row: 5
 clear_existing_data_rows: true # Xóa 10 dòng sample Nguyễn Văn A..J (dòng 5..14) trong file gốc
