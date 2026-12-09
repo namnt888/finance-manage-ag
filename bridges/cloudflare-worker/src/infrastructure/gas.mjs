@@ -316,7 +316,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       if (receive && ([bankCode, shortName, ...aliases].filter(Boolean).includes(receive))) return true;
       return Boolean(shortName && card && (card === shortName || card.startsWith(`${shortName} `) || card.includes(` ${shortName} `)));
     });
-    if (!match) return { bank_code: receive || "", display_name: receive || "" };
+    if (!match) return { bank_code: receive || "", display_name: receive || "", bank_id: null };
     return {
       bank_code: match.bank_code || receive || "",
       display_name: match.display_name
@@ -324,6 +324,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         || match.short_name
         || match.bank_code
         || receive,
+      bank_id: match.bank_id ?? null,
     };
   }
 
@@ -490,7 +491,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   const mappingRows = bankTag
     ? await queryPrimary(env, `
         SELECT bm.bank_code, bm.short_name, bm.mbb_name, bm.vib_name, bm.aliases,
-               export_map.display_name
+               export_map.display_name, export_map.bank_id
         FROM public.bank_mappings bm
         LEFT JOIN public.batch_export_bank_mappings export_map
           ON export_map.export_bank_type = $1 AND export_map.bank_code = bm.bank_code
@@ -526,13 +527,17 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       account_number: r.account_number || "",
       bank_name: resolvedMapping.bank_code || r.bank_code || r.bank_receive || "",
       mapped_bank_name: resolvedMapping.display_name || r.mapped_bank_name || r.bank_receive || "",
+      bank_id: resolvedMapping.bank_id ?? "",
       amount: Math.round(Number(r.amount || 0)),
       memo: formatBatchNote(exportProfile?.note_template, {
         bank_type: bankTag,
         bank_label: bankTag ? `${bankTag[0]}${bankTag.slice(1).toLowerCase()}` : "",
         cycle_month: month,
         month_label: batchMonthLabel(month),
+        month_short: batchMonthShort(month),
         phase: batchPhase(r.payment_due_day),
+        due_day: batchDueDay(r.payment_due_day),
+        due_label: batchDueLabel(r.payment_due_day, month),
         card_name: r.card_name || "",
       }),
       status: sheetStatus,
@@ -742,5 +747,25 @@ function batchMonthLabel(cycleMonth) {
   if (!match) return "";
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   return `${months[Number(match[2]) - 1] || ""}${match[1]}`;
+}
+
+function batchMonthShort(cycleMonth) {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(cycleMonth || ""));
+  if (!match) return "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[Number(match[2]) - 1] || ""}${match[1].slice(-2)}`;
+}
+
+function batchDueDay(paymentDueDay) {
+  const dueDay = Number(paymentDueDay);
+  if (!Number.isInteger(dueDay) || dueDay <= 0) return "";
+  return String(dueDay);
+}
+
+function batchDueLabel(paymentDueDay, cycleMonth) {
+  const day = batchDueDay(paymentDueDay);
+  const month = batchMonthShort(cycleMonth);
+  if (day && month) return `${day} ${month}`;
+  return batchPhase(paymentDueDay) || month || "";
 }
 

@@ -755,7 +755,9 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var metaFields = ["cycle_id", "cluster_key", "cycle_month", "card_account_id", "item_id", "row_key"];
   var rowCount = sheet.getMaxRows() - startRow + 1;
   var scanWidth = Math.max(sheet.getLastColumn(), metaStartCol + metaFields.length - 1);
-  if (scanWidth > sheet.getMaxColumns()) throw new Error("BATCH_SHEET_INVALID_PROFILE");
+  if (scanWidth > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), scanWidth - sheet.getMaxColumns());
+  }
   var scanRange = sheet.getRange(startRow, 1, rowCount, scanWidth);
   var displayValues = scanRange.getDisplayValues();
   var formulas = scanRange.getFormulas();
@@ -939,11 +941,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
   if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
   var shifted = 0;
-  removeRows.forEach(function (rowNumber) {
-    sheet.deleteRow(rowNumber);
-    shifted += Math.max(0, lastUsedRow - rowNumber);
-    lastUsedRow--;
-  });
+  // Prune-only on template-profile sheets (VPB/VIB/MBB batch): clear content but
+  // keep prefilled placeholder rows so a later append doesn't slide past them.
+  // For normal sync (non-prune) we still delete rows to keep the sheet compact.
+  var preserveTemplateRows = record.prune_only === true && !!profile && !!profile.sheet_name;
+  if (!preserveTemplateRows) {
+    removeRows.forEach(function (rowNumber) {
+      sheet.deleteRow(rowNumber);
+      shifted += Math.max(0, lastUsedRow - rowNumber);
+      lastUsedRow--;
+    });
+  }
 
   var totalAmount = 0;
   var appended = 0;
@@ -969,6 +977,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       receiver_name: item.receiver_name || "",
       bank_number: item.account_number ? String(item.account_number) : "",
       mapped_bank_name: item.mapped_bank_name || "",
+      bank_id: item.bank_id === 0 ? 0 : (item.bank_id || ""),
       amount: amount,
       note: item.memo || ""
     };
@@ -985,6 +994,20 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   if (indexCol) {
     indexRows.forEach(function (rowToIndex) {
       sheet.getRange(rowToIndex, indexCol, 1, 1).setValue(rowToIndex - startRow + 1);
+    });
+  }
+  // For bank sheets that pre-fill spacer/bank_id columns (e.g. VPB template rows
+  // 2-201 ship with BANKID=0), do not delete the whole row on prune: keep the
+  // placeholder/spacer cell so the next append lands at the same row instead of
+  // sliding past prefilled rows. Clear real transfer fields + metadata only.
+  if (record.prune_only && removeRows.length) {
+    var pruneClearCols = sheetColumns.map(function (column, index) {
+      return { n: sheetColumnNumber(column, index + 1), field: column.field };
+    }).filter(function (c) { return c.field !== "index" && c.field !== "spacer" && c.field !== "bank_id" && !placeholderColumns[c.n]; })
+      .map(function (c) { return c.n; });
+    removeRows.slice().sort(function (a,b){return a-b;}).forEach(function (rowNumber) {
+      pruneClearCols.forEach(function (colN) { sheet.getRange(rowNumber, colN, 1, 1).clearContent(); });
+      sheet.getRange(rowNumber, metaStartCol, 1, metaFields.length).clearContent();
     });
   }
   var clearedPlaceholders = 0;
