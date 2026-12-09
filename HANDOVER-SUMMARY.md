@@ -1,6 +1,6 @@
 # Summary — VIB/VPB batch prune + VPB BANKID
 
-Branch: `fix/gas-batch-placeholder-rows` → PR into `main`.
+PR #107 `fix/gas-batch-placeholder-rows` merged into `main` at `0da766cac0b8231a4765a9134e6c4f3d7c91ae3a`.
 Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 
 ## Root causes fixed
@@ -21,14 +21,12 @@ Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 
 ## Verification
 - 54/54 batch/architecture tests pass, including VIB/VPB prune-preview coverage; `mcp-write-fastpath` 14/14 (68 total).
-- GitHub Actions run `48336604931` failed at dependency install before tests because a tracked absolute `node_modules` symlink caused `ENOTDIR`; the symlink is now untracked, and CI rerun is pending.
-- 2026-12-09 MCP `tools/list` smoke returned HTTP 401; no retry or production operation. Resolve bridge authentication before MCP operations.
+- CI rerun `48338442273` passed after removing the tracked absolute `node_modules` symlink; local link remains ignored.
+- Worker run `48338652591` passed tests and deployed build `0da766c`, but production smoke failed on a `tools/call` JSON-RPC error (HTTP 200). MBB GAS v35 run `48338652196` succeeded.
+- VIB GAS run `48338805051` failed before upload because `GAS_VIB_SCRIPT_ID`/`GAS_VIB_DEPLOYMENT_ID` are unset. MCP `tools/list` returned HTTP 401. No VIB prune/re-sync or Shinhan reconciliation was performed.
 - Full local suite: only libSQL backup/preview files fail, identically on `origin/main` (Node 26 + iCloud path spaces). CI Node 22 expected green.
 
-## Next (manual, after deploy)
-1. Apply migration 21 to Turso.
-2. Deploy GAS v35 for VIB, VPB, MBB.
-3. Deploy Worker.
-4. Prune VIB rows 5-6 (`prune_autopay_sheet_rows`, optional `export_bank: "VIB"`).
-5. Re-sync VPB (BANKID=73, note `10 Dec26 Shinhan Supreme by Vpb`).
-6. Reconcile Shinhan.
+## Next
+1. Diagnose the Worker production smoke JSON-RPC error and configure missing VIB GAS deployment variables.
+2. Restore authenticated MCP access, then preview/confirm the exact VIB rows 5–6 prune once.
+3. Verify the Sheet, re-sync VPB if needed, and reconcile Shinhan from Live DB.
