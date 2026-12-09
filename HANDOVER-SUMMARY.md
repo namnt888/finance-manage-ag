@@ -12,7 +12,7 @@ Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 | File | Change |
 |---|---|
 | `scripts/sheet-sync/Code.js` | preserve rows only when prefilled placeholder rows exist; gate clear-in-place; VIB/MBB delete + reindex |
-| `src/infrastructure/gas.mjs` | prune banks MBB/VIB/VPB; resolve card `export_bank` when omitted; `bank_id` fallback query |
+| `src/infrastructure/gas.mjs` | prune banks MBB/VIB/VPB; validate receipts against the selected profile tab; resolve card `export_bank` when omitted; `bank_id` fallback query |
 | `src/mcp/batch_prune.mjs` | optional explicit `export_bank`; no SQL in MCP layer |
 | `src/http/routes/mcp.mjs` | prune handler wiring unchanged (no queryPrimary) |
 | `database/d1/01_schema.sql`, `database/schema/01_tables.sql` | add `batch_export_bank_mappings.bank_id` |
@@ -20,7 +20,8 @@ Full detail: `HANDOVER-BATCH-PRUNE-VPB.md`.
 | `tests/sprint10-batch-sheet-safety.test.mjs` | mock `clearContent()` |
 
 ## Verification
-- 53/53 targeted tests pass; `mcp-write-fastpath` 14/14.
+- 54/54 batch/architecture tests pass, including VIB/VPB prune-preview coverage; `mcp-write-fastpath` 14/14 (68 total).
+- 2026-12-09 MCP `tools/list` smoke returned HTTP 401; no retry or production operation. Resolve bridge authentication before MCP operations.
 - Full local suite: only libSQL backup/preview files fail, identically on `origin/main` (Node 26 + iCloud path spaces). CI Node 22 expected green.
 
 ## Next (manual, after deploy)

@@ -18,6 +18,7 @@ Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-a
   - clear-in-place block gated by `preserveTemplateRows` (before, it ran after deleteRow and wiped the shifted row).
 - `bridges/cloudflare-worker/src/infrastructure/gas.mjs`
   - prune scope accepts `MBB|VIB|VPB` (two checks, `options.bank`).
+  - prune receipts are validated against the selected profile tab; the prior MBB-only tab check blocked VIB/VPB.
   - when prune has no `options.bank`, resolve the card's `export_bank` from `card_autopay_cycles` before GAS config selection.
   - `bank_id` select has a fallback query (`NULL AS bank_id`) for databases that predate migration 21.
   - note helpers + VPB `bank_id` payload (committed earlier in `8582ab1`).
@@ -33,8 +34,9 @@ Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-a
   - GAS sheet mock implements `clearContent()` (v35 prune path).
 
 ## Verification
-- `node --test tests/architecture.test.mjs tests/sprint10-batch-sheet-safety.test.mjs tests/sprint10b-batch-placeholder-rows.test.mjs tests/sprint7c-batch-sheet-sync.test.mjs` → **53/53 pass**.
+- `node --test tests/architecture.test.mjs tests/sprint10-batch-sheet-safety.test.mjs tests/sprint10b-batch-placeholder-rows.test.mjs tests/sprint7c-batch-sheet-sync.test.mjs` → **54/54 pass** (includes VIB/VPB prune-preview coverage).
 - `node --test tests/mcp-write-fastpath.test.mjs` → **14/14 pass**.
+- 2026-12-09 MCP `tools/list` smoke returned HTTP 401; no retry and no production operation was run. Resolve bridge authentication before MCP operations.
 - Full local suite: only the libSQL/Turso backup-preview files fail, and they fail identically on `origin/main` in this environment (Node 26 + iCloud path containing spaces). CI uses Node 22 on Ubuntu and is expected to be green.
 
 ## Remaining manual steps (after merge/deploy)
@@ -57,5 +59,6 @@ Branch: `fix/gas-batch-placeholder-rows` (same remote `namnt888/finance-manage-a
 ## Gotchas
 - Two worktrees, one origin. Push the branch from `finance-manage-ag-gas`, not both.
 - Never commit `bridges/cloudflare-worker/node_modules` (symlink); `.gitignore` now ignores it.
+- Migration, deploy, Sheet prune/re-sync, and reconciliation remain unperformed pending explicit approval.
 - GAS deploy workflow runs on `main` push or manual dispatch; dispatch can target this branch.
 - MCP `finance_write` preview requires a fresh `review_token`; confirmation re-previews and compares hashes.

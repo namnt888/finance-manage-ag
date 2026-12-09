@@ -445,9 +445,6 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     }
     exportProfile = profileRows[0];
   }
-  if (pruneOnly && exportProfile?.sheet_name !== "eMB_BulkPayment") {
-    return { status: "error", error: "BATCH_PRUNE_TAB_MISMATCH" };
-  }
   if (!exportProfile && (sourceFilter || cycleFilter || clusterKey || clusterFilter || options.purge_scope === true)) {
     return { status: "error", error: "GENERIC_BATCH_SCOPE_UNSUPPORTED", cycle_month: month };
   }
@@ -711,7 +708,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       };
     }
     if (pruneOnly) {
-      if (gasJson.tab !== "eMB_BulkPayment") {
+      if (gasJson.tab !== targetTab) {
         return { status: "error", error: "BATCH_PRUNE_INVALID_RECEIPT", cycle_month: month };
       }
       if (options.preview_only === true && (gasJson.action !== "batch_prune" || !Array.isArray(gasJson.before) || !gasJson.after_preview)) {
