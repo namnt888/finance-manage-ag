@@ -302,6 +302,23 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     return { status: "skipped", reason: `Invalid cycle_month: ${month}`, cycle_month: month };
   }
 
+  // Prune needs the card's export bank to select the correct GAS deployment and
+  // sheet profile. When the caller omits it, resolve it from the ledger.
+  const pruneBanks = ["MBB", "VIB", "VPB"];
+  const requestedBank = String(options.bank || "").trim().toUpperCase();
+  if (String(options.prune_card_account_id || "").trim() && !pruneBanks.includes(requestedBank)) {
+    const scopedCycleId = String(options.cycle_id || "").trim();
+    if (scopedCycleId) {
+      const cardRows = await queryPrimary(
+        env,
+        "SELECT export_bank FROM public.card_autopay_cycles WHERE id = $1 LIMIT 1",
+        [scopedCycleId],
+      ).catch(() => []);
+      const dbBank = String(cardRows?.[0]?.export_bank || "").trim().toUpperCase();
+      if (pruneBanks.includes(dbBank)) options = { ...options, bank: dbBank };
+    }
+  }
+
   function resolveBatchBankMapping(bankTag, bankReceive, cardName, rows) {
     const receive = String(bankReceive || "").trim().toLowerCase();
     const card = String(cardName || "").trim().toLowerCase();
@@ -316,7 +333,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       if (receive && ([bankCode, shortName, ...aliases].filter(Boolean).includes(receive))) return true;
       return Boolean(shortName && card && (card === shortName || card.startsWith(`${shortName} `) || card.includes(` ${shortName} `)));
     });
-    if (!match) return { bank_code: receive || "", display_name: receive || "" };
+    if (!match) return { bank_code: receive || "", display_name: receive || "", bank_id: null };
     return {
       bank_code: match.bank_code || receive || "",
       display_name: match.display_name
@@ -324,6 +341,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
         || match.short_name
         || match.bank_code
         || receive,
+      bank_id: match.bank_id ?? null,
     };
   }
 
@@ -388,7 +406,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   }
   const pruneCardId = String(options.prune_card_account_id || "").trim();
   const pruneOnly = Boolean(pruneCardId);
-  if (pruneOnly && (!cycleFilter || String(options.bank || "").toUpperCase() !== "MBB")) {
+  const allowedPruneBanks = ["MBB", "VIB", "VPB"];
+  if (pruneOnly && (!cycleFilter || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
     return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };
   }
   let pruneCardClause = "";
@@ -425,9 +444,6 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       return { status: "error", error: "BATCH_EXPORT_PROFILE_NOT_FOUND", bank: bankTag };
     }
     exportProfile = profileRows[0];
-  }
-  if (pruneOnly && exportProfile?.sheet_name !== "eMB_BulkPayment") {
-    return { status: "error", error: "BATCH_PRUNE_TAB_MISMATCH" };
   }
   if (!exportProfile && (sourceFilter || cycleFilter || clusterKey || clusterFilter || options.purge_scope === true)) {
     return { status: "error", error: "GENERIC_BATCH_SCOPE_UNSUPPORTED", cycle_month: month };
@@ -487,18 +503,26 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
      ORDER BY c.payment_due_day ASC, c.cluster_name ASC, card.name ASC`,
     params,
   );
-  const mappingRows = bankTag
-    ? await queryPrimary(env, `
+  let mappingRows = [];
+  if (bankTag) {
+    const mappingSelect = (withBankId) => `
         SELECT bm.bank_code, bm.short_name, bm.mbb_name, bm.vib_name, bm.aliases,
-               export_map.display_name
+               export_map.display_name, ${withBankId ? "export_map.bank_id" : "NULL AS bank_id"}
         FROM public.bank_mappings bm
         LEFT JOIN public.batch_export_bank_mappings export_map
           ON export_map.export_bank_type = $1 AND export_map.bank_code = bm.bank_code
         WHERE export_map.display_name IS NOT NULL
            OR bm.mbb_name IS NOT NULL
            OR bm.vib_name IS NOT NULL
-        ORDER BY bm.bank_code`, [bankTag])
-    : [];
+        ORDER BY bm.bank_code`;
+    try {
+      mappingRows = await queryPrimary(env, mappingSelect(true), [bankTag]);
+    } catch {
+      // Older databases may predate batch_export_bank_mappings.bank_id; retry
+      // without it so MBB/VIB sync keeps working until the migration is applied.
+      mappingRows = await queryPrimary(env, mappingSelect(false), [bankTag]).catch(() => []);
+    }
+  }
 
   const mappedRows = rows.map((r) => {
     const itemStatus = String(r.item_status || "").toLowerCase();
@@ -526,13 +550,17 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       account_number: r.account_number || "",
       bank_name: resolvedMapping.bank_code || r.bank_code || r.bank_receive || "",
       mapped_bank_name: resolvedMapping.display_name || r.mapped_bank_name || r.bank_receive || "",
+      bank_id: resolvedMapping.bank_id ?? "",
       amount: Math.round(Number(r.amount || 0)),
       memo: formatBatchNote(exportProfile?.note_template, {
         bank_type: bankTag,
         bank_label: bankTag ? `${bankTag[0]}${bankTag.slice(1).toLowerCase()}` : "",
         cycle_month: month,
         month_label: batchMonthLabel(month),
+        month_short: batchMonthShort(month),
         phase: batchPhase(r.payment_due_day),
+        due_day: batchDueDay(r.payment_due_day),
+        due_label: batchDueLabel(r.payment_due_day, month),
         card_name: r.card_name || "",
       }),
       status: sheetStatus,
@@ -580,7 +608,8 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   }));
   if (pruneOnly) {
     if (mappedRows.length !== 1) return { status: "error", error: "BATCH_PRUNE_ITEM_NOT_UNIQUE" };
-    if (String(mappedRows[0].export_bank || "").toUpperCase() !== "MBB") return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
+    const allowedBanks = ["MBB", "VIB", "VPB"];
+    if (!allowedBanks.includes(String(options.bank || "").toUpperCase())) return { status: "error", error: "BATCH_PRUNE_BANK_MISMATCH" };
     if (records.length) return { status: "error", error: "BATCH_PRUNE_ITEM_ELIGIBLE", filtered_rows: filteredRows };
     if (options.reviewed_filtered_rows && stableStringify(options.reviewed_filtered_rows) !== stableStringify(filteredRows)) {
       return { status: "error", error: "BATCH_PRUNE_STALE_DB" };
@@ -679,7 +708,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
       };
     }
     if (pruneOnly) {
-      if (gasJson.tab !== "eMB_BulkPayment") {
+      if (gasJson.tab !== targetTab) {
         return { status: "error", error: "BATCH_PRUNE_INVALID_RECEIPT", cycle_month: month };
       }
       if (options.preview_only === true && (gasJson.action !== "batch_prune" || !Array.isArray(gasJson.before) || !gasJson.after_preview)) {
@@ -742,5 +771,25 @@ function batchMonthLabel(cycleMonth) {
   if (!match) return "";
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   return `${months[Number(match[2]) - 1] || ""}${match[1]}`;
+}
+
+function batchMonthShort(cycleMonth) {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(cycleMonth || ""));
+  if (!match) return "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[Number(match[2]) - 1] || ""}${match[1].slice(-2)}`;
+}
+
+function batchDueDay(paymentDueDay) {
+  const dueDay = Number(paymentDueDay);
+  if (!Number.isInteger(dueDay) || dueDay <= 0) return "";
+  return String(dueDay);
+}
+
+function batchDueLabel(paymentDueDay, cycleMonth) {
+  const day = batchDueDay(paymentDueDay);
+  const month = batchMonthShort(cycleMonth);
+  if (day && month) return `${day} ${month}`;
+  return batchPhase(paymentDueDay) || month || "";
 }
 

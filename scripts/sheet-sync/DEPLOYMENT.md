@@ -45,6 +45,12 @@ Không cần Google Drive API chỉ để sửa row. `DELETE/UPDATE` ở Sheet �
    `GAS_BATCH_SYNC_VERSION_UNSUPPORTED` và **không POST ghi Sheet**.
 5. Chạy `Finance OS — Batch Sheet Sync E2E` với `phase=roundtrip` để sync rồi xóa đúng scope test.
 
+Dòng prefill của template (STT/index, BANKID/spacer, tên ngân hàng hưởng dạng mẫu như
+`vpbank.xlsx` A2:A201 = 1..200) **không** tính là dữ liệu chuyển tiền. `handleBankTemplateBatchSync`
+chỉ coi một dòng là dữ liệu khi có `bank_number` / `receiver_name` / `amount` / `note`, và xóa
+`clearContent` các dòng prefill còn lại sau khi ghi. Nếu không, lần sync đầu tiên sẽ ghi vào dòng 202
+thay vì `data_start_row`.
+
 Template đồng bộ theo `cycle_id:card_account_id`; hàng legacy chỉ được ghép khi
 `account_number` + `memo` xác định duy nhất một hàng chưa có khóa. Metadata lỗi,
 khóa trùng hoặc legacy mơ hồ trả lỗi trước khi thay đổi Sheet; cần xử lý thủ công

@@ -337,6 +337,7 @@ CREATE TABLE IF NOT EXISTS public.batch_export_bank_mappings (
   export_bank_type TEXT NOT NULL,
   bank_code TEXT NOT NULL,
   display_name TEXT NOT NULL,
+  bank_id INTEGER,
   updated_at TIMESTAMPTZ DEFAULT now(),
   PRIMARY KEY (export_bank_type, bank_code)
 );
