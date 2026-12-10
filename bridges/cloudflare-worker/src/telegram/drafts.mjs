@@ -192,7 +192,7 @@ export function buildDraftPreviewResult({ draft, needsAccountChoice, candidates 
   };
 }
 
-export const approvalPrefixes = { draft: "submit_draft", upd: "update_txn", del: "delete_txn", batch: "submit_batch", bal: "balance_snapshot" };
+export const approvalPrefixes = { draft: "submit_draft", upd: "update_txn", del: "delete_txn", batch: "submit_batch", rows: "prune_batch_sheet_rows", bal: "balance_snapshot" };
 export function reviewedTransferText(text, approval) {
   const routes = (approval.plans ?? [approval.plan]).flatMap((plan) => plan?.result.type === "transfer"
     ? [`${fmtVnd(plan.result.amount)}: ${plan.result.executed_account} → ${plan.result.target_account_name}`] : []);

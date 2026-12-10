@@ -11,10 +11,12 @@ import { MCP_RESOURCE_URL, MCP_OS_RESOURCE_URL, MCP_READ_RESOURCE_URL, MCP_WRITE
   MCP_SIMULATE_RESOURCE_URL } from "../../mcp/resources.mjs";
 import { runFinanceSimulator, SIMULATOR_SCENARIOS } from "../../mcp/simulator.mjs";
 import { createBatchPruneHandler } from "../../mcp/batch_prune.mjs";
+import { createBatchSheetPruneHandler } from "../../mcp/batch_sheet_prune.mjs";
 import { MCP_CONTRACT, registryFingerprint } from "../../mcp_contract.mjs";
 
 export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observer, syncBatchSheet }) {
   const pruneAutopaySheetRows = createBatchPruneHandler({ syncBatchSheet, config });
+  const pruneBatchSheetRows = createBatchSheetPruneHandler({ syncBatchSheet, config });
   const READ_FACADE_OPERATIONS = Object.freeze(BRIDGE_TOOLS.map((tool) => tool.name).filter((name) => (
     name === "ping"
     || name === "get_finance_health"
@@ -43,6 +45,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
     "delete_finance_account",
     "upsert_card_autopay_batch",
     "prune_autopay_sheet_rows",
+    "prune_batch_sheet_rows",
     "upsert_obsidian_markdown_page",
   ]);
 
@@ -102,7 +105,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       required: ["operation"],
       properties: {
         operation: { type: "string", enum: WRITE_FACADE_OPERATIONS },
-        arguments: { type: "object", default: {}, description: "For prune_autopay_sheet_rows: cycle_month YYYY-MM, cycle_id UUID and card_account_id UUID; on confirm include the unexpired review_token from preview." },
+        arguments: { type: "object", default: {}, description: "For prune_autopay_sheet_rows include cycle_month/cycle_id/card_account_id; for prune_batch_sheet_rows include bank, cycle_month and exact rows. On confirm include the unexpired review_token." },
         review_token: { type: "string", description: "Compatibility alias for prune_autopay_sheet_rows; preferred location is arguments.review_token." },
         confirm: { type: "boolean", default: false, description: "false=preview only; true=execute after explicit approval" },
       },
@@ -230,7 +233,7 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
       }
       const operationArgs = { ...(args.arguments && typeof args.arguments === "object" ? args.arguments : {}) };
       const hasTopLevelConfirm = Object.prototype.hasOwnProperty.call(args, "confirm");
-      if (operation === "prune_autopay_sheet_rows") {
+      if (operation === "prune_autopay_sheet_rows" || operation === "prune_batch_sheet_rows") {
         operationArgs.confirm = hasTopLevelConfirm ? args.confirm === true : false;
         if (!operationArgs.review_token && typeof args.review_token === "string") {
           operationArgs.review_token = args.review_token;
@@ -248,6 +251,8 @@ export function createMcpRoute({ BRIDGE_TOOLS, executeBridgeTool, config, observ
         preview_only: operationArgs.confirm !== true,
         result: operation === "prune_autopay_sheet_rows"
           ? await pruneAutopaySheetRows(env, operationArgs, { signal: AbortSignal.timeout(Math.max(1, toolTimeoutMs - 20)) })
+          : operation === "prune_batch_sheet_rows"
+            ? await pruneBatchSheetRows(env, operationArgs, { signal: AbortSignal.timeout(Math.max(1, toolTimeoutMs - 20)) })
           : await executeBridgeTool(env, operation, operationArgs, ctx),
       };
     }

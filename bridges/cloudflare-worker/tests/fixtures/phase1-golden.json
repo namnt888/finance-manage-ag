@@ -1602,11 +1602,11 @@
         "registry_fingerprint": "fnv1a-91b730d1"
       },
       "tool_count": 1,
-      "tools_sha256": "445a9dfb19a15dca4bdbe5211a190b101e78c91509db7a45767d563387f475e2",
+      "tools_sha256": "4f9e0dab1d85dfc01a85aae0fc615a1498dcb7e3706d74b6f55e265c8e7d9c30",
       "tools": [
         [
           "finance_write",
-          "2983c401715064c2"
+          "3e77c4d80e2eb245"
         ]
       ]
     },

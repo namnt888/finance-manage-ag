@@ -876,6 +876,61 @@ def build_chat_balance_card(txn_result, person_name=None, sheet_sync_result=None
     return "\n".join(lines)
 
 
+def call_finance_write(operation, arguments, confirm=False):
+    base = load_env_var("MCP_ENDPOINT") or load_env_var(
+        "BRIDGE_BASE_URL", load_env_var("BRIDGE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev")
+    )
+    token = load_env_var("BRIDGE_API_TOKEN", "")
+    if not token:
+        raise RuntimeError("BRIDGE_API_TOKEN is required for batch-sheet writes")
+    path = urlparse(base).path.rstrip("/")
+    endpoint = base if path.endswith("/mcp/os") else f"{base.rstrip('/')}{'/os' if path.endswith('/mcp') else '/mcp/os'}"
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": "neon-cli-batch-sheet",
+        "method": "tools/call",
+        "params": {
+            "name": "finance_write",
+            "arguments": {"operation": operation, "arguments": arguments, "confirm": bool(confirm)},
+        },
+    }).encode("utf-8")
+    request = urllib.request.Request(endpoint, data=body, headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "X-Bridge-Token": token,
+    }, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=9) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Finance MCP returned HTTP {error.code}") from None
+    except Exception as error:
+        raise RuntimeError(f"Finance MCP request failed: {error.__class__.__name__}") from None
+    if payload.get("error"):
+        raise RuntimeError(payload["error"].get("message", "Finance MCP returned an error"))
+    content = payload.get("result", {}).get("content", [])
+    text = next((item.get("text") for item in content if isinstance(item, dict) and item.get("text")), None)
+    if not text:
+        raise RuntimeError("Finance MCP returned no tool result")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {"text": text}
+
+
+def cmd_batch_sheet(args):
+    try:
+        arguments = json.loads(args.arguments_json)
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"Invalid --arguments-json: {error.msg}") from None
+    if not isinstance(arguments, dict):
+        raise SystemExit("--arguments-json must be a JSON object")
+    if args.review_token:
+        arguments["review_token"] = args.review_token
+    result = call_finance_write(args.operation, arguments, args.confirm)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def cmd_sql(args):
     q = args.query_opt or args.query
     if not q:
@@ -1622,6 +1677,13 @@ def main():
     p_sql.add_argument("--params", help="JSON array of parameters", default=None)
     p_sql.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
     p_sql.set_defaults(func=cmd_sql)
+
+    p_batch_sheet = sub.add_parser("batch-sheet", help="Preview/confirm an Auto-Pay batch upsert or exact Sheet row prune via finance_write")
+    p_batch_sheet.add_argument("--operation", choices=["upsert_card_autopay_batch", "prune_batch_sheet_rows"], required=True)
+    p_batch_sheet.add_argument("--arguments-json", required=True, help="JSON object arguments for the selected batch operation")
+    p_batch_sheet.add_argument("--confirm", action="store_true", help="Execute only after reviewing the preview")
+    p_batch_sheet.add_argument("--review-token", default=None, help="Unexpired review token from the preview")
+    p_batch_sheet.set_defaults(func=cmd_batch_sheet)
 
     p_ctx = sub.add_parser("context", help="One-shot preflight context: active accounts, people, categories, shops & conventions")
     p_ctx.set_defaults(func=cmd_context)

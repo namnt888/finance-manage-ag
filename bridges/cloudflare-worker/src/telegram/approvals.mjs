@@ -19,6 +19,7 @@ const encode = (s) => new TextEncoder().encode(s);
 export const approvalTools = {
   submit_draft: "submit_finance_transaction", update_txn: "update_finance_transaction",
   delete_txn: "delete_finance_transaction", submit_batch: "submit_finance_transactions_batch",
+  prune_batch_sheet_rows: "prune_batch_sheet_rows",
 };
 function comparable(preview) {
   const { duration_ms, ...stable } = preview;
@@ -30,7 +31,7 @@ async function fingerprint(secret, record) {
   return base64UrlEncode(await crypto.subtle.sign("HMAC", key, encode(`telegram-approval-v1:${stableStringify(record)}`)));
 }
 
-export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config, onAutopayCommitted, reads }) {
+export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurredAt, validate, config, onAutopayCommitted, reads, pruneBatchSheetRows }) {
   async function checkSnapshot(env, review) {
     if (!review) return;
     const row = await reads.getSnapshotBalance(env, review.accountId);
@@ -111,6 +112,11 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
         Promise.resolve(onAutopayCommitted(env, pending.payment.cycle.cycle_month)).catch(() => {});
       }
       return result;
+    }
+    if (pending.type === "prune_batch_sheet_rows") {
+      if (typeof pruneBatchSheetRows !== "function" || !pending.args?.review_token) throw stale();
+      await replace(env, chatId, pending);
+      return pruneBatchSheetRows(env, { ...pending.args, confirm: true });
     }
     const op = approvalTools[pending.type];
     if (!op || !pending.mutationReview || !pending.reviewed) throw stale();
