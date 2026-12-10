@@ -148,9 +148,10 @@ const status = await callTool("get_finance_database_status");
 const health = await callTool("get_finance_health");
 const simulated = await callTool("finance_simulate", { scenario: "all" }, `${endpoint}/simulate`);
 const simulatedAutopay = await callTool("finance_simulate", { scenario: "autopay_batch" }, `${endpoint}/simulate`);
-const simulatedPrunePreview = await callTool("finance_simulate", { scenario: "autopay_sheet_prune" }, `${endpoint}/simulate`);
+const simulatedPrunePreview = await callTool("finance_simulate", { scenario: "batch_sheet_prune", bank: "VIB" }, `${endpoint}/simulate`);
 const simulatedPruneConfirm = await callTool("finance_simulate", {
-  scenario: "autopay_sheet_prune",
+  scenario: "batch_sheet_prune",
+  bank: "VIB",
   confirm: true,
   review_token: simulatedPrunePreview.result?.result?.review_token,
 }, `${endpoint}/simulate`);
