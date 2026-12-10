@@ -68,15 +68,18 @@ export function createBatchPruneHandler({ syncBatchSheet, config }) {
     const cycleId = String(args.cycle_id || "").trim().toLowerCase();
     const cardId = String(args.card_account_id || "").trim().toLowerCase();
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cycleMonth) || !UUID.test(cycleId) || !UUID.test(cardId)) {
-      throw new BridgeError("VALIDATION_ERROR", "cycle_month, cycle_id and card_account_id are required for an exact MBB row");
+      throw new BridgeError("VALIDATION_ERROR", "cycle_month, cycle_id and card_account_id are required");
     }
     const secret = String(config.batchPruneSigningKey?.(env) || "").trim();
     if (!secret || typeof syncBatchSheet !== "function") {
       throw new BridgeError("VALIDATION_ERROR", "Batch Sheet review is not configured");
     }
+    // Optional explicit bank tag; when absent, syncBatchSheet resolves it from
+    // the card's export_bank in Turso (prune needs the exact bank deployment).
+    const explicitBank = String(args.export_bank || "").trim().toUpperCase();
+    const bankFromArgs = ["MBB", "VIB", "VPB"].includes(explicitBank) ? explicitBank : "";
     const scope = normalizeScope(cycleMonth, cycleId, cardId);
-    const bank = String(args.bank || "MBB").trim().toUpperCase();
-    const options = { bank, cycle_id: cycleId, prune_card_account_id: cardId, signal };
+    const options = { bank: bankFromArgs, cycle_id: cycleId, prune_card_account_id: cardId, signal };
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;

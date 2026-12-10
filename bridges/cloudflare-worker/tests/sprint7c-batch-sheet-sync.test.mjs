@@ -365,6 +365,79 @@ test("syncBatchSheet resolves MBB bank mapping separately from destination query
   assert.equal(posted.record.records[0].row_key, "cycle-msb:card-msb");
 });
 
+test("syncBatchSheet previews prune for VIB and VPB profile tabs", async () => {
+  for (const [bank, sheetName, dataStartRow] of [
+    ["VIB", "Chuyển tiền nhanh 247", 5],
+    ["VPB", "Batch", 2],
+  ]) {
+    let posted = null;
+    const cycleId = `cycle-${bank.toLowerCase()}`;
+    const cardId = `card-${bank.toLowerCase()}`;
+    const result = await syncBatchSheet(
+      {
+        queryPrimary: async (_env, sql) => {
+          if (sql.includes("batch_export_profiles")) {
+            return [{
+              bank_type: bank,
+              profile_version: 1,
+              note_template: "{due_label} {card_name} by {bank_label}",
+              sheet_name: sheetName,
+              data_start_row: dataStartRow,
+              columns_json: "[]",
+              sheet_columns_json: "[]",
+            }];
+          }
+          if (sql.includes("batch_export_bank_mappings")) return [];
+          return [{
+            cycle_id: cycleId,
+            cluster_key: "cluster",
+            cycle_month: "2026-12",
+            cycle_status: "completed",
+            payment_due_day: 10,
+            item_id: `item-${bank.toLowerCase()}`,
+            card_account_id: cardId,
+            cluster_name: "Test cluster",
+            card_name: "Test card",
+            receiver_name: "Test receiver",
+            account_number: "123456",
+            bank_receive: "MSB",
+            amount: 100,
+            item_status: "paid",
+            paid_in_month: 100,
+          }];
+        },
+        fetchApi: async (_url, init) => {
+          if (init.method === "GET") {
+            return Response.json({ status: "ok", version: 35, features: ["BATCH_PRUNE"] });
+          }
+          posted = JSON.parse(init.body);
+          return Response.json({
+            success: true,
+            status: "preview",
+            action: "batch_prune",
+            tab: sheetName,
+            before: [{ row: dataStartRow, key: `${cycleId}:${cardId}` }],
+            after_preview: { removed_count: 1, remaining_count: 0 },
+          });
+        },
+      },
+      { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/prune/exec" },
+      "2026-12",
+      {
+        bank,
+        cycle_id: cycleId,
+        prune_card_account_id: cardId,
+        preview_only: true,
+      },
+    );
+
+    assert.equal(result.status, "preview", `${bank} profile should reach GAS preview`);
+    assert.equal(result.target_tab, sheetName);
+    assert.equal(posted.record.target_sheet_tab, sheetName);
+    assert.equal(posted.record.export_bank, bank);
+  }
+});
+
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
   const res = await syncBatchSheet(
     {
@@ -536,7 +609,7 @@ test("GAS bank template sync appends a new cycle, re-sync updates it, and preser
   assert.deepEqual(JSON.parse(first.text), {
     success: true, status: "ok", action: "batch_sync", tab: "eMB_BulkPayment",
     cycle_month: "2026-12", count: 1, appended: 1, updated: 0, removed: 0, shifted: 0,
-    total_amount: 495000, idempotency_key: "",
+    placeholders_cleared: 0, total_amount: 495000, idempotency_key: "",
   });
   assert.equal(grid[3][2], "060389191959");
   assert.equal(grid[3][1], 2);
