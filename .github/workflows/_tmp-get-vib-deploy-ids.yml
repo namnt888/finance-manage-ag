@@ -1,0 +1,25 @@
+name: "TMP Get VIB deploy IDs"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Query deploy_configs for VIB
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/neon_cli.py sql "SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type IN ('VIB','MBB','VPB') ORDER BY bank_type"
