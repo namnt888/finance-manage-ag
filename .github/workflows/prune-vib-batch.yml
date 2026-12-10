@@ -1,0 +1,58 @@
+name: "Prune VIB batch draft rows"
+
+on:
+  workflow_dispatch:
+    inputs:
+      cycle_month:
+        description: "Batch cycle month (YYYY-MM)"
+        required: true
+        type: string
+      bank:
+        description: "Bank to prune"
+        required: true
+        default: VIB
+        type: choice
+        options: [VIB, MBB, VPB]
+      rows_json:
+        description: "JSON array of rows to prune: [{account_number,memo,amount}]"
+        required: true
+        type: string
+      confirm:
+        description: "Set true to delete after preview"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Prune batch sheet rows via bridge
+        env:
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BRIDGE_BASE_URL: ${{ secrets.BRIDGE_BASE_URL }}
+          BATCH_PRUNE_REVIEW_SIGNING_KEY: ${{ secrets.BATCH_PRUNE_REVIEW_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          ARGS="{\"bank\":\"${{ inputs.bank }}\",\"cycle_month\":\"${{ inputs.cycle_month }}\",\"rows\":${{ inputs.rows_json }}}"
+          if [ "${{ inputs.confirm }}" = "true" ]; then
+            echo "=== PREVIEW ==="
+            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS" || true
+            echo "=== CONFIRM ==="
+            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS" --confirm
+          else
+            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS"
+          fi
