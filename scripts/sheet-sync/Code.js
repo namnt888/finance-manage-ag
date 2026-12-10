@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 37 (v37: prune also deletes orphan/draft ghost rows — no-data rows with leftover metadata/placeholders — on VIB/MBB so real rows shift up; VPB still preserves template prefills)
- * Last Updated: 2026-12-10 | Domain split V37: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q | v37 prune fix: VIB/MBB pruned rows AND orphan draft ghosts (no-data rows with leftover metadata/placeholders) are DELETED so rows shift up; preserve-in-place only for VPB prefill sheets
+  * Version: 38 (v38: respect data_start_row from profile, delete VIB template prefill draft rows, preserve bank header format)
+ * Last Updated: 2026-12-10 | v38: generic FULL_SYNC now respects data_start_row from profile, only clears from data_start_row downward preserving header rows above; template prefill/orphan rows cross-checked against synced items before deletion so real rows shift up correctly. VPB excluded (preserve-in-place).
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
