@@ -108,28 +108,33 @@ export async function runFinanceSimulator(args = {}, { toolTimeoutMs = 8500 } = 
       operation: "prune_batch_sheet_rows",
       preview_only: args.confirm !== true,
       database_touched: false,
-      result: args.confirm === true
-        ? (args.review_token === "sim-review-only"
-            ? {
-                status: "completed",
-                bank: "MBB",
-                cycle_month: "2026-12",
-                requested_count: 1,
-                removed_count: 1,
-                remaining_count: 2,
-                review_token: "sim-review-only",
-                note: "Simulator batch sheet prune confirmation; no Live DB or GAS mutation.",
-              }
-            : (() => { throw new BridgeError("VALIDATION_ERROR", "Simulator confirm requires the fake preview review_token"); })())
-        : {
-            status: "confirmation_required",
-            bank: "MBB",
+      result: (() => {
+        const bank = String(args.bank || "MBB").trim().toUpperCase();
+        if (args.confirm === true) {
+          if (args.review_token !== "sim-review-only") {
+            throw new BridgeError("VALIDATION_ERROR", "Simulator confirm requires the fake preview review_token");
+          }
+          return {
+            status: "completed",
+            bank,
             cycle_month: "2026-12",
-            before: [{ row: 3, key: "sim-cycle:sim-card" }],
-            after_preview: { removed_count: 1, remaining_count: 2 },
+            requested_count: 1,
+            removed_count: 1,
+            remaining_count: 2,
             review_token: "sim-review-only",
-            review_token_expires_at: 4102444800000,
-          },
+            note: "Simulator batch sheet prune confirmation; no Live DB or GAS mutation.",
+          };
+        }
+        return {
+          status: "confirmation_required",
+          bank,
+          cycle_month: "2026-12",
+          before: [{ row: 3, key: "sim-cycle:sim-card" }],
+          after_preview: { removed_count: 1, remaining_count: 2 },
+          review_token: "sim-review-only",
+          review_token_expires_at: 4102444800000,
+        };
+      })(),
     },
     account_crud: {
       simulated: true,
