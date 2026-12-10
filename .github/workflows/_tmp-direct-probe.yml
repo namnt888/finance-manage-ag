@@ -1,0 +1,44 @@
+name: "TMP Direct VIB prune probe"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe prune previews on VIB exec
+        env:
+          EXEC: "https://script.google.com/macros/s/AKfycbwyKaYjx5dY_Or5rBSPt3YVmef8JhlLGg8eJLFrjrQNEvBOYjhWItsQ6OMHaS9XPkxp/exec"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          exec_url = os.environ["EXEC"]
+          def call(rows):
+              payload = {"type":"BATCH_SYNC","record":{
+                  "prune_only":True,"preview_only":True,
+                  "bank":"VIB","cycle_month":"2026-12","rows":rows}}
+              body = json.dumps(payload).encode()
+              req = urllib.request.Request(exec_url, data=body, headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"}, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=40).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:500]}
+          tests = {
+            "keyed_0001": [{"cycle_id":"2026-12","card_account_id":"0000000001"}],
+            "keyed_0002": [{"cycle_id":"2026-12","card_account_id":"0000000002"}],
+            "legacy_314": [{"account_number":"314","memo":"Công ty ABC thanh toán lương tháng 10.2022","amount":100000}],
+            "legacy_203": [{"account_number":"203","memo":"Công ty ABC thanh toán lương tháng 10.2022","amount":100000}],
+          }
+          for name, rows in tests.items():
+              r = call(rows)
+              print(name, "=>", json.dumps(r, ensure_ascii=False)[:600])
+          PY
