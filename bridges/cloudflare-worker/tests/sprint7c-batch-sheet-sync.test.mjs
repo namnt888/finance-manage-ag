@@ -438,6 +438,65 @@ test("syncBatchSheet previews prune for VIB and VPB profile tabs", async () => {
   }
 });
 
+test("syncBatchSheet previews an unkeyed draft-row prune without a DB item", async () => {
+  let posted = null;
+  const result = await syncBatchSheet(
+    {
+      queryPrimary: async (_env, sql) => {
+        if (sql.includes("batch_export_profiles")) {
+          return [{
+            bank_type: "VIB",
+            profile_version: 1,
+            note_template: "{due_label} {card_name} by {bank_label}",
+            sheet_name: "Danh sách chuyển tiền",
+            data_start_row: 5,
+            columns_json: "[]",
+            sheet_columns_json: "[]",
+          }];
+        }
+        if (sql.includes("batch_export_bank_mappings")) return [];
+        assert.fail("manual draft prune must not depend on a DB item lookup");
+      },
+      fetchApi: async (_url, init) => {
+        if (init.method === "GET") {
+          return Response.json({ status: "ok", version: 35, features: ["BATCH_PRUNE"] });
+        }
+        posted = JSON.parse(init.body);
+        return Response.json({
+          success: true,
+          status: "preview",
+          action: "batch_prune",
+          tab: "Danh sách chuyển tiền",
+          before: [{ row: 5, key: "", signature: "draft-row-signature" }],
+          after_preview: { removed_count: 1, remaining_count: 0 },
+        });
+      },
+    },
+    { BATCH_SHEET_GAS_URL: "https://script.google.com/macros/s/prune/exec" },
+    "2026-12",
+    {
+      bank: "VIB",
+      manual_remove_records: [{
+        row_key: "manual-row-vib:row-5",
+        cycle_id: "manual-row-vib",
+        card_account_id: "row-5",
+        account_number: "0000000001",
+        memo: "Công ty ABC thanh toán lương tháng 10.2022",
+        amount: 100000,
+      }],
+      manual_prune_key: "vib-row-5-fixture",
+      preview_only: true,
+    },
+  );
+
+  assert.equal(result.status, "preview");
+  assert.equal(result.before.length, 1);
+  assert.equal(result.before[0].row, 5);
+  assert.equal(posted.record.prune_only, true);
+  assert.equal(posted.record.records.length, 0);
+  assert.equal(posted.record.remove_records[0].account_number, "0000000001");
+});
+
 test("syncBatchSheet returns error status without throwing on GAS HTTP 500", async () => {
   const res = await syncBatchSheet(
     {

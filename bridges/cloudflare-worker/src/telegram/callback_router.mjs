@@ -43,7 +43,7 @@ export function createTelegramCallbackRouter({ tgApi, sendTgText, editTgText, re
         const work = AUTOPAY_CYCLE.handleAutopayCallback(env, { chatId, msgId, data, loadTgSession, saveTgSession });
         if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
         else await work;
-      } else if (chatId && msgId && /^(?:draft|upd|del|batch|bal)_/.test(data)) {
+      } else if (chatId && msgId && /^(?:draft|upd|del|batch|rows|bal)_/.test(data)) {
         await applyTelegramDecision(env, chatId, msgId, data);
       } else if (chatId && msgId && data.startsWith("undo_ask:")) {
         const work = (async () => {

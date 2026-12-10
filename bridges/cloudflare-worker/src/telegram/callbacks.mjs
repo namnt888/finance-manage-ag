@@ -101,6 +101,11 @@ export function createTelegramDecisions({ TG_APPROVAL, reads, loadTgSession, sav
       }
       if (!action.endsWith("_ok")) throw new Error("Lựa chọn không hợp lệ.");
       const out = await TG_APPROVAL.confirm(env, chatId, pending);
+      if (type === "prune_batch_sheet_rows") {
+        return await editTgText(env, chatId, msgId, out?.status === "completed"
+          ? `✅ Đã xóa ${out.removed_count} dòng Batch trong tab \`${out.target_tab || "Sheet"}\`.`
+          : `⚠️ Không xác nhận được thao tác xóa dòng Batch (${out?.sheet_sync?.error || out?.status || "unknown"}). Kiểm tra Sheet; không tự chạy lại.`);
+      }
       if (type === "delete_txn" && !pending.args.txn_ids) return await editTgText(env, chatId, msgId, formatDeleteResultMessage(out));
       if (pending.autopayCycleId && type === "update_txn") {
         let summary;
