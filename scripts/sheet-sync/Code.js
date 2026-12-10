@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 35 (domain split: Person Sheet Sync vs Bulk Payment/Batch Sheet Sync handlers; prune hash check)
- * Last Updated: 2026-12-08 | Domain split V35: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q
+  * Version: 36 (v36: prune deletes rows for VIB/MBB — preserve-in-place only for VPB prefill sheets)
+ * Last Updated: 2026-12-10 | Domain split V36: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q | v36 prune fix: VIB/MBB pruned rows are DELETED (not cleared in place) so stale STT/bank-name/gap do not remain and rows shift up; preserve-in-place only for VPB prefill sheets
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 35, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 36, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -941,11 +941,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
   if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
   var shifted = 0;
-  // Prune-only on sheets that ship prefilled placeholder rows (e.g. VPB rows
-  // with BANKID=0/spacer) must clear content in place so the next append lands
-  // on the same row. Sheets without prefilled placeholders (VIB/MBB) should
-  // still delete the row so no stale STT/gap is left behind.
-  var preserveTemplateRows = record.prune_only === true && placeholderRows.length > 0;
+  // v36: preserve-in-place ONLY for VPB, whose template ships prefilled
+  // BANKID=0/spacer rows (A2:A201 index + BANKID 0) that must stay so the next
+  // append lands on the same row. VIB/MBB/any other bank must DELETE the pruned
+  // row so no stale STT/bank-name/gap is left and real rows shift up.
+  // Deriving this from `placeholderRows.length` was the v35 bug: a partially
+  // cleared VIB row (index@A + mapped_bank_name@F — both placeholder columns)
+  // was misclassified as a template prefill, so the prune cleared B:E in place
+  // and left the row + bank name behind instead of deleting it.
+  var bankCode = String((record && (record.export_bank || (profile && profile.bank) || "")) || "").toUpperCase();
+  var isVPB = bankCode === "VPB" || String(profile.sheet_name || "").trim() === "Batch";
+  var preserveTemplateRows = record.prune_only === true && isVPB;
   if (!preserveTemplateRows) {
     removeRows.forEach(function (rowNumber) {
       sheet.deleteRow(rowNumber);
