@@ -75,7 +75,8 @@ export function createBatchPruneHandler({ syncBatchSheet, config }) {
       throw new BridgeError("VALIDATION_ERROR", "Batch Sheet review is not configured");
     }
     const scope = normalizeScope(cycleMonth, cycleId, cardId);
-    const options = { bank: "MBB", cycle_id: cycleId, prune_card_account_id: cardId, signal };
+    const bank = String(args.bank || "MBB").trim().toUpperCase();
+    const options = { bank, cycle_id: cycleId, prune_card_account_id: cardId, signal };
     if (args.confirm !== true) {
       const preview = await syncBatchSheet(env, cycleMonth, { ...options, preview_only: true });
       if (preview.status !== "preview") return preview;

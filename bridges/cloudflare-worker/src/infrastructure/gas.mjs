@@ -388,7 +388,7 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
   }
   const pruneCardId = String(options.prune_card_account_id || "").trim();
   const pruneOnly = Boolean(pruneCardId);
-  if (pruneOnly && (!cycleFilter || String(options.bank || "").toUpperCase() !== "MBB")) {
+  if (pruneOnly && !cycleFilter) {
     return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };
   }
   let pruneCardClause = "";

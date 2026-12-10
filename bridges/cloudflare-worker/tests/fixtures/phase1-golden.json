@@ -1121,17 +1121,18 @@
       },
       "warning": "No Live DB, Turso, D1, GAS, account or transaction was touched."
     },
-    "autopay_sheet_prune": {
+    "batch_sheet_prune": {
       "simulated": true,
-      "scenario": "autopay_sheet_prune",
+      "scenario": "batch_sheet_prune",
       "delay_ms": 0,
       "result": {
         "simulated": true,
-        "operation": "prune_autopay_sheet_rows",
+        "operation": "prune_batch_sheet_rows",
         "preview_only": true,
         "database_touched": false,
         "result": {
           "status": "confirmation_required",
+          "bank": "MBB",
           "cycle_month": "2026-12",
           "before": [
             {
@@ -1275,6 +1276,29 @@
           "database_touched": false,
           "result": {
             "status": "confirmation_required",
+            "cycle_month": "2026-12",
+            "before": [
+              {
+                "row": 3,
+                "key": "sim-cycle:sim-card"
+              }
+            ],
+            "after_preview": {
+              "removed_count": 1,
+              "remaining_count": 2
+            },
+            "review_token": "sim-review-only",
+            "review_token_expires_at": 4102444800000
+          }
+        },
+        "batch_sheet_prune": {
+          "simulated": true,
+          "operation": "prune_batch_sheet_rows",
+          "preview_only": true,
+          "database_touched": false,
+          "result": {
+            "status": "confirmation_required",
+            "bank": "MBB",
             "cycle_month": "2026-12",
             "before": [
               {
@@ -1603,11 +1627,11 @@
         "registry_fingerprint": "fnv1a-2df47c44"
       },
       "tool_count": 1,
-      "tools_sha256": "fcd5ee2626446a3442348216b6d9882dbd2e07569e6b30f9326746b3a37617fd",
+      "tools_sha256": "3e1d4284a90da43e982b7f0ec45b077edc78b45aefa216020c150a101fafd4e0",
       "tools": [
         [
           "finance_simulate",
-          "634b1fdaf77d4db9"
+          "3c248b40f9b93640"
         ]
       ]
     }
