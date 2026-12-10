@@ -24,7 +24,7 @@ jobs:
           import json, os, urllib.request
           ep = os.environ["BRIDGE_BASE_URL"].rstrip("/") + "/api/sql"
           tok = os.environ["BRIDGE_API_TOKEN"]
-          body = json.dumps({"query":"SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type IN ('VIB','MBB','VPB') ORDER BY bank_type"}).encode()
+          body = json.dumps({"query":"SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type = 'VIB'","params":[]}).encode()
           req = urllib.request.Request(ep, data=body, headers={"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0"}, method="POST")
           resp = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
           print("RESULT=" + json.dumps(resp, ensure_ascii=False)[:2000])
