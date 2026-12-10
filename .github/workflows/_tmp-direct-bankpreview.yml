@@ -1,0 +1,49 @@
+name: "TMP Direct VIB bank-template prune preview"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bank-template prune preview on real tab
+        env:
+          EXEC: "https://script.google.com/macros/s/AKfycbwyKaYjx5dY_Or5rBSPt3YVmef8JhlLGg8eJLFrjrQNEvBOYjhWItsQ6OMHaS9XPkxp/exec"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          exec_url = os.environ["EXEC"]
+          columns_json = [
+            {"col":"A","field":"index","header":"STT"},
+            {"col":"B","field":"receiver_name","header":"Tên người nhận"},
+            {"col":"C","field":"bank_number","header":"Số tài khoản nhận"},
+            {"col":"D","field":"amount","header":"Số tiền chuyển"},
+            {"col":"E","field":"note","header":"Nội dung giao dịch"},
+            {"col":"F","field":"mapped_bank_name","header":"Tên ngân hàng nhận"},
+          ]
+          profile = {"sheet_name":"Danh sách chuyển tiền","bank":"VIB","columns_json":columns_json}
+          def call(rows, preview=True):
+              payload = {"type":"BATCH_SYNC","record":{
+                  "prune_only":True,"preview_only":preview,
+                  "target_sheet_tab":"Danh sách chuyển tiền",
+                  "export_profile":profile,
+                  "bank":"VIB","cycle_month":"2026-12","rows":rows}}
+              body = json.dumps(payload).encode()
+              req = urllib.request.Request(exec_url, data=body, headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"}, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=40).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:1500]}
+          # dummy non-matching row to trigger the scan and reveal the bad row
+          r = call([{"cycle_id":"2026-12","card_account_id":"9999999999"}])
+          print("PREVIEW:", json.dumps(r, ensure_ascii=False)[:2000])
+          PY
