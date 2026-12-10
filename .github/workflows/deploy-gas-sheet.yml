@@ -190,7 +190,7 @@ jobs:
             "https://script.google.com/macros/s/${DEPLOYMENT_ID}/exec")"
           RESPONSE="$RESPONSE" node -e '
             const payload = JSON.parse(process.env.RESPONSE);
-            if (payload.version !== 36) {
+            if (payload.version !== 37) {
               throw new Error(`Expected GAS v36, received ${payload.version ?? "unknown"}`);
             }
             if (!Array.isArray(payload.features) || !payload.features.includes("BATCH_SYNC")) {

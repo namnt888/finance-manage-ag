@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 36 (v36: prune deletes rows for VIB/MBB — preserve-in-place only for VPB prefill sheets)
- * Last Updated: 2026-12-10 | Domain split V36: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q | v36 prune fix: VIB/MBB pruned rows are DELETED (not cleared in place) so stale STT/bank-name/gap do not remain and rows shift up; preserve-in-place only for VPB prefill sheets
+  * Version: 37 (v37: prune also deletes orphan/draft ghost rows — no-data rows with leftover metadata/placeholders — on VIB/MBB so real rows shift up; VPB still preserves template prefills)
+ * Last Updated: 2026-12-10 | Domain split V37: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q | v37 prune fix: VIB/MBB pruned rows AND orphan draft ghosts (no-data rows with leftover metadata/placeholders) are DELETED so rows shift up; preserve-in-place only for VPB prefill sheets
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 36, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 37, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -783,17 +783,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   });
   var rows = [];
   var placeholderRows = [];
+  var ghostRows = [];
   var writtenRows = Object.create(null);
   var lastUsedRow = startRow - 1;
   var byKey = Object.create(null);
   var legacyRows = Object.create(null);
   var keyedLegacy = Object.create(null);
+  var bankCode = String((record && (record.export_bank || (profile && profile.bank) || "")) || "").toUpperCase();
+  var isVPB = bankCode === "VPB" || String(profile.sheet_name || "").trim() === "Batch";
   for (var r = 0; r < displayValues.length; r++) {
     var metadata = displayValues[r].slice(metaStartCol - 1, metaStartCol - 1 + metaFields.length);
     var hasData = dataColumns.some(function (column) { return String(displayValues[r][column - 1] || "").trim() !== ""; });
-    if (!hasData && metadata.some(function (value) { return String(value) !== ""; })) {
-      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
-    }
     if (!hasData) {
       var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
         || formulas[r].some(function (value) { return value !== ""; });
@@ -804,6 +804,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
         if (columnNumber >= metaStartCol && columnNumber < metaStartCol + metaFields.length) return false;
         return placeholderColumns[columnNumber] === true;
       });
+      var metaPresent = metadata.some(function (value) { return String(value) !== ""; });
+      // v37: on prune (VIB/MBB only) any no-data row is an orphan/draft ghost —
+      // leftover STT/bank-name or stale cycle:card metadata with no transfer.
+      // Delete it so real rows shift up; never treat it as prefill (that's VPB).
+      if (record.prune_only && !isVPB) {
+        if (metaPresent || (occupied && placeholderOnly)) { ghostRows.push(startRow + r); continue; }
+        if (!occupied && !rowHasFormula) continue;   // fully blank row: not a ghost
+        lastUsedRow = startRow + r;                    // occupied real content, leave for now
+        continue;
+      }
+      if (metaPresent) throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
       if (placeholderOnly) placeholderRows.push(startRow + r);
       else if (occupied) lastUsedRow = startRow + r;
       continue;
@@ -904,9 +915,26 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   });
   var removeRows = removals.filter(function (row, index) { return removals.indexOf(row) === index; })
     .sort(function (a, b) { return b - a; });
+  if (record.prune_only && !isVPB) {
+    // v37: include orphan/draft ghost rows (no data, leftover metadata/placeholders)
+    // in the prune removal set so the preview shows them and confirm deletes them
+    // with a real row shift. VPB keeps preserve-in-place (template prefills).
+    ghostRows.forEach(function (rowNumber) {
+      if (removeRows.indexOf(rowNumber) < 0) removeRows.push(rowNumber);
+    });
+    removeRows = removeRows.filter(function (row, index) { return removeRows.indexOf(row) === index; })
+      .sort(function (a, b) { return b - a; });
+  }
   if (record.prune_only) {
     var before = rows.filter(function (row) { return removeRows.indexOf(row.row) >= 0; });
+    ghostRows.forEach(function (rowNumber) {
+      if (removeRows.indexOf(rowNumber) >= 0 && before.every(function (row) { return row.row !== rowNumber; })) {
+        before.push({ row: rowNumber, key: "", ghost: true, amount: "", cycleId: "", clusterKey: "", cycleMonth: "", signature: "" });
+      }
+    });
+    before.sort(function (a, b) { return b.row - a.row; });
     before.forEach(function (row) {
+      if (row.ghost) return;   // v37: orphan ghost — entire row is deleted, managed content only
       var index = row.row - startRow;
       for (var column = 1; column <= scanWidth; column++) {
         var metadataColumn = column >= metaStartCol && column < metaStartCol + metaFields.length;
@@ -918,7 +946,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (record.preview_only) {
       return ContentService.createTextOutput(JSON.stringify({
         success: true, status: "preview", action: "batch_prune", tab: sheetName,
-        before: before, after_preview: { removed_count: before.length, remaining_count: rows.length - before.length }
+        before: before, after_preview: { removed_count: before.length, remaining_count: rows.length - before.filter(function (row) { return !row.ghost; }).length }
       })).setMimeType(ContentService.MimeType.JSON);
     }
     if (!Array.isArray(record.expected_before) || JSON.stringify(record.expected_before) !== JSON.stringify(before)) {
@@ -941,16 +969,16 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
   if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
   var shifted = 0;
-  // v36: preserve-in-place ONLY for VPB, whose template ships prefilled
+  // v37: preserve-in-place ONLY for VPB, whose template ships prefilled
   // BANKID=0/spacer rows (A2:A201 index + BANKID 0) that must stay so the next
   // append lands on the same row. VIB/MBB/any other bank must DELETE the pruned
   // row so no stale STT/bank-name/gap is left and real rows shift up.
   // Deriving this from `placeholderRows.length` was the v35 bug: a partially
   // cleared VIB row (index@A + mapped_bank_name@F — both placeholder columns)
   // was misclassified as a template prefill, so the prune cleared B:E in place
-  // and left the row + bank name behind instead of deleting it.
-  var bankCode = String((record && (record.export_bank || (profile && profile.bank) || "")) || "").toUpperCase();
-  var isVPB = bankCode === "VPB" || String(profile.sheet_name || "").trim() === "Batch";
+  // and left the row + bank name behind instead of deleting it (fixed v36).
+  // v37 additionally deletes no-data orphan rows (ghosts) on prune so leftover
+  // STT/bank-name + stale metadata rows disappear and real rows shift up.
   var preserveTemplateRows = record.prune_only === true && isVPB;
   if (!preserveTemplateRows) {
     removeRows.forEach(function (rowNumber) {
