@@ -190,8 +190,8 @@ jobs:
             "https://script.google.com/macros/s/${DEPLOYMENT_ID}/exec")"
           RESPONSE="$RESPONSE" node -e '
             const payload = JSON.parse(process.env.RESPONSE);
-            if (payload.version !== 37) {
-              throw new Error(`Expected GAS v36, received ${payload.version ?? "unknown"}`);
+            if (payload.version !== 38) {
+              throw new Error(`Expected GAS v38, received ${payload.version ?? "unknown"}`);
             }
             if (!Array.isArray(payload.features) || !payload.features.includes("BATCH_SYNC")) {
               throw new Error("BATCH_SYNC feature is missing from deployed GAS");

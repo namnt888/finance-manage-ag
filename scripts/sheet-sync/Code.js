@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 37, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 38, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -612,9 +612,19 @@ function handleBatchSync(ss, record) {
     ? profileColumns.map(function (column) { return column.header || column.field; })
     : genericHeaders;
   var numCols = headers.length;
-  var maxRows = Math.max(items.length + 5, 30);
+// Respect data_start_row from profile (VIB=5, MBB=2, VPB=2)
+// so the sync only touches the data area and preserves the header/format above it.
+var dataStartRow = profile && profile.data_start_row ? Number(profile.data_start_row) : 2;
+var maxRows = Math.max(items.length + 5, 30);
+
+// Only clear from data_start_row downward; preserve header and rows above
+if (dataStartRow > 1) {
+  sheet.getRange(dataStartRow, 1, sheet.getMaxRows() - dataStartRow + 1, numCols).clearContents();
+  sheet.getRange(dataStartRow, 1, sheet.getMaxRows() - dataStartRow + 1, numCols).clearFormats();
+} else {
   sheet.clearContents();
   sheet.clearFormats();
+}
 
   // Header row
   sheet.getRange(1, 1, 1, numCols)
@@ -657,24 +667,24 @@ function handleBatchSync(ss, record) {
   });
 
   if (rows.length > 0) {
-    sheet.getRange(2, 1, rows.length, numCols).setValues(rows).setFontSize(11);
-    sheet.getRange(2, 1, rows.length, numCols)
+    sheet.getRange(dataStartRow, 1, rows.length, numCols).setValues(rows).setFontSize(11);
+    sheet.getRange(dataStartRow, 1, rows.length, numCols)
       .setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
-    sheet.getRange(2, 1, rows.length, 1).setHorizontalAlignment("center");
+    sheet.getRange(dataStartRow, 1, rows.length, 1).setHorizontalAlignment("center");
     var bankAmountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
     if (!bankAmountCol) bankAmountCol = 7;
-    sheet.getRange(2, bankAmountCol, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+    sheet.getRange(dataStartRow, bankAmountCol, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
     if (profileColumns.length === 0) {
-      sheet.getRange(2, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
+      sheet.getRange(dataStartRow, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
     }
   }
 
   // Summary total row
-  var summaryRow = rows.length + 2;
+  var summaryRow = dataStartRow + rows.length;
   var amountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
   if (!amountCol) amountCol = 7;
   var amountLetter = String.fromCharCode(64 + amountCol);
-  var sumFormula = rows.length > 0 ? ("=SUM(" + amountLetter + "2:" + amountLetter + (rows.length + 1) + ")") : "=0";
+  var sumFormula = rows.length > 0 ? ("=SUM(" + amountLetter + (dataStartRow + 1) + ":" + amountLetter + (dataStartRow + rows.length) + ")") : "=0";
   var summaryValues = Array(numCols).fill("");
   summaryValues[0] = "";
   summaryValues[1] = "TỔNG CỘNG (" + cycleMonth + ")";
@@ -689,16 +699,16 @@ function handleBatchSync(ss, record) {
   sheet.getRange(summaryRow, amountCol).setNumberFormat("#,##0").setHorizontalAlignment("right");
 
   if (profileColumns.length === 0) {
-    var dataRange = sheet.getRange(2, 1, Math.max(rows.length, 1), numCols);
+    var dataRange = sheet.getRange(dataStartRow, 1, Math.max(rows.length, 1), numCols);
     var cfRules = [
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
     ];
     sheet.setConditionalFormatRules(cfRules);
   }
@@ -980,6 +990,41 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   // v37 additionally deletes no-data orphan rows (ghosts) on prune so leftover
   // STT/bank-name + stale metadata rows disappear and real rows shift up.
   var preserveTemplateRows = record.prune_only === true && isVPB;
+  // v37: identify template prefill/orphan rows — rows with data in data columns
+  // (bank_number, receiver_name, amount, note) but no storedKey (no DB row_key
+  // in metadata H-N). These are leftover from the bank template's sample rows
+  // (Nguyễn Văn A/B, "314 - NH Quốc tế VIB", "203 - Vietcombank") and must be
+  // deleted so real rows shift up. VPB is excluded (preserve-in-place for
+  // template prefill rows).
+  if (!isVPB) {
+    // Build set of receiver_names from items being synced, so we can distinguish
+    // template prefill rows from real transactions. Real synced rows would have
+    // their receiver_name in this set; template samples would not.
+    var syncedReceivers = {};
+    if (items && items.length > 0) {
+      items.forEach(function (item) {
+        var rname = String(item.receiver_name || "").trim();
+        if (rname) syncedReceivers[rname] = true;
+      });
+    }
+    for (var r = 0; r < displayValues.length; r++) {
+      var rowNum = startRow + r;
+      if (removeRows.indexOf(rowNum) >= 0) continue; // already marked
+      var storedKey = String(displayValues[r][metaStartCol - 1 + 5] || "").trim(); // metadata[5] = row_key
+      var hasData = dataColumns.some(function (column) {
+        return String(displayValues[r][column - 1] || "").trim() !== "";
+      });
+      if (hasData && storedKey === "") {
+        // If the row's receiver_name matches a synced item, it's a real
+        // transaction — keep it (don't mark for deletion).
+        var rowReceiver = String(displayValues[r][dataColumns[1] - 1] || "").trim(); // receiver_name column
+        if (syncedReceivers[rowReceiver]) continue; // real transaction — skip deletion
+        // This is a template prefill orphan — mark for deletion
+        // so it gets deleted and real rows shift up.
+        if (removeRows.indexOf(rowNum) < 0) removeRows.push(rowNum);
+      }
+    }
+  }
   if (!preserveTemplateRows) {
     removeRows.forEach(function (rowNumber) {
       sheet.deleteRow(rowNumber);
