@@ -1,0 +1,43 @@
+name: "TMP Direct VIB prune key probe"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe ghost keys on VIB exec
+        env:
+          EXEC: "https://script.google.com/macros/s/AKfycbwyKaYjx5dY_Or5rBSPt3YVmef8JhlLGg8eJLFrjrQNEvBOYjhWItsQ6OMHaS9XPkxp/exec"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          exec_url = os.environ["EXEC"]
+          def call(rows):
+              payload = {"type":"BATCH_SYNC","record":{
+                  "prune_only":True,"preview_only":True,
+                  "bank":"VIB","cycle_month":"2026-12","rows":rows}}
+              body = json.dumps(payload).encode()
+              req = urllib.request.Request(exec_url, data=body, headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"}, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=40).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:400]}
+          cands = ["314","203","0000000001","0000000002","0389191959"]
+          for c in cands:
+              r = call([{"cycle_id":"2026-12","card_account_id":c}])
+              print("card", c, "=>", json.dumps(r, ensure_ascii=False)[:300])
+          # also try legacy with bank 314/203 and empty memo
+          for acc in ["314","203"]:
+              r = call([{"account_number":acc,"memo":"","amount":0}])
+              print("legacy_acc", acc, "=>", json.dumps(r, ensure_ascii=False)[:300])
+          PY
