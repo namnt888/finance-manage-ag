@@ -1,0 +1,43 @@
+name: "TMP Fetch VIB export profile"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch VIB export profile
+        env:
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          base = os.environ["BRIDGE_BASE_URL"].rstrip("/")
+          tok = os.environ["BRIDGE_API_TOKEN"]
+          H = {"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0"}
+          def q(sql):
+              body = json.dumps({"query":sql,"params":[]}).encode()
+              req = urllib.request.Request(base+"/api/sql", data=body, headers=H, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:200]}
+          for attempt in range(6):
+              r = q("SELECT * FROM export_profiles WHERE bank_type='VIB' LIMIT 5")
+              if "rows" in r:
+                  print("PROFILES", json.dumps(r, ensure_ascii=False)[:3000]); break
+              print("retry", attempt, json.dumps(r)[:150]); time.sleep(5)
+          # also try list tables via a broad select
+          r2 = q("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE '%profile%' OR name LIKE '%Export%') LIMIT 20")
+          print("TABLES", json.dumps(r2)[:1500])
+          PY
