@@ -32,10 +32,7 @@ jobs:
               "arguments":{"operation":"sql","arguments":{"query":"SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type IN ('VIB','MBB','VPB') ORDER BY bank_type"}}}}).encode()
           req = urllib.request.Request(ep, data=body, headers=H, method="POST")
           resp = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
-          content = resp["result"]["content"][0]["text"]
-          try:
-              data = json.loads(content)
-          except Exception:
-              data = content
-          print("RESULT_JSON=" + json.dumps(data, ensure_ascii=False))
+          print("RAW_RESP=" + json.dumps(resp, ensure_ascii=False)[:2000])
+          content = resp.get("result", {}).get("content", [{}])[0].get("text", "")
+          print("CONTENT=" + str(content)[:2000])
           PY
