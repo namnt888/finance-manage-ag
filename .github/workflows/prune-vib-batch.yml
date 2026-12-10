@@ -61,7 +61,14 @@ jobs:
           token = os.environ["BRIDGE_API_TOKEN"]
           body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call",
               "params":{"name":"finance_write","arguments":{"operation":"prune_batch_sheet_rows","arguments":args,"confirm":bool("${{ inputs.confirm }}" == "true")}}}).encode()
-          req = urllib.request.Request(endpoint, data=body, headers={"Content-Type":"application/json","X-Bridge-Token":token}, method="POST")
+          req = urllib.request.Request(endpoint, data=body, headers={
+              "Content-Type":"application/json",
+              "X-Bridge-Token":token,
+              "User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept":"application/json, text/event-stream, */*",
+              "Accept-Language":"en-US,en;q=0.9",
+              "Origin":"https://finance-manage-ag-bridge.namnt05.workers.dev",
+          }, method="POST")
           try:
               resp = urllib.request.urlopen(req, timeout=30)
               print("HTTP", resp.status)
