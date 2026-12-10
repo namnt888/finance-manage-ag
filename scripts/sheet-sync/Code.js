@@ -837,6 +837,13 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if ((cycleId || cardId || storedKey) && (!cycleId || !cardId || storedKey !== cycleId + ":" + cardId)) {
       throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
     }
+    // Template prefill rows: has visible data (hasData=true) but no metadata
+    // (storedKey, cycleId, cardId all empty). These are sample/template rows
+    // left from initial sheet creation; delete for VIB/MBB so real rows shift up.
+    if (hasData && !storedKey && !cycleId && !cardId && !isVPB) {
+      ghostRows.push(startRow + r);
+      continue;
+    }
     var row = {
       row: startRow + r,
       key: storedKey,
