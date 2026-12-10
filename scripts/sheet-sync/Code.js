@@ -1022,7 +1022,10 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   // and left the row + bank name behind instead of deleting it (fixed v36).
   // v37 additionally deletes no-data orphan rows (ghosts) on prune so leftover
   // STT/bank-name + stale metadata rows disappear and real rows shift up.
-  var preserveTemplateRows = record.prune_only === true && isVPB;
+  // Delete pruned rows for ALL banks (MBB, VIB, VPB) so surviving rows shift up
+  // cleanly with no blank gap. On VPB, Google Sheets automatically shifts
+  // row-relative VLOOKUP formulas in the BANKID column when deleting a row.
+  var preserveTemplateRows = false;
   // v37: identify template prefill/orphan rows — rows with data in data columns
   // (bank_number, receiver_name, amount, note) but no storedKey (no DB row_key
   // in metadata H-N). These are leftover from the bank template's sample rows

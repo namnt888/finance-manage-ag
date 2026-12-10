@@ -244,7 +244,7 @@ test("VIB 6-column profile prunes template prefill rows 5-6 and normalizes shift
   assert.equal(grid[5][1], "", "row 6 is now empty");
 });
 
-test("VPB prune preserves BANKID VLOOKUP formula and clears transfer fields + mapped bank name in place", () => {
+test("VPB prune allows BANKID VLOOKUP formula and deletes row so surviving rows shift up", () => {
   const VPB_LIVE_COLUMNS = [
     { col: "A", field: "index" },
     { col: "B", field: "bank_number" },
@@ -258,7 +258,7 @@ test("VPB prune preserves BANKID VLOOKUP formula and clears transfer fields + ma
   grid[0] = ["#", "STK", "Tên", "Số tiền", "Ngân hàng", "BANKID", "Nội dung"];
   grid[1] = ["1", "123456", "NGUYEN THANH NAM", "3333", "VPBANK", "0", "22222", "", "", "", "", "", "", "", "", ""];
   formulas[1][5] = '=IF(ISNA(VLOOKUP(E2,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E2,Banks!$C$2:$D$61,2,0))';
-  grid[2] = ["1", "123456", "NGUYEN THANH NAM", "2222", "VPBANK", "0", "22222", "", "", "", "", "", "", "", "", ""];
+  grid[2] = ["2", "123456", "NGUYEN THANH NAM", "2222", "VPBANK", "0", "22222", "", "", "", "", "", "", "", "", ""];
   formulas[2][5] = '=IF(ISNA(VLOOKUP(E3,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E3,Banks!$C$2:$D$61,2,0))';
 
   const sheet = {
@@ -288,7 +288,12 @@ test("VPB prune preserves BANKID VLOOKUP formula and clears transfer fields + ma
     },
     insertColumnsAfter: () => {},
     insertRowsAfter: () => {},
-    deleteRow: () => { throw new Error("VPB prune must preserve template rows in place"); },
+    deleteRow: (row) => {
+      grid.splice(row - 1, 1);
+      grid.push(Array(16).fill(""));
+      formulas.splice(row - 1, 1);
+      formulas.push(Array(16).fill(""));
+    },
     hideColumns: () => {},
   };
   const sandbox = {
@@ -330,12 +335,9 @@ test("VPB prune preserves BANKID VLOOKUP formula and clears transfer fields + ma
   ).text);
 
   assert.equal(confirmed.status, "ok");
-  assert.equal(String(grid[1][0]), "1", "index preserved");
-  assert.equal(grid[1][1], "", "bank_number cleared");
-  assert.equal(grid[1][2], "", "receiver_name cleared");
-  assert.equal(grid[1][3], "", "amount cleared");
-  assert.equal(grid[1][4], "", "mapped_bank_name cleared");
-  assert.equal(formulas[1][5], '=IF(ISNA(VLOOKUP(E2,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E2,Banks!$C$2:$D$61,2,0))', "BANKID formula preserved");
-  assert.equal(grid[1][6], "", "note cleared");
-  assert.equal(grid[2][3], "2222", "row 3 untouched");
+  assert.equal(confirmed.removed, 1);
+  assert.equal(String(grid[1][0]), "1", "surviving row renumbered to 1");
+  assert.equal(grid[1][1], "123456", "row 3 shifted up to row 2");
+  assert.equal(grid[1][3], "2222", "row 3 amount shifted up to row 2");
+  assert.equal(grid[2][1], "", "old row 3 is now empty");
 });
