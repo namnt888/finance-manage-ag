@@ -47,37 +47,54 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PYEOF'
-          import json, os, subprocess, sys
+          import json, os, sys, urllib.request, urllib.error
           rows = json.loads(r"""${{ inputs.rows_json }}""")
           args = {"bank": "${{ inputs.bank }}", "cycle_month": "${{ inputs.cycle_month }}", "rows": rows}
-          cmd = ["python3", "scripts/neon_cli.py", "batch-sheet", "--operation", "prune_batch_sheet_rows", "--arguments-json", json.dumps(args, ensure_ascii=False)]
-          if "${{ inputs.confirm }}" == "true":
-              cmd.append("--confirm")
-          print("=== ARGS ===", json.dumps(args, ensure_ascii=False))
-          import urllib.request, urllib.error
-          endpoint = os.environ.get("BRIDGE_BASE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+          endpoint = os.environ["BRIDGE_BASE_URL"].rstrip("/")
           if not endpoint.endswith("/mcp/os"):
-              endpoint = endpoint + "/mcp/os"
+              endpoint += "/mcp/os"
           token = os.environ["BRIDGE_API_TOKEN"]
-          body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call",
-              "params":{"name":"finance_write","arguments":{"operation":"prune_batch_sheet_rows","arguments":args,"confirm":bool("${{ inputs.confirm }}" == "true")}}}).encode()
-          req = urllib.request.Request(endpoint, data=body, headers={
-              "Content-Type":"application/json",
-              "X-Bridge-Token":token,
-              "User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              "Accept":"application/json, text/event-stream, */*",
-              "Accept-Language":"en-US,en;q=0.9",
-              "Origin":"https://finance-manage-ag-bridge.namnt05.workers.dev",
-          }, method="POST")
-          try:
-              resp = urllib.request.urlopen(req, timeout=30)
-              print("HTTP", resp.status)
-              print(resp.read().decode()[:4000])
-          except urllib.error.HTTPError as e:
-              print("HTTP", e.code)
-              print(e.read().decode()[:4000])
-              sys.exit(e.code)
-          except Exception as e:
-              print("ERR", e)
+          HEADERS = {
+              "Content-Type": "application/json",
+              "X-Bridge-Token": token,
+              "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept": "application/json, text/event-stream, */*",
+              "Accept-Language": "en-US,en;q=0.9",
+              "Origin": "https://finance-manage-ag-bridge.namnt05.workers.dev",
+          }
+          def call(confirm, review_token=None):
+              body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                  "name":"finance_write",
+                  "arguments":{"operation":"prune_batch_sheet_rows","arguments":args,"confirm":confirm,"review_token":review_token or ""}
+              }}).encode()
+              req = urllib.request.Request(endpoint, data=body, headers=HEADERS, method="POST")
+              try:
+                  resp = urllib.request.urlopen(req, timeout=30)
+                  return resp.status, json.loads(resp.read().decode())
+              except urllib.error.HTTPError as e:
+                  return e.code, json.loads(e.read().decode() or "{}")
+          def payload_text(rpc):
+              try:
+                  return json.loads(rpc["result"]["content"][0]["text"])
+              except Exception:
+                  return rpc.get("result") or rpc
+          st, rpc = call(False)
+          print("=== PREVIEW HTTP", st, "===")
+          p = payload_text(rpc)
+          print(json.dumps(p, ensure_ascii=False, indent=2)[:4000])
+          if p.get("status") != "confirmation_required":
+              print("NOT_READY:", p.get("status") or p.get("error"))
               sys.exit(1)
+          review_token = p.get("review_token")
+          if not review_token:
+              print("NO_REVIEW_TOKEN"); sys.exit(1)
+          if "${{ inputs.confirm }}" != "true":
+              print("\nPreview OK. Re-run with confirm=true to delete these rows."); sys.exit(0)
+          st2, rpc2 = call(True, review_token)
+          print("\n=== CONFIRM HTTP", st2, "===")
+          c = payload_text(rpc2)
+          print(json.dumps(c, ensure_ascii=False, indent=2)[:4000])
+          if c.get("status") != "completed":
+              print("CONFIRM_FAILED:", c.get("status") or c.get("error")); sys.exit(1)
+          print("\nPRUNE_COMPLETED: removed", c.get("removed_count"), "remaining", c.get("remaining_count"))
           PYEOF
