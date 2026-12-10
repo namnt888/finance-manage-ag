@@ -761,7 +761,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     return Math.max(max, number);
   }, 1);
   var metaStartCol = visibleWidth + 2;
-  if (profile && profile.sheet_name === "Danh sách chuyển tiền") metaStartCol++; // VIB: removed F column (formula), metadata starts at H
+  if (profile && profile.sheet_name === "Danh sách chuyển tiền" && visibleWidth < 6) metaStartCol = 8; // VIB: keep F formula untouched when F is omitted from profile; metadata starts at H
   var metaFields = ["cycle_id", "cluster_key", "cycle_month", "card_account_id", "item_id", "row_key"];
   var rowCount = sheet.getMaxRows() - startRow + 1;
   var scanWidth = Math.max(sheet.getLastColumn(), metaStartCol + metaFields.length - 1);
@@ -792,6 +792,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     }
   });
   var rows = [];
+  var keyedRowNumbers = Object.create(null);
   var placeholderRows = [];
   var ghostRows = [];
   var writtenRows = Object.create(null);
@@ -830,17 +831,32 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       continue;
     }
     lastUsedRow = startRow + r;
-    var storedKey = String(metadata[5] || "").trim();
     var legacyKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
     var cycleId = String(metadata[0] || "").trim();
     var cardId = String(metadata[3] || "").trim();
-    var storedKeyTrimmed = String(storedKey || "").trim();
+    var storedKey = String(metadata[5] || "").trim();
+    var legacyShiftedMeta = false;
+    var metaValid = Boolean(cycleId && cardId && storedKey === cycleId + ":" + cardId);
+    // Legacy VIB rows written before F was included in visibleWidth have valid 6-column
+    // metadata starting at metaStartCol - 1 (G..L instead of H..M). Accept and normalize them.
+    if (!metaValid && metaStartCol - 1 > visibleWidth) {
+      var shiftedMeta = displayValues[r].slice(metaStartCol - 2, metaStartCol - 2 + metaFields.length);
+      var sCycleId = String(shiftedMeta[0] || "").trim();
+      var sCardId = String(shiftedMeta[3] || "").trim();
+      var sStoredKey = String(shiftedMeta[5] || "").trim();
+      if (sCycleId && sCardId && sStoredKey === sCycleId + ":" + sCardId) {
+        metadata = shiftedMeta;
+        cycleId = sCycleId;
+        cardId = sCardId;
+        storedKey = sStoredKey;
+        metaValid = true;
+        legacyShiftedMeta = true;
+      }
+    }
     // Skip strict validation if ALL metadata fields are empty/whitespace-only
     // (template prefill rows from initial sheet creation)
-    if (cycleId || cardId || storedKeyTrimmed) {
-      if (!cycleId || !cardId || storedKeyTrimmed !== cycleId + ":" + cardId) {
-        throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
-      }
+    if ((cycleId || cardId || storedKey) && !metaValid) {
+      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
     }
     // Template prefill rows: has visible data (hasData=true) but no metadata
     // (storedKey, cycleId, cardId all empty). These are sample/template rows
@@ -855,6 +871,9 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       cycleId: cycleId,
       clusterKey: String(metadata[1] || "").trim(),
       cycleMonth: String(metadata[2] || "").trim(),
+      cardId: cardId,
+      itemId: String(metadata[4] || "").trim(),
+      legacyShiftedMeta: legacyShiftedMeta,
       amount: String(displayValues[r][amountCol - 1] || "").trim(),
       signature: JSON.stringify([displayValues[r], formulas[r]])
     };
@@ -862,6 +881,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (storedKey) {
       if (byKey[storedKey]) throw new Error("BATCH_SHEET_DUPLICATE_KEY at row " + row.row);
       byKey[storedKey] = row;
+      keyedRowNumbers[row.row] = true;
       if (legacyKey) keyedLegacy[legacyKey] = true;
     } else if (legacyKey) {
       (legacyRows[legacyKey] = legacyRows[legacyKey] || []).push(row);
@@ -1008,7 +1028,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   // (Nguyễn Văn A/B, "314 - NH Quốc tế VIB", "203 - Vietcombank") and must be
   // deleted so real rows shift up. VPB is excluded (preserve-in-place for
   // template prefill rows).
-  if (!isVPB) {
+  if (!isVPB && !record.prune_only) {
     // Build set of receiver_names from items being synced, so we can distinguish
     // template prefill rows from real transactions. Real synced rows would have
     // their receiver_name in this set; template samples would not.
@@ -1022,11 +1042,11 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     for (var r = 0; r < displayValues.length; r++) {
       var rowNum = startRow + r;
       if (removeRows.indexOf(rowNum) >= 0) continue; // already marked
-      var storedKey = String(displayValues[r][metaStartCol - 1 + 5] || "").trim(); // metadata[5] = row_key
+      if (keyedRowNumbers[rowNum]) continue; // valid keyed transaction (including legacy-shifted metadata)
       var hasData = dataColumns.some(function (column) {
         return String(displayValues[r][column - 1] || "").trim() !== "";
       });
-      if (hasData && storedKey === "") {
+      if (hasData) {
         // If the row's receiver_name matches a synced item, it's a real
         // transaction — keep it (don't mark for deletion).
         var rowReceiver = String(displayValues[r][dataColumns[1] - 1] || "").trim(); // receiver_name column
@@ -1036,6 +1056,8 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
         if (removeRows.indexOf(rowNum) < 0) removeRows.push(rowNum);
       }
     }
+    removeRows = removeRows.filter(function (row, index) { return removeRows.indexOf(row) === index; })
+      .sort(function (a, b) { return b - a; });
   }
   if (!preserveTemplateRows) {
     removeRows.forEach(function (rowNumber) {
@@ -1044,6 +1066,21 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       lastUsedRow--;
     });
   }
+  // Normalize any surviving row whose metadata was shifted 1 column left (G..L -> H..M)
+  // so subsequent syncs/prunes see canonical metadata columns.
+  rows.forEach(function (row) {
+    if (!row.legacyShiftedMeta || removeRows.indexOf(row.row) >= 0) return;
+    var shiftedRow = row.row - removeRows.filter(function (removed) { return removed < row.row; }).length;
+    sheet.getRange(shiftedRow, metaStartCol - 1, 1, 1).setValue("");
+    sheet.getRange(shiftedRow, metaStartCol, 1, metaFields.length).setValues([[
+      row.cycleId || "",
+      row.clusterKey || "",
+      row.cycleMonth || "",
+      row.cardId || "",
+      row.itemId || "",
+      row.key || ""
+    ]]);
+  });
 
   var totalAmount = 0;
   var appended = 0;

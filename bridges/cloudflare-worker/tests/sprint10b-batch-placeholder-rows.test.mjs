@@ -144,3 +144,102 @@ test("metadata without data still fails before any write", () => {
   assert.throws(() => run([item("cycle-4", "card-4")]), /BATCH_SHEET_INVALID_METADATA/);
   assert.equal(grid[2][1], "", "no partial write happens");
 });
+
+test("VIB 6-column profile prunes template prefill rows 5-6 and normalizes shifted row 7 metadata", () => {
+  const VIB_LIVE_COLUMNS = [
+    { col: "A", field: "index" },
+    { col: "B", field: "receiver_name" },
+    { col: "C", field: "bank_number" },
+    { col: "D", field: "amount" },
+    { col: "E", field: "note" },
+    { col: "F", field: "mapped_bank_name" },
+  ];
+  const { grid, formulas } = fixture({ profile: { sheet_name: "Danh sách chuyển tiền", data_start_row: 5 }, columns: VIB_LIVE_COLUMNS });
+  grid[3] = ["STT", "Tên người nhận", "Số tài khoản nhận", "Số tiền chuyển", "Nội dung giao dịch", "Tên ngân hàng nhận"];
+  grid[4] = ["1", "Nguyễn Văn A", "0000000001", "100000", "Công ty ABC thanh toán lương tháng 10.2022", "314 - NH Quốc tế VIB", "", "", "", "", "", "", "", "", "", ""];
+  grid[5] = ["2", "Nguyễn Văn B", "0000000002", "100000", "Công ty ABC thanh toán lương tháng 10.2022", "203 - Vietcombank", "", "", "", "", "", "", "", "", "", ""];
+  grid[6] = [
+    "3", "NGUYEN THANH NAM", "0389191959", "13479146", "10 Dec26 Shinhan Supreme by Vib", "616 - Shinhan",
+    "cycle-vib", "cluster-vib", "2026-12", "card-vib", "item-vib", "cycle-vib:card-vib", "", "", "", "",
+  ];
+
+  const sheet = {
+    getMaxRows: () => grid.length,
+    getMaxColumns: () => 16,
+    getLastColumn: () => 16,
+    getRange(row, col, numberOfRows = 1, numberOfColumns = 1) {
+      return {
+        getDisplayValues: () => Array.from({ length: numberOfRows }, (_, r) =>
+          Array.from({ length: numberOfColumns }, (_, c) => String(grid[row - 1 + r][col - 1 + c] ?? ""))),
+        getFormulas: () => Array.from({ length: numberOfRows }, (_, r) =>
+          Array.from({ length: numberOfColumns }, (_, c) => formulas[row - 1 + r][col - 1 + c] ?? "")),
+        setNumberFormat: () => {},
+        setValues: (values) => {
+          values.forEach((line, r) => line.forEach((value, c) => { grid[row - 1 + r][col - 1 + c] = value; }));
+        },
+        setValue: (value) => { grid[row - 1][col - 1] = value; },
+        clearContent: () => {
+          for (let r = 0; r < numberOfRows; r++) {
+            for (let c = 0; c < numberOfColumns; c++) grid[row - 1 + r][col - 1 + c] = "";
+          }
+        },
+      };
+    },
+    insertColumnsAfter: () => {},
+    insertRowsAfter: () => {},
+    deleteRow: (row) => {
+      grid.splice(row - 1, 1);
+      grid.push(Array(16).fill(""));
+    },
+    hideColumns: () => {},
+  };
+  const sandbox = {
+    ContentService: {
+      MimeType: { JSON: "JSON" },
+      createTextOutput: (text) => ({ setMimeType: () => ({ text }) }),
+    },
+    Utilities: {
+      Charset: { UTF_8: "UTF_8" },
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      computeDigest: () => [],
+    },
+  };
+  vm.runInNewContext(code, sandbox);
+  const ss = { getSheetByName: (name) => (name === "Danh sách chuyển tiền" ? sheet : null) };
+  const profile = { sheet_name: "Danh sách chuyển tiền", data_start_row: 5 };
+  const removeRecords = [
+    { cycle_id: "manual", card_account_id: "r1", account_number: "0000000001", memo: "Công ty ABC thanh toán lương tháng 10.2022", amount: 100000 },
+    { cycle_id: "manual", card_account_id: "r2", account_number: "0000000002", memo: "Công ty ABC thanh toán lương tháng 10.2022", amount: 100000 },
+  ];
+
+  const preview = JSON.parse(sandbox.handleBankTemplateBatchSync(
+    ss,
+    { cycle_month: "2026-12", export_bank: "VIB", prune_only: true, preview_only: true, remove_records: removeRecords },
+    [],
+    profile,
+    VIB_LIVE_COLUMNS,
+  ).text);
+
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.before.length, 2);
+  assert.deepEqual(preview.before.map((r) => r.row), [6, 5]);
+  assert.equal(preview.after_preview.remaining_count, 1);
+
+  const confirmed = JSON.parse(sandbox.handleBankTemplateBatchSync(
+    ss,
+    { cycle_month: "2026-12", export_bank: "VIB", prune_only: true, preview_only: false, remove_records: removeRecords, expected_before: preview.before },
+    [],
+    profile,
+    VIB_LIVE_COLUMNS,
+  ).text);
+
+  assert.equal(confirmed.status, "ok");
+  assert.equal(confirmed.removed, 2);
+  assert.equal(grid[4][0], 1, "surviving row renumbered to STT 1");
+  assert.equal(grid[4][1], "NGUYEN THANH NAM");
+  assert.equal(grid[4][2], "0389191959");
+  assert.equal(grid[4][6], "", "stale column G cleared after normalization");
+  assert.equal(grid[4][7], "cycle-vib", "metadata normalized to column H");
+  assert.equal(grid[4][12], "cycle-vib:card-vib", "row_key normalized to column M");
+  assert.equal(grid[5][1], "", "row 6 is now empty");
+});
