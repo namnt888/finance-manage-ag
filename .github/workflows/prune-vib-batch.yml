@@ -78,14 +78,18 @@ jobs:
                   return json.loads(rpc["result"]["content"][0]["text"])
               except Exception:
                   return rpc.get("result") or rpc
+          def actual_status(op):
+              # op = {operation, preview_only, result:{status,...}}
+              if isinstance(op, dict) and isinstance(op.get("result"), dict) and "status" in op["result"]:
+                  return op["result"]["status"]
+              return op.get("status")
           st, rpc = call(False)
           print("=== PREVIEW HTTP", st, "===")
           p = payload_text(rpc)
           print(json.dumps(p, ensure_ascii=False, indent=2)[:4000])
-          if p.get("status") != "confirmation_required":
-              print("NOT_READY:", p.get("status") or p.get("error"))
-              sys.exit(1)
-          review_token = p.get("review_token")
+          if actual_status(p) != "confirmation_required":
+              print("NOT_READY:", actual_status(p)); sys.exit(1)
+          review_token = p.get("review_token") or (p.get("result") or {}).get("review_token")
           if not review_token:
               print("NO_REVIEW_TOKEN"); sys.exit(1)
           if "${{ inputs.confirm }}" != "true":
@@ -94,7 +98,8 @@ jobs:
           print("\n=== CONFIRM HTTP", st2, "===")
           c = payload_text(rpc2)
           print(json.dumps(c, ensure_ascii=False, indent=2)[:4000])
-          if c.get("status") != "completed":
-              print("CONFIRM_FAILED:", c.get("status") or c.get("error")); sys.exit(1)
-          print("\nPRUNE_COMPLETED: removed", c.get("removed_count"), "remaining", c.get("remaining_count"))
+          if actual_status(c) != "completed":
+              print("CONFIRM_FAILED:", actual_status(c)); sys.exit(1)
+          print("\nPRUNE_COMPLETED: removed", c.get("removed_count") or (c.get("result") or {}).get("removed_count"),
+                "remaining", c.get("remaining_count") or (c.get("result") or {}).get("remaining_count"))
           PYEOF
