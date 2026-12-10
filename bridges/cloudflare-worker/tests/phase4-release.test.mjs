@@ -173,7 +173,7 @@ test("release smoke accepts healthy contracts and blocks unsafe, stale or malfor
         payload = { simulated: true, scenario: args.scenario,
           result: args.scenario === "all"
             ? { health: { database_touched: false }, autopay_batch: autopay }
-            : args.scenario === "autopay_sheet_prune"
+            : (args.scenario === "autopay_sheet_prune" || args.scenario === "batch_sheet_prune")
               ? { ...autopay, result: prune, preview_only: args.confirm !== true }
               : autopay };
       } else if (name === "get_card_autopay_cycles") {
