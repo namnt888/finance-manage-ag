@@ -54,9 +54,23 @@ jobs:
           if "${{ inputs.confirm }}" == "true":
               cmd.append("--confirm")
           print("=== ARGS ===", json.dumps(args, ensure_ascii=False))
-          result = subprocess.run(cmd, capture_output=True, text=True)
-          print(result.stdout)
-          if result.returncode != 0:
-              print(result.stderr, file=sys.stderr)
-              sys.exit(result.returncode)
+          import urllib.request, urllib.error
+          endpoint = os.environ.get("BRIDGE_BASE_URL", "https://finance-manage-ag-bridge.namnt05.workers.dev").rstrip("/")
+          if not endpoint.endswith("/mcp/os"):
+              endpoint = endpoint + "/mcp/os"
+          token = os.environ["BRIDGE_API_TOKEN"]
+          body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call",
+              "params":{"name":"finance_write","arguments":{"operation":"prune_batch_sheet_rows","arguments":args,"confirm":bool("${{ inputs.confirm }}" == "true")}}}).encode()
+          req = urllib.request.Request(endpoint, data=body, headers={"Content-Type":"application/json","X-Bridge-Token":token}, method="POST")
+          try:
+              resp = urllib.request.urlopen(req, timeout=30)
+              print("HTTP", resp.status)
+              print(resp.read().decode()[:4000])
+          except urllib.error.HTTPError as e:
+              print("HTTP", e.code)
+              print(e.read().decode()[:4000])
+              sys.exit(e.code)
+          except Exception as e:
+              print("ERR", e)
+              sys.exit(1)
           PYEOF
