@@ -834,8 +834,13 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     var legacyKey = bankBatchKey(displayValues[r][bankNumberCol - 1], displayValues[r][noteCol - 1]);
     var cycleId = String(metadata[0] || "").trim();
     var cardId = String(metadata[3] || "").trim();
-    if ((cycleId || cardId || storedKey) && (!cycleId || !cardId || storedKey !== cycleId + ":" + cardId)) {
-      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
+    var storedKeyTrimmed = String(storedKey || "").trim();
+    // Skip strict validation if ALL metadata fields are empty/whitespace-only
+    // (template prefill rows from initial sheet creation)
+    if (cycleId || cardId || storedKeyTrimmed) {
+      if (!cycleId || !cardId || storedKeyTrimmed !== cycleId + ":" + cardId) {
+        throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
+      }
     }
     // Template prefill rows: has visible data (hasData=true) but no metadata
     // (storedKey, cycleId, cardId all empty). These are sample/template rows
