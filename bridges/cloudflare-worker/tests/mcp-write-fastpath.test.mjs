@@ -113,8 +113,8 @@ test("prune simulator returns a fake preview without database or network access"
   t.after(() => db.close());
   let fetchCount = 0;
   t.mock.method(globalThis, "fetch", async () => { fetchCount++; throw new Error("unexpected network"); });
-  const result = await callTool(worker, env, "finance_simulate", { scenario: "autopay_sheet_prune" }, { path: "/mcp/simulate" });
-  assert.equal(result.result.operation, "prune_autopay_sheet_rows");
+  const result = await callTool(worker, env, "finance_simulate", { scenario: "batch_sheet_prune" }, { path: "/mcp/simulate" });
+  assert.equal(result.result.operation, "prune_batch_sheet_rows");
   assert.equal(result.result.preview_only, true);
   assert.equal(result.result.database_touched, false);
   assert.equal(result.result.result.after_preview.removed_count, 1);
@@ -122,13 +122,34 @@ test("prune simulator returns a fake preview without database or network access"
   assert.equal(fetchCount, 0);
 
   const confirmed = await callTool(worker, env, "finance_simulate",
-    { scenario: "autopay_sheet_prune", confirm: true, review_token: "sim-review-only" },
+    { scenario: "batch_sheet_prune", confirm: true, review_token: "sim-review-only" },
     { path: "/mcp/simulate" });
   assert.equal(confirmed.result.preview_only, false);
   assert.equal(confirmed.result.database_touched, false);
   assert.equal(confirmed.result.result.status, "completed");
   assert.equal(confirmed.result.result.removed_count, 1);
 });
+  test("prune simulator returns a fake preview without database or network access", async (t) => {
+    const { db, env, binding } = createFastpathFixture();
+    t.after(() => db.close());
+    let fetchCount = 0;
+    t.mock.method(globalThis, "fetch", async () => { fetchCount++; throw new Error("unexpected network"); });
+    const result = await callTool(worker, env, "finance_simulate", { scenario: "batch_sheet_prune" }, { path: "/mcp/simulate" });
+    assert.equal(result.result.operation, "prune_batch_sheet_rows");
+    assert.equal(result.result.preview_only, true);
+    assert.equal(result.result.database_touched, false);
+    assert.equal(result.result.result.after_preview.removed_count, 1);
+    assert.equal(binding.log.length, 0);
+    assert.equal(fetchCount, 0);
+
+    const confirmed = await callTool(worker, env, "finance_simulate",
+      { scenario: "batch_sheet_prune", confirm: true, review_token: "sim-review-only" },
+      { path: "/mcp/simulate" });
+    assert.equal(confirmed.result.preview_only, false);
+    assert.equal(confirmed.result.database_touched, false);
+    assert.equal(confirmed.result.result.status, "completed");
+    assert.equal(confirmed.result.result.removed_count, 1);
+  });
 
 test("batch prune rejects a signing-key rotation and normalizes preview scope", async () => {
   let signingKey = `${TEST_TOKEN}:review-1`;
