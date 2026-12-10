@@ -1,0 +1,43 @@
+name: "TMP Retry DB batch read"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read VIB 2026-12 batch from DB
+        env:
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          base = os.environ["BRIDGE_BASE_URL"].rstrip("/")
+          tok = os.environ["BRIDGE_API_TOKEN"]
+          H = {"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0"}
+          def q(sql):
+              body = json.dumps({"query":sql,"params":[]}).encode()
+              req = urllib.request.Request(base+"/api/sql", data=body, headers=H, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:200]}
+          # discover columns first
+          for attempt in range(5):
+              r = q("SELECT * FROM eMB_BulkPayment LIMIT 1")
+              if "rows" in r:
+                  print("COLS_OK", json.dumps(r)[:1200]); break
+              print("retry", attempt, json.dumps(r)[:200]); time.sleep(5)
+          rows = q("SELECT * FROM eMB_BulkPayment WHERE cycle_month='2026-12' AND bank_type='VIB'")
+          print("VIB202612", json.dumps(rows, ensure_ascii=False)[:4000])
+          PY
