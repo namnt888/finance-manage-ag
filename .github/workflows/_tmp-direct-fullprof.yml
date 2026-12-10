@@ -1,0 +1,54 @@
+name: "TMP Direct VIB bank prune full profile row"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bank prune preview full profile row
+        env:
+          EXEC: "https://script.google.com/macros/s/AKfycbwyKaYjx5dY_Or5rBSPt3YVmef8JhlLGg8eJLFrjrQNEvBOYjhWItsQ6OMHaS9XPkxp/exec"
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          exec_url = os.environ["EXEC"]
+          # fetch full profile row from DB
+          import urllib.request as u
+          base="https://finance-manage-ag-bridge.namnt05.workers.dev"
+          tok=os.environ.get("BRIDGE_API_TOKEN","")
+          def q(sql):
+              body=json.dumps({"query":sql,"params":[]}).encode()
+              req=u.Request(base+"/api/sql",data=body,headers={"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0"},method="POST")
+              try: return json.loads(u.urlopen(req,timeout=30).read().decode())
+              except u.HTTPError as e: return {"HTTP_ERROR":e.code,"body":e.read().decode()[:200]}
+          prof=q("SELECT * FROM batch_export_sheet_profiles WHERE bank_type='VIB' LIMIT 1")
+          row=(prof.get("rows") or [{}])[0]
+          print("DBROW_KEYS", list(row.keys()))
+          columns_json=row.get("columns_json")
+          if isinstance(columns_json,str):
+              try: columns_json=json.loads(columns_json)
+              except: pass
+          profile={"sheet_name":row.get("sheet_name"),"bank":"VIB","data_start_row":row.get("data_start_row"),"columns_json":columns_json}
+          def call(rows, preview=True, use_tab=True):
+              rec={"prune_only":True,"preview_only":preview,"export_profile":profile,
+                   "bank":"VIB","cycle_month":"2026-12","rows":rows}
+              if use_tab: rec["target_sheet_tab"]=row.get("sheet_name")
+              payload={"type":"BATCH_SYNC","record":rec}
+              body=json.dumps(payload).encode()
+              req=urllib.request.Request(exec_url,data=body,headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"},method="POST")
+              try: return json.loads(urllib.request.urlopen(req,timeout=40).read().decode())
+              except urllib.error.HTTPError as e: return {"HTTP_ERROR":e.code,"body":e.read().decode()[:1500]}
+          r=call([{"cycle_id":"2026-12","card_account_id":"9999999999"}])
+          print("RESULT:", json.dumps(r, ensure_ascii=False)[:2500])
+          PY
