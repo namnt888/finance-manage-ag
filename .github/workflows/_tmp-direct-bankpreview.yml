@@ -30,7 +30,7 @@ jobs:
             {"col":"E","field":"note","header":"Nội dung giao dịch"},
             {"col":"F","field":"mapped_bank_name","header":"Tên ngân hàng nhận"},
           ]
-          profile = {"sheet_name":"Danh sách chuyển tiền","bank":"VIB","columns_json":columns_json}
+          profile = {"sheet_name":"Danh sách chuyển tiền","bank":"VIB","data_start_row":5,"columns_json":columns_json}
           def call(rows, preview=True):
               payload = {"type":"BATCH_SYNC","record":{
                   "prune_only":True,"preview_only":preview,
