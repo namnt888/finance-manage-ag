@@ -1,0 +1,50 @@
+name: "TMP Direct VIB full sync preview"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Full sync preview VIB 2026-12 replace_scope
+        env:
+          EXEC: "https://script.google.com/macros/s/AKfycbwyKaYjx5dY_Or5rBSPt3YVmef8JhlLGg8eJLFrjrQNEvBOYjhWItsQ6OMHaS9XPkxp/exec"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          exec_url = os.environ["EXEC"]
+          # Real Shinhan item from sheet row 3
+          items = [{
+              "cycle_id":"2026-12",
+              "card_account_id":"0389191959",
+              "account_number":"0389191959",
+              "memo":"10 Dec26 Shinhan Supreme by Vib",
+              "amount":13479146,
+              "bank":"Shinhan",
+              "bank_type":"VIB",
+              "row_key":"2026-12:0389191959",
+          }]
+          payload = {"type":"BATCH_SYNC","record":{
+              "prune_only":False,"preview_only":True,
+              "replace_scope":{"cycle_month":"2026-12"},
+              "bank":"VIB","cycle_month":"2026-12","records":items,
+              "items":items,
+          }}
+          body = json.dumps(payload).encode()
+          req = urllib.request.Request(exec_url, data=body, headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"}, method="POST")
+          try:
+              raw = urllib.request.urlopen(req, timeout=40).read().decode()
+          except urllib.error.HTTPError as e:
+              raw = e.read().decode()
+          print("RAW_LEN", len(raw))
+          print("RAW:" + raw[:5000])
+          PY
