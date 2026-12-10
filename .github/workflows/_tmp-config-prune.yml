@@ -1,0 +1,49 @@
+name: "TMP Get VIB config + bridge prune row"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Get batch-sync-vib config + bridge prune preview
+        env:
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          base = os.environ["BRIDGE_BASE_URL"].rstrip("/")
+          tok = os.environ["BRIDGE_API_TOKEN"]
+          H = {"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0","Origin":base}
+          def q(sql):
+              body = json.dumps({"query":sql,"params":[]}).encode()
+              req = urllib.request.Request(base+"/api/sql", data=body, headers=H, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:200]}
+          def mcp(op, args, confirm=False):
+              body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"finance_write","arguments":{
+                  "operation":op,"arguments":args,"confirm":confirm,"review_token":""}}})
+              req = urllib.request.Request(base+"/mcp/os", data=json.dumps(body).encode(), headers=H, method="POST")
+              try:
+                  return json.loads(urllib.request.urlopen(req, timeout=40).read().decode())
+              except urllib.error.HTTPError as e:
+                  return {"HTTP_ERROR": e.code, "body": e.read().decode()[:800]}
+          # full config row for batch-sync-vib
+          r = q("SELECT id, type, config_json FROM deploy_configs WHERE id='batch-sync-vib'")
+          print("CONFIG", json.dumps(r, ensure_ascii=False)[:2500])
+          # bridge prune preview with real profile (fetch from batch_export_sheet_profiles)
+          p = q("SELECT columns_json, data_start_row, sheet_name FROM batch_export_sheet_profiles WHERE bank_type='VIB' LIMIT 1")
+          print("PROFILE_DB", json.dumps(p, ensure_ascii=False)[:1500])
+          PY
