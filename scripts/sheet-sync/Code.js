@@ -980,7 +980,8 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       var index = row.row - startRow;
       for (var column = 1; column <= scanWidth; column++) {
         var metadataColumn = column >= metaStartCol && column < metaStartCol + metaFields.length;
-        if (formulas[index][column - 1] || (!usedColumns[column] && !metadataColumn && String(displayValues[index][column - 1]) !== "")) {
+        var preservedTemplateFormula = isVPB && placeholderColumns[column] && formulas[index][column - 1];
+        if ((formulas[index][column - 1] && !preservedTemplateFormula) || (!usedColumns[column] && !metadataColumn && String(displayValues[index][column - 1]) !== "")) {
           throw new Error("BATCH_SHEET_PRUNE_UNMANAGED_CONTENT");
         }
       }
@@ -1132,7 +1133,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   if (record.prune_only && preserveTemplateRows && removeRows.length) {
     var pruneClearCols = sheetColumns.map(function (column, index) {
       return { n: sheetColumnNumber(column, index + 1), field: column.field };
-    }).filter(function (c) { return c.field !== "index" && c.field !== "spacer" && c.field !== "bank_id" && !placeholderColumns[c.n]; })
+    }).filter(function (c) { return c.field !== "index" && c.field !== "spacer" && c.field !== "bank_id"; })
       .map(function (c) { return c.n; });
     removeRows.slice().sort(function (a,b){return a-b;}).forEach(function (rowNumber) {
       pruneClearCols.forEach(function (colN) { sheet.getRange(rowNumber, colN, 1, 1).clearContent(); });

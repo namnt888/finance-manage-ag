@@ -243,3 +243,99 @@ test("VIB 6-column profile prunes template prefill rows 5-6 and normalizes shift
   assert.equal(grid[4][12], "cycle-vib:card-vib", "row_key normalized to column M");
   assert.equal(grid[5][1], "", "row 6 is now empty");
 });
+
+test("VPB prune preserves BANKID VLOOKUP formula and clears transfer fields + mapped bank name in place", () => {
+  const VPB_LIVE_COLUMNS = [
+    { col: "A", field: "index" },
+    { col: "B", field: "bank_number" },
+    { col: "C", field: "receiver_name" },
+    { col: "D", field: "amount" },
+    { col: "E", field: "mapped_bank_name" },
+    { col: "F", field: "bank_id" },
+    { col: "G", field: "note" },
+  ];
+  const { grid, formulas } = fixture({ profile: { sheet_name: "Batch", data_start_row: 2 }, columns: VPB_LIVE_COLUMNS });
+  grid[0] = ["#", "STK", "Tên", "Số tiền", "Ngân hàng", "BANKID", "Nội dung"];
+  grid[1] = ["1", "123456", "NGUYEN THANH NAM", "3333", "VPBANK", "0", "22222", "", "", "", "", "", "", "", "", ""];
+  formulas[1][5] = '=IF(ISNA(VLOOKUP(E2,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E2,Banks!$C$2:$D$61,2,0))';
+  grid[2] = ["1", "123456", "NGUYEN THANH NAM", "2222", "VPBANK", "0", "22222", "", "", "", "", "", "", "", "", ""];
+  formulas[2][5] = '=IF(ISNA(VLOOKUP(E3,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E3,Banks!$C$2:$D$61,2,0))';
+
+  const sheet = {
+    getMaxRows: () => grid.length,
+    getMaxColumns: () => 16,
+    getLastColumn: () => 16,
+    getRange(row, col, numberOfRows = 1, numberOfColumns = 1) {
+      return {
+        getDisplayValues: () => Array.from({ length: numberOfRows }, (_, r) =>
+          Array.from({ length: numberOfColumns }, (_, c) => String(grid[row - 1 + r][col - 1 + c] ?? ""))),
+        getFormulas: () => Array.from({ length: numberOfRows }, (_, r) =>
+          Array.from({ length: numberOfColumns }, (_, c) => formulas[row - 1 + r][col - 1 + c] ?? "")),
+        setNumberFormat: () => {},
+        setValues: (values) => {
+          values.forEach((line, r) => line.forEach((value, c) => { grid[row - 1 + r][col - 1 + c] = value; }));
+        },
+        setValue: (value) => { grid[row - 1][col - 1] = value; },
+        clearContent: () => {
+          for (let r = 0; r < numberOfRows; r++) {
+            for (let c = 0; c < numberOfColumns; c++) {
+              grid[row - 1 + r][col - 1 + c] = "";
+              formulas[row - 1 + r][col - 1 + c] = "";
+            }
+          }
+        },
+      };
+    },
+    insertColumnsAfter: () => {},
+    insertRowsAfter: () => {},
+    deleteRow: () => { throw new Error("VPB prune must preserve template rows in place"); },
+    hideColumns: () => {},
+  };
+  const sandbox = {
+    ContentService: {
+      MimeType: { JSON: "JSON" },
+      createTextOutput: (text) => ({ setMimeType: () => ({ text }) }),
+    },
+    Utilities: {
+      Charset: { UTF_8: "UTF_8" },
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      computeDigest: () => [],
+    },
+  };
+  vm.runInNewContext(code, sandbox);
+  const ss = { getSheetByName: (name) => (name === "Batch" ? sheet : null) };
+  const profile = { sheet_name: "Batch", data_start_row: 2 };
+  const removeRecords = [
+    { cycle_id: "manual", card_account_id: "r1", account_number: "123456", memo: "22222", amount: 3333 },
+  ];
+
+  const preview = JSON.parse(sandbox.handleBankTemplateBatchSync(
+    ss,
+    { cycle_month: "2026-12", export_bank: "VPB", prune_only: true, preview_only: true, remove_records: removeRecords },
+    [],
+    profile,
+    VPB_LIVE_COLUMNS,
+  ).text);
+
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.before.length, 1);
+  assert.equal(preview.before[0].row, 2);
+
+  const confirmed = JSON.parse(sandbox.handleBankTemplateBatchSync(
+    ss,
+    { cycle_month: "2026-12", export_bank: "VPB", prune_only: true, preview_only: false, remove_records: removeRecords, expected_before: preview.before },
+    [],
+    profile,
+    VPB_LIVE_COLUMNS,
+  ).text);
+
+  assert.equal(confirmed.status, "ok");
+  assert.equal(String(grid[1][0]), "1", "index preserved");
+  assert.equal(grid[1][1], "", "bank_number cleared");
+  assert.equal(grid[1][2], "", "receiver_name cleared");
+  assert.equal(grid[1][3], "", "amount cleared");
+  assert.equal(grid[1][4], "", "mapped_bank_name cleared");
+  assert.equal(formulas[1][5], '=IF(ISNA(VLOOKUP(E2,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E2,Banks!$C$2:$D$61,2,0))', "BANKID formula preserved");
+  assert.equal(grid[1][6], "", "note cleared");
+  assert.equal(grid[2][3], "2222", "row 3 untouched");
+});
