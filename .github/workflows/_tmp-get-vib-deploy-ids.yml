@@ -14,25 +14,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Query deploy_configs via bridge MCP
+      - name: Query deploy_configs for VIB (direct Turso)
         env:
-          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
-          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
+          DB_BACKEND: turso
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json, os, urllib.request
-          ep = os.environ["BRIDGE_BASE_URL"].rstrip("/") + "/mcp/os"
-          tok = os.environ["BRIDGE_API_TOKEN"]
-          H = {"Content-Type":"application/json","X-Bridge-Token":tok,
-               "Origin":"https://finance-manage-ag-bridge.namnt05.workers.dev",
-               "User-Agent":"Mozilla/5.0"}
-          body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-              "name":"finance_read",
-              "arguments":{"operations":[{"operation":"sql","arguments":{"query":"SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type IN ('VIB','MBB','VPB') ORDER BY bank_type"}}]}}}).encode()
-          req = urllib.request.Request(ep, data=body, headers=H, method="POST")
-          resp = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
-          print("RAW_RESP=" + json.dumps(resp, ensure_ascii=False)[:2000])
-          content = resp.get("result", {}).get("content", [{}])[0].get("text", "")
-          print("CONTENT=" + str(content)[:2000])
-          PY
+          python3 scripts/neon_cli.py sql --direct "SELECT bank_type, script_id, deployment_id FROM deploy_configs WHERE bank_type IN ('VIB','MBB','VPB') ORDER BY bank_type"
