@@ -43,16 +43,20 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
-          BRIDGE_BASE_URL: ${{ secrets.BRIDGE_BASE_URL }}
-          BATCH_PRUNE_REVIEW_SIGNING_KEY: ${{ secrets.BATCH_PRUNE_REVIEW_SIGNING_KEY }}
+          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
         run: |
           set -euo pipefail
-          ARGS="{\"bank\":\"${{ inputs.bank }}\",\"cycle_month\":\"${{ inputs.cycle_month }}\",\"rows\":${{ inputs.rows_json }}}"
-          if [ "${{ inputs.confirm }}" = "true" ]; then
-            echo "=== PREVIEW ==="
-            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS" || true
-            echo "=== CONFIRM ==="
-            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS" --confirm
-          else
-            python3 scripts/neon_cli.py batch-sheet --operation prune_batch_sheet_rows --arguments-json "$ARGS"
-          fi
+          python3 - <<'PYEOF'
+          import json, os, subprocess, sys
+          rows = json.loads(r"""${{ inputs.rows_json }}""")
+          args = {"bank": "${{ inputs.bank }}", "cycle_month": "${{ inputs.cycle_month }}", "rows": rows}
+          cmd = ["python3", "scripts/neon_cli.py", "batch-sheet", "--operation", "prune_batch_sheet_rows", "--arguments-json", json.dumps(args, ensure_ascii=False)]
+          if "${{ inputs.confirm }}" == "true":
+              cmd.append("--confirm")
+          print("=== ARGS ===", json.dumps(args, ensure_ascii=False))
+          result = subprocess.run(cmd, capture_output=True, text=True)
+          print(result.stdout)
+          if result.returncode != 0:
+              print(result.stderr, file=sys.stderr)
+              sys.exit(result.returncode)
+          PYEOF
