@@ -1,7 +1,7 @@
 /**
  * MoneyFlow V2 - Supabase to Google Sheets Sync
-  * Version: 36 (v36: prune deletes rows for VIB/MBB — preserve-in-place only for VPB prefill sheets)
- * Last Updated: 2026-12-10 | Domain split V36: handleSheetRequest/genPerson* owns Person Debt Sheet Sync (FULL_SYNC/FULL_SYNC_YEAR/CRUD/settings) while handleBatchSheetRequest/handleBatch* owns Bulk Payment & Auto-Pay Batch Sheet Sync + Prune (BATCH_SYNC on eMB_BulkPayment); the two flows share only low-level helpers (lock, logging) so editing one cannot break the other. Recon 2-way: column K mirrors DB transactions.recon on every sync; app Sync (pull-first) overwrites DB from K then pushes DB to sheet — reconcile unified in one Sync button (M3-S21) | Details A:K, gap L (15px), Summary M:O, hidden Src=P / SortKey=Q | v36 prune fix: VIB/MBB pruned rows are DELETED (not cleared in place) so stale STT/bank-name/gap do not remain and rows shift up; preserve-in-place only for VPB prefill sheets
+  * Version: 38 (v38: respect data_start_row from profile, delete VIB template prefill draft rows, preserve bank header format)
+ * Last Updated: 2026-12-10 | v38: generic FULL_SYNC now respects data_start_row from profile, only clears from data_start_row downward preserving header rows above; template prefill/orphan rows cross-checked against synced items before deletion so real rows shift up correctly. VPB excluded (preserve-in-place).
  * Features: INSERT/UPDATE/DELETE/FULL_SYNC/FULL_SYNC_YEAR, auto-sort (slot-aware), bank info, QR image, toast
  * LAYOUT: A-K (data + Recon K, always visible), L (thin 15px gap), M-O (summary — fixed), P/Q (hidden helpers)
  * A: ID (Hidden) | B: Type | C: Date (dd-MM) | D: Shop (ARRAYFORMULA from P/Src) | E: Notes
@@ -531,7 +531,7 @@ function doGet(e) {
 
     if (!cycle) {
       return ContentService.createTextOutput(
-        JSON.stringify({ status: 'ok', version: 36, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
+        JSON.stringify({ status: 'ok', version: 38, service: 'money-gemini-sheet-sync', features: ['FULL_SYNC', 'FULL_SYNC_YEAR', 'BATCH_SYNC', 'BATCH_PRUNE'] })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -612,9 +612,19 @@ function handleBatchSync(ss, record) {
     ? profileColumns.map(function (column) { return column.header || column.field; })
     : genericHeaders;
   var numCols = headers.length;
-  var maxRows = Math.max(items.length + 5, 30);
+// Respect data_start_row from profile (VIB=5, MBB=2, VPB=2)
+// so the sync only touches the data area and preserves the header/format above it.
+var dataStartRow = profile && profile.data_start_row ? Number(profile.data_start_row) : 2;
+var maxRows = Math.max(items.length + 5, 30);
+
+// Only clear from data_start_row downward; preserve header and rows above
+if (dataStartRow > 1) {
+  sheet.getRange(dataStartRow, 1, sheet.getMaxRows() - dataStartRow + 1, numCols).clearContents();
+  sheet.getRange(dataStartRow, 1, sheet.getMaxRows() - dataStartRow + 1, numCols).clearFormats();
+} else {
   sheet.clearContents();
   sheet.clearFormats();
+}
 
   // Header row
   sheet.getRange(1, 1, 1, numCols)
@@ -657,24 +667,24 @@ function handleBatchSync(ss, record) {
   });
 
   if (rows.length > 0) {
-    sheet.getRange(2, 1, rows.length, numCols).setValues(rows).setFontSize(11);
-    sheet.getRange(2, 1, rows.length, numCols)
+    sheet.getRange(dataStartRow, 1, rows.length, numCols).setValues(rows).setFontSize(11);
+    sheet.getRange(dataStartRow, 1, rows.length, numCols)
       .setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
-    sheet.getRange(2, 1, rows.length, 1).setHorizontalAlignment("center");
+    sheet.getRange(dataStartRow, 1, rows.length, 1).setHorizontalAlignment("center");
     var bankAmountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
     if (!bankAmountCol) bankAmountCol = 7;
-    sheet.getRange(2, bankAmountCol, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+    sheet.getRange(dataStartRow, bankAmountCol, rows.length, 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
     if (profileColumns.length === 0) {
-      sheet.getRange(2, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
+      sheet.getRange(dataStartRow, 9, rows.length, 1).setHorizontalAlignment("center").setFontWeight("bold");
     }
   }
 
   // Summary total row
-  var summaryRow = rows.length + 2;
+  var summaryRow = dataStartRow + rows.length;
   var amountCol = profileColumns.findIndex(function (column) { return column.field === "amount"; }) + 1;
   if (!amountCol) amountCol = 7;
   var amountLetter = String.fromCharCode(64 + amountCol);
-  var sumFormula = rows.length > 0 ? ("=SUM(" + amountLetter + "2:" + amountLetter + (rows.length + 1) + ")") : "=0";
+  var sumFormula = rows.length > 0 ? ("=SUM(" + amountLetter + (dataStartRow + 1) + ":" + amountLetter + (dataStartRow + rows.length) + ")") : "=0";
   var summaryValues = Array(numCols).fill("");
   summaryValues[0] = "";
   summaryValues[1] = "TỔNG CỘNG (" + cycleMonth + ")";
@@ -689,16 +699,16 @@ function handleBatchSync(ss, record) {
   sheet.getRange(summaryRow, amountCol).setNumberFormat("#,##0").setHorizontalAlignment("right");
 
   if (profileColumns.length === 0) {
-    var dataRange = sheet.getRange(2, 1, Math.max(rows.length, 1), numCols);
+    var dataRange = sheet.getRange(dataStartRow, 1, Math.max(rows.length, 1), numCols);
     var cfRules = [
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="PAID"').setBackground("#dcfce7").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="FUNDED"').setBackground("#dbeafe").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="PENDING"').setBackground("#fef9c3").setRanges([dataRange]).build(),
       SpreadsheetApp.newConditionalFormatRule()
-        .whenFormulaSatisfied('=$I2="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
+        .whenFormulaSatisfied('=$I' + dataStartRow + '="SKIPPED"').setBackground("#f3f4f6").setRanges([dataRange]).build()
     ];
     sheet.setConditionalFormatRules(cfRules);
   }
@@ -783,17 +793,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   });
   var rows = [];
   var placeholderRows = [];
+  var ghostRows = [];
   var writtenRows = Object.create(null);
   var lastUsedRow = startRow - 1;
   var byKey = Object.create(null);
   var legacyRows = Object.create(null);
   var keyedLegacy = Object.create(null);
+  var bankCode = String((record && (record.export_bank || (profile && profile.bank) || "")) || "").toUpperCase();
+  var isVPB = bankCode === "VPB" || String(profile.sheet_name || "").trim() === "Batch";
   for (var r = 0; r < displayValues.length; r++) {
     var metadata = displayValues[r].slice(metaStartCol - 1, metaStartCol - 1 + metaFields.length);
     var hasData = dataColumns.some(function (column) { return String(displayValues[r][column - 1] || "").trim() !== ""; });
-    if (!hasData && metadata.some(function (value) { return String(value) !== ""; })) {
-      throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
-    }
     if (!hasData) {
       var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
         || formulas[r].some(function (value) { return value !== ""; });
@@ -804,6 +814,17 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
         if (columnNumber >= metaStartCol && columnNumber < metaStartCol + metaFields.length) return false;
         return placeholderColumns[columnNumber] === true;
       });
+      var metaPresent = metadata.some(function (value) { return String(value) !== ""; });
+      // v37: on prune (VIB/MBB only) any no-data row is an orphan/draft ghost —
+      // leftover STT/bank-name or stale cycle:card metadata with no transfer.
+      // Delete it so real rows shift up; never treat it as prefill (that's VPB).
+      if (record.prune_only && !isVPB) {
+        if (metaPresent || (occupied && placeholderOnly)) { ghostRows.push(startRow + r); continue; }
+        if (!occupied && !rowHasFormula) continue;   // fully blank row: not a ghost
+        lastUsedRow = startRow + r;                    // occupied real content, leave for now
+        continue;
+      }
+      if (metaPresent) throw new Error("BATCH_SHEET_INVALID_METADATA at row " + (startRow + r));
       if (placeholderOnly) placeholderRows.push(startRow + r);
       else if (occupied) lastUsedRow = startRow + r;
       continue;
@@ -904,9 +925,26 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   });
   var removeRows = removals.filter(function (row, index) { return removals.indexOf(row) === index; })
     .sort(function (a, b) { return b - a; });
+  if (record.prune_only && !isVPB) {
+    // v37: include orphan/draft ghost rows (no data, leftover metadata/placeholders)
+    // in the prune removal set so the preview shows them and confirm deletes them
+    // with a real row shift. VPB keeps preserve-in-place (template prefills).
+    ghostRows.forEach(function (rowNumber) {
+      if (removeRows.indexOf(rowNumber) < 0) removeRows.push(rowNumber);
+    });
+    removeRows = removeRows.filter(function (row, index) { return removeRows.indexOf(row) === index; })
+      .sort(function (a, b) { return b - a; });
+  }
   if (record.prune_only) {
     var before = rows.filter(function (row) { return removeRows.indexOf(row.row) >= 0; });
+    ghostRows.forEach(function (rowNumber) {
+      if (removeRows.indexOf(rowNumber) >= 0 && before.every(function (row) { return row.row !== rowNumber; })) {
+        before.push({ row: rowNumber, key: "", ghost: true, amount: "", cycleId: "", clusterKey: "", cycleMonth: "", signature: "" });
+      }
+    });
+    before.sort(function (a, b) { return b.row - a.row; });
     before.forEach(function (row) {
+      if (row.ghost) return;   // v37: orphan ghost — entire row is deleted, managed content only
       var index = row.row - startRow;
       for (var column = 1; column <= scanWidth; column++) {
         var metadataColumn = column >= metaStartCol && column < metaStartCol + metaFields.length;
@@ -918,7 +956,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (record.preview_only) {
       return ContentService.createTextOutput(JSON.stringify({
         success: true, status: "preview", action: "batch_prune", tab: sheetName,
-        before: before, after_preview: { removed_count: before.length, remaining_count: rows.length - before.length }
+        before: before, after_preview: { removed_count: before.length, remaining_count: rows.length - before.filter(function (row) { return !row.ghost; }).length }
       })).setMimeType(ContentService.MimeType.JSON);
     }
     if (!Array.isArray(record.expected_before) || JSON.stringify(record.expected_before) !== JSON.stringify(before)) {
@@ -941,17 +979,52 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   var extraRows = Math.max(0, lastUsedRow + appendCount - sheet.getMaxRows());
   if (extraRows) sheet.insertRowsAfter(sheet.getMaxRows(), extraRows);
   var shifted = 0;
-  // v36: preserve-in-place ONLY for VPB, whose template ships prefilled
+  // v37: preserve-in-place ONLY for VPB, whose template ships prefilled
   // BANKID=0/spacer rows (A2:A201 index + BANKID 0) that must stay so the next
   // append lands on the same row. VIB/MBB/any other bank must DELETE the pruned
   // row so no stale STT/bank-name/gap is left and real rows shift up.
   // Deriving this from `placeholderRows.length` was the v35 bug: a partially
   // cleared VIB row (index@A + mapped_bank_name@F — both placeholder columns)
   // was misclassified as a template prefill, so the prune cleared B:E in place
-  // and left the row + bank name behind instead of deleting it.
-  var bankCode = String((record && (record.export_bank || (profile && profile.bank) || "")) || "").toUpperCase();
-  var isVPB = bankCode === "VPB" || String(profile.sheet_name || "").trim() === "Batch";
+  // and left the row + bank name behind instead of deleting it (fixed v36).
+  // v37 additionally deletes no-data orphan rows (ghosts) on prune so leftover
+  // STT/bank-name + stale metadata rows disappear and real rows shift up.
   var preserveTemplateRows = record.prune_only === true && isVPB;
+  // v37: identify template prefill/orphan rows — rows with data in data columns
+  // (bank_number, receiver_name, amount, note) but no storedKey (no DB row_key
+  // in metadata H-N). These are leftover from the bank template's sample rows
+  // (Nguyễn Văn A/B, "314 - NH Quốc tế VIB", "203 - Vietcombank") and must be
+  // deleted so real rows shift up. VPB is excluded (preserve-in-place for
+  // template prefill rows).
+  if (!isVPB) {
+    // Build set of receiver_names from items being synced, so we can distinguish
+    // template prefill rows from real transactions. Real synced rows would have
+    // their receiver_name in this set; template samples would not.
+    var syncedReceivers = {};
+    if (items && items.length > 0) {
+      items.forEach(function (item) {
+        var rname = String(item.receiver_name || "").trim();
+        if (rname) syncedReceivers[rname] = true;
+      });
+    }
+    for (var r = 0; r < displayValues.length; r++) {
+      var rowNum = startRow + r;
+      if (removeRows.indexOf(rowNum) >= 0) continue; // already marked
+      var storedKey = String(displayValues[r][metaStartCol - 1 + 5] || "").trim(); // metadata[5] = row_key
+      var hasData = dataColumns.some(function (column) {
+        return String(displayValues[r][column - 1] || "").trim() !== "";
+      });
+      if (hasData && storedKey === "") {
+        // If the row's receiver_name matches a synced item, it's a real
+        // transaction — keep it (don't mark for deletion).
+        var rowReceiver = String(displayValues[r][dataColumns[1] - 1] || "").trim(); // receiver_name column
+        if (syncedReceivers[rowReceiver]) continue; // real transaction — skip deletion
+        // This is a template prefill orphan — mark for deletion
+        // so it gets deleted and real rows shift up.
+        if (removeRows.indexOf(rowNum) < 0) removeRows.push(rowNum);
+      }
+    }
+  }
   if (!preserveTemplateRows) {
     removeRows.forEach(function (rowNumber) {
       sheet.deleteRow(rowNumber);
