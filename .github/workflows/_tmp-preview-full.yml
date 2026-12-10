@@ -1,0 +1,41 @@
+name: "TMP Prune preview full error"
+
+on:
+  workflow_dispatch:
+    inputs:
+      rows_json:
+        default: "[{\"account_number\":\"0000000001\",\"memo\":\"x\",\"amount\":1}]"
+
+permissions:
+  contents: read
+
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Full prune preview response
+        env:
+          BRIDGE_API_TOKEN: ${{ secrets.BRIDGE_API_TOKEN }}
+          BRIDGE_BASE_URL: https://finance-manage-ag-bridge.namnt05.workers.dev
+          ROWS: ${{ inputs.rows_json }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          base = os.environ["BRIDGE_BASE_URL"].rstrip("/")
+          tok = os.environ["BRIDGE_API_TOKEN"]
+          H = {"Content-Type":"application/json","X-Bridge-Token":tok,"User-Agent":"Mozilla/5.0","Origin":base}
+          rows = json.loads(os.environ["ROWS"])
+          body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"finance_write","arguments":{
+              "operation":"prune_batch_sheet_rows",
+              "arguments":{"bank":"VIB","cycle_month":"2026-12","rows":rows},
+              "confirm":False,"review_token":""}}})
+          req = urllib.request.Request(base+"/mcp/os", data=body.encode(), headers=H, method="POST")
+          raw = urllib.request.urlopen(req, timeout=30).read().decode()
+          print("RAW_LEN", len(raw))
+          print("RAW:" + raw[:6000])
+          PY
