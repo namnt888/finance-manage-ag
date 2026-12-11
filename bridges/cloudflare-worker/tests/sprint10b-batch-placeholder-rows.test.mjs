@@ -341,3 +341,29 @@ test("VPB prune allows BANKID VLOOKUP formula and deletes row so surviving rows 
   assert.equal(grid[1][3], "2222", "row 3 amount shifted up to row 2");
   assert.equal(grid[2][1], "", "old row 3 is now empty");
 });
+
+test("VPB sync treats prefilled STT + BANKID VLOOKUP rows as placeholders, lands at row 2, and preserves VLOOKUP", () => {
+  const VPB_LIVE_COLUMNS = [
+    { col: "A", field: "index" },
+    { col: "B", field: "bank_number" },
+    { col: "C", field: "receiver_name" },
+    { col: "D", field: "amount" },
+    { col: "E", field: "mapped_bank_name" },
+    { col: "F", field: "bank_id" },
+    { col: "G", field: "note" },
+  ];
+  const { grid, formulas, run } = fixture({ profile: { sheet_name: "Batch", data_start_row: 2 }, columns: VPB_LIVE_COLUMNS });
+  grid[0] = ["#", "STK", "Tên", "Số tiền", "Ngân hàng", "BANKID", "Nội dung"];
+  for (let row = 1; row <= 10; row++) {
+    grid[row][0] = String(row);
+    formulas[row][5] = `=IF(ISNA(VLOOKUP(E${row + 1},Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E${row + 1},Banks!$C$2:$D$61,2,0))`;
+  }
+
+  const response = run([item("cycle-vpb-1", "card-vpb-1")]);
+
+  assert.equal(response.status, "ok");
+  assert.equal(response.appended, 1);
+  assert.equal(grid[1][1], "0389191959", "lands at row 2 instead of after formula rows");
+  assert.equal(grid[1][5], '=IF(ISNA(VLOOKUP(E2,Banks!$C$2:$D$61,2,0)),"",VLOOKUP(E2,Banks!$C$2:$D$61,2,0))', "preserves VLOOKUP formula in BANKID");
+  assert.equal(grid[2][0], "2", "below template rows remain untouched");
+});

@@ -808,8 +808,11 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
     if (!hasData) {
       var occupied = displayValues[r].some(function (value) { return String(value) !== ""; })
         || formulas[r].some(function (value) { return value !== ""; });
-      var rowHasFormula = formulas[r].some(function (value) { return value !== ""; });
-      var placeholderOnly = occupied && !rowHasFormula && displayValues[r].every(function (value, columnIndex) {
+      var rowHasNonPlaceholderFormula = formulas[r].some(function (value, columnIndex) {
+        if (value === "") return false;
+        return !(isVPB && placeholderColumns[columnIndex + 1] === true);
+      });
+      var placeholderOnly = occupied && !rowHasNonPlaceholderFormula && displayValues[r].every(function (value, columnIndex) {
         if (String(value) === "") return true;
         var columnNumber = columnIndex + 1;
         if (columnNumber >= metaStartCol && columnNumber < metaStartCol + metaFields.length) return false;
@@ -821,7 +824,7 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       // Delete it so real rows shift up; never treat it as prefill (that's VPB).
       if (record.prune_only && !isVPB) {
         if (metaPresent || (occupied && placeholderOnly)) { ghostRows.push(startRow + r); continue; }
-        if (!occupied && !rowHasFormula) continue;   // fully blank row: not a ghost
+        if (!occupied && !rowHasNonPlaceholderFormula) continue;   // fully blank row: not a ghost
         lastUsedRow = startRow + r;                    // occupied real content, leave for now
         continue;
       }
@@ -1115,8 +1118,14 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
       note: item.memo || ""
     };
     var visibleRow = Array(visibleWidth).fill("");
+    var existingRowFormulas = (targetRow >= startRow && targetRow - startRow < formulas.length) ? formulas[targetRow - startRow] : [];
     sheetColumns.forEach(function (column, index) {
-      visibleRow[sheetColumnNumber(column, index + 1) - 1] = values[column.field] || "";
+      var colNum = sheetColumnNumber(column, index + 1);
+      if (isVPB && column.field === "bank_id" && existingRowFormulas[colNum - 1]) {
+        visibleRow[colNum - 1] = existingRowFormulas[colNum - 1];
+      } else {
+        visibleRow[colNum - 1] = values[column.field] || "";
+      }
     });
     sheet.getRange(targetRow, bankNumberCol, 1, 1).setNumberFormat("@");
     sheet.getRange(targetRow, 1, 1, visibleWidth).setValues([visibleRow]);
@@ -1145,7 +1154,13 @@ function handleBankTemplateBatchSync(ss, record, items, profile, columns) {
   }
   var clearedPlaceholders = 0;
   if (!record.prune_only && upserts.length && placeholderRows.length) {
-    var clearRows = placeholderRows.filter(function (rowNumber) { return !writtenRows[rowNumber]; });
+    var clearRows = placeholderRows.filter(function (rowNumber) {
+      if (writtenRows[rowNumber]) return false;
+      // Preserve VPB template rows that carry BANKID VLOOKUP formulas
+      var idx = rowNumber - startRow;
+      if (isVPB && idx >= 0 && idx < formulas.length && formulas[idx].some(function (f) { return f !== ""; })) return false;
+      return true;
+    });
     var runStart = 0;
     var runEnd = 0;
     var flushRun = function () {
