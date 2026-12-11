@@ -896,11 +896,13 @@ def call_finance_write(operation, arguments, confirm=False):
     }).encode("utf-8")
     request = urllib.request.Request(endpoint, data=body, headers={
         "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
+        "Accept": "application/json, text/event-stream, */*",
         "X-Bridge-Token": token,
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Origin": f"{urlparse(endpoint).scheme}://{urlparse(endpoint).netloc}",
     }, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=9) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"Finance MCP returned HTTP {error.code}") from None

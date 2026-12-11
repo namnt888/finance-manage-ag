@@ -27,6 +27,7 @@ All application UI and middleware have been replaced by:
    - **Không grep/đọc lại source code (`neon_cli.py`, `Code.js`, schema SQL)** khi skill đã ghi rõ quy tắc. Chỉ query 1 lệnh SQL/CLI kiểm tra DB, hoàn thành tác vụ thông thường trong **≤ 3–4 tool calls**.
    - **Giảm tải context agent:** tìm trong source repo và docs trước, giữ `.gitignore` khi search; không nạp bundle/generated/vendor trong `node_modules/` (ví dụ `wrangler-dist/cli.js`) vào context. Chỉ đọc đoạn giới hạn khi thật sự cần debug dependency sau khi đã kiểm tra docs/log/CLI help; chạy Wrangler để deploy không đồng nghĩa phải đọc source bundle. Đây là tối ưu context, không thay đổi tài nguyên runtime Worker.
    - **Bắt buộc UUID Receipt:** Mọi lệnh tạo/sửa/xoá giao dịch đều phải in ra UUID `id` thật từ Live DB (Turso).
+   - **Local Agent Fast-Path (xem [LOCAL-AGENT.md](LOCAL-AGENT.md)):** Rule `confirm=false` preview trong `GEMINI.md` **CHỈ áp dụng cho Gemini Online MCP / Telegram**. Agent local có full quyền CLI (`scripts/neon_cli.py`), không cần kết nối MCP; khi user đưa rõ UUID + giá trị sửa cụ thể (ví dụ `<uuid> update amount = 378750`), chạy thẳng `python3 scripts/neon_cli.py update-txn --txn-id <uuid> --amount <val>` trong 1 lượt, không preview và không hỏi lại.
 6. **Git Branching Workflow (BẮT BUỘC — KHÔNG Push Trực Tiếp Lên `main`):**
    - Mọi thay đổi code, Worker Bridge, SQL, Skill, hoặc **Obsidian Dashboard / UI (`dashboards/**`)** **BẮT BUỘC** phải tạo branch riêng từ `main` trước khi commit & push (ví dụ: `git checkout -b ui/obsidian-<slug>`, `feat/<slug>`, `fix/<slug>`, `docs/<slug>`).
    - **TUYỆT ĐỐI KHÔNG** commit/push trực tiếp đè lên nhánh `main` ở mỗi lần sửa. Push lên branch mới và báo tên branch (hoặc link PR) để user kiểm tra trước; chỉ merge vào `main` khi user xác nhận rõ ràng.
@@ -42,6 +43,7 @@ Mỗi skill dùng `skills/<domain>/<skill-name>/SKILL.md`: tên nghiệp vụ l�
 | User Intent / Slash Command | Skill File to Read | CLI Tool |
 |---|---|---|
 | `/submit`, ghi giao dịch, chi tiêu, thu nợ | [skills/transactions/submit-txn/SKILL.md](skills/transactions/submit-txn/SKILL.md) | `python3 scripts/neon_cli.py submit-txn` |
+| Sửa giao dịch theo UUID (`update amount/note/category`) | [LOCAL-AGENT.md](LOCAL-AGENT.md) | `python3 scripts/neon_cli.py update-txn --txn-id <UUID> --amount <N>` |
 | `/salary`, nhận lương `Vcb Salad`, trả `VCB Visa Signature` | [skills/banking/salary-flow/SKILL.md](skills/banking/salary-flow/SKILL.md) | `python3 scripts/neon_cli.py submit-batch` |
 | `/services-cron`, `Vcb Digi`, Google One / YouTube / iCloud | [skills/banking/services-cron/SKILL.md](skills/banking/services-cron/SKILL.md) | `python3 scripts/neon_cli.py run-services-cron` |
 | `/batch`, xuất file batch MBB/VIB, thêm mẫu batch mới | [skills/banking/batch-transfer/SKILL.md](skills/banking/batch-transfer/SKILL.md) | `python3 scripts/batch_xlsx.py` |

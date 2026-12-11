@@ -406,7 +406,9 @@ export async function syncBatchSheet({ queryPrimary, fetchApi = (...args) => glo
     cycleClause = ` AND c.id = $${params.length}`;
   }
   const manualRemoveRecords = Array.isArray(options.manual_remove_records) ? options.manual_remove_records : []; const manualPruneOnly = manualRemoveRecords.length > 0;
-  const pruneCardId = String(options.prune_card_account_id || "").trim(); const pruneOnly = Boolean(pruneCardId) || manualPruneOnly;
+  const pruneCardId = String(options.prune_card_account_id || "").trim();
+    // Force pruneOnly if the operation is prune_batch_sheet_rows, otherwise use cardId check
+    const pruneOnly = options.operation === "prune_batch_sheet_rows" ? true : Boolean(pruneCardId) || manualPruneOnly;
   const allowedPruneBanks = ["MBB", "VIB", "VPB"];
   if (pruneOnly && ((!cycleFilter && !manualPruneOnly) || !allowedPruneBanks.includes(String(options.bank || "").toUpperCase()))) {
     return { status: "error", error: "BATCH_PRUNE_SCOPE_REQUIRED" };

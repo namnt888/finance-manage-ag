@@ -2,6 +2,8 @@
 
 Hệ thống quản lý tài chính cá nhân, 24 thẻ tín dụng (Cashback Rules & Shared Family Limits), công nợ theo kỳ (`People Debt` + Google Sheets sync), số dư sinh lời (`VPBank Premier / Super Sinh Lời`, `MSB Saving`, `Shinhan`), đầu tư Vàng/Chứng chỉ quỹ, và **Batch Transfer tự động (`MBB`, `VIB`, và bất kỳ ngân hàng nào)** theo kiến trúc **Zero-Code / Agent-First**.
 
+> **Agent Local (Antigravity / Claude Code / Hermes / Cursor / Codex):** Dùng [LOCAL-AGENT.md](LOCAL-AGENT.md) làm prompt/index dùng chung — agent local có full quyền chạy trực tiếp `scripts/neon_cli.py`, không cần connect MCP và không cần dừng preview `confirm=false` khi user đã đưa rõ UUID + giá trị cụ thể.
+
 > **Trạng thái 2026-12-01:** Phase 5D vẫn có phần recovery chưa hoàn tất (đọc [handover mục 10](HANDOVER-MEMORY.md#10-handover-2026-11-26--phase-5d-chưa-hoàn-tất)). Sprint 8A/8B Vision Router + Telegram draft intelligence đã live; production build `9c142808...`, Turso connected. Việc ưu tiên P0 trước 8C là [Phase 8Y Yield Pocket + migration 2 leg](plans/sprint-8-samsung-vision-router/PHASE-8Y-YIELD-POCKETS.md); sau đó mới chạy 8C balance snapshot + 8D E2E.
 
 ---
@@ -30,8 +32,8 @@ flowchart LR
   end
 
   subgraph Outputs["📤 Đồng bộ & Xuất bản"]
-    D1["Excel Batch Chuẩn Bank\n(mbb.xlsx / vib.xlsx)"]
-    D2["Google Sheets Công Nợ\n(Code.js v25)"]
+    D1["Excel & Sheet Batch Chuẩn Bank\n(MBB / VIB / VPB)"]
+    D2["Google Sheets Công Nợ & Batch\n(Code.js v38)"]
     D3["Monthly Executive Report\n(reports/YYYY-MM.md)"]
   end
 
