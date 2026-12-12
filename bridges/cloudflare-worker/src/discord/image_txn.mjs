@@ -22,6 +22,8 @@ import {
 import { fuzzyMatchAccount } from "./modal.mjs";
 
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const RECENT_TXN_MAX_AGE_MS = 5 * 60 * 1000;
+const RECENT_TXN_FUTURE_SKEW_MS = 30 * 1000;
 const TXN_PROMPT_OPTION_KEYS = Object.freeze(["prompt", "note", "notes", "text", "description", "account", "person"]);
 
 export function collectTxnPromptText(options = {}) {
@@ -61,6 +63,74 @@ export function isImageAttachment(attachment) {
   if (contentType.startsWith("image/")) return true;
   const target = String(attachment.filename || attachment.url || "");
   return /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(target);
+}
+
+export async function resolveRecentTxnContext(env, interaction, options = {}, {
+  discordClient = null,
+  maxAgeMs = RECENT_TXN_MAX_AGE_MS,
+  limit = 5,
+  nowMs = Date.now(),
+} = {}) {
+  const effectiveOptions = { ...(options || {}) };
+  let attachment = null;
+  if (effectiveOptions.image) {
+    const attachmentId = String(effectiveOptions.image).trim();
+    attachment = interaction?.data?.resolved?.attachments?.[attachmentId] || null;
+    if (!isImageAttachment(attachment)) {
+      return { options: effectiveOptions, attachment: null, invalidAttachment: true };
+    }
+  }
+
+  const initialPromptText = collectTxnPromptText(effectiveOptions);
+  const hasExplicitAmount = Number.isFinite(Number(effectiveOptions.amount)) && Number(effectiveOptions.amount) > 0;
+  const needsPrompt = !initialPromptText;
+  const needsImage = !attachment && !hasExplicitAmount;
+  if (!needsPrompt && !needsImage) {
+    return { options: effectiveOptions, attachment, invalidAttachment: false };
+  }
+
+  const channelId = String(interaction?.channel_id || "").trim();
+  const userId = String(interaction?.member?.user?.id || interaction?.user?.id || "").trim();
+  if (!channelId || !userId || typeof discordClient?.fetchRecentChannelMessages !== "function") {
+    return { options: effectiveOptions, attachment, invalidAttachment: false };
+  }
+
+  const recentMessages = await discordClient.fetchRecentChannelMessages(env, channelId, limit);
+  if (!Array.isArray(recentMessages) || !recentMessages.length) {
+    return { options: effectiveOptions, attachment, invalidAttachment: false };
+  }
+
+  const sortedMessages = [...recentMessages].sort((a, b) => {
+    const ta = Date.parse(a?.timestamp || "");
+    const tb = Date.parse(b?.timestamp || "");
+    if (!Number.isFinite(ta) && !Number.isFinite(tb)) return 0;
+    if (!Number.isFinite(ta)) return 1;
+    if (!Number.isFinite(tb)) return -1;
+    return tb - ta;
+  });
+
+  let adoptedContent = "";
+  let adoptedAttachment = null;
+  for (const msg of sortedMessages) {
+    if (!msg || String(msg.author?.id || "") !== userId || Boolean(msg.author?.bot)) continue;
+    const msgTimeMs = Date.parse(msg.timestamp || "");
+    if (!Number.isFinite(msgTimeMs)) continue;
+    const ageMs = nowMs - msgTimeMs;
+    if (ageMs < -RECENT_TXN_FUTURE_SKEW_MS || ageMs > maxAgeMs) continue;
+
+    const content = String(msg.content || "").trim();
+    const imgAtt = (Array.isArray(msg.attachments) ? msg.attachments : []).find((att) => isImageAttachment(att)) || null;
+    if (!content && !imgAtt) continue;
+
+    if (needsPrompt && !adoptedContent && content) adoptedContent = content;
+    if (needsImage && !adoptedAttachment && imgAtt) adoptedAttachment = imgAtt;
+    if ((!needsPrompt || adoptedContent) && (!needsImage || adoptedAttachment)) break;
+  }
+
+  if (needsPrompt && adoptedContent) effectiveOptions.prompt = adoptedContent;
+  if (needsImage && adoptedAttachment) attachment = adoptedAttachment;
+
+  return { options: effectiveOptions, attachment, invalidAttachment: false };
 }
 
 export function normalizeItemOccurredAt(rawOccurredAt, getVnDateParts) {

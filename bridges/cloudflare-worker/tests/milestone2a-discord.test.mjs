@@ -2089,4 +2089,246 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.ok(unresSinglePerson);
     assert.match(unresSinglePerson.value, /Lâm \(Lam\).*Back \*\*8%\*\*.*Final: \*\*460\.000 ₫\*\*/);
   });
+
+  test("fetchRecentChannelMessages calls Discord REST GET with Bot auth and fails safe to []", async () => {
+    const calls = [];
+    const client = createDiscordClient({
+      config: {
+        discordBotToken: (env) => env.DISCORD_BOT_TOKEN || null,
+        sensitiveValues: (env) => [env.DISCORD_BOT_TOKEN].filter(Boolean),
+      },
+      fetch: async (url, init) => {
+        calls.push({ url, method: init.method, auth: init.headers?.Authorization });
+        if (url.includes("ch-err")) {
+          return new Response(JSON.stringify({ message: "Missing Access" }), { status: 403 });
+        }
+        if (url.includes("ch-throw")) {
+          throw new Error("network reset");
+        }
+        return new Response(JSON.stringify([{ id: "m1", content: "hi" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    const okMsgs = await client.fetchRecentChannelMessages({ DISCORD_BOT_TOKEN: "bot-secret-tok" }, "ch-123", 5);
+    assert.equal(okMsgs.length, 1);
+    assert.equal(okMsgs[0].id, "m1");
+    assert.equal(calls[0].url, "https://discord.com/api/v10/channels/ch-123/messages?limit=5");
+    assert.equal(calls[0].method, "GET");
+    assert.equal(calls[0].auth, "Bot bot-secret-tok");
+
+    // Fail-safe on missing token, HTTP error, and network throw
+    assert.deepEqual(await client.fetchRecentChannelMessages({}, "ch-123", 5), []);
+    assert.deepEqual(await client.fetchRecentChannelMessages({ DISCORD_BOT_TOKEN: "bot-secret-tok" }, "ch-err", 5), []);
+    assert.deepEqual(await client.fetchRecentChannelMessages({ DISCORD_BOT_TOKEN: "bot-secret-tok" }, "ch-throw", 5), []);
+  });
+
+  test("Bare /txn and /txn image:<only> auto-read recent user message (<5m) while ignoring bots, other users, and >5m messages", async () => {
+    const fixture = await createEd25519Fixture();
+    const activeAccounts = [
+      { id: "acc-max", name: "Vib Max", type: "credit_card", account_number: null, notes: null, image_url: "https://cdn.example/vib-max.png" },
+      { id: "acc-vpb", name: "VPBank", type: "bank", account_number: null, notes: null },
+    ];
+    const activePeople = [
+      { name: "Lam", label: "Lâm", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" },
+    ];
+    const categories = [
+      { id: "c-shop", name: "Online Shopping", type: "expense" },
+      { id: "c-uncat", name: "Uncategorized", type: "expense" },
+    ];
+    const fiveShopeeTxns = [
+      { amount: 520190, notes: "Shopee đơn 1", category_name: "Online Shopping", shop_source: "Shopee" },
+      { amount: 520190, notes: "Shopee đơn 2", category_name: "Online Shopping", shop_source: "Shopee" },
+      { amount: 520190, notes: "Shopee đơn 3", category_name: "Online Shopping", shop_source: "Shopee" },
+      { amount: 520190, notes: "Shopee đơn 4", category_name: "Online Shopping", shop_source: "Shopee" },
+      { amount: 520192, notes: "Shopee đơn 5", category_name: "Online Shopping", shop_source: "Shopee" },
+    ];
+
+    const reads = {
+      listActiveAccounts: async () => activeAccounts,
+      listCategories: async () => categories,
+      listActivePeople: async () => activePeople,
+      findAccountsByNumberDigits: async () => [],
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => ({
+        id: "appr-autoread-1",
+        chat: sessionKey,
+        ...action,
+        reviewed: { transaction: action.draft || action.args?.transactions?.[0] },
+      }),
+    };
+    const fetchedImageUrls = [];
+    const fakeFetch = async (url) => {
+      fetchedImageUrls.push(url);
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
+    };
+    const parseImageDraft = async (_env, { text }) => ({
+      kind: "transaction",
+      type: "expense",
+      notes: "Shopee batch",
+      raw_text: `Shopee 5 đơn | ${text || ""}`,
+      transactions: fiveShopeeTxns,
+      _vision: { provider: "nvidia", model: "nemotron-vl", latencyMs: 1200 },
+    });
+
+    const nowMs = Date.now();
+    const recentIso = new Date(nowMs - 60_000).toISOString();
+    const staleIso = new Date(nowMs - 6 * 60_000).toISOString();
+
+    let mockRecentMessages = [];
+    const editedPayloads = [];
+    const discordClient = {
+      fetchRecentChannelMessages: async () => mockRecentMessages,
+      editInteractionResponse: async (_env, _appId, _token, payload) => {
+        editedPayloads.push(payload);
+        return { ok: true };
+      },
+    };
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      parseImageDraft,
+      discordClient,
+      fetch: fakeFetch,
+    });
+
+    // Case 1: Bare /txn (zero options) auto-reads user's recent message with image + "Txn thẻ Max cho Lâm, back 8%"
+    mockRecentMessages = [
+      {
+        id: "m-bot",
+        author: { id: "u-auto", bot: true },
+        timestamp: recentIso,
+        content: "Bot noise",
+        attachments: [],
+      },
+      {
+        id: "m-other",
+        author: { id: "u-other", bot: false },
+        timestamp: recentIso,
+        content: "Other user text",
+        attachments: [{ id: "att-o", url: "https://cdn.discordapp.com/attachments/1/2/other.png", content_type: "image/png", filename: "other.png" }],
+      },
+      {
+        id: "m-user",
+        author: { id: "u-auto", bot: false },
+        timestamp: recentIso,
+        content: "Txn thẻ Max cho Lâm, back 8%",
+        attachments: [{ id: "att-u", url: "https://cdn.discordapp.com/attachments/1/2/shopee5.png", content_type: "image/png", filename: "shopee5.png", size: 50000 }],
+      },
+    ];
+
+    const waitTasks1 = [];
+    const bareReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      application_id: "app-auto",
+      token: "tok-bare",
+      channel_id: "ch-submit-txn",
+      member: { user: { id: "u-auto" } },
+      data: { name: "txn", options: [] },
+    });
+    const bareAck = await (await handler(bareReq, {}, { waitUntil: (p) => waitTasks1.push(p) })).json();
+    assert.equal(bareAck.type, DISCORD_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE);
+    await Promise.all(waitTasks1);
+
+    assert.equal(editedPayloads.length, 1);
+    assert.equal(fetchedImageUrls[0], "https://cdn.discordapp.com/attachments/1/2/shopee5.png");
+    const bareEmbed = editedPayloads[0].embeds[0];
+    assert.match(bareEmbed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
+    assert.equal(bareEmbed.fields.find((f) => f.name === "Tài khoản / Thẻ")?.value, "**Vib Max**");
+    assert.match(bareEmbed.fields.find((f) => f.name === "👤 Người mượn")?.value || "", /Lâm \(Lam\).*Back \*\*8%\*\*/);
+    assert.equal(editedPayloads[0].components[0].components[0].label, "Xác nhận lưu 5 đơn");
+    assert.equal(editedPayloads[0].components[0].components[0].disabled, undefined);
+
+    // Case 2: /txn image:<img only> auto-reads "Txn thẻ Max cho Lâm, back 8%" from user's recent message right above
+    editedPayloads.length = 0;
+    fetchedImageUrls.length = 0;
+    mockRecentMessages = [
+      {
+        id: "m-text-only",
+        author: { id: "u-auto", bot: false },
+        timestamp: recentIso,
+        content: "Txn thẻ Max cho Lâm, back 8%",
+        attachments: [],
+      },
+    ];
+    const waitTasks2 = [];
+    const imgOnlyReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      application_id: "app-auto",
+      token: "tok-img-only",
+      channel_id: "ch-submit-txn",
+      member: { user: { id: "u-auto" } },
+      data: {
+        name: "txn",
+        options: [{ name: "image", type: 11, value: "att-explicit" }],
+        resolved: {
+          attachments: {
+            "att-explicit": {
+              id: "att-explicit",
+              url: "https://cdn.discordapp.com/attachments/1/2/explicit.jpg",
+              content_type: "image/jpeg",
+              filename: "explicit.jpg",
+              size: 40000,
+            },
+          },
+        },
+      },
+    });
+    const imgOnlyAck = await (await handler(imgOnlyReq, {}, { waitUntil: (p) => waitTasks2.push(p) })).json();
+    assert.equal(imgOnlyAck.type, DISCORD_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE);
+    await Promise.all(waitTasks2);
+
+    assert.equal(editedPayloads.length, 1);
+    assert.equal(fetchedImageUrls[0], "https://cdn.discordapp.com/attachments/1/2/explicit.jpg");
+    const imgOnlyEmbed = editedPayloads[0].embeds[0];
+    assert.match(imgOnlyEmbed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
+    assert.equal(imgOnlyEmbed.fields.find((f) => f.name === "Tài khoản / Thẻ")?.value, "**Vib Max**");
+    assert.match(imgOnlyEmbed.fields.find((f) => f.name === "👤 Người mượn")?.value || "", /Lâm \(Lam\).*Back \*\*8%\*\*/);
+
+    // Case 3: Ignores bot messages, other users' messages, and messages older than 5 minutes (>300s)
+    editedPayloads.length = 0;
+    mockRecentMessages = [
+      {
+        id: "m-bot-2",
+        author: { id: "u-auto", bot: true },
+        timestamp: recentIso,
+        content: "Txn thẻ Max cho Lâm, back 8%",
+        attachments: [{ id: "att-b", url: "https://cdn.discordapp.com/attachments/1/2/bot.png", content_type: "image/png" }],
+      },
+      {
+        id: "m-other-2",
+        author: { id: "u-stranger", bot: false },
+        timestamp: recentIso,
+        content: "Txn thẻ Max cho Lâm, back 8%",
+        attachments: [{ id: "att-s", url: "https://cdn.discordapp.com/attachments/1/2/stranger.png", content_type: "image/png" }],
+      },
+      {
+        id: "m-stale",
+        author: { id: "u-auto", bot: false },
+        timestamp: staleIso,
+        content: "Txn thẻ Max cho Lâm, back 8%",
+        attachments: [{ id: "att-old", url: "https://cdn.discordapp.com/attachments/1/2/stale.png", content_type: "image/png" }],
+      },
+    ];
+    const ignoredReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      application_id: "app-auto",
+      token: "tok-ignored",
+      channel_id: "ch-submit-txn",
+      member: { user: { id: "u-auto" } },
+      data: { name: "txn", options: [] },
+    });
+    const ignoredJson = await (await handler(ignoredReq, {})).json();
+    assert.equal(ignoredJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.equal(ignoredJson.data.flags, DISCORD_MESSAGE_FLAGS.EPHEMERAL);
+    assert.match(ignoredJson.data.embeds[0].description, /Thiếu thông tin hợp lệ/);
+  });
 });

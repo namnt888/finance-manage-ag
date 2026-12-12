@@ -24,9 +24,9 @@ import {
 import {
   collectTxnPromptText,
   createDiscordImageTxnProcessor,
-  isImageAttachment,
   renderBatchDraftMessage,
   renderDraftMessage,
+  resolveRecentTxnContext,
 } from "./image_txn.mjs";
 import { handleDiscordAsk } from "./ask.mjs";
 import { handleDiscordButler } from "./butler.mjs";
@@ -193,13 +193,14 @@ export function createDiscordInteractions({
     issueBatchDraftPayload,
   });
 
-  async function handleTxnCommand(env, interaction, options, ctx) {
-    if (options.image) {
-      const attachmentId = String(options.image).trim();
-      const attachment = interaction?.data?.resolved?.attachments?.[attachmentId];
-      if (!isImageAttachment(attachment)) {
-        return ephemeralMessage("Tệp đính kèm không phải ảnh hợp lệ (PNG/JPG/WEBP).");
-      }
+  async function handleTxnCommand(env, interaction, rawOptions, ctx) {
+    const resolvedCtx = await resolveRecentTxnContext(env, interaction, rawOptions, { discordClient });
+    if (resolvedCtx.invalidAttachment) {
+      return ephemeralMessage("Tệp đính kèm không phải ảnh hợp lệ (PNG/JPG/WEBP).");
+    }
+    const options = resolvedCtx.options;
+    const attachment = resolvedCtx.attachment;
+    if (attachment) {
       if (typeof parseImageDraft !== "function") {
         return ephemeralMessage("Dịch vụ đọc ảnh AI Vision chưa được kết nối.");
       }

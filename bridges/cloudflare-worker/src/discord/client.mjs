@@ -608,10 +608,26 @@ export function createDiscordClient({ fetch = globalThis.fetch, config = {}, api
     );
   }
 
+  async function fetchRecentChannelMessages(env, channelId, limit = 5) {
+    const token = typeof config?.discordBotToken === "function" ? config.discordBotToken(env) : null;
+    if (!token || !channelId) return [];
+    const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 5), 1), 100);
+    try {
+      const data = await discordRequest(
+        `${apiBase}/channels/${encodeURIComponent(String(channelId))}/messages?limit=${safeLimit}`,
+        { method: "GET", token, env },
+      );
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
   return {
     sendChannelMessage,
     sendWebhookMessage,
     registerGuildCommands,
     editInteractionResponse,
+    fetchRecentChannelMessages,
   };
 }
