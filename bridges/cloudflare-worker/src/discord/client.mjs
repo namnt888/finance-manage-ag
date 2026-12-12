@@ -5,6 +5,7 @@
  * Invariants: Never logs bot tokens or webhook URLs; formatting never computes live balances mentally.
  */
 import { publicErrorMessage } from "../core/errors.mjs";
+import { ASK_SLASH_COMMAND } from "./ask.mjs";
 import {
   DISCORD_COLORS,
   buildAutopayEmbed,
@@ -22,6 +23,7 @@ import {
 } from "./embeds.mjs";
 
 export {
+  ASK_SLASH_COMMAND,
   DISCORD_COLORS,
   buildAutopayEmbed,
   buildBalanceEmbed,
@@ -159,6 +161,7 @@ export const DISCORD_SLASH_COMMANDS = Object.freeze([
       },
     ],
   },
+  ASK_SLASH_COMMAND,
 ]);
 
 export function buildButton({ customId, label, style = DISCORD_BUTTON_STYLES.primary, disabled = false, emoji } = {}) {

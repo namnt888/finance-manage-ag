@@ -10,7 +10,6 @@
  */
 import { addDaysIso, getVnDateParts } from "./cycle_resolver.mjs";
 import { format17hConfirmMessage, formatFundingCheckMessage, formatPreConditionMessage } from "./telegram.mjs";
-import { buildAutopayAlertEmbed, sendDiscordAutopayAlert } from "../discord/alerts.mjs";
 
 export function createAutopayCron({
   config,
@@ -20,7 +19,7 @@ export function createAutopayCron({
   resolver,
   cycles,
   syncBatchSheet,
-  discordClient = null,
+  notifyDiscordAlert = null,
 }) {
   async function resolveDefaultChatId(env) {
     const configuredChatId = config.telegramChatId(env);
@@ -45,8 +44,11 @@ export function createAutopayCron({
     await cycles.ensureAutopayTables(env);
 
     const discordMirrorEnabled = Boolean(
-      String(env?.DISCORD_CHANNEL_ALERTS_ID || "").trim()
-      && String(env?.DISCORD_BOT_TOKEN || "").trim(),
+      typeof notifyDiscordAlert === "function"
+      && typeof config?.discordChannelAlertsId === "function"
+      && config.discordChannelAlertsId(env)
+      && typeof config?.discordBotToken === "function"
+      && config.discordBotToken(env),
     );
 
     const vn = getVnDateParts(now);
@@ -77,8 +79,7 @@ export function createAutopayCron({
           available_balance: cluster.bank_available_balance,
           image_url: cluster.source_bank_image_url || cluster.bank_logo_url || null,
         };
-        const embed = buildAutopayAlertEmbed({ ...cluster, stage: stageTag }, sourceBalance, { stage: stageTag });
-        const delivery = await sendDiscordAutopayAlert(env, discordClient, embed);
+        const delivery = await notifyDiscordAlert(env, { ...cluster, stage: stageTag }, sourceBalance, { stage: stageTag });
         discordAlerts.push({
           stage: stageTag,
           cluster: cluster.cluster_name,

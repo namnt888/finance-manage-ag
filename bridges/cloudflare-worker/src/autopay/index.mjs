@@ -30,11 +30,12 @@ export function createAutopayCycleTools({
   syncBatchSheet,
   sendTgText,
   editTgText,
+  notifyDiscordAlert = null,
 }) {
   const resolver = createCycleResolver({ queryPrimary });
   const cycles = createCycleService({ queryPrimary, executeSqlTransaction, assertPrimaryWritable, resolver });
   const telegram = createAutopayTelegram({ resolver, cycles, previewPayment, previewCreditPay, syncBatchSheet, sendTgText, editTgText });
-  const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet });
+  const cron = createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet, notifyDiscordAlert });
 
   async function recheckConfirmedTransaction(env, txnId) {
     const result = await cycles.recheckConfirmedTransaction(env, txnId);

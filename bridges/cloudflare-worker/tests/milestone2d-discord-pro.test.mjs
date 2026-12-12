@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 
 import { buildAutopayAlertEmbed, sendDiscordAutopayAlert } from "../src/discord/alerts.mjs";
 import { ASK_SLASH_COMMAND, handleDiscordAsk } from "../src/discord/ask.mjs";
+import { DISCORD_SLASH_COMMANDS } from "../src/discord/client.mjs";
+import { createDiscordInteractions } from "../src/discord/interactions.mjs";
 import { DISCORD_COLORS } from "../src/discord/embeds.mjs";
 import { createAutopayCron } from "../src/autopay/cron.mjs";
 
@@ -97,11 +99,15 @@ test("buildAutopayAlertEmbed uses warning color for T-1, success for funded_read
 
 test("sendDiscordAutopayAlert skips when env missing, sends via discordClient, and swallows errors", async () => {
   const embed = buildAutopayAlertEmbed({ cluster_name: "VIB", due_date: "2026-12-05", total_amount: 1000000 }, 2000000);
+  const testConfig = {
+    discordBotToken: (env) => String(env?.DISCORD_BOT_TOKEN || "").trim(),
+    discordChannelAlertsId: (env) => String(env?.DISCORD_CHANNEL_ALERTS_ID || "").trim(),
+  };
 
-  const skipNoChannel = await sendDiscordAutopayAlert({ DISCORD_BOT_TOKEN: "tok" }, null, embed);
+  const skipNoChannel = await sendDiscordAutopayAlert({ DISCORD_BOT_TOKEN: "tok" }, null, embed, { config: testConfig });
   assert.equal(skipNoChannel.status, "skipped");
 
-  const skipNoToken = await sendDiscordAutopayAlert({ DISCORD_CHANNEL_ALERTS_ID: "12345" }, null, embed);
+  const skipNoToken = await sendDiscordAutopayAlert({ DISCORD_CHANNEL_ALERTS_ID: "12345" }, null, embed, { config: testConfig });
   assert.equal(skipNoToken.status, "skipped");
 
   const sentCalls = [];
@@ -115,6 +121,7 @@ test("sendDiscordAutopayAlert skips when env missing, sends via discordClient, a
     { DISCORD_CHANNEL_ALERTS_ID: "987654", DISCORD_BOT_TOKEN: "bot-tok" },
     mockClient,
     embed,
+    { config: testConfig },
   );
   assert.equal(okRes.status, "sent");
   assert.equal(okRes.message_id, "msg-999");
@@ -131,6 +138,7 @@ test("sendDiscordAutopayAlert skips when env missing, sends via discordClient, a
     { DISCORD_CHANNEL_ALERTS_ID: "987654", DISCORD_BOT_TOKEN: "bot-tok" },
     failingClient,
     embed,
+    { config: testConfig },
   );
   assert.equal(failRes.status, "failed");
   assert.match(failRes.error, /500/);
@@ -194,6 +202,8 @@ test("createAutopayCron mirrors T-3, T-1, T-0 to Discord without blocking Telegr
       config: {
         telegramBotToken: (env) => env.TELEGRAM_BOT_TOKEN,
         telegramChatId: (env) => env.TELEGRAM_CHAT_ID,
+        discordBotToken: (env) => String(env?.DISCORD_BOT_TOKEN || "").trim(),
+        discordChannelAlertsId: (env) => String(env?.DISCORD_CHANNEL_ALERTS_ID || "").trim(),
       },
       queryPrimary: async () => [],
       assertPrimaryWritable: async () => {},
@@ -211,7 +221,13 @@ test("createAutopayCron mirrors T-3, T-1, T-0 to Discord without blocking Telegr
         },
       },
       syncBatchSheet: async () => ({ status: "ok" }),
-      discordClient,
+      notifyDiscordAlert: (env, cluster, sourceBalance, opts) =>
+        sendDiscordAutopayAlert(env, discordClient, buildAutopayAlertEmbed(cluster, sourceBalance, opts), {
+          config: {
+            discordBotToken: (e) => String(e?.DISCORD_BOT_TOKEN || "").trim(),
+            discordChannelAlertsId: (e) => String(e?.DISCORD_CHANNEL_ALERTS_ID || "").trim(),
+          },
+        }),
     });
     return { cron, tgSent, stages };
   };
@@ -402,4 +418,46 @@ test("scripts/notify_task_done.py supports status colors, --commit-url, and --ch
 
   const warnOut = runDry(["--status", "warn"]);
   assert.equal(warnOut.discord_payload.embeds[0].color, 0xf59e0b);
+});
+
+test("DISCORD_SLASH_COMMANDS includes /ask and interactions.mjs routes /ask with deferred response", async () => {
+  const askCmd = DISCORD_SLASH_COMMANDS.find((cmd) => cmd.name === "ask");
+  assert.ok(askCmd, "ASK_SLASH_COMMAND should be registered in DISCORD_SLASH_COMMANDS");
+  assert.equal(askCmd.options[0].name, "question");
+
+  const edited = [];
+  const waitPromises = [];
+  const handler = createDiscordInteractions({
+    config: { discordPublicKey: () => "pk", sensitiveValues: () => [] },
+    reads: { listAccountBalances: async () => [], getOpenDebts: async () => [] },
+    queryPrimary: async () => [{ scope: "global", key: "pref", content: "Ưu tiên Vib Max" }],
+    visionRouter: {
+      async callWithFallback() {
+        return { provider: "groq", latencyMs: 320, data: { choices: [{ message: { content: "Nên dùng Vib Max." } }] } };
+      },
+    },
+    discordClient: {
+      async editInteractionResponse(_env, appId, token, payload) {
+        edited.push({ appId, token, payload });
+      },
+    },
+    verifyRequest: async (req) => ({ valid: true, rawBody: await req.text() }),
+  });
+
+  const req = new Request("https://bridge.test/discord/interactions", {
+    method: "POST",
+    body: JSON.stringify({
+      type: 2,
+      application_id: "app-1",
+      token: "tok-1",
+      data: { name: "ask", options: [{ name: "question", value: "Quẹt thẻ nào?" }] },
+    }),
+  });
+  const res = await handler(req, {}, { waitUntil: (p) => waitPromises.push(p) });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.type, 5);
+  await Promise.all(waitPromises);
+  assert.equal(edited.length, 1);
+  assert.match(edited[0].payload.embeds[0].description, /Vib Max/);
 });

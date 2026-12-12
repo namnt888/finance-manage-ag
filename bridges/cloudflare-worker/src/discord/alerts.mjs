@@ -244,9 +244,9 @@ export function buildAutopayAlertEmbed(cycle = {}, sourceBalance = null, { stage
   return embed;
 }
 
-export async function sendDiscordAutopayAlert(env, discordClient, embed, { channelId = "", components = null } = {}) {
-  const targetChannelId = String(channelId || env?.DISCORD_CHANNEL_ALERTS_ID || "").trim();
-  const botToken = String(env?.DISCORD_BOT_TOKEN || "").trim();
+export async function sendDiscordAutopayAlert(env, discordClient, embed, { channelId = "", components = null, config = null } = {}) {
+  const targetChannelId = String(channelId || (typeof config?.discordChannelAlertsId === "function" ? config.discordChannelAlertsId(env) : "") || "").trim();
+  const botToken = String(typeof config?.discordBotToken === "function" ? config.discordBotToken(env) : "").trim();
 
   if (!targetChannelId) {
     return { status: "skipped", reason: "DISCORD_CHANNEL_ALERTS_ID missing" };
@@ -260,11 +260,7 @@ export async function sendDiscordAutopayAlert(env, discordClient, embed, { chann
 
   const client = discordClient && typeof discordClient.sendChannelMessage === "function"
     ? discordClient
-    : createDiscordClient({
-      config: {
-        discordBotToken: (e) => String(e?.DISCORD_BOT_TOKEN ?? "").trim(),
-      },
-    });
+    : createDiscordClient({ config });
 
   const payload = { embeds: [embed] };
   if (Array.isArray(components) && components.length) {
