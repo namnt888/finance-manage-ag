@@ -22,6 +22,22 @@ import {
 import { fuzzyMatchAccount } from "./modal.mjs";
 
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const TXN_PROMPT_OPTION_KEYS = Object.freeze(["prompt", "note", "notes", "text", "description", "account", "person"]);
+
+export function collectTxnPromptText(options = {}) {
+  const parts = [];
+  const seen = new Set();
+  for (const key of TXN_PROMPT_OPTION_KEYS) {
+    const val = String(options?.[key] ?? "").trim();
+    if (!val) continue;
+    const folded = foldVietnameseText(val);
+    if (!folded || seen.has(folded)) continue;
+    if (parts.some((existing) => foldVietnameseText(existing).includes(folded))) continue;
+    seen.add(folded);
+    parts.push(val);
+  }
+  return parts.join(" • ");
+}
 
 function isAccountNotFoundError(error) {
   const msg = String(error?.code || error?.message || error || "");
@@ -190,7 +206,7 @@ export function createDiscordImageTxnProcessor({
     const mimeType = String(attachment.content_type || res.headers?.get?.("content-type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
     const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
 
-    const noteHint = String(options.note || options.text || options.prompt || "").trim();
+    const noteHint = collectTxnPromptText(options);
     const visionStartedMs = Date.now();
     const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
     const visionElapsedMs = Date.now() - visionStartedMs;
@@ -230,10 +246,21 @@ export function createDiscordImageTxnProcessor({
     ]);
     const promptHints = parsePromptHints(noteHint, activeAccounts, activePeople);
     const rawOptionAccount = String(options.account || "").trim();
-    const resolvedOptionAccount = rawOptionAccount
-      ? (fuzzyMatchAccount(rawOptionAccount, activeAccounts) || rawOptionAccount)
+    const matchedOptionAccount = rawOptionAccount
+      ? fuzzyMatchAccount(rawOptionAccount, activeAccounts)
+      : null;
+    const effectiveExplicitAccount = String(
+      matchedOptionAccount
+      || promptHints.account_name
+      || (!activeAccounts.length ? rawOptionAccount : ""),
+    ).trim();
+    const rawOptionPerson = String(options.person || "").trim();
+    const matchedOptionPerson = rawOptionPerson
+      ? resolvePersonName(rawOptionPerson, activePeople)
       : "";
-    const effectiveExplicitAccount = String(resolvedOptionAccount || promptHints.account_name || "").trim();
+    const effectiveOptionPerson = matchedOptionPerson && matchedOptionPerson !== rawOptionPerson
+      ? matchedOptionPerson
+      : (promptHints.person_name || matchedOptionPerson);
 
     const rawTxnList = Array.isArray(parsed?.transactions)
       ? parsed.transactions.filter((item) => item && Number.isFinite(Number(item.amount)) && Number(item.amount) > 0)
@@ -271,7 +298,7 @@ export function createDiscordImageTxnProcessor({
           categories,
           itemContext,
         ) || undefined;
-        const rawItemPerson = String(options.person || promptHints.person_name || item.person_name || parsed?.person_name || "").trim();
+        const rawItemPerson = String(effectiveOptionPerson || item.person_name || parsed?.person_name || "").trim();
         const itemPerson = (rawItemPerson ? resolvePersonName(rawItemPerson, activePeople) : "") || undefined;
         const rawCb = promptHints.cashback_share_percent
           ?? (Number(item.cashback_share_percent) > 0 ? Number(item.cashback_share_percent) : null)
@@ -336,7 +363,8 @@ export function createDiscordImageTxnProcessor({
     const overrideAmount = options.amount != null ? Number(options.amount) : NaN;
     const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
     const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
-    const notes = String(options.note || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
+    const explicitNote = String(options.note || options.prompt || options.notes || options.text || options.description || "").trim();
+    const notes = String(explicitNote || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
     const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
     const foldedContext = foldVietnameseText(contextText);
     const inferredType = options.type
@@ -350,7 +378,7 @@ export function createDiscordImageTxnProcessor({
       || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
     ).trim();
     const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
-    const rawPerson = String(options.person || promptHints.person_name || parsed?.person_name || "").trim();
+    const rawPerson = String(effectiveOptionPerson || parsed?.person_name || "").trim();
     const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
     const cbPercent = promptHints.cashback_share_percent
       ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);

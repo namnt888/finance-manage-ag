@@ -407,9 +407,13 @@ export function buildBatchDraftEmbed({
   const accountName = first.account_name || "(chưa xác định)";
   const categoryName = first.category_name || "";
   const personName = String(first.person_name || list.find((it) => it?.person_name)?.person_name || "").trim();
-  const cbPercent = Number(first.cashback_share_percent ?? 0);
+  const cbPercent = Number(
+    first.cashback_share_percent
+    ?? list.find((it) => Number(it?.cashback_share_percent) > 0)?.cashback_share_percent
+    ?? 0,
+  );
   const totalFinalPrice = list.reduce(
-    (sum, item) => sum + computeFinalPrice(item?.amount, item?.cashback_share_percent, item?.final_price),
+    (sum, item) => sum + computeFinalPrice(item?.amount, item?.cashback_share_percent ?? cbPercent, item?.final_price),
     0,
   );
 

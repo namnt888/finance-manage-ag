@@ -22,6 +22,7 @@ import {
   parsePersonCbInput,
 } from "./modal.mjs";
 import {
+  collectTxnPromptText,
   createDiscordImageTxnProcessor,
   isImageAttachment,
   renderBatchDraftMessage,
@@ -36,7 +37,7 @@ import {
   resolvePersonName,
 } from "../samsung/account_resolver.mjs";
 
-export { extractStkCandidates, parsePromptHints, resolveCategoryName, resolvePersonName };
+export { collectTxnPromptText, extractStkCandidates, parsePromptHints, resolveCategoryName, resolvePersonName };
 
 export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
@@ -74,11 +75,11 @@ function jsonResponse(payload, status = 200) {
 
 function optionsToMap(options = []) {
   const map = {};
-  if (!Array.isArray(options)) return map;
-  for (const opt of options) {
-    if (opt && typeof opt.name === "string") {
-      map[opt.name] = opt.value;
-    }
+  for (const opt of Array.isArray(options) ? options : []) {
+    if (!opt || typeof opt.name !== "string") continue;
+    const key = opt.name.trim().toLowerCase();
+    if (Array.isArray(opt.options) && opt.options.length) Object.assign(map, optionsToMap(opt.options));
+    else if (key) map[key] = opt.value;
   }
   return map;
 }
@@ -139,16 +140,8 @@ export function createDiscordInteractions({
     }
   }
 
-  async function issueDraftPayload(env, interaction, draft, {
-    vision = null,
-    warning = null,
-    imageUrl = "",
-    userPrompt = "",
-    awaitingAccountChoice = false,
-    accounts = null,
-    categories = null,
-    people = null,
-  } = {}) {
+  async function issueDraftPayload(env, interaction, draft, opts = {}) {
+    const { vision = null, warning = null, imageUrl = "", userPrompt = "", awaitingAccountChoice = false, accounts = null, categories = null, people = null } = opts;
     const sessionKey = resolveSessionKey(interaction);
     const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
       approvals.issue(env, sessionKey, {
@@ -164,30 +157,11 @@ export function createDiscordInteractions({
       people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
     await persistPending(env, sessionKey, pending);
-
-    return renderDraftMessage({
-      pending,
-      draft,
-      vision,
-      warning,
-      imageUrl,
-      userPrompt,
-      accounts: activeAccounts,
-      categories: categoryList,
-      people: peopleList,
-    });
+    return renderDraftMessage({ pending, draft, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
   }
 
-  async function issueBatchDraftPayload(env, interaction, items, {
-    vision = null,
-    warning = null,
-    imageUrl = "",
-    userPrompt = "",
-    awaitingAccountChoice = false,
-    accounts = null,
-    categories = null,
-    people = null,
-  } = {}) {
+  async function issueBatchDraftPayload(env, interaction, items, opts = {}) {
+    const { vision = null, warning = null, imageUrl = "", userPrompt = "", awaitingAccountChoice = false, accounts = null, categories = null, people = null } = opts;
     const sessionKey = resolveSessionKey(interaction);
     const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
       approvals.issue(env, sessionKey, {
@@ -203,18 +177,7 @@ export function createDiscordInteractions({
       people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
     await persistPending(env, sessionKey, pending);
-
-    return renderBatchDraftMessage({
-      pending,
-      items,
-      vision,
-      warning,
-      imageUrl,
-      userPrompt,
-      accounts: activeAccounts,
-      categories: categoryList,
-      people: peopleList,
-    });
+    return renderBatchDraftMessage({ pending, items, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
   }
 
   const processImageAttachmentTxn = createDiscordImageTxnProcessor({
@@ -282,7 +245,8 @@ export function createDiscordInteractions({
 
     const amount = Number(options.amount);
     const rawAccount = String(options.account || "").trim();
-    const notes = String(options.note || options.text || "").trim();
+    const notes = String(options.note || options.prompt || options.notes || options.text || options.description || "").trim();
+    const promptText = collectTxnPromptText(options);
     const type = String(options.type || "expense").trim().toLowerCase();
     const rawCategoryName = String(options.category || "").trim();
     const targetAccountName = String(options.target_account || "").trim() || undefined;
@@ -292,10 +256,11 @@ export function createDiscordInteractions({
       loadCategories(env),
       loadActivePeople(env),
     ]);
-    const promptHints = parsePromptHints(notes, activeAccounts, activePeople);
-    const accountName = rawAccount
-      ? (fuzzyMatchAccount(rawAccount, activeAccounts) || rawAccount)
-      : String(promptHints.account_name || "").trim();
+    const promptHints = parsePromptHints(promptText, activeAccounts, activePeople);
+    const matchedRawAccount = rawAccount ? fuzzyMatchAccount(rawAccount, activeAccounts) : null;
+    const accountName = String(
+      matchedRawAccount || promptHints.account_name || (!activeAccounts.length ? rawAccount : "") || rawAccount,
+    ).trim();
     const rawPerson = String(options.person || promptHints.person_name || "").trim();
     const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
     const cbPercent = promptHints.cashback_share_percent;
@@ -325,6 +290,7 @@ export function createDiscordInteractions({
     };
 
     const data = await issueDraftPayload(env, interaction, draft, {
+      userPrompt: promptText,
       accounts: activeAccounts,
       categories,
       people: activePeople,
