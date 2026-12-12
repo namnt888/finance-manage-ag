@@ -159,7 +159,11 @@ export async function requestTelegramProvider({ fetch: fetchApi }, provider, mes
     headers["HTTP-Referer"] = "https://finance-manage-ag-bridge.workers.dev";
     headers["X-Title"] = "finance-manage-ag";
   }
-  const body = { model: provider.model, messages, tools, tool_choice: "auto" };
+  const body = { model: provider.model, messages };
+  if (Array.isArray(tools) && tools.length) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
   if (responseFormat) body.response_format = responseFormat;
   return fetchApi(provider.url, {
     method: "POST",

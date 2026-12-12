@@ -84,6 +84,7 @@ export const runtimeConfig = Object.freeze({
     AI_MODEL: env.AI_MODEL,
     GROQ_API_KEY: env.GROQ_API_KEY,
     GROQ_MODEL: env.GROQ_MODEL,
+    GROQ_VISION_MODEL: env.GROQ_VISION_MODEL,
     MISTRAL_API_KEY: env.MISTRAL_API_KEY,
     MISTRAL_MODEL: env.MISTRAL_MODEL,
     DEEPSEEK_API_KEY: env.DEEPSEEK_API_KEY,

@@ -122,8 +122,9 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
     return picked;
   }
 
+  const GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
   const CLOUDFLARE_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
-  const VISION_ORDER = { cloudflare: 0, gemini: 1, openrouter: 2, mistral: 3, github: 4, custom: 5 };
+  const VISION_ORDER = { groq: 0, cloudflare: 1, gemini: 2, openrouter: 3, mistral: 4, github: 5, custom: 6 };
 
   async function buildTelegramProviderList(env, hasImage) {
     const providers = [];
@@ -159,13 +160,26 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
         capabilities: { text: true, vision: /vision|vl|pixtral|gemini|gpt-4o|claude/i.test(settings.AI_MODEL) },
       });
     }
-    if (!hasImage && settings.GROQ_API_KEY) {
-      const key = settings.GROQ_API_KEY.trim();
-      const models = settings.GROQ_MODEL
-        ? [settings.GROQ_MODEL.trim()]
-        : await discoverGroqModels(key);
-      for (const m of (models.length ? models : ["llama-3.3-70b-versatile"])) {
-        providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key, model: m, capabilities: { text: true, vision: false } });
+    if (settings.GROQ_API_KEY) {
+      const key = String(settings.GROQ_API_KEY).trim();
+      if (key) {
+        if (hasImage) {
+          const model = (settings.GROQ_VISION_MODEL || GROQ_VISION_MODEL).trim();
+          providers.push({
+            name: "groq",
+            url: "https://api.groq.com/openai/v1/chat/completions",
+            key,
+            model,
+            capabilities: { text: true, vision: true },
+          });
+        } else {
+          const models = settings.GROQ_MODEL
+            ? [settings.GROQ_MODEL.trim()]
+            : await discoverGroqModels(key);
+          for (const m of (models.length ? models : ["llama-3.3-70b-versatile"])) {
+            providers.push({ name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key, model: m, capabilities: { text: true, vision: false } });
+          }
+        }
       }
     }
     if (settings.MISTRAL_API_KEY) {

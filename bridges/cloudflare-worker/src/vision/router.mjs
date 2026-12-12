@@ -1,6 +1,6 @@
 /**
  * Purpose: Route text and image AI requests across configured providers with capability filtering and fallback.
- * Owns: Capability-based provider selection, ordered vision fallback (Cloudflare -> Gemini -> OpenRouter -> Mistral) with optional hedged starts, and bounded timeouts.
+ * Owns: Capability-based provider selection, ordered vision fallback (Groq -> Cloudflare -> Gemini -> OpenRouter -> Mistral -> GitHub) with default 2500ms hedged starts for images, and bounded timeouts.
  * Dependencies: Injected fetch, buildTelegramProviderList, and core PublicError.
  * Invariants: Image payloads are never sent to text-only providers; logs/attempts never include images, card numbers, or API keys.
  */
@@ -8,13 +8,16 @@ import { PublicError } from "../core/errors.mjs";
 import { requestTelegramProvider } from "../telegram/agent/provider_client.mjs";
 
 const VISION_PRIORITY = {
-  cloudflare: 0,
-  gemini: 1,
-  openrouter: 2,
-  mistral: 3,
-  github: 4,
-  custom: 5,
+  groq: 0,
+  cloudflare: 1,
+  gemini: 2,
+  openrouter: 3,
+  mistral: 4,
+  github: 5,
+  custom: 6,
 };
+
+const DEFAULT_IMAGE_HEDGE_AFTER_MS = 2500;
 
 function visionRank(provider) {
   const name = String(provider?.name || "").toLowerCase();
@@ -62,7 +65,7 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
     });
     return {
       capability_filter: "vision",
-      vision_order: ["cloudflare", "gemini", "openrouter", "mistral"],
+      vision_order: ["groq", "cloudflare", "gemini", "openrouter", "mistral", "github"],
       vision_providers: visionList.map(summarize),
       text_provider_count: textList.length,
     };
@@ -77,15 +80,18 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
       responseFormat = null,
       perProviderTimeoutMs = 10000,
       totalBudgetMs = 20000,
-      hedgeAfterMs = null,
+      hedgeAfterMs = undefined,
       onAttempt = null,
     },
   ) {
+    const effectiveHedgeAfterMs = hedgeAfterMs === undefined
+      ? (hasImage ? DEFAULT_IMAGE_HEDGE_AFTER_MS : null)
+      : hedgeAfterMs;
     const providers = await selectProviders(env, { hasImage });
     if (!providers.length) {
       throw new PublicError(
         hasImage
-          ? "Không có provider vision nào khả dụng. Hãy kiểm tra Workers AI binding AI, GEMINI_API_KEY, OPENROUTER_API_KEY hoặc MISTRAL_API_KEY."
+          ? "Không có provider vision nào khả dụng. Hãy kiểm tra GROQ_API_KEY, Workers AI binding AI, GEMINI_API_KEY, OPENROUTER_API_KEY hoặc MISTRAL_API_KEY."
           : "Chưa cấu hình AI provider nào khả dụng.",
       );
     }
@@ -149,9 +155,9 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
     while (running.size) {
       let timer;
       const racers = [...running];
-      if (hedgeAfterMs && next < providers.length) {
+      if (effectiveHedgeAfterMs && next < providers.length) {
         racers.push(new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ hedge: true }), Math.max(0, launchedAt + hedgeAfterMs - Date.now()));
+          timer = setTimeout(() => resolve({ hedge: true }), Math.max(0, launchedAt + effectiveHedgeAfterMs - Date.now()));
         }));
       }
       const settled = await Promise.race(racers);
@@ -174,7 +180,7 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
       hasImage
         ? needsAgreement
           ? `Workers AI chưa sẵn sàng (${tried}). Model Meta yêu cầu bạn submit the prompt 'agree' một lần sau khi đọc License/AUP, rồi gửi lại ảnh; DB chưa thay đổi.`
-          : `Không provider vision nào đọc được ảnh lúc này (${tried}). Kiểm tra Workers AI binding AI / GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`
+          : `Không provider vision nào đọc được ảnh lúc này (${tried}). Kiểm tra GROQ_API_KEY / Workers AI binding AI / GEMINI_API_KEY / OPENROUTER_API_KEY / MISTRAL_API_KEY.`
         : `Tất cả AI provider đều lỗi (${tried}).`,
     );
   }
