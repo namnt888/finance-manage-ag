@@ -29,6 +29,7 @@ import {
   renderDraftMessage,
 } from "./image_txn.mjs";
 import { handleDiscordAsk } from "./ask.mjs";
+import { handleDiscordButler } from "./butler.mjs";
 import { publicErrorMessage } from "../core/errors.mjs";
 import {
   extractStkCandidates,
@@ -334,6 +335,25 @@ export function createDiscordInteractions({
     });
   }
 
+  async function handleButlerCommand(env, interaction, options, ctx) {
+    const canDefer = Boolean(ctx?.waitUntil && typeof discordClient?.editInteractionResponse === "function" && interaction?.application_id && interaction?.token);
+    if (canDefer) {
+      const secrets = typeof config?.sensitiveValues === "function" ? config.sensitiveValues(env) : [];
+      const task = handleDiscordButler({ queryPrimary, reads, visionRouter, config }, env, options)
+        .then((embed) => discordClient.editInteractionResponse(env, interaction.application_id, interaction.token, { embeds: [embed] }))
+        .catch((error) => {
+          observer?.failure?.({ route: "discord", operation: "discord_butler", phase: "deferred", error, startedAt: performance.now() });
+          return discordClient.editInteractionResponse(env, interaction.application_id, interaction.token, {
+            embeds: [buildEmbed({ title: "🎩 /butler", description: `⚠️ ${publicErrorMessage(error, secrets)}`, color: DISCORD_COLORS.danger, timestamp: true })],
+          }).catch(() => {});
+        });
+      ctx.waitUntil(task);
+      return jsonResponse({ type: DISCORD_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE });
+    }
+    const embed = await handleDiscordButler({ queryPrimary, reads, visionRouter, config }, env, options);
+    return jsonResponse({ type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE, data: { embeds: [embed] } });
+  }
+
   async function executeUndoTransaction(env, txnId, ctx) {
     if (typeof ledger?.deleteTransaction === "function") {
       return await ledger.deleteTransaction(env, txnId, { confirm: true }, ctx);
@@ -362,6 +382,18 @@ export function createDiscordInteractions({
       }
       const [cycle = "", cluster = "", bank = ""] = arg.split("|");
       return await handleAutopayCommand(env, { cycle, cluster, bank }, startedMs, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    }
+
+    const recSkipMatch = customId.match(/^discord_rec_skip:([^:]+):(.+)$/);
+    if (recSkipMatch) {
+      const [, kind, cycleKey] = recSkipMatch;
+      return jsonResponse({
+        type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
+        data: {
+          embeds: [buildEmbed({ title: `⏭️ Đã bỏ qua nhắc lịch ${kind}`, description: `Kỳ \`${cycleKey}\` đã được đánh dấu bỏ qua. Live DB không thay đổi.`, color: DISCORD_COLORS.neutral, timestamp: true })],
+          components: [],
+        },
+      });
     }
 
     const undoMatch = customId.match(/^discord_undo:([A-Za-z0-9-]+)$/);
@@ -734,6 +766,7 @@ export function createDiscordInteractions({
         if (commandName === "autopay") return await handleAutopayCommand(env, options, startedMs);
         if (commandName === "txn") return await handleTxnCommand(env, interaction, options, ctx);
         if (commandName === "ask") return await handleAskCommand(env, interaction, options, ctx);
+        if (commandName === "butler") return await handleButlerCommand(env, interaction, options, ctx);
         return ephemeralMessage(`Lệnh \`/${commandName}\` chưa được hỗ trợ.`);
       }
 

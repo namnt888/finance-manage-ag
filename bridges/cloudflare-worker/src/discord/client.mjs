@@ -6,6 +6,7 @@
  */
 import { publicErrorMessage } from "../core/errors.mjs";
 import { ASK_SLASH_COMMAND } from "./ask.mjs";
+import { BUTLER_SLASH_COMMAND } from "./butler.mjs";
 import {
   DISCORD_COLORS,
   buildAutopayEmbed,
@@ -24,6 +25,7 @@ import {
 
 export {
   ASK_SLASH_COMMAND,
+  BUTLER_SLASH_COMMAND,
   DISCORD_COLORS,
   buildAutopayEmbed,
   buildBalanceEmbed,
@@ -168,6 +170,7 @@ export const DISCORD_SLASH_COMMANDS = Object.freeze([
     ],
   },
   ASK_SLASH_COMMAND,
+  BUTLER_SLASH_COMMAND,
 ]);
 
 export function buildButton({ customId, label, style = DISCORD_BUTTON_STYLES.primary, disabled = false, emoji } = {}) {

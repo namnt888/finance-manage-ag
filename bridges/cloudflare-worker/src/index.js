@@ -34,7 +34,7 @@ import { createTelegramImagePush } from "./telegram/image_push.mjs";
 import { parseJsonObject, foldVietnameseText } from "./core/text.mjs";
 import { publicErrorMessage } from "./core/errors.mjs";
 import { createBridgeObserver } from "./core/observability.mjs";
-import { createSamsungParser } from "./samsung/parser.mjs";
+import { createSamsungParser } from "./samsung/parser.mjs"; import { createSamsungAutoInterestHandler } from "./samsung/auto_interest.mjs";
 import { createProviderCatalog } from "./telegram/agent/provider_catalog.mjs"; import { createVisionRouter } from "./vision/router.mjs";
 import { createTelegramClient } from "./telegram/client.mjs";
 import { createTelegramSessions } from "./telegram/sessions.mjs";
@@ -184,6 +184,7 @@ const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramPro
 const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config, visionRouter });
 const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: parseSamsungDraft, reads: telegramReads,
   pushTelegramImage: createTelegramImagePush({ config, runTelegramAgent, loadTgSession, saveTgSession, sendTgText, approvals: TG_APPROVAL }) });
+const handleSamsungAutoInterest = createSamsungAutoInterestHandler({ config, ledger: LEDGER, reads: telegramReads, discordClient, observer: OBSERVE });
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
   if (CREATE_FINANCE.handlers[toolName]) return await CREATE_FINANCE.handlers[toolName](env, args);
@@ -245,6 +246,7 @@ export default {
       if (url.pathname === "/api/submit-txn" && request.method === "POST") return await handleLedgerRest(request, env, url, cors);
       if (url.pathname === "/api/parse-prompt" && request.method === "POST") return await handlePromptParser(request, env, url, cors);
       if (url.pathname === "/webhook/samsung" && request.method === "POST") return await handleSamsungWebhook(request, env, url, cors);
+      if (url.pathname === "/webhook/samsung/auto-interest" && request.method === "POST") return await handleSamsungAutoInterest(request, env, url, cors);
       if (url.pathname === "/webhook/telegram" && request.method === "POST") return await handleTelegramWebhook(request, env, ctx);
       if (url.pathname === "/discord/interactions") return await handleDiscordInteractions(request, env, ctx);
 
