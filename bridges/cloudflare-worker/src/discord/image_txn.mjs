@@ -17,7 +17,9 @@ import {
   parsePromptHints,
   resolveCategoryName,
   resolveImageAccount,
+  resolvePersonName,
 } from "../samsung/account_resolver.mjs";
+import { fuzzyMatchAccount } from "./modal.mjs";
 
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
@@ -91,6 +93,7 @@ export function renderDraftMessage({
         imageUrl: resolvedImageUrl,
         userPrompt: resolvedPrompt,
         people,
+        accounts,
       }),
     ],
     components: pending?.id
@@ -136,6 +139,7 @@ export function renderBatchDraftMessage({
         imageUrl: resolvedImageUrl,
         userPrompt: resolvedPrompt,
         people,
+        accounts,
       }),
     ],
     components: pending?.id
@@ -186,7 +190,7 @@ export function createDiscordImageTxnProcessor({
     const mimeType = String(attachment.content_type || res.headers?.get?.("content-type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
     const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
 
-    const noteHint = String(options.note || "").trim();
+    const noteHint = String(options.note || options.text || options.prompt || "").trim();
     const visionStartedMs = Date.now();
     const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
     const visionElapsedMs = Date.now() - visionStartedMs;
@@ -225,7 +229,11 @@ export function createDiscordImageTxnProcessor({
       loadActivePeople(env),
     ]);
     const promptHints = parsePromptHints(noteHint, activeAccounts, activePeople);
-    const effectiveExplicitAccount = String(options.account || promptHints.account_name || "").trim();
+    const rawOptionAccount = String(options.account || "").trim();
+    const resolvedOptionAccount = rawOptionAccount
+      ? (fuzzyMatchAccount(rawOptionAccount, activeAccounts) || rawOptionAccount)
+      : "";
+    const effectiveExplicitAccount = String(resolvedOptionAccount || promptHints.account_name || "").trim();
 
     const rawTxnList = Array.isArray(parsed?.transactions)
       ? parsed.transactions.filter((item) => item && Number.isFinite(Number(item.amount)) && Number(item.amount) > 0)
@@ -263,11 +271,12 @@ export function createDiscordImageTxnProcessor({
           categories,
           itemContext,
         ) || undefined;
-        const itemPerson = String(options.person || promptHints.person_name || item.person_name || parsed?.person_name || "").trim() || undefined;
+        const rawItemPerson = String(options.person || promptHints.person_name || item.person_name || parsed?.person_name || "").trim();
+        const itemPerson = (rawItemPerson ? resolvePersonName(rawItemPerson, activePeople) : "") || undefined;
         const rawCb = promptHints.cashback_share_percent
           ?? (Number(item.cashback_share_percent) > 0 ? Number(item.cashback_share_percent) : null)
           ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);
-        const itemSubtype = promptHints.subtype || item.subtype || parsed?.subtype || undefined;
+        const itemSubtype = promptHints.subtype || item.subtype || parsed?.subtype || (itemPerson ? "lent" : undefined);
         const itemOccurredAt = normalizeItemOccurredAt(item.occurred_at || parsed?.occurred_at, getVnDateParts);
         return {
           type: itemType,
@@ -341,10 +350,11 @@ export function createDiscordImageTxnProcessor({
       || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
     ).trim();
     const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
-    const personName = String(options.person || promptHints.person_name || parsed?.person_name || "").trim() || undefined;
+    const rawPerson = String(options.person || promptHints.person_name || parsed?.person_name || "").trim();
+    const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
     const cbPercent = promptHints.cashback_share_percent
       ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);
-    const subtype = promptHints.subtype || parsed?.subtype || undefined;
+    const subtype = promptHints.subtype || parsed?.subtype || (personName ? "lent" : undefined);
     const occurredAt = normalizeItemOccurredAt(parsed?.occurred_at, getVnDateParts);
 
     const resolvedAcc = await resolveImageAccount(env, {

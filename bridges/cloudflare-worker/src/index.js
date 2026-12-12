@@ -173,7 +173,7 @@ const handleTelegramUpdate = createTelegramRouter({
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const discordClient = createDiscordClient({ fetch: fetchApi, config });
-const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, getVnDateParts, observer: OBSERVE, parseImageDraft: parseSamsungDraft, discordClient, fetch: fetchApi });
+const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, ledger: LEDGER, getVnDateParts, observer: OBSERVE, parseImageDraft: parseSamsungDraft, discordClient, fetch: fetchApi });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
 const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
 const { handleSettings, handleNotifyTelegram, handleNotifyLocalTask, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config, fetch: fetchApi });

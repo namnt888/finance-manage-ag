@@ -281,6 +281,35 @@ const PROMPT_STOP_WORDS = new Set([
   "an", "uong", "ngay", "hom", "nay", "voi", "tu", "den", "va",
 ]);
 
+const PROMPT_ACCOUNT_ALIASES = Object.freeze({
+  vpb: ["vpbank", "vpbank diamond world"],
+  vpbank: ["vpbank", "vpbank diamond world"],
+  vcb: ["vcb visa signature", "vcb salad", "vcb digi"],
+  vcbsig: ["vcb visa signature"],
+  sig: ["vcb visa signature"],
+  signature: ["vcb visa signature"],
+  salad: ["vcb salad"],
+  digi: ["vcb digi"],
+  mbb: ["mbb bank"],
+  mb: ["mbb bank"],
+  tcb: ["techcombank"],
+  max: ["vib max"],
+  vib: ["vib max", "vib super card", "vib online 2in1", "vib bank"],
+  super: ["vib super card"],
+  "2in1": ["vib online 2in1"],
+  travel: ["vib travel elite"],
+  elite: ["vib travel elite"],
+  diamond: ["vpbank diamond world"],
+  shinhan: ["shinhan supreme", "shinhan"],
+  sh: ["shinhan supreme", "shinhan"],
+  supreme: ["shinhan supreme"],
+  acb: ["acb platinum", "acb"],
+  sacom: ["sacombank cashback", "sacombank"],
+  stb: ["sacombank cashback", "sacombank"],
+  msb: ["msb"],
+  zalo: ["zalo pay"],
+});
+
 function escapeRegExp(value) {
   return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -293,6 +322,73 @@ function hasWholePhrase(foldedText, foldedPhrase) {
 
 function tokenizeFolded(text) {
   return String(text || "").split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function normalizePeopleList(people = []) {
+  const out = [];
+  for (const p of Array.isArray(people) ? people : []) {
+    if (!p) continue;
+    const rawName = typeof p === "string" ? p : (p.name || p.person_name || "");
+    const name = String(rawName).trim();
+    if (!name) continue;
+    const rawLabel = typeof p === "object" ? (p.label || p.person_label || "") : "";
+    const termSet = new Set();
+    for (const candidate of [rawLabel, name]) {
+      const folded = foldVietnameseText(candidate).trim();
+      if (!folded) continue;
+      termSet.add(folded);
+      const spaced = folded.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+      if (spaced) termSet.add(spaced);
+    }
+    out.push({
+      name,
+      terms: [...termSet].sort((a, b) => b.length - a.length),
+    });
+  }
+  return out;
+}
+
+/**
+ * Resolve a raw person name/label (with or without Vietnamese diacritics) to the canonical Live DB `people.name`.
+ * E.g. "Lâm" -> "Lam", "Tuan" -> "Tuấn" (or "Tuan" depending on DB `name`).
+ */
+export function resolvePersonName(rawPerson, people = []) {
+  const trimmed = String(rawPerson || "").trim();
+  if (!trimmed) return "";
+  const normalizedPeople = normalizePeopleList(people);
+  if (!normalizedPeople.length) return trimmed;
+  const folded = foldVietnameseText(trimmed).replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!folded) return trimmed;
+
+  const exact = normalizedPeople.find((p) => p.terms.includes(folded));
+  if (exact) return exact.name;
+
+  const sub = normalizedPeople.find((p) => p.terms.some((t) => t.length >= 2 && (t.includes(folded) || folded.includes(t))));
+  return sub ? sub.name : trimmed;
+}
+
+function resolveAccountFromAliasToken(token, activeAccounts, { preferCard = false, preferBank = false } = {}) {
+  const targets = PROMPT_ACCOUNT_ALIASES[token];
+  if (!targets || !activeAccounts.length) return null;
+  const rankType = (acc) => {
+    if (preferCard && acc.type === "credit_card") return -10;
+    if (preferBank && acc.type === "bank") return -10;
+    return 0;
+  };
+  const matches = [];
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    for (const acc of activeAccounts) {
+      if (acc.foldedName === target) {
+        matches.push({ acc, rank: i * 2 + rankType(acc) });
+      } else if (acc.foldedName.includes(target)) {
+        matches.push({ acc, rank: 20 + i * 2 + rankType(acc) });
+      }
+    }
+  }
+  if (!matches.length) return null;
+  matches.sort((a, b) => a.rank - b.rank || a.acc.foldedName.length - b.acc.foldedName.length);
+  return matches[0].acc.name;
 }
 
 /**
@@ -312,9 +408,11 @@ export function parsePromptHints(promptText, accounts = [], people = []) {
 
   const folded = foldVietnameseText(raw);
 
-  // 1. Cashback share percent: e.g. "back 8%", "cb 5.5%", "cashback 10%", "hoàn 8%"
+  // 1. Cashback share percent: e.g. "back 8%", "cb 5.5%", "cashback 10%", "hoàn 8%", "8% back", "back 8"
   let cashback_share_percent = null;
-  const cbMatch = folded.match(/(?:^|[^a-z0-9])(?:back|cb|cashback|hoan)\s*(\d+(?:[.,]\d+)?)\s*%/i);
+  const cbMatch = folded.match(/(?:^|[^a-z0-9])(?:back|cb|cashback|hoan)\s*(\d+(?:[.,]\d+)?)\s*%/i)
+    || folded.match(/(?:^|[^a-z0-9])(\d+(?:[.,]\d+)?)\s*%\s*(?:back|cb|cashback|hoan)(?:$|[^a-z0-9])/i)
+    || folded.match(/(?:^|[^a-z0-9])(?:back|cb|cashback)\s*(\d+(?:[.,]\d+)?)(?=$|[^a-z0-9%])/i);
   if (cbMatch) {
     const parsedPct = Number(cbMatch[1].replace(",", "."));
     if (Number.isFinite(parsedPct) && parsedPct >= 0 && parsedPct <= 100) {
@@ -328,23 +426,19 @@ export function parsePromptHints(promptText, accounts = [], people = []) {
   let is_sync_sheet = false;
   const matchedPersonTokens = new Set();
 
-  const normalizedPeople = (Array.isArray(people) ? people : [])
-    .filter((p) => p && String(p.name || "").trim())
-    .map((p) => ({
-      name: String(p.name).trim(),
-      terms: [...new Set([foldVietnameseText(p.label || ""), foldVietnameseText(p.name || "")].filter(Boolean))]
-        .sort((a, b) => b.length - a.length),
-    }));
-
+  const normalizedPeople = normalizePeopleList(people);
   const personCandidates = [];
   for (const person of normalizedPeople) {
     for (const term of person.terms) {
-      const prepRe = new RegExp(`(?:^|[^a-z0-9])(?:cho|cua|giup|mua ho|tra ho|ung|no|thu|tu)\\s+${escapeRegExp(term)}(?:$|[^a-z0-9])`);
+      if (term.length < 2) continue;
+      const prepRe = new RegExp(
+        `(?:^|[^a-z0-9])(?:cho|cua|giup|mua ho|tra ho|ho|ung|no|thu|tu)\\s+(?:(?:anh|chi|em|be|ban|co|chu|bac|a|c|e)\\s+)?${escapeRegExp(term)}(?:$|[^a-z0-9])`,
+      );
       if (prepRe.test(folded)) {
         personCandidates.push({ person, term, score: 100 + term.length });
         break;
       }
-      if (term.length >= 2 && !PROMPT_STOP_WORDS.has(term) && hasWholePhrase(folded, term)) {
+      if (!PROMPT_STOP_WORDS.has(term) && hasWholePhrase(folded, term)) {
         personCandidates.push({ person, term, score: 10 + term.length });
         break;
       }
@@ -411,16 +505,25 @@ export function parsePromptHints(promptText, accounts = [], people = []) {
             .sort((a, b) => b.score - a.score || a.acc.foldedName.length - b.acc.foldedName.length);
           if (scored.length) {
             account_name = scored[0].acc.name;
+          } else {
+            for (const tok of phraseTokens) {
+              const aliased = resolveAccountFromAliasToken(tok, activeAccounts, { preferCard, preferBank });
+              if (aliased) {
+                account_name = aliased;
+                break;
+              }
+            }
           }
         }
       }
     }
 
-    // 3c. Distinctive standalone token match (e.g. "Max cho Lâm" without "thẻ")
+    // 3c. Distinctive standalone token or shortcut alias match (e.g. "Max cho Lâm" or "vpb cho Lâm")
     if (!account_name) {
-      const promptTokens = tokenizeFolded(folded).filter(
-        (tok) => tok.length >= 3 && !PROMPT_STOP_WORDS.has(tok) && !matchedPersonTokens.has(tok),
+      const allPromptTokens = tokenizeFolded(folded).filter(
+        (tok) => !PROMPT_STOP_WORDS.has(tok) && !matchedPersonTokens.has(tok),
       );
+      const promptTokens = allPromptTokens.filter((tok) => tok.length >= 3);
       const scored = activeAccounts
         .map((acc) => {
           let score = 0;
@@ -434,6 +537,15 @@ export function parsePromptHints(promptText, accounts = [], people = []) {
         .sort((a, b) => b.score - a.score);
       if (scored.length === 1 || (scored.length > 1 && scored[0].score > scored[1].score)) {
         account_name = scored[0].acc.name;
+      } else {
+        for (const tok of allPromptTokens) {
+          if (tok.length < 2) continue;
+          const aliased = resolveAccountFromAliasToken(tok, activeAccounts, { preferCard, preferBank });
+          if (aliased) {
+            account_name = aliased;
+            break;
+          }
+        }
       }
     }
   }

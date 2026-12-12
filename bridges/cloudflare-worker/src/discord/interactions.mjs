@@ -13,7 +13,10 @@ import {
   buildDebtsEmbed,
   buildDraftEditModal,
   buildEmbed,
+  buildRefreshButton,
   buildTxnReceiptEmbed,
+  buildUndoButton,
+  fmtVnd,
 } from "./client.mjs";
 import {
   extractModalValues,
@@ -33,9 +36,10 @@ import {
   extractStkCandidates,
   parsePromptHints,
   resolveCategoryName,
+  resolvePersonName,
 } from "../samsung/account_resolver.mjs";
 
-export { extractStkCandidates, parsePromptHints, resolveCategoryName };
+export { extractStkCandidates, parsePromptHints, resolveCategoryName, resolvePersonName };
 
 export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
@@ -104,6 +108,7 @@ export function createDiscordInteractions({
   approvals,
   autopay,
   sessions,
+  ledger = null,
   getVnDateParts,
   observer,
   parseImageDraft = null,
@@ -111,7 +116,7 @@ export function createDiscordInteractions({
   fetch: fetchApi = globalThis.fetch,
   verifyRequest = verifyDiscordRequest,
 } = {}) {
-  async function handleBalanceCommand(env, options, startedMs) {
+  async function handleBalanceCommand(env, options, startedMs, responseType = DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE) {
     const query = String(options.account || "").trim();
     const accounts = await reads.listActiveAccounts(env);
     let matchedNames = [];
@@ -128,27 +133,39 @@ export function createDiscordInteractions({
           .map((acc) => acc.name);
       }
     }
-    const rows = matchedNames.length ? await reads.getBalances(env, matchedNames) : [];
+    const rawRows = matchedNames.length ? await reads.getBalances(env, matchedNames) : [];
+    const imageByName = new Map(
+      (Array.isArray(accounts) ? accounts : [])
+        .filter((acc) => acc?.name && acc?.image_url)
+        .map((acc) => [String(acc.name).trim().toLowerCase(), acc.image_url]),
+    );
+    const rows = rawRows.map((row) => (
+      row?.image_url
+        ? row
+        : { ...row, image_url: imageByName.get(String(row?.account_name || "").trim().toLowerCase()) || null }
+    ));
     return jsonResponse({
-      type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+      type: responseType,
       data: {
         embeds: [buildBalanceEmbed(rows, { query, elapsedMs: Date.now() - startedMs })],
+        components: buildRefreshButton("balance", query),
       },
     });
   }
 
-  async function handleDebtsCommand(env, options, startedMs) {
+  async function handleDebtsCommand(env, options, startedMs, responseType = DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE) {
     const person = String(options.person || "").trim();
     const rows = await reads.getOpenDebts(env, person);
     return jsonResponse({
-      type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+      type: responseType,
       data: {
         embeds: [buildDebtsEmbed(rows, { person, elapsedMs: Date.now() - startedMs })],
+        components: buildRefreshButton("debts", person),
       },
     });
   }
 
-  async function handleAutopayCommand(env, options, startedMs) {
+  async function handleAutopayCommand(env, options, startedMs, responseType = DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE) {
     const cycleMonth = String(options.cycle || "").trim() || null;
     const clusterFilter = String(options.cluster || "").trim();
     const exportBank = String(options.bank || "").trim().toUpperCase() || null;
@@ -173,10 +190,12 @@ export function createDiscordInteractions({
       overviewText = "Auto-Pay service chưa được kết nối.";
     }
 
+    const refreshArg = [cycleMonth || "", clusterFilter || "", exportBank || ""].join("|").replace(/\|+$/, "");
     return jsonResponse({
-      type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+      type: responseType,
       data: {
         embeds: [buildAutopayEmbed(overviewText, { cycleMonth: cycleMonth || "", elapsedMs: Date.now() - startedMs })],
+        components: buildRefreshButton("autopay", refreshArg),
       },
     });
   }
@@ -205,17 +224,20 @@ export function createDiscordInteractions({
 
   async function loadActivePeople(env) {
     if (typeof reads?.listActivePeople === "function") {
-      return (await reads.listActivePeople(env).catch(() => [])) || [];
+      const rows = await reads.listActivePeople(env).catch(() => null);
+      if (Array.isArray(rows) && rows.length) return rows;
     }
     if (typeof reads?.listPeople === "function") {
-      return (await reads.listPeople(env).catch(() => [])) || [];
+      const rows = await reads.listPeople(env).catch(() => null);
+      if (Array.isArray(rows) && rows.length) return rows;
     }
     if (typeof reads?.listRecentPeople === "function") {
-      return (await reads.listRecentPeople(env, 16).catch(() => [])) || [];
+      const rows = await reads.listRecentPeople(env, 16).catch(() => null);
+      if (Array.isArray(rows) && rows.length) return rows;
     }
     if (typeof reads?.getAgentCatalog === "function") {
       const catalog = await reads.getAgentCatalog(env).catch(() => null);
-      return catalog?.people || [];
+      if (Array.isArray(catalog?.people) && catalog.people.length) return catalog.people;
     }
     return [];
   }
@@ -371,12 +393,25 @@ export function createDiscordInteractions({
     }
 
     const amount = Number(options.amount);
-    const accountName = String(options.account || "").trim();
-    const notes = String(options.note || "").trim();
+    const rawAccount = String(options.account || "").trim();
+    const notes = String(options.note || options.text || "").trim();
     const type = String(options.type || "expense").trim().toLowerCase();
     const rawCategoryName = String(options.category || "").trim();
     const targetAccountName = String(options.target_account || "").trim() || undefined;
-    const personName = String(options.person || "").trim() || undefined;
+
+    const [activeAccounts, categories, activePeople] = await Promise.all([
+      loadActiveAccounts(env),
+      loadCategories(env),
+      loadActivePeople(env),
+    ]);
+    const promptHints = parsePromptHints(notes, activeAccounts, activePeople);
+    const accountName = rawAccount
+      ? (fuzzyMatchAccount(rawAccount, activeAccounts) || rawAccount)
+      : String(promptHints.account_name || "").trim();
+    const rawPerson = String(options.person || promptHints.person_name || "").trim();
+    const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
+    const cbPercent = promptHints.cashback_share_percent;
+    const subtype = promptHints.subtype || (personName ? "lent" : undefined);
 
     if (!Number.isFinite(amount) || amount <= 0 || !accountName || !notes) {
       return ephemeralMessage("Thiếu thông tin hợp lệ: cần `amount > 0`, `account`, `note` hoặc đính kèm `image` bill.");
@@ -385,7 +420,6 @@ export function createDiscordInteractions({
       return ephemeralMessage("Giao dịch `transfer` cần thêm tùy chọn `target_account`.");
     }
 
-    const categories = await loadCategories(env);
     const categoryName = rawCategoryName
       ? (resolveCategoryName(rawCategoryName, type, categories, notes) || rawCategoryName)
       : undefined;
@@ -397,18 +431,80 @@ export function createDiscordInteractions({
       notes,
       ...(categoryName ? { category_name: categoryName } : {}),
       ...(targetAccountName ? { target_account_name: targetAccountName } : {}),
-      ...(personName ? { person_name: personName } : {}),
+      ...(personName ? { person_name: personName, is_sync_sheet: promptHints.is_sync_sheet || true } : {}),
+      ...(Number.isFinite(cbPercent) && cbPercent > 0 ? { cashback_share_percent: cbPercent } : {}),
+      ...(subtype ? { subtype } : {}),
     };
 
-    const data = await issueDraftPayload(env, interaction, draft, { categories });
+    const data = await issueDraftPayload(env, interaction, draft, {
+      accounts: activeAccounts,
+      categories,
+      people: activePeople,
+    });
     return jsonResponse({
       type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
       data,
     });
   }
 
-  async function handleComponentInteraction(env, interaction) {
+  async function executeUndoTransaction(env, txnId, ctx) {
+    if (typeof ledger?.deleteTransaction === "function") {
+      return await ledger.deleteTransaction(env, txnId, { confirm: true }, ctx);
+    }
+    if (typeof ledger?.executeOperation === "function") {
+      return await ledger.executeOperation(env, "delete_finance_transaction", { txn_id: txnId, confirm: true }, ctx);
+    }
+    if (typeof ledger?.delete === "function") {
+      return await ledger.delete(env, { txn_id: txnId, confirm: true }, undefined, ctx);
+    }
+    throw new Error("Dịch vụ hoàn tác giao dịch chưa được kết nối.");
+  }
+
+  async function handleComponentInteraction(env, interaction, ctx, startedMs) {
     const customId = String(interaction?.data?.custom_id || "");
+
+    const refreshMatch = customId.match(/^discord_refresh:(balance|debts|autopay):(.*)$/);
+    if (refreshMatch) {
+      const [, cmd, rawArg] = refreshMatch;
+      const arg = String(rawArg || "").trim();
+      if (cmd === "balance") {
+        return await handleBalanceCommand(env, { account: arg }, startedMs, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+      }
+      if (cmd === "debts") {
+        return await handleDebtsCommand(env, { person: arg }, startedMs, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+      }
+      const [cycle = "", cluster = "", bank = ""] = arg.split("|");
+      return await handleAutopayCommand(env, { cycle, cluster, bank }, startedMs, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    }
+
+    const undoMatch = customId.match(/^discord_undo:([A-Za-z0-9-]+)$/);
+    if (undoMatch) {
+      const txnId = undoMatch[1];
+      const undoResult = await executeUndoTransaction(env, txnId, ctx);
+      const fields = [];
+      const ua = undoResult?.updated_account;
+      if (ua) {
+        const balanceLine = ua.type === "credit_card"
+          ? `KD **${fmtVnd(ua.available_balance)}** | Nợ **${fmtVnd(ua.utilized_debt)}** | HM ${fmtVnd(ua.effective_credit_limit)}`
+          : `Riêng **${fmtVnd(ua.own_balance)}**${ua.yield_balance != null ? ` | Hũ **${fmtVnd(ua.yield_balance)}**` : ""} | Tổng **${fmtVnd(ua.available_balance)}**`;
+        fields.push({ name: `Số dư sau hoàn tác (${ua.account_name || "-"})`, value: balanceLine, inline: false });
+      }
+      return jsonResponse({
+        type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
+        data: {
+          embeds: [
+            buildEmbed({
+              title: `↩️ Đã hoàn tác giao dịch ${txnId}`,
+              description: "Giao dịch đã được xoá khỏi Live DB.",
+              color: DISCORD_COLORS.neutral,
+              fields: fields.length ? fields : undefined,
+              timestamp: true,
+            }),
+          ],
+          components: [],
+        },
+      });
+    }
 
     const editMatch = customId.match(/^([a-z_]+)_edit:([A-Za-z0-9-]+)$/);
     if (editMatch) {
@@ -554,18 +650,31 @@ export function createDiscordInteractions({
       });
     }
 
-    const [result, activePeople] = await Promise.all([
+    const [result, activePeople, activeAccounts] = await Promise.all([
       approvals.confirm(env, sessionKey, pending),
       loadActivePeople(env),
+      loadActiveAccounts(env),
     ]);
-    const receiptEmbed = approvalType === "submit_batch" || Array.isArray(result?.results)
-      ? buildBatchReceiptEmbed(result, { people: activePeople, items: pending?.args?.transactions || [] })
-      : buildTxnReceiptEmbed(result, { people: activePeople, draft: pending?.draft || null });
+    const isBatch = approvalType === "submit_batch" || Array.isArray(result?.results);
+    const receiptEmbed = isBatch
+      ? buildBatchReceiptEmbed(result, {
+        people: activePeople,
+        accounts: activeAccounts,
+        items: pending?.args?.transactions || [],
+        imageUrl: pending?.imageUrl || "",
+      })
+      : buildTxnReceiptEmbed(result, {
+        people: activePeople,
+        accounts: activeAccounts,
+        draft: pending?.draft || null,
+        imageUrl: pending?.imageUrl || "",
+      });
+    const receiptComponents = !isBatch && result?.id ? buildUndoButton(result.id) : [];
     return jsonResponse({
       type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
       data: {
         embeds: [receiptEmbed],
-        components: [],
+        components: receiptComponents,
       },
     });
   }
@@ -741,7 +850,7 @@ export function createDiscordInteractions({
       }
 
       if (interaction?.type === DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT) {
-        return await handleComponentInteraction(env, interaction);
+        return await handleComponentInteraction(env, interaction, ctx, startedMs);
       }
 
       if (interaction?.type === DISCORD_INTERACTION_TYPE.MODAL_SUBMIT) {

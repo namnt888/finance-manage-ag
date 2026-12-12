@@ -40,29 +40,39 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   }
 
   function listActiveAccounts(env) {
-    return queryNeon(env, "SELECT id, name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name");
+    return queryNeon(env, "SELECT id, name, type, image_url FROM public.accounts WHERE is_active = 1 ORDER BY type, name");
   }
 
   function listCategories(env) {
     return queryNeon(env, "SELECT id, name, type FROM public.categories ORDER BY name");
   }
 
-  function listActivePeople(env) {
-    return queryNeon(
-      env,
-      `SELECT p.name, p.label,
-              COALESCE(
-                (SELECT NULLIF(dc.spreadsheet_url, '') FROM public.deploy_configs dc
-                  WHERE dc.person_id = p.id AND dc.type = 'people_sync' LIMIT 1),
-                CASE WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
-                  THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
-                  ELSE p.sheet_url
-                END
-              ) AS sheet_url
-       FROM public.people p
-       WHERE COALESCE(p.is_active, 1) = 1
-       ORDER BY p.name`,
-    );
+  async function listActivePeople(env) {
+    try {
+      return await queryNeon(
+        env,
+        `SELECT p.name, p.label, p.image_url, p.image_url AS avatar_url,
+                COALESCE(
+                  (SELECT NULLIF(dc.spreadsheet_url, '') FROM public.deploy_configs dc
+                    WHERE dc.person_id = p.id AND dc.type = 'people_sync' LIMIT 1),
+                  CASE WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                    THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                    ELSE p.sheet_url
+                  END
+                ) AS sheet_url
+         FROM public.people p
+         WHERE COALESCE(p.is_active, 1) = 1
+         ORDER BY p.name`,
+      );
+    } catch {
+      return queryNeon(
+        env,
+        `SELECT p.name, p.label, p.image_url, p.image_url AS avatar_url, p.sheet_url
+         FROM public.people p
+         WHERE COALESCE(p.is_active, 1) = 1
+         ORDER BY p.name`,
+      );
+    }
   }
 
   function getBalances(env, names) {
@@ -70,19 +80,21 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     return queryNeon(
       env,
       `WITH ranked_cb AS (
-         SELECT account_name, remaining_cb_cap,
+         SELECT account_name, spent_amount, min_spend_required, est_cashback, max_cashback_cap, remaining_cb_cap,
                 ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
          FROM public.v_card_cycle_cashback
          WHERE cycle_tag IS NOT NULL
        )
        SELECT v.account_name, v.type, v.own_balance, v.available_balance,
+              a.image_url,
               CASE WHEN v.type = 'credit_card'
                 THEN (COALESCE(v.effective_credit_limit, 0) - COALESCE(v.available_balance, 0))
                 ELSE NULL
               END AS utilized_debt,
               CASE WHEN v.type = 'credit_card' THEN v.effective_credit_limit ELSE NULL END AS effective_credit_limit,
-              cb.remaining_cb_cap
+              cb.spent_amount, cb.min_spend_required, cb.est_cashback, cb.max_cashback_cap, cb.remaining_cb_cap
        FROM public.v_account_available_balance v
+       LEFT JOIN public.accounts a ON a.id = v.account_id
        LEFT JOIN ranked_cb cb ON cb.account_name = v.account_name AND cb.rn = 1
        WHERE v.is_active = 1
          AND LOWER(v.account_name) IN (${placeholders.map((placeholder) => `LOWER(${placeholder})`).join(", ")})
@@ -166,7 +178,7 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   function listRecentPeople(env, limit = 8) {
     return queryNeon(
       env,
-      `SELECT p.name, p.label FROM public.people p
+      `SELECT p.name, p.label, p.image_url, p.image_url AS avatar_url, p.sheet_url FROM public.people p
        LEFT JOIN (SELECT person_id, MAX(occurred_at) AS last_used FROM (${RECENT_WINDOW}) WHERE person_id IS NOT NULL GROUP BY person_id) r ON r.person_id = p.id
        WHERE COALESCE(p.is_active, 1) = 1
        ORDER BY CASE WHEN r.last_used IS NULL THEN 1 ELSE 0 END, r.last_used DESC, p.name LIMIT $1`,
@@ -177,10 +189,12 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   function getOpenDebts(env, name) {
     return queryNeon(
       env,
-      `SELECT person_name, debt_cycle_tag, total_original, total_cashback, total_final_price, total_repaid, net_debt
-       FROM public.v_person_cycle_debt
-       WHERE ABS(net_debt) > 1 AND ($1 = '' OR LOWER(person_name) LIKE '%' || LOWER($1) || '%')
-       ORDER BY debt_cycle_tag DESC, net_debt DESC LIMIT 12`,
+      `SELECT d.person_name, d.debt_cycle_tag, d.total_original, d.total_cashback, d.total_final_price, d.total_repaid, d.net_debt,
+              p.image_url AS avatar_url
+       FROM public.v_person_cycle_debt d
+       LEFT JOIN public.people p ON p.id = d.person_id
+       WHERE ABS(d.net_debt) > 1 AND ($1 = '' OR LOWER(d.person_name) LIKE '%' || LOWER($1) || '%')
+       ORDER BY d.debt_cycle_tag DESC, d.net_debt DESC LIMIT 12`,
       [name],
     );
   }
@@ -279,8 +293,8 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   async function getAgentCatalog(env) {
     const [aliases, accounts, people, categories] = await Promise.all([
       queryNeon(env, "SELECT alias, target_type, target_name FROM public.agent_aliases ORDER BY alias").catch(() => []),
-      queryNeon(env, "SELECT id, name, type, account_number FROM public.accounts WHERE is_active = 1 ORDER BY type, name").catch(() => []),
-      queryNeon(env, "SELECT name, label FROM public.people WHERE is_active = 1 ORDER BY name").catch(() => []),
+      queryNeon(env, "SELECT id, name, type, account_number, image_url FROM public.accounts WHERE is_active = 1 ORDER BY type, name").catch(() => []),
+      queryNeon(env, "SELECT name, label, image_url, image_url AS avatar_url, sheet_url FROM public.people WHERE is_active = 1 ORDER BY name").catch(() => []),
       queryNeon(env, "SELECT name FROM public.categories ORDER BY name").catch(() => []),
     ]);
     return { aliases, accounts, people, categories };

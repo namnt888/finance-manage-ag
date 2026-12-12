@@ -27,8 +27,58 @@ export function truncateText(text, maxLen = 4000) {
   return `${str.slice(0, Math.max(0, maxLen - 1))}…`;
 }
 
-export function buildEmbed({ title, description, color = DISCORD_COLORS.info, fields, footer, timestamp, thumbnail } = {}) {
+export function buildProgressBar(current, max, { width = 6 } = {}) {
+  const total = Number(max);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  const cur = Math.max(0, Number(current || 0));
+  const ratio = Math.min(1, cur / total);
+  const pct = Math.round(ratio * 100);
+  const filled = Math.round(ratio * width);
+  const empty = Math.max(0, width - filled);
+  return `[${"█".repeat(filled)}${"░".repeat(empty)}] ${pct}%`;
+}
+
+function extractValidHttpsUrl(rawUrl) {
+  const url = String(rawUrl || "").trim();
+  return /^https:\/\/\S+/i.test(url) ? url : "";
+}
+
+function findAccountInfo(accountName, accounts = []) {
+  const target = foldVietnameseText(accountName);
+  if (!target || !Array.isArray(accounts) || !accounts.length) return null;
+  return accounts.find((acc) => acc && foldVietnameseText(acc.name || acc.account_name) === target) || null;
+}
+
+function resolveAccountAuthor(accountName, accounts = [], fallbackImageUrl = "") {
+  const name = String(accountName || "").trim();
+  if (!name || name.startsWith("(")) return undefined;
+  const info = findAccountInfo(name, accounts);
+  const iconUrl = extractValidHttpsUrl(info?.image_url || fallbackImageUrl);
+  if (!iconUrl) return undefined;
+  return { name: String(info?.name || info?.account_name || name).trim(), icon_url: iconUrl };
+}
+
+function resolvePersonAvatarUrl(personName, people = []) {
+  const info = findPersonInfo(personName, people);
+  return extractValidHttpsUrl(info?.avatar_url || info?.image_url);
+}
+
+function resolveEmbedThumbnail(attachmentUrl, personAvatarUrl = "", accountImageUrl = "") {
+  const url = extractValidHttpsUrl(attachmentUrl)
+    || extractValidHttpsUrl(personAvatarUrl)
+    || extractValidHttpsUrl(accountImageUrl);
+  return url ? { url } : undefined;
+}
+
+export function buildEmbed({ title, description, color = DISCORD_COLORS.info, fields, footer, timestamp, thumbnail, author } = {}) {
   const embed = { color };
+  if (author && author.name) {
+    const iconUrl = extractValidHttpsUrl(author.icon_url);
+    embed.author = {
+      name: truncateText(author.name, 256),
+      ...(iconUrl ? { icon_url: iconUrl } : {}),
+    };
+  }
   if (title) embed.title = truncateText(title, 256);
   if (description) embed.description = truncateText(description, 4096);
   if (Array.isArray(fields) && fields.length) {
@@ -76,16 +126,36 @@ export function buildBalanceEmbed(rows = [], { query = "", elapsedMs = null } = 
   if (cards.length) {
     const lines = cards.map((row) => {
       const cbPart = row.remaining_cb_cap != null ? ` | CB còn: **${fmtVnd(row.remaining_cb_cap)}**` : "";
-      return `• **${row.account_name}**: KD **${fmtVnd(row.available_balance)}** | Nợ **${fmtVnd(row.utilized_debt)}** | HM ${fmtVnd(row.effective_credit_limit)}${cbPart}`;
+      const bars = [];
+      if (Number(row.max_cashback_cap) > 0) {
+        const usedCb = row.est_cashback != null
+          ? Number(row.est_cashback)
+          : Math.max(0, Number(row.max_cashback_cap) - Number(row.remaining_cb_cap ?? 0));
+        const cbBar = buildProgressBar(usedCb, row.max_cashback_cap);
+        if (cbBar) bars.push(`CB \`${cbBar}\``);
+      }
+      if (Number(row.min_spend_required) > 0 && row.spent_amount != null) {
+        const minBar = buildProgressBar(row.spent_amount, row.min_spend_required);
+        if (minBar) bars.push(`Min \`${minBar}\``);
+      }
+      const barPart = bars.length ? ` • ${bars.join(" · ")}` : "";
+      return `• **${row.account_name}**: KD **${fmtVnd(row.available_balance)}** | Nợ **${fmtVnd(row.utilized_debt)}** | HM ${fmtVnd(row.effective_credit_limit)}${cbPart}${barPart}`;
     });
     fields.push({ name: "💳 Thẻ tín dụng", value: lines.join("\n"), inline: false });
   }
+
+  const singleRow = rows.length === 1 ? rows[0] : null;
+  const singleIconUrl = extractValidHttpsUrl(singleRow?.image_url);
+  const author = singleRow && singleIconUrl
+    ? { name: singleRow.account_name, icon_url: singleIconUrl }
+    : undefined;
 
   const footerParts = ["Live DB • Fast-Path (0 token)"];
   if (Number.isFinite(elapsedMs)) footerParts.push(`${Math.max(0, Math.round(elapsedMs))}ms`);
   return buildEmbed({
     title: query ? `💰 Số dư: ${query}` : "💰 Tổng quan số dư Live DB",
     color: DISCORD_COLORS.info,
+    author,
     fields,
     footer: footerParts.join(" • "),
     timestamp: true,
@@ -103,21 +173,35 @@ export function buildDebtsEmbed(rows = [], { person = "", elapsedMs = null } = {
     });
   }
 
-  const fields = rows.slice(0, 12).map((row) => ({
-    name: `${row.person_name} (${row.debt_cycle_tag || "-"})`,
-    value: [
-      `Gốc: **${fmtVnd(row.total_original)}** | CB Share: **${fmtVnd(row.total_cashback)}**`,
-      `Final: **${fmtVnd(row.total_final_price)}** | Đã trả: **${fmtVnd(row.total_repaid)}**`,
-      `Còn lại: **${fmtVnd(row.net_debt)}**`,
-    ].join("\n"),
-    inline: false,
-  }));
+  const fields = rows.slice(0, 12).map((row) => {
+    const repayBar = Number(row.total_final_price) > 0
+      ? buildProgressBar(row.total_repaid, row.total_final_price)
+      : "";
+    return {
+      name: `${row.person_name} (${row.debt_cycle_tag || "-"})`,
+      value: [
+        `Gốc: **${fmtVnd(row.total_original)}** | CB Share: **${fmtVnd(row.total_cashback)}**`,
+        `Final: **${fmtVnd(row.total_final_price)}** | Đã trả: **${fmtVnd(row.total_repaid)}**`,
+        `Còn lại: **${fmtVnd(row.net_debt)}**${repayBar ? ` • Trả \`${repayBar}\`` : ""}`,
+      ].join("\n"),
+      inline: false,
+    };
+  });
+
+  const uniquePeople = new Set(rows.map((r) => String(r.person_name || "").trim()).filter(Boolean));
+  const singleAvatar = uniquePeople.size === 1
+    ? extractValidHttpsUrl(rows[0]?.avatar_url || rows[0]?.image_url)
+    : "";
+  const author = singleAvatar ? { name: rows[0].person_name, icon_url: singleAvatar } : undefined;
+  const thumbnail = singleAvatar ? { url: singleAvatar } : undefined;
 
   const footerParts = ["Live DB • v_person_cycle_debt"];
   if (Number.isFinite(elapsedMs)) footerParts.push(`${Math.max(0, Math.round(elapsedMs))}ms`);
   return buildEmbed({
     title: person ? `📒 Công nợ: ${person}` : "📒 Công nợ đang mở",
     color: DISCORD_COLORS.warning,
+    author,
+    thumbnail,
     fields,
     footer: footerParts.join(" • "),
     timestamp: true,
@@ -246,16 +330,18 @@ export function buildTxnDraftEmbed({
   imageUrl = "",
   userPrompt = "",
   people = [],
+  accounts = [],
 } = {}) {
   const tx = preview?.transaction || draft;
   const amount = Number(tx.amount ?? draft.amount ?? 0);
   const cbPercent = Number(tx.cashback_share_percent ?? draft.cashback_share_percent ?? 0);
   const personName = String(tx.person_name || draft.person_name || "").trim();
+  const accountName = String(tx.account_name || draft.account_name || "").trim();
   const finalPrice = computeFinalPrice(amount, cbPercent, tx.final_price ?? draft.final_price);
   const fields = [
     { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
     { name: "Loại", value: `\`${tx.type || draft.type || "expense"}\``, inline: true },
-    { name: "Tài khoản / Thẻ", value: `**${tx.account_name || draft.account_name || "(chưa xác định)"}**`, inline: true },
+    { name: "Tài khoản / Thẻ", value: `**${accountName || "(chưa xác định)"}**`, inline: true },
   ];
   if (tx.target_account_name || draft.target_account_name) {
     fields.push({ name: "TK nhận", value: `**${tx.target_account_name || draft.target_account_name}**`, inline: true });
@@ -288,12 +374,18 @@ export function buildTxnDraftEmbed({
     ? "Kiểm tra thông tin bên dưới và bấm **Xác nhận ghi sổ** trong vòng 5 phút."
     : "Bản nháp chỉ xem trước — cần tài khoản hợp lệ trước khi ghi sổ.";
 
+  const accountInfo = findAccountInfo(accountName, accounts);
+  const author = resolveAccountAuthor(accountName, accounts);
+  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
+  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url);
+
   return buildEmbed({
     title: "🧾 Xem trước giao dịch (chưa ghi sổ)",
     description: `${promptLine}${statusLine}`,
     color: DISCORD_COLORS.warning,
+    author,
     fields,
-    thumbnail: imageUrl ? { url: imageUrl } : undefined,
+    thumbnail,
     footer: formatVisionFooter(vision, approvalId),
     timestamp: true,
   });
@@ -307,6 +399,7 @@ export function buildBatchDraftEmbed({
   imageUrl = "",
   userPrompt = "",
   people = [],
+  accounts = [],
 } = {}) {
   const list = Array.isArray(items) ? items : [];
   const totalAmount = list.reduce((sum, item) => sum + Number(item?.amount || 0), 0);
@@ -365,27 +458,34 @@ export function buildBatchDraftEmbed({
     ? `Kiểm tra danh sách bên dưới và bấm **Xác nhận lưu ${list.length} đơn** trong vòng 5 phút.`
     : "Chọn **Tài khoản / Thẻ** bên dưới để kích hoạt nút xác nhận lưu.";
 
+  const accountInfo = findAccountInfo(accountName, accounts);
+  const author = resolveAccountAuthor(accountName, accounts);
+  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
+  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url);
+
   return buildEmbed({
     title: `🧾 Xem trước ${list.length} giao dịch (chưa ghi sổ)`,
     description: `${promptLine}${statusLine}`,
     color: DISCORD_COLORS.warning,
+    author,
     fields,
-    thumbnail: imageUrl ? { url: imageUrl } : undefined,
+    thumbnail,
     footer: formatVisionFooter(vision, approvalId),
     timestamp: true,
   });
 }
 
-export function buildTxnReceiptEmbed(result = {}, { people = [], draft = null } = {}) {
+export function buildTxnReceiptEmbed(result = {}, { people = [], accounts = [], draft = null, imageUrl = "" } = {}) {
   const amount = Number(result.amount ?? draft?.amount ?? 0);
   const personName = String(result.person_name || draft?.person_name || "").trim();
+  const accountName = String(result.executed_account || result.account_name || draft?.account_name || "").trim();
   const cbPercent = Number(result.cashback_share_percent ?? draft?.cashback_share_percent ?? 0);
   const finalPrice = computeFinalPrice(amount, cbPercent, result.final_price);
   const fields = [
     { name: "UUID", value: `\`${result.id || "-"}\``, inline: false },
     { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
     { name: "Loại", value: `\`${result.type || "-"}\``, inline: true },
-    { name: "Tài khoản / Thẻ", value: `**${result.executed_account || result.account_name || "-"}**`, inline: true },
+    { name: "Tài khoản / Thẻ", value: `**${accountName || "-"}**`, inline: true },
   ];
   if (result.category_name) {
     fields.push({ name: "Danh mục", value: `\`${result.category_name}\``, inline: true });
@@ -418,15 +518,22 @@ export function buildTxnReceiptEmbed(result = {}, { people = [], draft = null } 
     fields.push({ name: `Số dư sau ghi (${ua.account_name || "-"})`, value: balanceLine, inline: false });
   }
 
+  const accountInfo = findAccountInfo(accountName, accounts);
+  const author = resolveAccountAuthor(accountName, accounts, result.account_image_url || ua?.image_url);
+  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
+  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url || result.account_image_url || ua?.image_url);
+
   return buildEmbed({
     title: "✅ Đã ghi giao dịch vào Live DB",
     color: DISCORD_COLORS.success,
+    author,
     fields,
+    thumbnail,
     timestamp: true,
   });
 }
 
-export function buildBatchReceiptEmbed(result = {}, { people = [], items = [] } = {}) {
+export function buildBatchReceiptEmbed(result = {}, { people = [], accounts = [], items = [], imageUrl = "" } = {}) {
   const results = Array.isArray(result?.results) ? result.results : [];
   const draftItems = Array.isArray(items) ? items : [];
   const totalCount = Number(result?.count ?? results.length);
@@ -435,6 +542,13 @@ export function buildBatchReceiptEmbed(result = {}, { people = [], items = [] } 
 
   const firstTx = results[0]?.transaction || {};
   const firstDraft = draftItems[0] || {};
+  const accountName = String(
+    firstTx.executed_account
+    || firstTx.account_name
+    || firstDraft.account_name
+    || result?.updated_accounts?.[0]?.account_name
+    || "",
+  ).trim();
   const personName = String(
     firstTx.person_name
     || results.find((r) => r?.transaction?.person_name)?.transaction?.person_name
@@ -500,10 +614,17 @@ export function buildBatchReceiptEmbed(result = {}, { people = [], items = [] } 
     fields.push({ name: `Số dư sau ghi (${ua.account_name || "-"})`, value: balanceLine, inline: false });
   }
 
+  const accountInfo = findAccountInfo(accountName, accounts);
+  const author = resolveAccountAuthor(accountName, accounts, updatedAccounts[0]?.image_url);
+  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
+  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url || updatedAccounts[0]?.image_url);
+
   return buildEmbed({
     title: `✅ Đã ghi ${insertedCount}/${totalCount} giao dịch vào Live DB`,
     color: DISCORD_COLORS.success,
+    author,
     fields,
+    thumbnail,
     timestamp: true,
   });
 }

@@ -12,11 +12,15 @@ import {
   buildDebtsEmbed,
   buildDraftAccountSelect,
   buildLocalTaskWebhookPayload,
+  buildProgressBar,
+  buildRefreshButton,
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
+  buildUndoButton,
   createDiscordClient,
   fmtVnd,
 } from "../src/discord/client.mjs";
+import { createTelegramReads } from "../src/finance/telegram_reads.mjs";
 import { fuzzyMatchAccount, parsePersonCbInput } from "../src/discord/modal.mjs";
 import {
   DISCORD_INTERACTION_TYPE,
@@ -458,7 +462,9 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     const confirmJson = await (await handler(confirmReq, {})).json();
     assert.equal(confirmed.length, 1);
     assert.equal(confirmJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
-    assert.deepEqual(confirmJson.data.components, []);
+    assert.equal(confirmJson.data.components.length, 1);
+    assert.equal(confirmJson.data.components[0].components[0].custom_id, "discord_undo:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    assert.equal(confirmJson.data.components[0].components[0].label, "Hoàn tác");
     assert.match(confirmJson.data.embeds[0].fields[0].value, /aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
 
     // 3. Clicking again after consumption returns ephemeral error
@@ -1569,5 +1575,350 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     const receiptEmbed = confirmJson.data.embeds[0];
     assert.match(receiptEmbed.fields.find((f) => f.name === "👤 Người mượn").value, /Lâm \(Lam\).*Back \*\*8%\*\*.*Final: \*\*230\.000 ₫\*\*/);
     assert.ok(receiptEmbed.fields.find((f) => f.name === "📊 Sync Sheet").value.includes(`[📊 Mở Google Sheet](${sheetUrl})`));
+  });
+
+  test("Task 1 — First-message Person/Account detection on /txn image (note/text, diacritics, honorifics, aliases, fallback people)", async () => {
+    const accounts = [
+      { id: "a1", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
+      { id: "a2", name: "VPBank", type: "bank", image_url: "https://cdn.example/vpbank.png" },
+      { id: "a3", name: "VCB Visa Signature", type: "credit_card" },
+      { id: "a4", name: "Shinhan Supreme", type: "credit_card" },
+    ];
+    const people = [
+      { name: "Lam", label: "Lâm", avatar_url: "https://cdn.example/lam.png", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" },
+      { name: "Tuan", label: "Tuấn", avatar_url: "https://cdn.example/tuan.png" },
+      { name: "nhu-le", label: "Như Lê" },
+      { name: "Thắm", label: "t" },
+    ];
+
+    // Diacritics, honorifics, hyphenated names, shortcut aliases, and back without %
+    assert.deepEqual(parsePromptHints("Txn thẻ Max cho Lâm, back 8%", accounts, people), {
+      account_name: "Vib Max",
+      person_name: "Lam",
+      subtype: "lent",
+      is_sync_sheet: true,
+      cashback_share_percent: 8,
+    });
+    assert.deepEqual(parsePromptHints("mua hộ anh Tuấn bằng vpb back 5", accounts, people), {
+      account_name: "VPBank",
+      person_name: "Tuan",
+      subtype: "lent",
+      is_sync_sheet: true,
+      cashback_share_percent: 5,
+    });
+    assert.deepEqual(parsePromptHints("thẻ sig cho Như Lê 6% back", accounts, people), {
+      account_name: "VCB Visa Signature",
+      person_name: "nhu-le",
+      subtype: "lent",
+      is_sync_sheet: true,
+      cashback_share_percent: 6,
+    });
+
+    // End-to-end /txn image using options.text AND fallback from failing listActivePeople -> listRecentPeople
+    const fixture = await createEd25519Fixture();
+    const issuedDrafts = [];
+    const reads = {
+      listActiveAccounts: async () => accounts,
+      listCategories: async () => [{ id: "c1", name: "Online Shopping", type: null }],
+      listActivePeople: async () => { throw new Error("transient deploy_configs error"); },
+      listRecentPeople: async () => people,
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => {
+        issuedDrafts.push(action.draft);
+        return { id: "appr-first-1", chat: sessionKey, ...action, reviewed: { transaction: action.draft } };
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+    const parseImageDraft = async () => ({
+      kind: "transaction",
+      type: "expense",
+      amount: 500000,
+      notes: "Shopee order",
+      category_name: "Online Shopping",
+    });
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      parseImageDraft,
+      fetch: fakeFetch,
+    });
+
+    const req = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "image", value: "att-1" },
+          { name: "text", value: "Txn thẻ Max cho Lâm, back 8%" },
+        ],
+        resolved: {
+          attachments: {
+            "att-1": {
+              id: "att-1",
+              filename: "bill.png",
+              content_type: "image/png",
+              url: "https://cdn.discordapp.com/attachments/1/2/bill.png",
+            },
+          },
+        },
+      },
+    });
+    const json = await (await handler(req, {})).json();
+    assert.equal(issuedDrafts.length, 1);
+    assert.equal(issuedDrafts[0].account_name, "Vib Max");
+    assert.equal(issuedDrafts[0].person_name, "Lam");
+    assert.equal(issuedDrafts[0].cashback_share_percent, 8);
+    assert.equal(issuedDrafts[0].subtype, "lent");
+    assert.equal(issuedDrafts[0].is_sync_sheet, true);
+    assert.deepEqual(json.data.embeds[0].author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(json.data.embeds[0].thumbnail, { url: "https://cdn.discordapp.com/attachments/1/2/bill.png" });
+  });
+
+  test("Task 2 — Bank/Card Logo (author.icon_url) & Person Avatar (thumbnail fallback) on Draft & Receipt Embeds + SQL columns", async () => {
+    const accounts = [
+      { id: "a1", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
+      { id: "a2", name: "NoLogo Card", type: "credit_card", image_url: "not-a-valid-url" },
+    ];
+    const people = [
+      { name: "Lam", label: "Lâm", avatar_url: "https://cdn.example/lam-avatar.png", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" },
+    ];
+
+    // 1. Draft with no attachment falls back to person avatar_url for thumbnail, and sets author from account.image_url
+    const draftWithPerson = buildTxnDraftEmbed({
+      draft: { amount: 500000, type: "expense", account_name: "Vib Max", person_name: "Lam", cashback_share_percent: 8, notes: "Shopee" },
+      approvalId: "appr-logo-1",
+      accounts,
+      people,
+    });
+    assert.deepEqual(draftWithPerson.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(draftWithPerson.thumbnail, { url: "https://cdn.example/lam-avatar.png" });
+
+    // 2. Draft with no attachment and no person falls back to account.image_url for thumbnail
+    const draftNoPerson = buildTxnDraftEmbed({
+      draft: { amount: 100000, type: "expense", account_name: "Vib Max", notes: "Cafe" },
+      approvalId: "appr-logo-2",
+      accounts,
+      people,
+    });
+    assert.deepEqual(draftNoPerson.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(draftNoPerson.thumbnail, { url: "https://cdn.example/vib-max.png" });
+
+    // 3. Invalid image_url omits author cleanly
+    const draftInvalidLogo = buildTxnDraftEmbed({
+      draft: { amount: 100000, type: "expense", account_name: "NoLogo Card", notes: "Test" },
+      approvalId: "appr-logo-3",
+      accounts,
+      people,
+    });
+    assert.equal(draftInvalidLogo.author, undefined);
+    assert.equal(draftInvalidLogo.thumbnail, undefined);
+
+    // 4. Receipt (single & batch) sets author + thumbnail priority (attachmentUrl > personAvatarUrl > account.image_url)
+    const singleReceipt = buildTxnReceiptEmbed(
+      { id: "uuid-1", amount: 500000, type: "expense", executed_account: "Vib Max", person_name: "Lam" },
+      { accounts, people },
+    );
+    assert.deepEqual(singleReceipt.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(singleReceipt.thumbnail, { url: "https://cdn.example/lam-avatar.png" });
+
+    const batchReceipt = buildBatchReceiptEmbed(
+      {
+        count: 2,
+        inserted_count: 2,
+        results: [
+          { index: 0, transaction: { id: "u1", amount: 100000, executed_account: "Vib Max", person_name: "Lam", inserted: true } },
+          { index: 1, transaction: { id: "u2", amount: 200000, executed_account: "Vib Max", person_name: "Lam", inserted: true } },
+        ],
+      },
+      { accounts, people, imageUrl: "https://cdn.discordapp.com/attachments/1/2/receipt.png" },
+    );
+    assert.deepEqual(batchReceipt.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(batchReceipt.thumbnail, { url: "https://cdn.discordapp.com/attachments/1/2/receipt.png" });
+
+    // 5. Verify telegram_reads queries include image_url & avatar_url (and listActivePeople falls back safely)
+    const executedSql = [];
+    const reads = createTelegramReads({
+      queryNeon: async (_env, sql) => {
+        executedSql.push(sql);
+        if (sql.includes("deploy_configs")) throw new Error("no such table: deploy_configs");
+        return [];
+      },
+      queryPrimary: async () => [],
+    });
+    await reads.listActiveAccounts({});
+    await reads.listActivePeople({});
+    assert.match(executedSql[0], /image_url/);
+    assert.match(executedSql[1], /avatar_url/);
+    assert.match(executedSql[2], /avatar_url/);
+  });
+
+  test("Task 3 — Confirmed receipt attaches ↩️ Hoàn tác button and discord_undo:<txn_id> deletes txn via ledger", async () => {
+    const fixture = await createEd25519Fixture();
+    const deletedOps = [];
+    const ledger = {
+      executeOperation: async (_env, op, args) => {
+        deletedOps.push({ op, args });
+        return {
+          status: "deleted",
+          deleted_id: args.txn_id,
+          updated_account: {
+            account_name: "Vcb Digi",
+            type: "bank",
+            own_balance: 1000000,
+            available_balance: 1000000,
+          },
+        };
+      },
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      ledger,
+    });
+
+    const undoRows = buildUndoButton("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    assert.equal(undoRows[0].components[0].custom_id, "discord_undo:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+
+    const undoReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: { custom_id: "discord_undo:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
+    });
+    const undoJson = await (await handler(undoReq, {})).json();
+    assert.equal(undoJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(deletedOps.length, 1);
+    assert.equal(deletedOps[0].op, "delete_finance_transaction");
+    assert.deepEqual(deletedOps[0].args, { txn_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", confirm: true });
+    assert.equal(undoJson.data.embeds[0].title, "↩️ Đã hoàn tác giao dịch aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    assert.deepEqual(undoJson.data.components, []);
+    assert.match(undoJson.data.embeds[0].fields[0].value, /1\.000\.000 ₫/);
+  });
+
+  test("Task 4 — /balance, /debts, /autopay include author.icon_url, progress bars, and 🔄 Làm mới refresh button", async () => {
+    assert.equal(buildProgressBar(650000, 1000000), "[████░░] 65%");
+    assert.equal(buildProgressBar(0, 1000000), "[░░░░░░] 0%");
+    assert.equal(buildProgressBar(1500000, 1000000), "[██████] 100%");
+    assert.equal(buildProgressBar(500000, 0), "");
+
+    const refreshRows = buildRefreshButton("balance", "Vib Max");
+    assert.equal(refreshRows[0].components[0].custom_id, "discord_refresh:balance:Vib Max");
+
+    const fixture = await createEd25519Fixture();
+    let balanceCalls = 0;
+    let debtCalls = 0;
+    let autopayCalls = 0;
+    const reads = {
+      listActiveAccounts: async () => [
+        { id: "a1", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
+      ],
+      getBalances: async () => {
+        balanceCalls++;
+        return [
+          {
+            account_name: "Vib Max",
+            type: "credit_card",
+            available_balance: 220000000,
+            utilized_debt: 180000000,
+            effective_credit_limit: 400000000,
+            spent_amount: 6500000,
+            min_spend_required: 10000000,
+            est_cashback: 650000,
+            max_cashback_cap: 1000000,
+            remaining_cb_cap: 350000,
+          },
+        ];
+      },
+      getOpenDebts: async (_env, person) => {
+        debtCalls++;
+        return [
+          {
+            person_name: person || "Lam",
+            debt_cycle_tag: "2026-12",
+            total_original: 1000000,
+            total_cashback: 80000,
+            total_final_price: 920000,
+            total_repaid: 598000,
+            net_debt: 322000,
+            avatar_url: "https://cdn.example/lam.png",
+          },
+        ];
+      },
+    };
+    const autopay = {
+      formatAutopayOverviewCard: async (_env, cycleMonth, opts) => {
+        autopayCalls++;
+        return { text: `Auto-Pay #${autopayCalls} ${cycleMonth || "cur"} (${opts.clusterFilter || "all"})` };
+      },
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      autopay,
+      getVnDateParts: () => ({ isoDate: "2026-12-12" }),
+    });
+
+    // 1. /balance single card -> author.icon_url + CB & Min progress bars + refresh button
+    const balReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { name: "balance", options: [{ name: "account", value: "Vib Max" }] },
+    });
+    const balJson = await (await handler(balReq, {})).json();
+    assert.deepEqual(balJson.data.embeds[0].author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.match(balJson.data.embeds[0].fields[0].value, /CB `\[████░░\] 65%`/);
+    assert.match(balJson.data.embeds[0].fields[0].value, /Min `\[████░░\] 65%`/);
+    assert.equal(balJson.data.components[0].components[0].custom_id, "discord_refresh:balance:Vib Max");
+
+    // 2. Clicking 🔄 Làm mới on /balance returns UPDATE_MESSAGE (type 7)
+    const balRefreshReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: "discord_refresh:balance:Vib Max" },
+    });
+    const balRefreshJson = await (await handler(balRefreshReq, {})).json();
+    assert.equal(balRefreshJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(balanceCalls, 2);
+
+    // 3. /debts single person -> author/thumbnail + repayment progress bar + refresh button
+    const debtReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { name: "debts", options: [{ name: "person", value: "Lam" }] },
+    });
+    const debtJson = await (await handler(debtReq, {})).json();
+    assert.deepEqual(debtJson.data.embeds[0].author, { name: "Lam", icon_url: "https://cdn.example/lam.png" });
+    assert.deepEqual(debtJson.data.embeds[0].thumbnail, { url: "https://cdn.example/lam.png" });
+    assert.match(debtJson.data.embeds[0].fields[0].value, /Trả `\[████░░\] 65%`/);
+    assert.equal(debtJson.data.components[0].components[0].custom_id, "discord_refresh:debts:Lam");
+
+    const debtRefreshReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: "discord_refresh:debts:Lam" },
+    });
+    const debtRefreshJson = await (await handler(debtRefreshReq, {})).json();
+    assert.equal(debtRefreshJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(debtCalls, 2);
+
+    // 4. /autopay -> refresh button & UPDATE_MESSAGE on click
+    const apReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { name: "autopay", options: [{ name: "cycle", value: "2026-12" }, { name: "cluster", value: "VIB" }] },
+    });
+    const apJson = await (await handler(apReq, {})).json();
+    assert.equal(apJson.data.components[0].components[0].custom_id, "discord_refresh:autopay:2026-12|VIB");
+
+    const apRefreshReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: "discord_refresh:autopay:2026-12|VIB" },
+    });
+    const apRefreshJson = await (await handler(apRefreshReq, {})).json();
+    assert.equal(apRefreshJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(autopayCalls, 2);
+    assert.match(apRefreshJson.data.embeds[0].description, /Auto-Pay #2 2026-12 \(VIB\)/);
   });
 });

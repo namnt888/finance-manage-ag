@@ -14,6 +14,7 @@ import {
   buildDebtsEmbed,
   buildEmbed,
   buildLocalTaskWebhookPayload,
+  buildProgressBar,
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
   fmtVnd,
@@ -29,6 +30,7 @@ export {
   buildDebtsEmbed,
   buildEmbed,
   buildLocalTaskWebhookPayload,
+  buildProgressBar,
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
   fmtVnd,
@@ -213,6 +215,37 @@ export function buildApprovalButtons(approvalId, {
     }));
   }
   return [buildActionRow(buttons)];
+}
+
+export function buildUndoButton(txnId, { label = "Hoàn tác", emoji = "↩️", style = DISCORD_BUTTON_STYLES.secondary } = {}) {
+  const id = String(txnId || "").trim();
+  if (!id) return [];
+  return [
+    buildActionRow([
+      buildButton({
+        customId: `discord_undo:${id}`,
+        label,
+        style,
+        emoji,
+      }),
+    ]),
+  ];
+}
+
+export function buildRefreshButton(cmd, arg = "", { label = "Làm mới", emoji = "🔄" } = {}) {
+  const safeCmd = String(cmd || "").trim().toLowerCase();
+  const safeArg = truncateText(String(arg || "").trim(), 70);
+  if (!safeCmd) return [];
+  return [
+    buildActionRow([
+      buildButton({
+        customId: `discord_refresh:${safeCmd}:${safeArg}`,
+        label,
+        style: DISCORD_BUTTON_STYLES.secondary,
+        emoji,
+      }),
+    ]),
+  ];
 }
 
 const POPULAR_ACCOUNT_ORDER = Object.freeze([
