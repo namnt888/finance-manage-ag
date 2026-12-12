@@ -10,12 +10,14 @@ import {
   buildBatchDraftEmbed,
   buildBatchReceiptEmbed,
   buildDebtsEmbed,
+  buildDraftAccountSelect,
   buildLocalTaskWebhookPayload,
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
   createDiscordClient,
   fmtVnd,
 } from "../src/discord/client.mjs";
+import { fuzzyMatchAccount, parsePersonCbInput } from "../src/discord/modal.mjs";
 import {
   DISCORD_INTERACTION_TYPE,
   DISCORD_MESSAGE_FLAGS,
@@ -1188,8 +1190,11 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.match(embed.title, /5 giao dịch/);
     assert.match(embed.fields.find((f) => f.name === "Tài khoản / Thẻ").value, /Vib Max/);
     assert.match(embed.fields.find((f) => f.name === "Tổng cộng").value, /2\.600\.952 ₫/);
-    assert.match(embed.fields.find((f) => f.name === "Người").value, /Lam/);
-    assert.match(embed.fields.find((f) => f.name === "CB Share").value, /8%/);
+    const personField = embed.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(personField, "Expected dedicated 👤 Người mượn field on batch draft");
+    assert.match(personField.value, /Lâm \(Lam\)/);
+    assert.match(personField.value, /Back \*\*8%\*\*/);
+    assert.match(personField.value, /Sync Sheet: Bật/);
     const listField = embed.fields.find((f) => f.name.includes("Danh sách giao dịch")).value;
     assert.match(listField, /401\.672 ₫/);
     assert.match(listField, /444\.000 ₫/);
@@ -1289,5 +1294,280 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.match(receiptEmbed.title, /2\/2 giao dịch/);
     assert.match(receiptEmbed.fields[1].value, /uuid-1/);
     assert.match(receiptEmbed.fields[1].value, /uuid-2/);
+  });
+
+  test("Person (Lam), Back 8%, Final Price and clickable Google Sheet link render on Draft Embed & Confirmed Receipt Embed (single & batch)", () => {
+    const sheetUrl = "https://docs.google.com/spreadsheets/d/lam-sheet-2026/edit";
+    const people = [{ name: "Lam", label: "Lâm", sheet_url: sheetUrl }];
+
+    // 1. Single Draft Embed
+    const singleDraft = buildTxnDraftEmbed({
+      draft: {
+        amount: 500000,
+        type: "expense",
+        account_name: "Vib Max",
+        person_name: "Lam",
+        cashback_share_percent: 8,
+        is_sync_sheet: true,
+        notes: "Shopee hộ Lâm",
+      },
+      approvalId: "appr-lam-1",
+      people,
+    });
+    const draftPerson = singleDraft.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(draftPerson);
+    assert.match(draftPerson.value, /Lâm \(Lam\)/);
+    assert.match(draftPerson.value, /Back \*\*8%\*\*/);
+    assert.match(draftPerson.value, /Final: \*\*460\.000 ₫\*\*/);
+    assert.ok(draftPerson.value.includes(`[📊 Mở Sheet](${sheetUrl})`));
+
+    // 2. Single Confirmed Receipt Embed
+    const singleReceipt = buildTxnReceiptEmbed(
+      {
+        id: "uuid-lam-1",
+        amount: 500000,
+        final_price: 460000,
+        type: "expense",
+        executed_account: "Vib Max",
+        person_name: "Lam",
+        is_sync_sheet: true,
+        sheet_sync: { status: "ok", spreadsheet_url: sheetUrl },
+      },
+      { people, draft: { cashback_share_percent: 8 } },
+    );
+    const receiptPerson = singleReceipt.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(receiptPerson);
+    assert.match(receiptPerson.value, /Lâm \(Lam\)/);
+    assert.match(receiptPerson.value, /Back \*\*8%\*\*/);
+    assert.match(receiptPerson.value, /Final: \*\*460\.000 ₫\*\*/);
+    const receiptSheet = singleReceipt.fields.find((f) => f.name === "📊 Sync Sheet");
+    assert.ok(receiptSheet);
+    assert.match(receiptSheet.value, /ok/);
+    assert.ok(receiptSheet.value.includes(`[📊 Mở Google Sheet](${sheetUrl})`));
+
+    // 3. Batch Draft Embed & Batch Confirmed Receipt Embed
+    const batchItems = [
+      { amount: 400000, account_name: "Vib Max", person_name: "Lam", cashback_share_percent: 8, is_sync_sheet: true, notes: "Đơn 1" },
+      { amount: 600000, account_name: "Vib Max", person_name: "Lam", cashback_share_percent: 8, is_sync_sheet: true, notes: "Đơn 2" },
+    ];
+    const batchDraft = buildBatchDraftEmbed({ items: batchItems, approvalId: "appr-lam-b1", people });
+    const batchDraftPerson = batchDraft.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(batchDraftPerson);
+    assert.match(batchDraftPerson.value, /Back \*\*8%\*\*/);
+    assert.match(batchDraftPerson.value, /Final: \*\*920\.000 ₫\*\*/);
+    assert.ok(batchDraftPerson.value.includes(`[📊 Mở Sheet](${sheetUrl})`));
+
+    const batchReceipt = buildBatchReceiptEmbed(
+      {
+        count: 2,
+        inserted_count: 2,
+        results: [
+          { index: 0, transaction: { id: "uuid-b1", amount: 400000, final_price: 368000, person_name: "Lam", is_sync_sheet: true, notes: "Đơn 1", inserted: true } },
+          { index: 1, transaction: { id: "uuid-b2", amount: 600000, final_price: 552000, person_name: "Lam", is_sync_sheet: true, notes: "Đơn 2", inserted: true } },
+        ],
+        sheet_syncs: [{ person: "Lam", cycle: "2026-12", result: { status: "queued" } }],
+      },
+      { people, items: batchItems },
+    );
+    const batchReceiptPerson = batchReceipt.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(batchReceiptPerson);
+    assert.match(batchReceiptPerson.value, /Lâm \(Lam\)/);
+    assert.match(batchReceiptPerson.value, /Back \*\*8%\*\*/);
+    assert.match(batchReceiptPerson.value, /Final: \*\*920\.000 ₫\*\*/);
+    const batchReceiptSheet = batchReceipt.fields.find((f) => f.name === "📊 Sync Sheet");
+    assert.ok(batchReceiptSheet);
+    assert.match(batchReceiptSheet.value, /queued/);
+    assert.ok(batchReceiptSheet.value.includes(`[📊 Mở Google Sheet](${sheetUrl})`));
+  });
+
+  test("buildDraftAccountSelect adds emoji prefixes, puts selected #1, and prioritizes main banks & top credit cards", () => {
+    const accounts = [
+      { id: "1", name: "AAA Unknown Wallet", type: "investment" },
+      { id: "2", name: "ABB Bank", type: "bank" },
+      { id: "3", name: "VPBank", type: "bank" },
+      { id: "4", name: "Vcb Salad", type: "bank" },
+      { id: "5", name: "Vib Max", type: "credit_card" },
+      { id: "6", name: "VCB Visa Signature", type: "credit_card" },
+      { id: "7", name: "Shinhan Supreme", type: "credit_card" },
+    ];
+    const select = buildDraftAccountSelect("appr-sort", accounts, "Shinhan Supreme");
+    assert.equal(select.options[0].value, "Shinhan Supreme");
+    assert.equal(select.options[0].label, "💳 Shinhan Supreme");
+    assert.equal(select.options[0].default, true);
+    assert.equal(select.options[1].value, "VPBank");
+    assert.equal(select.options[1].label, "🏦 VPBank");
+    assert.equal(select.options[2].value, "Vcb Salad");
+    assert.equal(select.options[3].value, "Vib Max");
+    assert.equal(select.options[4].value, "VCB Visa Signature");
+    assert.equal(select.options.find((o) => o.value === "AAA Unknown Wallet").label, "📈 AAA Unknown Wallet");
+  });
+
+  test("Clicking ✏️ Sửa nhanh opens Modal (type 9), submitting Modal (type 5) with 'vpb' / 'Lam 8%' updates Draft Embed (type 7) and confirms with Sheet link", async () => {
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const confirmed = [];
+    let nextId = 1;
+    const sheetUrl = "https://docs.google.com/spreadsheets/d/lam-modal-sheet/edit";
+
+    const liveAccounts = [
+      { id: "a1", name: "VPBank", type: "bank" },
+      { id: "a2", name: "Vcb Salad", type: "bank" },
+      { id: "a3", name: "Vib Max", type: "credit_card" },
+      { id: "a4", name: "VCB Visa Signature", type: "credit_card" },
+      { id: "a5", name: "Shinhan Supreme", type: "credit_card" },
+    ];
+    const liveCategories = [
+      { id: "c1", name: "Online Shopping", type: null },
+      { id: "c2", name: "Food & Dining", type: null },
+    ];
+    const livePeople = [
+      { name: "Lam", label: "Lâm", sheet_url: sheetUrl },
+      { name: "An", label: "An", sheet_url: null },
+    ];
+
+    // Unit-check fuzzy account matching & person_cb parser
+    assert.equal(fuzzyMatchAccount("max", liveAccounts), "Vib Max");
+    assert.equal(fuzzyMatchAccount("vcb", liveAccounts), "VCB Visa Signature");
+    assert.equal(fuzzyMatchAccount("vpb", liveAccounts), "VPBank");
+    assert.equal(fuzzyMatchAccount("shinhan", liveAccounts), "Shinhan Supreme");
+    assert.deepEqual(parsePersonCbInput("Lam 8%", livePeople), {
+      cleared: false,
+      person_name: "Lam",
+      cashback_share_percent: 8,
+      subtype: "lent",
+      is_sync_sheet: true,
+    });
+
+    const reads = {
+      listActiveAccounts: async () => liveAccounts,
+      listCategories: async () => liveCategories,
+      listActivePeople: async () => livePeople,
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => ({
+        id: `appr-mod-${nextId++}`,
+        chat: sessionKey,
+        ...action,
+        reviewed: { transaction: action.draft },
+      }),
+      inspect: async (_env, sessionKey, id, type) => {
+        const pending = store.get(sessionKey);
+        if (!pending || pending.id !== id || pending.type !== type) throw new Error("Expired");
+        return pending;
+      },
+      replace: async (_env, sessionKey, _original, next = null) => {
+        if (next) store.set(sessionKey, next);
+        else store.delete(sessionKey);
+      },
+      confirm: async (_env, sessionKey, pending) => {
+        store.delete(sessionKey);
+        confirmed.push(pending.draft);
+        return {
+          id: "22222222-3333-4444-5555-666666666666",
+          amount: pending.draft.amount,
+          final_price: Math.round(pending.draft.amount * (1 - (pending.draft.cashback_share_percent || 0) / 100)),
+          type: pending.draft.type,
+          executed_account: pending.draft.account_name,
+          person_name: pending.draft.person_name,
+          is_sync_sheet: pending.draft.is_sync_sheet,
+          sheet_sync: { status: "ok", spreadsheet_url: sheetUrl },
+        };
+      },
+    };
+    const sessions = {
+      loadTgSession: async () => ({ history: [] }),
+      saveTgSession: async (_env, sessionKey, _history, pending) => {
+        store.set(sessionKey, pending);
+      },
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      sessions,
+    });
+
+    // 1. Issue initial /txn draft -> Row 1 includes ✏️ Sửa nhanh button
+    const txnReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-mod",
+      member: { user: { id: "u-mod" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "amount", value: 250000 },
+          { name: "account", value: "Vib Max" },
+          { name: "note", value: "Shopee đơn 1" },
+        ],
+      },
+    });
+    const draftJson = await (await handler(txnReq, {})).json();
+    assert.equal(draftJson.data.components[0].components.length, 3);
+    const editBtn = draftJson.data.components[0].components[2];
+    assert.equal(editBtn.custom_id, "discord_draft_edit:appr-mod-1");
+    assert.equal(editBtn.label, "Sửa nhanh");
+
+    // 2. Clicking ✏️ Sửa nhanh opens Modal (type 9) with 3 pre-filled inputs
+    const openModalReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-mod",
+      member: { user: { id: "u-mod" } },
+      data: { custom_id: "discord_draft_edit:appr-mod-1" },
+    });
+    const modalJson = await (await handler(openModalReq, {})).json();
+    assert.equal(modalJson.type, DISCORD_RESPONSE_TYPE.MODAL);
+    assert.equal(modalJson.data.custom_id, "discord_draft_modal:appr-mod-1");
+    assert.equal(modalJson.data.components.length, 3);
+    assert.equal(modalJson.data.components[0].components[0].custom_id, "account");
+    assert.equal(modalJson.data.components[0].components[0].value, "Vib Max");
+    assert.equal(modalJson.data.components[1].components[0].custom_id, "person_cb");
+    assert.equal(modalJson.data.components[2].components[0].custom_id, "notes");
+    assert.equal(modalJson.data.components[2].components[0].value, "Shopee đơn 1");
+
+    // 3. Submitting Modal (type 5) with "vpb" / "Lam 8%" updates Draft Embed (type 7)
+    const submitModalReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MODAL_SUBMIT,
+      channel_id: "ch-mod",
+      member: { user: { id: "u-mod" } },
+      data: {
+        custom_id: "discord_draft_modal:appr-mod-1",
+        components: [
+          { type: 1, components: [{ type: 4, custom_id: "account", value: "vpb" }] },
+          { type: 1, components: [{ type: 4, custom_id: "person_cb", value: "Lam 8%" }] },
+          { type: 1, components: [{ type: 4, custom_id: "notes", value: "Mua hộ Lâm" }] },
+        ],
+      },
+    });
+    const updatedJson = await (await handler(submitModalReq, {})).json();
+    assert.equal(updatedJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    const updatedEmbed = updatedJson.data.embeds[0];
+    assert.match(updatedEmbed.fields.find((f) => f.name === "Tài khoản / Thẻ").value, /VPBank/);
+    const personField = updatedEmbed.fields.find((f) => f.name === "👤 Người mượn");
+    assert.ok(personField);
+    assert.match(personField.value, /Lâm \(Lam\)/);
+    assert.match(personField.value, /Back \*\*8%\*\*/);
+    assert.match(personField.value, /Final: \*\*230\.000 ₫\*\*/);
+    assert.ok(personField.value.includes(`[📊 Mở Sheet](${sheetUrl})`));
+    assert.match(updatedEmbed.fields.find((f) => f.name === "Ghi chú").value, /Mua hộ Lâm/);
+    assert.equal(updatedJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-mod-2");
+
+    // 4. Confirming updated draft shows Confirmed Receipt Embed with Person, Back 8%, Final Price & clickable Google Sheet link
+    const confirmReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-mod",
+      member: { user: { id: "u-mod" } },
+      data: { custom_id: "discord_draft_ok:appr-mod-2" },
+    });
+    const confirmJson = await (await handler(confirmReq, {})).json();
+    assert.equal(confirmJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmed[0].account_name, "VPBank");
+    assert.equal(confirmed[0].person_name, "Lam");
+    assert.equal(confirmed[0].cashback_share_percent, 8);
+    assert.equal(confirmed[0].subtype, "lent");
+    assert.equal(confirmed[0].is_sync_sheet, true);
+    const receiptEmbed = confirmJson.data.embeds[0];
+    assert.match(receiptEmbed.fields.find((f) => f.name === "👤 Người mượn").value, /Lâm \(Lam\).*Back \*\*8%\*\*.*Final: \*\*230\.000 ₫\*\*/);
+    assert.ok(receiptEmbed.fields.find((f) => f.name === "📊 Sync Sheet").value.includes(`[📊 Mở Google Sheet](${sheetUrl})`));
   });
 });

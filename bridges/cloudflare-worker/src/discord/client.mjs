@@ -185,38 +185,52 @@ export function buildApprovalButtons(approvalId, {
   confirmDisabled = false,
   confirmEmoji = "✅",
   cancelEmoji = "❎",
+  includeEdit = false,
+  editLabel = "Sửa nhanh",
+  editEmoji = "✏️",
 } = {}) {
-  return [
-    buildActionRow([
-      buildButton({
-        customId: `${prefix}_ok:${approvalId}`,
-        label: confirmLabel,
-        style: DISCORD_BUTTON_STYLES.success,
-        emoji: confirmEmoji,
-        disabled: confirmDisabled,
-      }),
-      buildButton({
-        customId: `${prefix}_cancel:${approvalId}`,
-        label: cancelLabel,
-        style: DISCORD_BUTTON_STYLES.danger,
-        emoji: cancelEmoji,
-      }),
-    ]),
+  const buttons = [
+    buildButton({
+      customId: `${prefix}_ok:${approvalId}`,
+      label: confirmLabel,
+      style: DISCORD_BUTTON_STYLES.success,
+      emoji: confirmEmoji,
+      disabled: confirmDisabled,
+    }),
+    buildButton({
+      customId: `${prefix}_cancel:${approvalId}`,
+      label: cancelLabel,
+      style: DISCORD_BUTTON_STYLES.danger,
+      emoji: cancelEmoji,
+    }),
   ];
+  if (includeEdit) {
+    buttons.push(buildButton({
+      customId: `${prefix}_edit:${approvalId}`,
+      label: editLabel,
+      style: DISCORD_BUTTON_STYLES.secondary,
+      emoji: editEmoji,
+    }));
+  }
+  return [buildActionRow(buttons)];
 }
 
 const POPULAR_ACCOUNT_ORDER = Object.freeze([
   "vpbank",
-  "vcb digi",
   "vcb salad",
+  "vcb digi",
   "mbb bank",
+  "vib bank",
   "techcombank",
   "vib max",
-  "vib online 2in1",
   "vib super card",
-  "vib travel elite",
   "vcb visa signature",
   "vpbank diamond world",
+  "shinhan supreme",
+  "acb platinum",
+  "sacombank cashback",
+  "vib online 2in1",
+  "vib travel elite",
   "shinhan",
   "msb",
   "zalo pay",
@@ -302,11 +316,13 @@ export function buildDraftAccountSelect(approvalId, accounts = [], selectedAccou
   const rankAccount = (acc) => {
     const lower = String(acc.name || "").trim().toLowerCase();
     if (selectedLower && lower === selectedLower) return -1000;
-    const popIdx = POPULAR_ACCOUNT_ORDER.indexOf(lower);
-    if (popIdx !== -1) return popIdx;
-    if (acc.type === "bank") return 100;
-    if (acc.type === "credit_card") return 200;
-    return 300;
+    const exactIdx = POPULAR_ACCOUNT_ORDER.indexOf(lower);
+    if (exactIdx !== -1) return exactIdx;
+    const subIdx = POPULAR_ACCOUNT_ORDER.findIndex((p) => lower.includes(p));
+    if (subIdx !== -1) return 50 + subIdx;
+    if (acc.type === "bank") return 200;
+    if (acc.type === "credit_card") return 300;
+    return 400;
   };
 
   const sorted = [...list].sort((a, b) => {
@@ -317,12 +333,14 @@ export function buildDraftAccountSelect(approvalId, accounts = [], selectedAccou
   const options = sorted.slice(0, 25).map((acc) => {
     const name = String(acc.name).trim();
     const isSelected = Boolean(selectedLower && name.toLowerCase() === selectedLower);
-    const desc = acc.type === "credit_card"
+    const typeLower = String(acc.type || "").toLowerCase();
+    const emoji = typeLower === "credit_card" ? "💳" : typeLower === "bank" ? "🏦" : "📈";
+    const desc = typeLower === "credit_card"
       ? "Thẻ tín dụng"
-      : acc.type === "bank"
+      : typeLower === "bank"
         ? "Tài khoản ngân hàng"
-        : (acc.type || "Tài khoản");
-    return { label: name, value: name, description: desc, default: isSelected };
+        : (acc.type || "Đầu tư / Tiết kiệm");
+    return { label: `${emoji} ${name}`, value: name, description: desc, default: isSelected };
   });
 
   return buildStringSelect({
@@ -396,6 +414,7 @@ export function buildDraftComponents(approvalId, {
   confirmDisabled = false,
   confirmEmoji,
   cancelEmoji,
+  includeEdit = true,
 } = {}) {
   const rows = [
     ...buildApprovalButtons(approvalId, {
@@ -405,6 +424,7 @@ export function buildDraftComponents(approvalId, {
       confirmDisabled,
       ...(confirmEmoji ? { confirmEmoji } : {}),
       ...(cancelEmoji ? { cancelEmoji } : {}),
+      includeEdit,
     }),
   ];
   const accountSelect = buildDraftAccountSelect(approvalId, accounts, selectedAccountName, { prefix });
@@ -412,6 +432,52 @@ export function buildDraftComponents(approvalId, {
   const categorySelect = buildDraftCategorySelect(approvalId, categories, { selectedCategoryName, type, prefix });
   if (categorySelect) rows.push(buildActionRow([categorySelect]));
   return rows;
+}
+
+export function buildDraftEditModal(approvalId, {
+  prefix = "discord_draft",
+  account = "",
+  personCb = "",
+  notes = "",
+} = {}) {
+  const textInput = ({ customId, label, placeholder, value }) => {
+    const field = {
+      type: 4,
+      custom_id: customId,
+      label: truncateText(label, 45),
+      style: 1,
+      required: false,
+      placeholder: truncateText(placeholder, 100),
+    };
+    const trimmed = String(value ?? "").trim();
+    if (trimmed) field.value = truncateText(trimmed, 200);
+    return buildActionRow([field]);
+  };
+
+  return {
+    custom_id: `${prefix}_modal:${approvalId}`,
+    title: "✏️ Sửa nhanh giao dịch",
+    components: [
+      textInput({
+        customId: "account",
+        label: "Tài khoản / Thẻ (VD: max, vcb, vpb)",
+        placeholder: "Tài khoản / Thẻ — gõ tắt VD: max, vcb, vpb, shinhan",
+        value: account,
+      }),
+      textInput({
+        customId: "person_cb",
+        label: "Người mượn & Back % (VD: Lam 8%)",
+        placeholder: "Người mượn & Back % — VD: Lam 8% hoặc để trống",
+        value: personCb,
+      }),
+      textInput({
+        customId: "notes",
+        label: "Ghi chú",
+        placeholder: "Ghi chú giao dịch",
+        value: notes,
+      }),
+    ],
+  };
 }
 
 export function createDiscordClient({ fetch = globalThis.fetch, config = {}, apiBase = DISCORD_API_BASE } = {}) {

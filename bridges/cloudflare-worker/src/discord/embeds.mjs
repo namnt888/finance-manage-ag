@@ -1,9 +1,10 @@
 /**
  * Purpose: Build Vietnamese Discord Embeds for balances, debts, Auto-Pay, single/batch transaction drafts, receipts and local task notifications.
  * Owns: Embed formatting, VND formatting, truncation and Vision latency footers.
- * Dependencies: None (pure builders).
+ * Dependencies: Pure Vietnamese text folding from core/text.mjs.
  * Invariants: Never computes live balances mentally; never logs tokens or secrets.
  */
+import { foldVietnameseText } from "../core/text.mjs";
 
 export const DISCORD_COLORS = Object.freeze({
   info: 0x3b82f6,
@@ -164,6 +165,78 @@ function extractShortTime(occurredAt) {
   return spaceTime ? spaceTime[1] : "";
 }
 
+function extractValidSheetUrl(rawUrl) {
+  const url = String(rawUrl || "").trim();
+  if (!/^https:\/\//i.test(url)) return "";
+  if (/^https:\/\/script\.google\.com\//i.test(url)) return "";
+  return url;
+}
+
+function findPersonInfo(personName, people = []) {
+  const target = foldVietnameseText(personName);
+  if (!target || !Array.isArray(people) || !people.length) return null;
+  return people.find((p) => {
+    if (!p) return false;
+    return foldVietnameseText(p.name) === target || (p.label && foldVietnameseText(p.label) === target);
+  }) || null;
+}
+
+function formatPersonDisplay(personName, personInfo) {
+  const name = String(personInfo?.name || personName || "").trim();
+  const label = String(personInfo?.label || "").trim();
+  if (label && name && label.toLowerCase() !== name.toLowerCase()) {
+    return `${label} (${name})`;
+  }
+  return label || name || "-";
+}
+
+function computeFinalPrice(amount, cbPercent, explicitFinalPrice = null) {
+  if (explicitFinalPrice != null && Number.isFinite(Number(explicitFinalPrice))) {
+    return Math.round(Number(explicitFinalPrice));
+  }
+  const base = Number(amount || 0);
+  const pct = Number(cbPercent || 0);
+  if (Number.isFinite(base) && Number.isFinite(pct) && pct > 0) {
+    return Math.round(base * (1 - pct / 100));
+  }
+  return Math.round(Number.isFinite(base) ? base : 0);
+}
+
+function buildDraftPersonFieldValue({ personName, cbPercent, finalPrice, isSyncSheet = true, people = [] }) {
+  const info = findPersonInfo(personName, people);
+  const display = formatPersonDisplay(personName, info);
+  const sheetUrl = extractValidSheetUrl(info?.sheet_url);
+  const parts = [`**${display}**`];
+  if (Number.isFinite(cbPercent) && cbPercent > 0) {
+    parts.push(`Back **${cbPercent}%**`);
+  }
+  if (Number.isFinite(finalPrice) && finalPrice > 0) {
+    parts.push(`Final: **${fmtVnd(finalPrice)}**`);
+  }
+  if (isSyncSheet === false) {
+    parts.push("Sync Sheet: Tắt");
+  } else if (sheetUrl) {
+    parts.push(`Sync Sheet: [📊 Mở Sheet](${sheetUrl})`);
+  } else {
+    parts.push("Sync Sheet: Bật");
+  }
+  return parts.join(" • ");
+}
+
+function formatSheetSyncValue(syncObj, sheetUrl, isSyncEnabled = true) {
+  const status = String(syncObj?.status || "").trim().toLowerCase();
+  let statusText;
+  if (status === "ok") statusText = "✅ ok";
+  else if (status === "queued") statusText = "⏳ queued";
+  else if (status === "skipped_duplicate") statusText = "⏭️ skipped_duplicate";
+  else if (status === "skipped") statusText = "⏭️ skipped";
+  else if (status === "error") statusText = `⚠️ error${syncObj?.error ? ` (${truncateText(syncObj.error, 60)})` : ""}`;
+  else if (isSyncEnabled === false) statusText = "Tắt";
+  else statusText = "⏳ queued";
+
+  return sheetUrl ? `${statusText} • [📊 Mở Google Sheet](${sheetUrl})` : statusText;
+}
+
 export function buildTxnDraftEmbed({
   draft = {},
   preview = null,
@@ -172,11 +245,15 @@ export function buildTxnDraftEmbed({
   warning = null,
   imageUrl = "",
   userPrompt = "",
+  people = [],
 } = {}) {
   const tx = preview?.transaction || draft;
+  const amount = Number(tx.amount ?? draft.amount ?? 0);
   const cbPercent = Number(tx.cashback_share_percent ?? draft.cashback_share_percent ?? 0);
+  const personName = String(tx.person_name || draft.person_name || "").trim();
+  const finalPrice = computeFinalPrice(amount, cbPercent, tx.final_price ?? draft.final_price);
   const fields = [
-    { name: "Số tiền", value: `**${fmtVnd(tx.amount ?? draft.amount)}**`, inline: true },
+    { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
     { name: "Loại", value: `\`${tx.type || draft.type || "expense"}\``, inline: true },
     { name: "Tài khoản / Thẻ", value: `**${tx.account_name || draft.account_name || "(chưa xác định)"}**`, inline: true },
   ];
@@ -186,11 +263,20 @@ export function buildTxnDraftEmbed({
   if (tx.category_name || draft.category_name) {
     fields.push({ name: "Danh mục", value: `\`${tx.category_name || draft.category_name}\``, inline: true });
   }
-  if (tx.person_name || draft.person_name) {
-    fields.push({ name: "Người", value: `**${tx.person_name || draft.person_name}**`, inline: true });
-  }
-  if (Number.isFinite(cbPercent) && cbPercent > 0) {
-    fields.push({ name: "CB Share", value: `**${cbPercent}%**`, inline: true });
+  if (personName) {
+    fields.push({
+      name: "👤 Người mượn",
+      value: buildDraftPersonFieldValue({
+        personName,
+        cbPercent,
+        finalPrice,
+        isSyncSheet: (tx.is_sync_sheet ?? draft.is_sync_sheet) !== false,
+        people,
+      }),
+      inline: false,
+    });
+  } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
+    fields.push({ name: "CB Share", value: `**${cbPercent}%** • Final: **${fmtVnd(finalPrice)}**`, inline: true });
   }
   fields.push({ name: "Ghi chú", value: String(tx.notes || draft.notes || "-"), inline: false });
   if (warning) {
@@ -220,14 +306,19 @@ export function buildBatchDraftEmbed({
   warning = null,
   imageUrl = "",
   userPrompt = "",
+  people = [],
 } = {}) {
   const list = Array.isArray(items) ? items : [];
   const totalAmount = list.reduce((sum, item) => sum + Number(item?.amount || 0), 0);
   const first = list[0] || {};
   const accountName = first.account_name || "(chưa xác định)";
   const categoryName = first.category_name || "";
-  const personName = first.person_name || "";
+  const personName = String(first.person_name || list.find((it) => it?.person_name)?.person_name || "").trim();
   const cbPercent = Number(first.cashback_share_percent ?? 0);
+  const totalFinalPrice = list.reduce(
+    (sum, item) => sum + computeFinalPrice(item?.amount, item?.cashback_share_percent, item?.final_price),
+    0,
+  );
 
   const lines = list.map((item, idx) => {
     const timeStr = extractShortTime(item.occurred_at);
@@ -246,10 +337,19 @@ export function buildBatchDraftEmbed({
     fields.push({ name: "Danh mục", value: `\`${categoryName}\``, inline: true });
   }
   if (personName) {
-    fields.push({ name: "Người", value: `**${personName}**`, inline: true });
-  }
-  if (Number.isFinite(cbPercent) && cbPercent > 0) {
-    fields.push({ name: "CB Share", value: `**${cbPercent}%**`, inline: true });
+    fields.push({
+      name: "👤 Người mượn",
+      value: buildDraftPersonFieldValue({
+        personName,
+        cbPercent,
+        finalPrice: totalFinalPrice,
+        isSyncSheet: first.is_sync_sheet !== false,
+        people,
+      }),
+      inline: false,
+    });
+  } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
+    fields.push({ name: "CB Share", value: `**${cbPercent}%** • Final: **${fmtVnd(totalFinalPrice)}**`, inline: true });
   }
   fields.push({
     name: `📋 Danh sách giao dịch (${list.length} đơn)`,
@@ -276,10 +376,14 @@ export function buildBatchDraftEmbed({
   });
 }
 
-export function buildTxnReceiptEmbed(result = {}) {
+export function buildTxnReceiptEmbed(result = {}, { people = [], draft = null } = {}) {
+  const amount = Number(result.amount ?? draft?.amount ?? 0);
+  const personName = String(result.person_name || draft?.person_name || "").trim();
+  const cbPercent = Number(result.cashback_share_percent ?? draft?.cashback_share_percent ?? 0);
+  const finalPrice = computeFinalPrice(amount, cbPercent, result.final_price);
   const fields = [
     { name: "UUID", value: `\`${result.id || "-"}\``, inline: false },
-    { name: "Số tiền", value: `**${fmtVnd(result.amount)}**`, inline: true },
+    { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
     { name: "Loại", value: `\`${result.type || "-"}\``, inline: true },
     { name: "Tài khoản / Thẻ", value: `**${result.executed_account || result.account_name || "-"}**`, inline: true },
   ];
@@ -288,6 +392,23 @@ export function buildTxnReceiptEmbed(result = {}) {
   }
   if (result.persisted_cycle_tag) {
     fields.push({ name: "Kỳ", value: `\`${result.persisted_cycle_tag}\``, inline: true });
+  }
+  if (personName) {
+    const info = findPersonInfo(personName, people);
+    const display = formatPersonDisplay(personName, info);
+    const personParts = [`**${display}**`];
+    if (Number.isFinite(cbPercent) && cbPercent > 0) personParts.push(`Back **${cbPercent}%**`);
+    personParts.push(`Final: **${fmtVnd(finalPrice)}**`);
+    fields.push({ name: "👤 Người mượn", value: personParts.join(" • "), inline: false });
+
+    const sheetUrl = extractValidSheetUrl(result.sheet_sync?.spreadsheet_url || info?.sheet_url);
+    fields.push({
+      name: "📊 Sync Sheet",
+      value: formatSheetSyncValue(result.sheet_sync, sheetUrl, (result.is_sync_sheet ?? draft?.is_sync_sheet) !== false),
+      inline: false,
+    });
+  } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
+    fields.push({ name: "CB Share", value: `Back **${cbPercent}%** • Final: **${fmtVnd(finalPrice)}**`, inline: true });
   }
   const ua = result.updated_account;
   if (ua) {
@@ -305,11 +426,33 @@ export function buildTxnReceiptEmbed(result = {}) {
   });
 }
 
-export function buildBatchReceiptEmbed(result = {}) {
+export function buildBatchReceiptEmbed(result = {}, { people = [], items = [] } = {}) {
   const results = Array.isArray(result?.results) ? result.results : [];
+  const draftItems = Array.isArray(items) ? items : [];
   const totalCount = Number(result?.count ?? results.length);
   const insertedCount = Number(result?.inserted_count ?? results.filter((r) => r?.transaction?.inserted !== false).length);
   const totalAmount = results.reduce((sum, r) => sum + Number(r?.transaction?.amount || 0), 0);
+
+  const firstTx = results[0]?.transaction || {};
+  const firstDraft = draftItems[0] || {};
+  const personName = String(
+    firstTx.person_name
+    || results.find((r) => r?.transaction?.person_name)?.transaction?.person_name
+    || firstDraft.person_name
+    || draftItems.find((it) => it?.person_name)?.person_name
+    || "",
+  ).trim();
+  const cbPercent = Number(
+    firstTx.cashback_share_percent
+    ?? firstDraft.cashback_share_percent
+    ?? 0,
+  );
+  const totalFinalPrice = results.reduce((sum, r, idx) => {
+    const tx = r?.transaction || {};
+    const dItem = draftItems[idx] || {};
+    const itemCb = Number(tx.cashback_share_percent ?? dItem.cashback_share_percent ?? cbPercent ?? 0);
+    return sum + computeFinalPrice(tx.amount ?? dItem.amount, itemCb, tx.final_price);
+  }, 0);
 
   const lines = results.map((entry, idx) => {
     const tx = entry?.transaction || {};
@@ -322,6 +465,32 @@ export function buildBatchReceiptEmbed(result = {}) {
     { name: "Tổng đã lưu", value: `**${insertedCount}/${totalCount} đơn** • **${fmtVnd(totalAmount)}**`, inline: false },
     { name: "Chi tiết UUID", value: truncateText(lines.join("\n") || "-", 1024), inline: false },
   ];
+
+  if (personName) {
+    const info = findPersonInfo(personName, people);
+    const display = formatPersonDisplay(personName, info);
+    const personParts = [`**${display}**`];
+    if (Number.isFinite(cbPercent) && cbPercent > 0) personParts.push(`Back **${cbPercent}%**`);
+    personParts.push(`Final: **${fmtVnd(totalFinalPrice)}**`);
+    fields.push({ name: "👤 Người mượn", value: personParts.join(" • "), inline: false });
+
+    const syncList = Array.isArray(result?.sheet_syncs)
+      ? result.sheet_syncs
+      : (result?.sheet_syncs ? [result.sheet_syncs] : []);
+    const matchedSync = syncList.find(
+      (s) => s && (!s.person || foldVietnameseText(s.person) === foldVietnameseText(personName)),
+    ) || syncList[0] || null;
+    const syncObj = matchedSync?.result || matchedSync || null;
+    const sheetUrl = extractValidSheetUrl(syncObj?.spreadsheet_url || matchedSync?.spreadsheet_url || info?.sheet_url);
+    const isSyncEnabled = (firstTx.is_sync_sheet ?? firstDraft.is_sync_sheet) !== false;
+    fields.push({
+      name: "📊 Sync Sheet",
+      value: formatSheetSyncValue(syncObj, sheetUrl, isSyncEnabled),
+      inline: false,
+    });
+  } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
+    fields.push({ name: "CB Share", value: `Back **${cbPercent}%** • Final: **${fmtVnd(totalFinalPrice)}**`, inline: true });
+  }
 
   const updatedAccounts = Array.isArray(result?.updated_accounts) ? result.updated_accounts : [];
   for (const ua of updatedAccounts.slice(0, 3)) {

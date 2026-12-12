@@ -70,6 +70,7 @@ export function renderDraftMessage({
   userPrompt = "",
   accounts = [],
   categories = [],
+  people = [],
 }) {
   const effectiveDraft = pending?.draft || draft || {};
   const tx = pending?.reviewed?.transaction || effectiveDraft;
@@ -89,6 +90,7 @@ export function renderDraftMessage({
         warning,
         imageUrl: resolvedImageUrl,
         userPrompt: resolvedPrompt,
+        people,
       }),
     ],
     components: pending?.id
@@ -114,6 +116,7 @@ export function renderBatchDraftMessage({
   userPrompt = "",
   accounts = [],
   categories = [],
+  people = [],
 }) {
   const effectiveItems = pending?.args?.transactions || items || [];
   const first = effectiveItems[0] || {};
@@ -132,6 +135,7 @@ export function renderBatchDraftMessage({
         warning,
         imageUrl: resolvedImageUrl,
         userPrompt: resolvedPrompt,
+        people,
       }),
     ],
     components: pending?.id
@@ -290,6 +294,7 @@ export function createDiscordImageTxnProcessor({
           warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
           accounts: activeAccounts,
           categories,
+          people: activePeople,
         });
       }
 
@@ -300,6 +305,7 @@ export function createDiscordImageTxnProcessor({
           userPrompt: noteHint,
           accounts: activeAccounts,
           categories,
+          people: activePeople,
         });
       } catch (error) {
         if (isAccountNotFoundError(error)) {
@@ -311,6 +317,7 @@ export function createDiscordImageTxnProcessor({
             warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
             accounts: activeAccounts,
             categories,
+            people: activePeople,
           });
         }
         throw error;
@@ -398,6 +405,7 @@ export function createDiscordImageTxnProcessor({
         warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
         accounts: activeAccounts,
         categories,
+        people: activePeople,
       });
     }
 
@@ -408,6 +416,7 @@ export function createDiscordImageTxnProcessor({
         userPrompt: noteHint,
         accounts: activeAccounts,
         categories,
+        people: activePeople,
       });
     } catch (error) {
       if (isAccountNotFoundError(error)) {
@@ -419,6 +428,7 @@ export function createDiscordImageTxnProcessor({
           warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
           accounts: activeAccounts,
           categories,
+          people: activePeople,
         });
       }
       throw error;

@@ -48,7 +48,21 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   }
 
   function listActivePeople(env) {
-    return queryNeon(env, "SELECT name, label FROM public.people WHERE COALESCE(is_active, 1) = 1 ORDER BY name");
+    return queryNeon(
+      env,
+      `SELECT p.name, p.label,
+              COALESCE(
+                (SELECT NULLIF(dc.spreadsheet_url, '') FROM public.deploy_configs dc
+                  WHERE dc.person_id = p.id AND dc.type = 'people_sync' LIMIT 1),
+                CASE WHEN LOWER(COALESCE(p.sheet_mode, '')) = 'year'
+                  THEN COALESCE(NULLIF(p.sheet_year_url, ''), p.sheet_url)
+                  ELSE p.sheet_url
+                END
+              ) AS sheet_url
+       FROM public.people p
+       WHERE COALESCE(p.is_active, 1) = 1
+       ORDER BY p.name`,
+    );
   }
 
   function getBalances(env, names) {

@@ -11,9 +11,16 @@ import {
   buildBalanceEmbed,
   buildBatchReceiptEmbed,
   buildDebtsEmbed,
+  buildDraftEditModal,
   buildEmbed,
   buildTxnReceiptEmbed,
 } from "./client.mjs";
+import {
+  extractModalValues,
+  formatPersonCbPrefill,
+  fuzzyMatchAccount,
+  parsePersonCbInput,
+} from "./modal.mjs";
 import {
   createDiscordImageTxnProcessor,
   isImageAttachment,
@@ -34,6 +41,7 @@ export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
   APPLICATION_COMMAND: 2,
   MESSAGE_COMPONENT: 3,
+  MODAL_SUBMIT: 5,
 });
 
 export const DISCORD_RESPONSE_TYPE = Object.freeze({
@@ -42,6 +50,7 @@ export const DISCORD_RESPONSE_TYPE = Object.freeze({
   DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE: 5,
   DEFERRED_UPDATE_MESSAGE: 6,
   UPDATE_MESSAGE: 7,
+  MODAL: 9,
 });
 
 export const DISCORD_MESSAGE_FLAGS = Object.freeze({
@@ -198,6 +207,9 @@ export function createDiscordInteractions({
     if (typeof reads?.listActivePeople === "function") {
       return (await reads.listActivePeople(env).catch(() => [])) || [];
     }
+    if (typeof reads?.listPeople === "function") {
+      return (await reads.listPeople(env).catch(() => [])) || [];
+    }
     if (typeof reads?.listRecentPeople === "function") {
       return (await reads.listRecentPeople(env, 16).catch(() => [])) || [];
     }
@@ -225,9 +237,10 @@ export function createDiscordInteractions({
     awaitingAccountChoice = false,
     accounts = null,
     categories = null,
+    people = null,
   } = {}) {
     const sessionKey = resolveSessionKey(interaction);
-    const [pending, activeAccounts, categoryList] = await Promise.all([
+    const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
       approvals.issue(env, sessionKey, {
         type: "submit_draft",
         draft,
@@ -238,6 +251,7 @@ export function createDiscordInteractions({
       }),
       accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
       categories !== null ? Promise.resolve(categories) : loadCategories(env),
+      people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
     await persistPending(env, sessionKey, pending);
 
@@ -250,6 +264,7 @@ export function createDiscordInteractions({
       userPrompt,
       accounts: activeAccounts,
       categories: categoryList,
+      people: peopleList,
     });
   }
 
@@ -261,9 +276,10 @@ export function createDiscordInteractions({
     awaitingAccountChoice = false,
     accounts = null,
     categories = null,
+    people = null,
   } = {}) {
     const sessionKey = resolveSessionKey(interaction);
-    const [pending, activeAccounts, categoryList] = await Promise.all([
+    const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
       approvals.issue(env, sessionKey, {
         type: "submit_batch",
         args: { transactions: items },
@@ -274,6 +290,7 @@ export function createDiscordInteractions({
       }),
       accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
       categories !== null ? Promise.resolve(categories) : loadCategories(env),
+      people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
     await persistPending(env, sessionKey, pending);
 
@@ -286,6 +303,7 @@ export function createDiscordInteractions({
       userPrompt,
       accounts: activeAccounts,
       categories: categoryList,
+      people: peopleList,
     });
   }
 
@@ -392,6 +410,29 @@ export function createDiscordInteractions({
   async function handleComponentInteraction(env, interaction) {
     const customId = String(interaction?.data?.custom_id || "");
 
+    const editMatch = customId.match(/^([a-z_]+)_edit:([A-Za-z0-9-]+)$/);
+    if (editMatch) {
+      const [, prefix, approvalId] = editMatch;
+      const approvalType = COMPONENT_APPROVAL_TYPES[prefix];
+      if (approvalType !== "submit_draft" && approvalType !== "submit_batch") {
+        return ephemeralMessage("Nút sửa nhanh không được hỗ trợ cho loại thao tác này.");
+      }
+      const sessionKey = resolveSessionKey(interaction);
+      const pending = await approvals.inspect(env, sessionKey, approvalId, approvalType);
+      const source = approvalType === "submit_batch"
+        ? (pending?.args?.transactions?.[0] || {})
+        : (pending?.draft || {});
+      return jsonResponse({
+        type: DISCORD_RESPONSE_TYPE.MODAL,
+        data: buildDraftEditModal(approvalId, {
+          prefix,
+          account: source.account_name || "",
+          personCb: formatPersonCbPrefill(source.person_name, source.cashback_share_percent),
+          notes: source.notes || "",
+        }),
+      });
+    }
+
     const selectMatch = customId.match(/^([a-z_]+)_(acc|cat):([A-Za-z0-9-]+)$/);
     if (selectMatch) {
       const [, prefix, field, approvalId] = selectMatch;
@@ -406,9 +447,10 @@ export function createDiscordInteractions({
 
       const sessionKey = resolveSessionKey(interaction);
       const pending = await approvals.inspect(env, sessionKey, approvalId, approvalType);
-      const [activeAccounts, categories] = await Promise.all([
+      const [activeAccounts, categories, activePeople] = await Promise.all([
         loadActiveAccounts(env),
         loadCategories(env),
+        loadActivePeople(env),
       ]);
 
       if (approvalType === "submit_batch") {
@@ -442,6 +484,7 @@ export function createDiscordInteractions({
             userPrompt: nextPending.userPrompt || pending.userPrompt || "",
             accounts: activeAccounts,
             categories,
+            people: activePeople,
           }),
         });
       }
@@ -475,6 +518,7 @@ export function createDiscordInteractions({
           userPrompt: nextPending.userPrompt || pending.userPrompt || "",
           accounts: activeAccounts,
           categories,
+          people: activePeople,
         }),
       });
     }
@@ -510,16 +554,150 @@ export function createDiscordInteractions({
       });
     }
 
-    const result = await approvals.confirm(env, sessionKey, pending);
+    const [result, activePeople] = await Promise.all([
+      approvals.confirm(env, sessionKey, pending),
+      loadActivePeople(env),
+    ]);
     const receiptEmbed = approvalType === "submit_batch" || Array.isArray(result?.results)
-      ? buildBatchReceiptEmbed(result)
-      : buildTxnReceiptEmbed(result);
+      ? buildBatchReceiptEmbed(result, { people: activePeople, items: pending?.args?.transactions || [] })
+      : buildTxnReceiptEmbed(result, { people: activePeople, draft: pending?.draft || null });
     return jsonResponse({
       type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
       data: {
         embeds: [receiptEmbed],
         components: [],
       },
+    });
+  }
+
+  function applyModalPatch(base, { resolvedAccount, personPatch, nextNotes, updateNotes }) {
+    const { idempotency_key: _oldKey, ...rest } = base || {};
+    const next = { ...rest };
+    if (resolvedAccount) next.account_name = resolvedAccount;
+    if (personPatch.cleared) {
+      delete next.person_name;
+      delete next.cashback_share_percent;
+      delete next.subtype;
+      delete next.is_sync_sheet;
+    } else {
+      if (personPatch.person_name) {
+        next.person_name = personPatch.person_name;
+        next.subtype = personPatch.subtype || "lent";
+        next.is_sync_sheet = true;
+      } else {
+        delete next.person_name;
+        delete next.subtype;
+        delete next.is_sync_sheet;
+      }
+      if (Number.isFinite(personPatch.cashback_share_percent) && personPatch.cashback_share_percent > 0) {
+        next.cashback_share_percent = personPatch.cashback_share_percent;
+      } else {
+        delete next.cashback_share_percent;
+      }
+    }
+    if (updateNotes && nextNotes) {
+      next.notes = nextNotes;
+    }
+    return next;
+  }
+
+  async function handleModalSubmit(env, interaction) {
+    const customId = String(interaction?.data?.custom_id || "");
+    const modalMatch = customId.match(/^([a-z_]+)_modal:([A-Za-z0-9-]+)$/);
+    if (!modalMatch) {
+      return ephemeralMessage("Biểu mẫu không hợp lệ hoặc không được hỗ trợ.");
+    }
+    const [, prefix, approvalId] = modalMatch;
+    const approvalType = COMPONENT_APPROVAL_TYPES[prefix];
+    if (approvalType !== "submit_draft" && approvalType !== "submit_batch") {
+      return ephemeralMessage("Loại biểu mẫu không được hỗ trợ.");
+    }
+
+    const sessionKey = resolveSessionKey(interaction);
+    const pending = await approvals.inspect(env, sessionKey, approvalId, approvalType);
+    const [activeAccounts, categories, activePeople] = await Promise.all([
+      loadActiveAccounts(env),
+      loadCategories(env),
+      loadActivePeople(env),
+    ]);
+
+    const values = extractModalValues(interaction);
+    const accountInput = String(values.account || "").trim();
+    const personCbInput = String(values.person_cb || "");
+    const notesInput = String(values.notes || "").trim();
+
+    let resolvedAccount = "";
+    if (accountInput) {
+      resolvedAccount = fuzzyMatchAccount(accountInput, activeAccounts) || "";
+      if (!resolvedAccount) {
+        return ephemeralMessage(`Không tìm thấy tài khoản khớp \`${accountInput}\` trong Live DB. Hãy thử gõ tên khác (VD: \`max\`, \`vcb\`, \`vpb\`, \`shinhan\`).`);
+      }
+    }
+
+    const personPatch = parsePersonCbInput(personCbInput, activePeople);
+
+    if (approvalType === "submit_batch") {
+      const baseItems = Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [];
+      const firstOriginalNotes = String(baseItems[0]?.notes || "").trim();
+      const notesChanged = Boolean(notesInput) && notesInput !== firstOriginalNotes;
+      const updatedItems = baseItems.map((item) =>
+        applyModalPatch(item, { resolvedAccount, personPatch, nextNotes: notesInput, updateNotes: notesChanged }),
+      );
+      const stillAwaitingAccount = !updatedItems.every((item) => String(item.account_name || "").trim());
+      const nextPending = await approvals.issue(env, sessionKey, {
+        type: "submit_batch",
+        args: { transactions: updatedItems },
+        ...(stillAwaitingAccount ? { awaitingAccountChoice: true } : {}),
+        ...(pending.vision ? { vision: pending.vision } : {}),
+        ...(pending.imageUrl ? { imageUrl: pending.imageUrl } : {}),
+        ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
+      });
+      await approvals.replace(env, sessionKey, pending, nextPending);
+
+      return jsonResponse({
+        type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
+        data: renderBatchDraftMessage({
+          pending: nextPending,
+          items: updatedItems,
+          vision: nextPending.vision || pending.vision || null,
+          imageUrl: nextPending.imageUrl || pending.imageUrl || "",
+          userPrompt: nextPending.userPrompt || pending.userPrompt || "",
+          accounts: activeAccounts,
+          categories,
+          people: activePeople,
+        }),
+      });
+    }
+
+    const updatedDraft = applyModalPatch(pending.draft || {}, {
+      resolvedAccount,
+      personPatch,
+      nextNotes: notesInput,
+      updateNotes: Boolean(notesInput),
+    });
+    const stillAwaitingAccount = !String(updatedDraft.account_name || "").trim();
+    const nextPending = await approvals.issue(env, sessionKey, {
+      type: "submit_draft",
+      draft: updatedDraft,
+      ...(stillAwaitingAccount ? { awaitingAccountChoice: true } : {}),
+      ...(pending.vision ? { vision: pending.vision } : {}),
+      ...(pending.imageUrl ? { imageUrl: pending.imageUrl } : {}),
+      ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
+    });
+    await approvals.replace(env, sessionKey, pending, nextPending);
+
+    return jsonResponse({
+      type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
+      data: renderDraftMessage({
+        pending: nextPending,
+        draft: updatedDraft,
+        vision: nextPending.vision || pending.vision || null,
+        imageUrl: nextPending.imageUrl || pending.imageUrl || "",
+        userPrompt: nextPending.userPrompt || pending.userPrompt || "",
+        accounts: activeAccounts,
+        categories,
+        people: activePeople,
+      }),
     });
   }
 
@@ -564,6 +742,10 @@ export function createDiscordInteractions({
 
       if (interaction?.type === DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT) {
         return await handleComponentInteraction(env, interaction);
+      }
+
+      if (interaction?.type === DISCORD_INTERACTION_TYPE.MODAL_SUBMIT) {
+        return await handleModalSubmit(env, interaction);
       }
 
       return ephemeralMessage("Loại tương tác Discord chưa được hỗ trợ.");
