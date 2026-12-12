@@ -213,6 +213,201 @@ export function buildApprovalButtons(approvalId, {
   ];
 }
 
+const POPULAR_ACCOUNT_ORDER = Object.freeze([
+  "vpbank",
+  "vcb digi",
+  "vcb salad",
+  "mbb bank",
+  "techcombank",
+  "vib max",
+  "vib online 2in1",
+  "vib super card",
+  "vib travel elite",
+  "vcb visa signature",
+  "vpbank diamond world",
+  "shinhan",
+  "msb",
+  "zalo pay",
+]);
+
+const CATEGORY_PRIORITY_BY_TYPE = Object.freeze({
+  income: [
+    "other income",
+    "salary",
+    "cashback income",
+    "refund",
+    "repayment",
+    "saving",
+    "investment",
+    "claim bảo hiểm",
+    "uncategorized",
+  ],
+  transfer: [
+    "internal transfer",
+    "credit pay",
+    "withdraw",
+    "saving",
+    "repayment",
+    "uncategorized",
+  ],
+  expense: [
+    "food & dining",
+    "food & drinks",
+    "online shopping",
+    "shopping",
+    "supermarket",
+    "tiktok shop",
+    "bills & utilities",
+    "transport",
+    "travel",
+    "health",
+    "entertainment",
+    "fashion",
+    "education",
+    "bank fee",
+    "insurance",
+    "home repair",
+    "rent",
+    "gold purchase",
+    "investment",
+    "foreign spend",
+    "uncategorized",
+  ],
+});
+
+export function buildStringSelect({ customId, placeholder = "Chọn...", options = [], disabled = false } = {}) {
+  const seen = new Set();
+  const normalized = [];
+  for (const opt of Array.isArray(options) ? options : []) {
+    const value = truncateText(String(opt?.value ?? "").trim(), 100);
+    const label = truncateText(String(opt?.label ?? value).trim(), 100);
+    if (!value || !label || seen.has(value)) continue;
+    seen.add(value);
+    const entry = { label, value };
+    if (opt?.description) entry.description = truncateText(String(opt.description), 100);
+    if (opt?.default) entry.default = true;
+    normalized.push(entry);
+    if (normalized.length >= 25) break;
+  }
+  if (!normalized.length) return null;
+  const select = {
+    type: 3,
+    custom_id: truncateText(customId || "", 100),
+    placeholder: truncateText(placeholder, 150),
+    min_values: 1,
+    max_values: 1,
+    options: normalized,
+  };
+  if (disabled) select.disabled = true;
+  return select;
+}
+
+export function buildDraftAccountSelect(approvalId, accounts = [], selectedAccountName = "", { prefix = "discord_draft" } = {}) {
+  const list = (Array.isArray(accounts) ? accounts : []).filter((acc) => acc && String(acc.name || "").trim());
+  if (!list.length) return null;
+
+  const selectedLower = String(selectedAccountName || "").trim().toLowerCase();
+  const rankAccount = (acc) => {
+    const lower = String(acc.name || "").trim().toLowerCase();
+    if (selectedLower && lower === selectedLower) return -1000;
+    const popIdx = POPULAR_ACCOUNT_ORDER.indexOf(lower);
+    if (popIdx !== -1) return popIdx;
+    if (acc.type === "bank") return 100;
+    if (acc.type === "credit_card") return 200;
+    return 300;
+  };
+
+  const sorted = [...list].sort((a, b) => {
+    const diff = rankAccount(a) - rankAccount(b);
+    return diff !== 0 ? diff : String(a.name || "").localeCompare(String(b.name || ""));
+  });
+
+  const options = sorted.slice(0, 25).map((acc) => {
+    const name = String(acc.name).trim();
+    const isSelected = Boolean(selectedLower && name.toLowerCase() === selectedLower);
+    const desc = acc.type === "credit_card"
+      ? "Thẻ tín dụng"
+      : acc.type === "bank"
+        ? "Tài khoản ngân hàng"
+        : (acc.type || "Tài khoản");
+    return { label: name, value: name, description: desc, default: isSelected };
+  });
+
+  return buildStringSelect({
+    customId: `${prefix}_acc:${approvalId}`,
+    placeholder: selectedAccountName
+      ? `🏦 Tài khoản: ${truncateText(selectedAccountName, 60)}`
+      : "🏦 Đổi tài khoản / thẻ...",
+    options,
+  });
+}
+
+export function buildDraftCategorySelect(approvalId, categories = [], {
+  selectedCategoryName = "",
+  type = "expense",
+  prefix = "discord_draft",
+} = {}) {
+  const selectedLower = String(selectedCategoryName || "").trim().toLowerCase();
+  const normalizedType = String(type || "expense").trim().toLowerCase();
+  const priorityList = CATEGORY_PRIORITY_BY_TYPE[normalizedType] || CATEGORY_PRIORITY_BY_TYPE.expense;
+
+  const list = (Array.isArray(categories) ? categories : [])
+    .map((cat) => (typeof cat === "string" ? { name: cat, type: null } : cat))
+    .filter((cat) => {
+      const name = String(cat?.name || "").trim();
+      if (!name) return false;
+      const isSelected = Boolean(selectedLower && name.toLowerCase() === selectedLower);
+      if (String(cat?.type || "").toLowerCase() === "system" && !isSelected) return false;
+      return true;
+    });
+  if (!list.length) return null;
+
+  const rankCategory = (cat) => {
+    const lower = String(cat.name || "").trim().toLowerCase();
+    if (selectedLower && lower === selectedLower) return -1000;
+    const catType = String(cat.type || "").trim().toLowerCase();
+    const prioIdx = priorityList.indexOf(lower);
+    if (prioIdx !== -1) return prioIdx;
+    if (catType && catType === normalizedType) return 100;
+    return 200;
+  };
+
+  const sorted = [...list].sort((a, b) => {
+    const diff = rankCategory(a) - rankCategory(b);
+    return diff !== 0 ? diff : String(a.name || "").localeCompare(String(b.name || ""));
+  });
+
+  const options = sorted.slice(0, 25).map((cat) => {
+    const name = String(cat.name).trim();
+    const isSelected = Boolean(selectedLower && name.toLowerCase() === selectedLower);
+    return { label: name, value: name, default: isSelected };
+  });
+
+  return buildStringSelect({
+    customId: `${prefix}_cat:${approvalId}`,
+    placeholder: selectedCategoryName
+      ? `🏷️ Danh mục: ${truncateText(selectedCategoryName, 60)}`
+      : "🏷️ Đổi danh mục...",
+    options,
+  });
+}
+
+export function buildDraftComponents(approvalId, {
+  prefix = "discord_draft",
+  accounts = [],
+  categories = [],
+  selectedAccountName = "",
+  selectedCategoryName = "",
+  type = "expense",
+} = {}) {
+  const rows = [...buildApprovalButtons(approvalId, { prefix })];
+  const accountSelect = buildDraftAccountSelect(approvalId, accounts, selectedAccountName, { prefix });
+  if (accountSelect) rows.push(buildActionRow([accountSelect]));
+  const categorySelect = buildDraftCategorySelect(approvalId, categories, { selectedCategoryName, type, prefix });
+  if (categorySelect) rows.push(buildActionRow([categorySelect]));
+  return rows;
+}
+
 export function buildBalanceEmbed(rows = [], { query = "", elapsedMs = null } = {}) {
   if (!rows.length) {
     return buildEmbed({

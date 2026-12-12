@@ -171,3 +171,103 @@ export async function resolveImageAccount(env, {
   const rawName = String(parsed?.account_name || "").trim();
   return { accountName: rawName, source: rawName ? "parsed" : "unresolved", stkCandidates };
 }
+
+const CATEGORY_KEYWORD_RULES = Object.freeze([
+  { test: (t) => /(interest|yield|tra lai|lai ngay|lai suat|tien lai|sinh loi|ekash.*lai|lai.*ekash)/.test(t), preferredNames: ["other income", "interest & yield", "interest", "saving"] },
+  { test: (t) => /(cashback|hoan tien the|thuong chi tieu)/.test(t), preferredNames: ["cashback income", "other income"] },
+  { test: (t) => /(salary|\bluong\b|thu nhap luong|tra luong)/.test(t), preferredNames: ["salary", "other income"] },
+  { test: (t) => /(refund|hoan tien|hoan don|hoan tra)/.test(t), preferredNames: ["refund", "other income"] },
+  { test: (t) => /(repayment|tra no|thu no|tat toan)/.test(t), preferredNames: ["repayment", "other income"] },
+  { test: (t) => /(credit pay|thanh toan the|tra the|du no the)/.test(t), preferredNames: ["credit pay", "internal transfer"] },
+  { test: (t) => /(internal transfer|chuyen khoan noi bo|tu chuyen)/.test(t), preferredNames: ["internal transfer"] },
+  { test: (t) => /(withdraw|rut tien|\batm\b)/.test(t), preferredNames: ["withdraw"] },
+  { test: (t) => /(tiktok\s*shop|tiktok)/.test(t), preferredNames: ["tiktok shop", "online shopping", "shopping"] },
+  { test: (t) => /(online shopping|shopee|lazada|tiki|sendo|mua online)/.test(t), preferredNames: ["online shopping", "shopping"] },
+  { test: (t) => /(supermarket|sieu thi|winmart|coopmart|bach hoa xanh|bigc|lotte mart|aeon|emart|mega market)/.test(t), preferredNames: ["supermarket", "food & dining", "shopping"] },
+  { test: (t) => /(food|dining|drinks|\ban\b|an uong|ca phe|coffee|cafe|tra sua|nha hang|quan an|grabfood|shopeefood|befood|\bpho\b|\bbun\b|\bcom\b|highland|starbucks|phuc long)/.test(t), preferredNames: ["food & dining", "food & drinks"] },
+  { test: (t) => /(bills|utilities|tien dien|tien nuoc|internet|wifi|\bfpt\b|vnpt|viettel|hoa don|icloud|google one|youtube|netflix|spotify|apple|\bcuoc\b)/.test(t), preferredNames: ["bills & utilities"] },
+  { test: (t) => /(transport|\bgrab\b|xanh sm|taxi|do xang|\bxang\b|petrolimex|pvoil|gui xe|vetc|epass)/.test(t), preferredNames: ["transport"] },
+  { test: (t) => /(travel|khach san|hotel|ve may bay|flight|agoda|booking|traveloka|du lich)/.test(t), preferredNames: ["travel"] },
+  { test: (t) => /(health|\by te\b|benh vien|nha thuoc|long chau|pharmacity|kham benh|thuoc)/.test(t), preferredNames: ["health"] },
+  { test: (t) => /(education|hoc phi|giao duc|khoa hoc|course)/.test(t), preferredNames: ["education"] },
+  { test: (t) => /(entertainment|giai tri|xem phim|\bcgv\b|lotte cinema)/.test(t), preferredNames: ["entertainment"] },
+  { test: (t) => /(fashion|thoi trang|quan ao|giay|uniqlo|zara)/.test(t), preferredNames: ["fashion", "shopping"] },
+  { test: (t) => /(claim bao hiem)/.test(t), preferredNames: ["claim bao hiem", "insurance"] },
+  { test: (t) => /(insurance|bao hiem)/.test(t), preferredNames: ["insurance", "claim bao hiem"] },
+  { test: (t) => /(foreign currency fee|phi ngoai te)/.test(t), preferredNames: ["foreign currency fee", "bank fee"] },
+  { test: (t) => /(foreign spend|chi tieu ngoai te)/.test(t), preferredNames: ["foreign spend"] },
+  { test: (t) => /(bank fee|phi ngan hang|phi thuong nien|phi sms|phi chuyen khoan)/.test(t), preferredNames: ["bank fee"] },
+  { test: (t) => /(\bgold\b|\bvang\b|\bsjc\b|\bpnj\b|\bdoji\b)/.test(t), preferredNames: ["gold purchase", "investment"] },
+  { test: (t) => /(crypto|bitcoin|usdt|binance)/.test(t), preferredNames: ["crypto", "investment"] },
+  { test: (t) => /(investment|dau tu|chung khoan|chung chi quy)/.test(t), preferredNames: ["investment"] },
+  { test: (t) => /(saving|tiet kiem)/.test(t), preferredNames: ["saving"] },
+  { test: (t) => /(\brent\b|tien nha|thue nha)/.test(t), preferredNames: ["rent"] },
+  { test: (t) => /(shopping|\bshop\b|mua sam)/.test(t), preferredNames: ["shopping", "online shopping"] },
+]);
+
+function normalizeCategoryEntries(categories = []) {
+  const out = [];
+  for (const item of Array.isArray(categories) ? categories : []) {
+    const name = typeof item === "string" ? item.trim() : String(item?.name || "").trim();
+    if (!name) continue;
+    const type = typeof item === "object" && item?.type ? String(item.type).trim().toLowerCase() : null;
+    out.push({ name, folded: foldVietnameseText(name), type });
+  }
+  return out;
+}
+
+function findCategoryByPreferred(entries, preferredNames = []) {
+  for (const pref of preferredNames) {
+    const foldedPref = foldVietnameseText(pref);
+    const exact = entries.find((c) => c.folded === foldedPref);
+    if (exact) return exact.name;
+  }
+  for (const pref of preferredNames) {
+    const foldedPref = foldVietnameseText(pref);
+    const sub = entries.find((c) => c.folded.includes(foldedPref) || foldedPref.includes(c.folded));
+    if (sub) return sub.name;
+  }
+  return null;
+}
+
+export function resolveCategoryName(rawCategory, type = "expense", categories = [], contextText = "") {
+  const trimmedRaw = String(rawCategory || "").trim();
+  const entries = normalizeCategoryEntries(categories);
+  if (!entries.length) {
+    return trimmedRaw || undefined;
+  }
+
+  // 1. Exact case-insensitive / accent-folded match against Live DB categories (including system if explicitly requested)
+  if (trimmedRaw) {
+    const foldedRaw = foldVietnameseText(trimmedRaw);
+    const exact = entries.find((c) => c.folded === foldedRaw);
+    if (exact) return exact.name;
+  }
+
+  const userEntries = entries.filter((c) => c.type !== "system");
+  const pool = userEntries.length ? userEntries : entries;
+  const normalizedType = String(type || "expense").trim().toLowerCase();
+
+  // 2. Keyword / alias match: try rawCategory first, then contextText
+  const candidatesToScan = [foldVietnameseText(trimmedRaw), foldVietnameseText(contextText)].filter(Boolean);
+  for (const text of candidatesToScan) {
+    for (const rule of CATEGORY_KEYWORD_RULES) {
+      if (!rule.test(text)) continue;
+      const matched = findCategoryByPreferred(pool, rule.preferredNames);
+      if (matched) return matched;
+    }
+  }
+
+  // 3. Safe fallback by transaction type so Vision OCR NEVER crashes with CATEGORY_NOT_FOUND
+  const typeFallbacks = normalizedType === "income"
+    ? ["other income", "salary", "cashback income", "uncategorized", "other", "khac"]
+    : normalizedType === "transfer"
+      ? ["internal transfer", "credit pay", "uncategorized", "other", "khac"]
+      : ["uncategorized", "other", "khac", "shopping", "food & dining"];
+
+  const byTypeCol = pool.find((c) => c.type === normalizedType);
+  const byFallbackName = findCategoryByPreferred(pool, typeFallbacks);
+  if (byFallbackName) return byFallbackName;
+  if (byTypeCol) return byTypeCol.name;
+  return pool[0]?.name || entries[0]?.name;
+}

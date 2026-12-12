@@ -19,6 +19,7 @@ import {
   DISCORD_MESSAGE_FLAGS,
   DISCORD_RESPONSE_TYPE,
   createDiscordInteractions,
+  resolveCategoryName,
 } from "../src/discord/interactions.mjs";
 
 function bytesToHex(bytes) {
@@ -764,5 +765,218 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(unkJson.data.components, undefined);
     assert.equal(unkJson.data.embeds[0].fields.some((f) => f.name.includes("Cảnh báo") && f.value.includes("Unknown Ghost Wallet")), true);
     assert.match(unkJson.data.embeds[0].footer.text, /groq · 1\.0s/);
+  });
+
+  test("resolveCategoryName maps Interest & Yield and unknown categories safely to Live DB categories", () => {
+    const dbCategories = [
+      { id: "c-sys", name: "Balance Adjustment", type: "system" },
+      { id: "c-1", name: "Bills & Utilities", type: null },
+      { id: "c-2", name: "Cashback Income", type: null },
+      { id: "c-3", name: "Food & Dining", type: null },
+      { id: "c-4", name: "Internal Transfer", type: null },
+      { id: "c-5", name: "Online Shopping", type: null },
+      { id: "c-6", name: "Other Income", type: null },
+      { id: "c-7", name: "Salary", type: null },
+      { id: "c-8", name: "Uncategorized", type: null },
+    ];
+
+    assert.equal(resolveCategoryName("food & dining", "expense", dbCategories), "Food & Dining");
+    assert.equal(resolveCategoryName("Interest & Yield", "income", dbCategories), "Other Income");
+    assert.equal(resolveCategoryName("", "income", dbCategories, "Tra lai ngay 11.12.2026"), "Other Income");
+    assert.equal(resolveCategoryName("Shopee Mall", "expense", dbCategories), "Online Shopping");
+    assert.equal(resolveCategoryName("Ăn trưa phở bò", "expense", dbCategories), "Food & Dining");
+    assert.equal(resolveCategoryName("Unknown Martian Category", "expense", dbCategories), "Uncategorized");
+    assert.equal(resolveCategoryName("Unknown Martian Income", "income", dbCategories), "Other Income");
+    assert.equal(resolveCategoryName("Unknown Transfer", "transfer", dbCategories), "Internal Transfer");
+  });
+
+  test("/txn image resolves Interest & Yield without CATEGORY_NOT_FOUND, renders Account/Category Select Menus, and updates draft via type 7 UPDATE_MESSAGE", async () => {
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const confirmed = [];
+    let nextId = 1;
+
+    const liveAccounts = [
+      { id: "a1", name: "VPBank", type: "bank", account_number: "8668668899" },
+      { id: "a2", name: "Vcb Digi", type: "bank", account_number: "0441000804422" },
+      { id: "a3", name: "Vib Max", type: "credit_card", account_number: null },
+      { id: "a4", name: "MBB Bank", type: "bank", account_number: null },
+    ];
+    const liveCategories = [
+      { id: "c-sys", name: "Balance Adjustment", type: "system" },
+      { id: "c-1", name: "Cashback Income", type: null },
+      { id: "c-2", name: "Food & Dining", type: null },
+      { id: "c-3", name: "Online Shopping", type: null },
+      { id: "c-4", name: "Other Income", type: null },
+      { id: "c-5", name: "Salary", type: null },
+      { id: "c-6", name: "Uncategorized", type: null },
+    ];
+
+    const reads = {
+      listActiveAccounts: async () => liveAccounts,
+      listCategories: async () => liveCategories,
+      resolveAccountNumbers: async (_env, numbers) => numbers.map((number) => ({
+        number,
+        accounts: liveAccounts.filter((acc) => acc.account_number === number),
+      })),
+    };
+
+    const approvals = {
+      issue: async (_env, sessionKey, action) => {
+        const cat = action.draft.category_name;
+        if (cat && !liveCategories.some((c) => c.name === cat)) {
+          throw new Error(`CATEGORY_NOT_FOUND: Category not found: ${cat}`);
+        }
+        if (!liveAccounts.some((a) => a.name === action.draft.account_name)) {
+          throw new Error(`ACCOUNT_NOT_FOUND: Account not found: ${action.draft.account_name}`);
+        }
+        return {
+          id: `appr-sel-${nextId++}`,
+          chat: sessionKey,
+          ...action,
+          reviewed: { transaction: action.draft },
+        };
+      },
+      inspect: async (_env, sessionKey, id, type) => {
+        const pending = store.get(sessionKey);
+        if (!pending || pending.id !== id || pending.type !== type) throw new Error("Expired");
+        return pending;
+      },
+      replace: async (_env, sessionKey, _original, next = null) => {
+        if (next) store.set(sessionKey, next);
+        else store.delete(sessionKey);
+      },
+      confirm: async (_env, sessionKey, pending) => {
+        store.delete(sessionKey);
+        confirmed.push(pending.draft);
+        return {
+          id: "11111111-2222-3333-4444-555555555555",
+          amount: pending.draft.amount,
+          type: pending.draft.type,
+          executed_account: pending.draft.account_name,
+          category_name: pending.draft.category_name,
+        };
+      },
+    };
+    const sessions = {
+      loadTgSession: async () => ({ history: [] }),
+      saveTgSession: async (_env, sessionKey, _history, pending) => {
+        store.set(sessionKey, pending);
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([255, 216, 255, 224]), {
+      status: 200,
+      headers: { "Content-Type": "image/jpeg" },
+    });
+    const parseImageDraft = async () => {
+      const res = {
+        kind: "transaction",
+        type: "income",
+        amount: 29271,
+        account_name: "eKash HD",
+        account_number: "8668668899",
+        notes: "eKash HD Tra lai ngay 11.12.2026",
+        category_name: "Interest & Yield",
+      };
+      Object.defineProperty(res, "_vision", { value: { provider: "groq", latencyMs: 1200 }, enumerable: false });
+      return res;
+    };
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      sessions,
+      parseImageDraft,
+      fetch: fakeFetch,
+    });
+
+    // 1. /txn image with Vision category "Interest & Yield" resolves to "Other Income" and builds 3 component rows
+    const imgReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-sel",
+      member: { user: { id: "u-sel" } },
+      data: {
+        name: "txn",
+        options: [{ name: "image", value: "att-1" }],
+        resolved: {
+          attachments: {
+            "att-1": {
+              id: "att-1",
+              filename: "ekash.jpg",
+              content_type: "image/jpeg",
+              size: 12345,
+              url: "https://cdn.discordapp.com/attachments/1/2/ekash.jpg",
+            },
+          },
+        },
+      },
+    });
+    const draftJson = await (await handler(imgReq, {})).json();
+    assert.equal(draftJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.equal(draftJson.data.components.length, 3);
+    // Row 1: Confirm + Cancel buttons
+    assert.equal(draftJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-sel-1");
+    assert.equal(draftJson.data.components[0].components[1].custom_id, "discord_draft_cancel:appr-sel-1");
+    // Row 2: Account Select Menu
+    const accMenu = draftJson.data.components[1].components[0];
+    assert.equal(accMenu.type, 3);
+    assert.equal(accMenu.custom_id, "discord_draft_acc:appr-sel-1");
+    assert.equal(accMenu.options.find((o) => o.default)?.value, "VPBank");
+    // Row 3: Category Select Menu (excludes system Balance Adjustment, selects Other Income)
+    const catMenu = draftJson.data.components[2].components[0];
+    assert.equal(catMenu.type, 3);
+    assert.equal(catMenu.custom_id, "discord_draft_cat:appr-sel-1");
+    assert.equal(catMenu.options.find((o) => o.default)?.value, "Other Income");
+    assert.equal(catMenu.options.some((o) => o.value === "Balance Adjustment"), false);
+    assert.match(draftJson.data.embeds[0].fields.find((f) => f.name === "Danh mục").value, /Other Income/);
+
+    // 2. Selecting a new Account via String Select Menu returns type 7 UPDATE_MESSAGE
+    const accSelectReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-sel",
+      member: { user: { id: "u-sel" } },
+      data: {
+        component_type: 3,
+        custom_id: "discord_draft_acc:appr-sel-1",
+        values: ["Vcb Digi"],
+      },
+    });
+    const accUpdJson = await (await handler(accSelectReq, {})).json();
+    assert.equal(accUpdJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.match(accUpdJson.data.embeds[0].fields.find((f) => f.name === "Tài khoản / Thẻ").value, /Vcb Digi/);
+    assert.match(accUpdJson.data.embeds[0].footer.text, /groq · 1\.2s/);
+    assert.equal(accUpdJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-sel-2");
+    assert.equal(accUpdJson.data.components[1].components[0].options.find((o) => o.default)?.value, "Vcb Digi");
+
+    // 3. Selecting a new Category via String Select Menu returns type 7 UPDATE_MESSAGE
+    const catSelectReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-sel",
+      member: { user: { id: "u-sel" } },
+      data: {
+        component_type: 3,
+        custom_id: "discord_draft_cat:appr-sel-2",
+        values: ["Cashback Income"],
+      },
+    });
+    const catUpdJson = await (await handler(catSelectReq, {})).json();
+    assert.equal(catUpdJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.match(catUpdJson.data.embeds[0].fields.find((f) => f.name === "Danh mục").value, /Cashback Income/);
+    assert.equal(catUpdJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-sel-3");
+    assert.equal(catUpdJson.data.components[2].components[0].options.find((o) => o.default)?.value, "Cashback Income");
+
+    // 4. Confirming after select-menu edits persists the updated Account + Category
+    const confirmReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-sel",
+      member: { user: { id: "u-sel" } },
+      data: { custom_id: "discord_draft_ok:appr-sel-3" },
+    });
+    const confirmJson = await (await handler(confirmReq, {})).json();
+    assert.equal(confirmJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmed[0].account_name, "Vcb Digi");
+    assert.equal(confirmed[0].category_name, "Cashback Income");
   });
 });

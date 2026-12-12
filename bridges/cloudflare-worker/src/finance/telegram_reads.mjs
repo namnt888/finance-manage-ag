@@ -43,6 +43,10 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     return queryNeon(env, "SELECT id, name, type FROM public.accounts WHERE is_active = 1 ORDER BY type, name");
   }
 
+  function listCategories(env) {
+    return queryNeon(env, "SELECT id, name, type FROM public.categories ORDER BY name");
+  }
+
   function getBalances(env, names) {
     const placeholders = names.map((_, index) => `$${index + 1}`);
     return queryNeon(
@@ -265,7 +269,7 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   }
 
   return {
-    getBalanceTrace, listActiveAccounts, getBalances, listAccountCandidates, getOpenDebts,
+    getBalanceTrace, listActiveAccounts, listCategories, getBalances, listAccountCandidates, getOpenDebts,
     getRecentTransactions, getLatestTransaction, getTransactionLog, getAgentCatalog,
     listAccountBalances, resolveAccountNumbers, suggestCategory, listRecentCategories, listRecentPeople,
     getImageReceipt, getSnapshotBalance, getSnapshotEvidence,
