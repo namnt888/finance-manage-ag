@@ -64,6 +64,10 @@ export const runtimeConfig = Object.freeze({
   },
   telegramAlertsBotToken: (env) => String(env?.TELEGRAM_ALERTS_BOT_TOKEN || "").trim(),
   telegramTasksBotToken: (env) => String(env?.TELEGRAM_TASKS_BOT_TOKEN || "").trim(),
+  discordPublicKey: (env) => String(env?.DISCORD_PUBLIC_KEY ?? "").trim(),
+  discordBotToken: (env) => String(env?.DISCORD_BOT_TOKEN ?? "").trim(),
+  discordApplicationId: (env) => String(env?.DISCORD_APPLICATION_ID ?? "").trim(),
+  discordGuildId: (env) => String(env?.DISCORD_GUILD_ID ?? "").trim(),
   discordTasksWebhookUrl: (env) => String(env?.DISCORD_TASKS_WEBHOOK_URL || "").trim(),
   telegramWebhookSecret: (env) => String(env?.TELEGRAM_WEBHOOK_SECRET ?? "").trim(),
   telegramWebhookSecrets: (env) => [

@@ -22,6 +22,7 @@ import { createTelegramCallbackRouter } from "./telegram/callback_router.mjs";
 import { createTelegramFastPaths } from "./telegram/fast_paths/router.mjs";
 import { createTelegramRouter } from "./telegram/router.mjs";
 import { createTelegramWebhook } from "./http/routes/telegram_webhook.mjs";
+import { createDiscordInteractions } from "./discord/interactions.mjs";
 import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mjs";
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
@@ -170,9 +171,10 @@ const handleTelegramUpdate = createTelegramRouter({
   TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, syncBatchSheet: syncBatchSheetFromWorker, pruneBatchSheetRows, fetch: fetchApi, config, observer: OBSERVE,
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
+const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, getVnDateParts, observer: OBSERVE });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
 const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
-const { handleSettings, handleNotifyTelegram, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config });
+const { handleSettings, handleNotifyTelegram, handleNotifyLocalTask, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config, fetch: fetchApi });
 const { handleSql, handleBackup } = createDataRoutes({ httpReads, config });
 const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
@@ -230,39 +232,18 @@ export default {
       if (url.pathname === "/api/full-snapshot") return await handleFullSnapshot(request, env, url, cors);
       if (url.pathname === "/api/batch-export" && request.method === "POST") return await handleBatchExport(request, env, url, cors);
 
-      if (url.pathname === "/api/settings" && (request.method === "GET" || request.method === "POST")) {
-        return await handleSettings(request, env, url, cors);
-      }
-      if (url.pathname === "/api/notify-telegram" && request.method === "POST") {
-        return await handleNotifyTelegram(request, env, url, cors);
-      }
-
-      if ((url.pathname === "/api/sql" || url.pathname === "/api/d1-sql") && request.method === "POST") {
-        return await handleSql(request, env, url, cors);
-      }
+      if (url.pathname === "/api/settings" && (request.method === "GET" || request.method === "POST")) return await handleSettings(request, env, url, cors);
+      if (url.pathname === "/api/notify-telegram" && request.method === "POST") return await handleNotifyTelegram(request, env, url, cors);
+      if (url.pathname === "/api/notify/local-task" && request.method === "POST") return await handleNotifyLocalTask(request, env, url, cors);
+      if ((url.pathname === "/api/sql" || url.pathname === "/api/d1-sql") && request.method === "POST") return await handleSql(request, env, url, cors);
       if (url.pathname === "/api/export-backup") return await handleBackup(request, env, url, cors);
-
       if (url.pathname === "/api/snapshot") return await handleSnapshot(request, env, url, cors);
-
-      if (url.pathname === "/api/transactions" && request.method === "GET") {
-        return await handleTransactions(request, env, url, cors);
-      }
-
-      if (url.pathname === "/api/submit-txn" && request.method === "POST") {
-        return await handleLedgerRest(request, env, url, cors);
-      }
-
-      if (url.pathname === "/api/parse-prompt" && request.method === "POST") {
-        return await handlePromptParser(request, env, url, cors);
-      }
-
-      if (url.pathname === "/webhook/samsung" && request.method === "POST") {
-        return await handleSamsungWebhook(request, env, url, cors);
-      }
-
-      if (url.pathname === "/webhook/telegram" && request.method === "POST") {
-        return await handleTelegramWebhook(request, env, ctx);
-      }
+      if (url.pathname === "/api/transactions" && request.method === "GET") return await handleTransactions(request, env, url, cors);
+      if (url.pathname === "/api/submit-txn" && request.method === "POST") return await handleLedgerRest(request, env, url, cors);
+      if (url.pathname === "/api/parse-prompt" && request.method === "POST") return await handlePromptParser(request, env, url, cors);
+      if (url.pathname === "/webhook/samsung" && request.method === "POST") return await handleSamsungWebhook(request, env, url, cors);
+      if (url.pathname === "/webhook/telegram" && request.method === "POST") return await handleTelegramWebhook(request, env, ctx);
+      if (url.pathname === "/discord/interactions") return await handleDiscordInteractions(request, env, ctx);
 
       return new Response(JSON.stringify({ service: "finance-manage-ag-bridge", ui: "/ui", openapi: "/openapi.json" }), {
         headers: { ...cors, "Content-Type": "application/json" },
