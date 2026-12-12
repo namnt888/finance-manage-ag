@@ -127,6 +127,27 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
+  /** Latest cycle cashback cap snapshot per active credit card (reads fresh Turso primary). */
+  function listCardCycleCashback(env) {
+    return queryPrimary(
+      env,
+      `WITH ranked_cb AS (
+         SELECT account_id, account_name, cycle_tag, spent_amount, min_spend_required,
+                est_cashback, max_cashback_cap, remaining_cb_cap,
+                ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
+         FROM public.v_card_cycle_cashback
+         WHERE cycle_tag IS NOT NULL
+       )
+       SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
+              c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap,
+              a.type, a.is_active
+       FROM ranked_cb c
+       LEFT JOIN public.accounts a ON a.id = c.account_id
+       WHERE c.rn = 1 AND COALESCE(a.is_active, 1) = 1
+       ORDER BY c.remaining_cb_cap DESC, c.account_name`,
+    );
+  }
+
   /** Resolve OCR account numbers against fresh Live DB values; values stay inside the Worker. */
   async function resolveAccountNumbers(env, numbers) {
     const wanted = [...new Set((numbers || []).map((number) => String(number ?? "").replace(/\D/g, "")).filter((number) => number.length >= 4))];
@@ -303,7 +324,7 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
   return {
     getBalanceTrace, listActiveAccounts, listCategories, listActivePeople, getBalances, listAccountCandidates, getOpenDebts,
     getRecentTransactions, getLatestTransaction, getTransactionLog, getAgentCatalog,
-    listAccountBalances, resolveAccountNumbers, suggestCategory, listRecentCategories, listRecentPeople,
+    listAccountBalances, listCardCycleCashback, resolveAccountNumbers, suggestCategory, listRecentCategories, listRecentPeople,
     getImageReceipt, getSnapshotBalance, getSnapshotEvidence,
   };
 }

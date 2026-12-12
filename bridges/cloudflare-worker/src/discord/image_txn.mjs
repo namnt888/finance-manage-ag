@@ -13,6 +13,7 @@ import {
   fmtVnd,
 } from "./client.mjs";
 import { foldVietnameseText } from "../core/text.mjs";
+import { computeSmartShareAdvice } from "../finance/smart_share.mjs";
 import {
   parsePromptHints,
   resolveCategoryName,
@@ -149,6 +150,106 @@ export function normalizeItemOccurredAt(rawOccurredAt, getVnDateParts) {
   return raw;
 }
 
+const CARD_CYCLE_CASHBACK_SQL = `WITH ranked_cb AS (
+  SELECT account_id, account_name, cycle_tag, spent_amount, min_spend_required,
+         est_cashback, max_cashback_cap, remaining_cb_cap,
+         ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
+  FROM public.v_card_cycle_cashback
+  WHERE cycle_tag IS NOT NULL
+)
+SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
+       c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap,
+       a.type, a.is_active
+FROM ranked_cb c
+LEFT JOIN public.accounts a ON a.id = c.account_id
+WHERE c.rn = 1 AND COALESCE(a.is_active, 1) = 1
+ORDER BY c.remaining_cb_cap DESC, c.account_name`;
+
+export async function resolveDraftSmartShareAdvice(env, {
+  reads = null,
+  queryPrimary = null,
+  accounts = [],
+  draft = null,
+  items = null,
+} = {}) {
+  const list = Array.isArray(items) && items.length ? items : null;
+  const first = list ? (list[0] || {}) : (draft || {});
+  const accountName = String(first.account_name || "").trim();
+  const personName = String(
+    first.person_name
+    || (list ? list.find((it) => it?.person_name)?.person_name : "")
+    || "",
+  ).trim();
+  const amount = list
+    ? list.reduce((sum, it) => sum + Number(it?.amount || 0), 0)
+    : Number(first.amount || 0);
+  const shareFixed = list
+    ? list.reduce((sum, it) => sum + Number(it?.cashback_share_fixed || 0), 0)
+    : Number(first.cashback_share_fixed || 0);
+  const sharePercent = shareFixed > 0
+    ? 0
+    : Number(
+      first.cashback_share_percent
+      ?? (list ? list.find((it) => Number(it?.cashback_share_percent) > 0)?.cashback_share_percent : 0)
+      ?? 0,
+    );
+
+  if (!accountName || !personName || !(amount > 0) || !(sharePercent > 0 || shareFixed > 0)) {
+    return null;
+  }
+
+  const targetFolded = foldVietnameseText(accountName);
+  const matchedAccount = (Array.isArray(accounts) ? accounts : []).find(
+    (acc) => acc && foldVietnameseText(acc.name || acc.account_name) === targetFolded,
+  );
+  if (matchedAccount && String(matchedAccount.type || "").toLowerCase() !== "credit_card") {
+    return null;
+  }
+
+  let rows = null;
+  if (typeof reads?.listCardCycleCashback === "function") {
+    rows = await reads.listCardCycleCashback(env).catch(() => null);
+  } else if (typeof queryPrimary === "function") {
+    rows = await queryPrimary(env, CARD_CYCLE_CASHBACK_SQL).catch(() => null);
+  }
+  if (!Array.isArray(rows) || !rows.length) return null;
+
+  const cardCashbackRow = rows.find(
+    (row) => row && foldVietnameseText(row.account_name || row.card_name) === targetFolded,
+  );
+  if (!cardCashbackRow) return null;
+
+  return computeSmartShareAdvice({
+    amount,
+    sharePercent,
+    shareFixed,
+    cardCashbackRow,
+    allCardCashbackRows: rows,
+  });
+}
+
+export function applySmartShareToPending(pending, advice) {
+  const smartFixed = Math.max(0, Math.round(Number(advice?.smart_fixed_share ?? 0)));
+  if (pending?.type === "submit_batch") {
+    const baseItems = Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [];
+    const totalAmt = baseItems.reduce((sum, it) => sum + Math.max(0, Number(it?.amount || 0)), 0);
+    let remaining = smartFixed;
+    const items = baseItems.map((item, idx) => {
+      const { idempotency_key: _k, final_price: _fp, ...rest } = item || {};
+      const itemAmt = Math.max(0, Number(rest.amount || 0));
+      const share = idx === baseItems.length - 1
+        ? remaining
+        : (totalAmt > 0 ? Math.min(remaining, Math.round((smartFixed * itemAmt) / totalAmt)) : 0);
+      remaining = Math.max(0, remaining - share);
+      return { ...rest, cashback_share_fixed: share, cashback_share_percent: 0 };
+    });
+    return { approvalType: "submit_batch", items, awaitingAccount: !items.every((it) => String(it.account_name || "").trim()) };
+  }
+  const { idempotency_key: _k, final_price: _fp, ...baseDraft } = pending?.draft || {};
+  const draft = { ...baseDraft, cashback_share_fixed: smartFixed, cashback_share_percent: 0 };
+  return { approvalType: "submit_draft", draft, awaitingAccount: !String(draft.account_name || "").trim() };
+}
+
 export function renderDraftMessage({
   pending,
   draft,
@@ -159,12 +260,19 @@ export function renderDraftMessage({
   accounts = [],
   categories = [],
   people = [],
+  smartShareAdvice = null,
 }) {
   const effectiveDraft = pending?.draft || draft || {};
   const tx = pending?.reviewed?.transaction || effectiveDraft;
   const awaitingAccountChoice = Boolean(pending?.awaitingAccountChoice);
   const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
   const resolvedPrompt = userPrompt || pending?.userPrompt || "";
+  const resolvedAdvice = smartShareAdvice || pending?.smartShareAdvice || null;
+  const includeSmartShare = Boolean(
+    resolvedAdvice
+    && (resolvedAdvice.cap_hit || resolvedAdvice.severity === "loss")
+    && !pending?.smartShareApplied,
+  );
   const displayDraft = awaitingAccountChoice && !effectiveDraft.account_name
     ? { ...effectiveDraft, account_name: "(chưa khớp Live DB)" }
     : effectiveDraft;
@@ -180,6 +288,7 @@ export function renderDraftMessage({
         userPrompt: resolvedPrompt,
         people,
         accounts,
+        smartShareAdvice: resolvedAdvice,
       }),
     ],
     components: pending?.id
@@ -191,6 +300,7 @@ export function renderDraftMessage({
         selectedCategoryName: tx.category_name || effectiveDraft.category_name || "",
         type: tx.type || effectiveDraft.type || "expense",
         confirmDisabled: awaitingAccountChoice,
+        includeSmartShare,
       })
       : [],
   };
@@ -206,12 +316,19 @@ export function renderBatchDraftMessage({
   accounts = [],
   categories = [],
   people = [],
+  smartShareAdvice = null,
 }) {
   const effectiveItems = pending?.args?.transactions || items || [];
   const first = effectiveItems[0] || {};
   const awaitingAccountChoice = Boolean(pending?.awaitingAccountChoice);
   const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
   const resolvedPrompt = userPrompt || pending?.userPrompt || "";
+  const resolvedAdvice = smartShareAdvice || pending?.smartShareAdvice || null;
+  const includeSmartShare = Boolean(
+    resolvedAdvice
+    && (resolvedAdvice.cap_hit || resolvedAdvice.severity === "loss")
+    && !pending?.smartShareApplied,
+  );
   const displayItems = awaitingAccountChoice
     ? effectiveItems.map((item) => ({ ...item, account_name: item.account_name || "(chưa khớp Live DB)" }))
     : effectiveItems;
@@ -226,6 +343,7 @@ export function renderBatchDraftMessage({
         userPrompt: resolvedPrompt,
         people,
         accounts,
+        smartShareAdvice: resolvedAdvice,
       }),
     ],
     components: pending?.id
@@ -240,6 +358,7 @@ export function renderBatchDraftMessage({
         cancelLabel: "Hủy",
         cancelEmoji: "❌",
         confirmDisabled: awaitingAccountChoice,
+        includeSmartShare,
       })
       : [],
   };

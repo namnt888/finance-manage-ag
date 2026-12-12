@@ -23,10 +23,12 @@ import {
   parsePersonCbInput,
 } from "./modal.mjs";
 import {
+  applySmartShareToPending,
   collectTxnPromptText,
   createDiscordImageTxnProcessor,
   renderBatchDraftMessage,
   renderDraftMessage,
+  resolveDraftSmartShareAdvice,
   resolveRecentTxnContext,
 } from "./image_txn.mjs";
 import { handleDiscordAsk } from "./ask.mjs";
@@ -193,71 +195,65 @@ export function createDiscordInteractions({
     }
   }
 
-  async function reissueDraftMessage(env, sessionKey, pending, approvalType, { items, draft, awaitingAccount, accounts, categories, people, warning = null }) {
+  async function reissueDraftMessage(env, sessionKey, pending, approvalType, { items, draft, awaitingAccount, accounts, categories, people, warning = null, smartShareApplied = false }) {
     const isBatch = approvalType === "submit_batch";
+    const smartShareAdvice = await resolveDraftSmartShareAdvice(env, { reads, queryPrimary, accounts, ...(isBatch ? { items } : { draft }) });
     const meta = {
       ...(awaitingAccount ? { awaitingAccountChoice: true } : {}),
       ...(pending.vision ? { vision: pending.vision } : {}),
       ...(pending.imageUrl ? { imageUrl: pending.imageUrl } : {}),
       ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
+      ...(smartShareAdvice ? { smartShareAdvice } : {}),
+      ...(smartShareApplied ? { smartShareApplied: true } : {}),
     };
     const nextPending = await approvals.issue(env, sessionKey, isBatch
       ? { type: "submit_batch", args: { transactions: items }, ...meta }
       : { type: "submit_draft", draft, ...meta });
     await approvals.replace(env, sessionKey, pending, nextPending);
     const renderOpts = {
-      pending: nextPending,
-      vision: nextPending.vision || pending.vision || null,
-      warning,
-      imageUrl: nextPending.imageUrl || pending.imageUrl || "",
-      userPrompt: nextPending.userPrompt || pending.userPrompt || "",
-      accounts,
-      categories,
-      people,
+      pending: nextPending, vision: nextPending.vision || pending.vision || null, warning,
+      imageUrl: nextPending.imageUrl || pending.imageUrl || "", userPrompt: nextPending.userPrompt || pending.userPrompt || "",
+      accounts, categories, people, smartShareAdvice,
     };
-    return isBatch
-      ? renderBatchDraftMessage({ ...renderOpts, items })
-      : renderDraftMessage({ ...renderOpts, draft });
+    return isBatch ? renderBatchDraftMessage({ ...renderOpts, items }) : renderDraftMessage({ ...renderOpts, draft });
   }
 
   async function issueDraftPayload(env, interaction, draft, opts = {}) {
     const { vision = null, warning = null, imageUrl = "", userPrompt = "", awaitingAccountChoice = false, accounts = null, categories = null, people = null } = opts;
     const sessionKey = resolveSessionKey(interaction);
-    const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
-      approvals.issue(env, sessionKey, {
-        type: "submit_draft",
-        draft,
-        ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
-        ...(vision ? { vision } : {}),
-        ...(imageUrl ? { imageUrl } : {}),
-        ...(userPrompt ? { userPrompt } : {}),
-      }),
+    const [activeAccounts, categoryList, peopleList] = await Promise.all([
       accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
       categories !== null ? Promise.resolve(categories) : loadCategories(env),
       people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
+    const smartShareAdvice = await resolveDraftSmartShareAdvice(env, { reads, queryPrimary, accounts: activeAccounts, draft });
+    const pending = await approvals.issue(env, sessionKey, {
+      type: "submit_draft", draft,
+      ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
+      ...(vision ? { vision } : {}), ...(imageUrl ? { imageUrl } : {}),
+      ...(userPrompt ? { userPrompt } : {}), ...(smartShareAdvice ? { smartShareAdvice } : {}),
+    });
     await persistPending(env, sessionKey, pending);
-    return renderDraftMessage({ pending, draft, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
+    return renderDraftMessage({ pending, draft, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList, smartShareAdvice });
   }
 
   async function issueBatchDraftPayload(env, interaction, items, opts = {}) {
     const { vision = null, warning = null, imageUrl = "", userPrompt = "", awaitingAccountChoice = false, accounts = null, categories = null, people = null } = opts;
     const sessionKey = resolveSessionKey(interaction);
-    const [pending, activeAccounts, categoryList, peopleList] = await Promise.all([
-      approvals.issue(env, sessionKey, {
-        type: "submit_batch",
-        args: { transactions: items },
-        ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
-        ...(vision ? { vision } : {}),
-        ...(imageUrl ? { imageUrl } : {}),
-        ...(userPrompt ? { userPrompt } : {}),
-      }),
+    const [activeAccounts, categoryList, peopleList] = await Promise.all([
       accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
       categories !== null ? Promise.resolve(categories) : loadCategories(env),
       people !== null ? Promise.resolve(people) : loadActivePeople(env),
     ]);
+    const smartShareAdvice = await resolveDraftSmartShareAdvice(env, { reads, queryPrimary, accounts: activeAccounts, items });
+    const pending = await approvals.issue(env, sessionKey, {
+      type: "submit_batch", args: { transactions: items },
+      ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
+      ...(vision ? { vision } : {}), ...(imageUrl ? { imageUrl } : {}),
+      ...(userPrompt ? { userPrompt } : {}), ...(smartShareAdvice ? { smartShareAdvice } : {}),
+    });
     await persistPending(env, sessionKey, pending);
-    return renderBatchDraftMessage({ pending, items, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
+    return renderBatchDraftMessage({ pending, items, vision, warning, imageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList, smartShareAdvice });
   }
 
   const processImageAttachmentTxn = createDiscordImageTxnProcessor({
@@ -488,6 +484,24 @@ export function createDiscordInteractions({
           ],
           components: [],
         };
+      });
+    }
+
+    const smartShareMatch = customId.match(/^discord_smart_share:([A-Za-z0-9-]+)$/);
+    if (smartShareMatch) {
+      const approvalId = smartShareMatch[1];
+      return await deferOrUpdateMessage(env, interaction, ctx, "discord_smart_share", async () => {
+        const sessionKey = resolveSessionKey(interaction);
+        let pending;
+        try { pending = await approvals.inspect(env, sessionKey, approvalId, "submit_draft"); }
+        catch { pending = await approvals.inspect(env, sessionKey, approvalId, "submit_batch"); }
+        const [accounts, categories, people] = await Promise.all([loadActiveAccounts(env), loadCategories(env), loadActivePeople(env)]);
+        const advice = pending?.smartShareAdvice || await resolveDraftSmartShareAdvice(env, {
+          reads, queryPrimary, accounts,
+          ...(pending.type === "submit_batch" ? { items: pending?.args?.transactions || [] } : { draft: pending?.draft || {} }),
+        });
+        const patched = applySmartShareToPending(pending, advice);
+        return reissueDraftMessage(env, sessionKey, pending, patched.approvalType, { ...patched, accounts, categories, people, smartShareApplied: true });
       });
     }
 

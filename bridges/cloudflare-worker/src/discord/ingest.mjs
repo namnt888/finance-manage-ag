@@ -11,6 +11,7 @@ import {
   createDiscordImageTxnProcessor,
   renderBatchDraftMessage,
   renderDraftMessage,
+  resolveDraftSmartShareAdvice,
 } from "./image_txn.mjs";
 
 const INLINE_IMAGE_SENTINEL = "https://inline.finance-os.local/image";
@@ -67,6 +68,7 @@ export function createDiscordIngestHandler({
   parseImageDraft = null,
   discordClient,
   sessions = null,
+  queryPrimary = null,
   getVnDateParts = null,
   observer = null,
   fetch: fetchApi = globalThis.fetch,
@@ -152,8 +154,9 @@ export function createDiscordIngestHandler({
         categories !== null ? Promise.resolve(categories) : loaders.loadCategories(reqEnv),
         people !== null ? Promise.resolve(people) : loaders.loadActivePeople(reqEnv),
       ]);
+      const smartShareAdvice = await resolveDraftSmartShareAdvice(reqEnv, { reads, queryPrimary, accounts: activeAccounts, draft });
       const pending = dryRun
-        ? { id: "dry-run", draft, awaitingAccountChoice, vision, imageUrl: safeImageUrl, userPrompt }
+        ? { id: "dry-run", draft, awaitingAccountChoice, vision, imageUrl: safeImageUrl, userPrompt, smartShareAdvice }
         : await approvals.issue(reqEnv, sessionKey, {
           type: "submit_draft",
           draft,
@@ -161,9 +164,10 @@ export function createDiscordIngestHandler({
           ...(vision ? { vision } : {}),
           ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
           ...(userPrompt ? { userPrompt } : {}),
+          ...(smartShareAdvice ? { smartShareAdvice } : {}),
         });
       if (!dryRun) await persistPending(reqEnv, sessionKey, pending);
-      return renderDraftMessage({ pending, draft, vision, warning, imageUrl: safeImageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
+      return renderDraftMessage({ pending, draft, vision, warning, imageUrl: safeImageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList, smartShareAdvice });
     }
 
     async function issueBatchDraftPayload(reqEnv, _interaction, items, opts = {}) {
@@ -174,8 +178,9 @@ export function createDiscordIngestHandler({
         categories !== null ? Promise.resolve(categories) : loaders.loadCategories(reqEnv),
         people !== null ? Promise.resolve(people) : loaders.loadActivePeople(reqEnv),
       ]);
+      const smartShareAdvice = await resolveDraftSmartShareAdvice(reqEnv, { reads, queryPrimary, accounts: activeAccounts, items });
       const pending = dryRun
-        ? { id: "dry-run", args: { transactions: items }, awaitingAccountChoice, vision, imageUrl: safeImageUrl, userPrompt }
+        ? { id: "dry-run", args: { transactions: items }, awaitingAccountChoice, vision, imageUrl: safeImageUrl, userPrompt, smartShareAdvice }
         : await approvals.issue(reqEnv, sessionKey, {
           type: "submit_batch",
           args: { transactions: items },
@@ -183,9 +188,10 @@ export function createDiscordIngestHandler({
           ...(vision ? { vision } : {}),
           ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
           ...(userPrompt ? { userPrompt } : {}),
+          ...(smartShareAdvice ? { smartShareAdvice } : {}),
         });
       if (!dryRun) await persistPending(reqEnv, sessionKey, pending);
-      return renderBatchDraftMessage({ pending, items, vision, warning, imageUrl: safeImageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList });
+      return renderBatchDraftMessage({ pending, items, vision, warning, imageUrl: safeImageUrl, userPrompt, accounts: activeAccounts, categories: categoryList, people: peopleList, smartShareAdvice });
     }
 
     const processImageTxn = createDiscordImageTxnProcessor({

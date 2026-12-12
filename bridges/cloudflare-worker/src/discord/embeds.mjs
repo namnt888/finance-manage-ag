@@ -5,6 +5,7 @@
  * Invariants: Never computes live balances mentally; never logs tokens or secrets.
  */
 import { foldVietnameseText } from "../core/text.mjs";
+import { formatSmartShareAdviceField } from "../finance/smart_share.mjs";
 
 export const DISCORD_COLORS = Object.freeze({
   info: 0x3b82f6,
@@ -282,11 +283,15 @@ function formatPersonDisplay(personName, personInfo) {
   return label || name || "-";
 }
 
-function computeFinalPrice(amount, cbPercent, explicitFinalPrice = null) {
+function computeFinalPrice(amount, cbPercent, explicitFinalPrice = null, cbFixed = 0) {
   if (explicitFinalPrice != null && Number.isFinite(Number(explicitFinalPrice))) {
     return Math.round(Number(explicitFinalPrice));
   }
   const base = Number(amount || 0);
+  const fixed = Number(cbFixed || 0);
+  if (Number.isFinite(base) && Number.isFinite(fixed) && fixed > 0) {
+    return Math.max(0, Math.round(base - fixed));
+  }
   const pct = Number(cbPercent || 0);
   if (Number.isFinite(base) && Number.isFinite(pct) && pct > 0) {
     return Math.round(base * (1 - pct / 100));
@@ -294,12 +299,14 @@ function computeFinalPrice(amount, cbPercent, explicitFinalPrice = null) {
   return Math.round(Number.isFinite(base) ? base : 0);
 }
 
-function buildDraftPersonFieldValue({ personName, cbPercent, finalPrice, isSyncSheet = true, people = [] }) {
+function buildDraftPersonFieldValue({ personName, cbPercent, cbFixed = 0, finalPrice, isSyncSheet = true, people = [] }) {
   const info = findPersonInfo(personName, people);
   const display = formatPersonDisplay(personName, info);
   const sheetUrl = extractValidSheetUrl(info?.sheet_url);
   const parts = [`**${display}**`];
-  if (Number.isFinite(cbPercent) && cbPercent > 0) {
+  if (Number.isFinite(cbFixed) && cbFixed > 0) {
+    parts.push(`Back cố định **${fmtVnd(cbFixed)}**`);
+  } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
     parts.push(`Back **${cbPercent}%**`);
   }
   if (Number.isFinite(finalPrice) && finalPrice > 0) {
@@ -339,13 +346,15 @@ export function buildTxnDraftEmbed({
   userPrompt = "",
   people = [],
   accounts = [],
+  smartShareAdvice = null,
 } = {}) {
   const tx = preview?.transaction || draft;
   const amount = Number(tx.amount ?? draft.amount ?? 0);
   const cbPercent = Number(tx.cashback_share_percent ?? draft.cashback_share_percent ?? 0);
+  const cbFixed = Number(tx.cashback_share_fixed ?? draft.cashback_share_fixed ?? 0);
   const personName = String(tx.person_name || draft.person_name || "").trim();
   const accountName = String(tx.account_name || draft.account_name || "").trim();
-  const finalPrice = computeFinalPrice(amount, cbPercent, tx.final_price ?? draft.final_price);
+  const finalPrice = computeFinalPrice(amount, cbPercent, tx.final_price ?? draft.final_price, cbFixed);
   const fields = [
     { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
     { name: "Loại", value: `\`${tx.type || draft.type || "expense"}\``, inline: true },
@@ -363,16 +372,22 @@ export function buildTxnDraftEmbed({
       value: buildDraftPersonFieldValue({
         personName,
         cbPercent,
+        cbFixed,
         finalPrice,
         isSyncSheet: (tx.is_sync_sheet ?? draft.is_sync_sheet) !== false,
         people,
       }),
       inline: false,
     });
+  } else if (Number.isFinite(cbFixed) && cbFixed > 0) {
+    fields.push({ name: "CB Share", value: `**${fmtVnd(cbFixed)}** • Final: **${fmtVnd(finalPrice)}**`, inline: true });
   } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
     fields.push({ name: "CB Share", value: `**${cbPercent}%** • Final: **${fmtVnd(finalPrice)}**`, inline: true });
   }
   fields.push({ name: "Ghi chú", value: String(tx.notes || draft.notes || "-"), inline: false });
+  if (smartShareAdvice) {
+    fields.push(formatSmartShareAdviceField(smartShareAdvice));
+  }
   if (warning) {
     fields.push({ name: "⚠️ Cảnh báo", value: String(warning), inline: false });
   }
@@ -389,7 +404,7 @@ export function buildTxnDraftEmbed({
   return buildEmbed({
     title: "🧾 Xem trước giao dịch (chưa ghi sổ)",
     description: `${promptLine}${statusLine}`,
-    color: DISCORD_COLORS.warning,
+    color: smartShareAdvice?.severity === "loss" ? DISCORD_COLORS.danger : DISCORD_COLORS.warning,
     author,
     fields,
     thumbnail,
@@ -408,6 +423,7 @@ export function buildBatchDraftEmbed({
   userPrompt = "",
   people = [],
   accounts = [],
+  smartShareAdvice = null,
 } = {}) {
   const list = Array.isArray(items) ? items : [];
   const totalAmount = list.reduce((sum, item) => sum + Number(item?.amount || 0), 0);
@@ -415,13 +431,16 @@ export function buildBatchDraftEmbed({
   const accountName = first.account_name || "(chưa xác định)";
   const categoryName = first.category_name || "";
   const personName = String(first.person_name || list.find((it) => it?.person_name)?.person_name || "").trim();
-  const cbPercent = Number(
-    first.cashback_share_percent
-    ?? list.find((it) => Number(it?.cashback_share_percent) > 0)?.cashback_share_percent
-    ?? 0,
-  );
+  const cbFixed = list.reduce((sum, item) => sum + Number(item?.cashback_share_fixed || 0), 0);
+  const cbPercent = cbFixed > 0
+    ? 0
+    : Number(
+      first.cashback_share_percent
+      ?? list.find((it) => Number(it?.cashback_share_percent) > 0)?.cashback_share_percent
+      ?? 0,
+    );
   const totalFinalPrice = list.reduce(
-    (sum, item) => sum + computeFinalPrice(item?.amount, item?.cashback_share_percent ?? cbPercent, item?.final_price),
+    (sum, item) => sum + computeFinalPrice(item?.amount, item?.cashback_share_percent ?? cbPercent, item?.final_price, item?.cashback_share_fixed),
     0,
   );
 
@@ -429,8 +448,11 @@ export function buildBatchDraftEmbed({
     const timeStr = extractShortTime(item.occurred_at);
     const timePart = timeStr ? `\`${timeStr}\` ` : "";
     const notePart = truncateText(String(item.notes || item.shop_source || "Giao dịch").trim(), 48);
+    const itemFixed = Number(item.cashback_share_fixed ?? 0);
     const itemCb = Number(item.cashback_share_percent ?? 0);
-    const cbPart = Number.isFinite(itemCb) && itemCb > 0 ? ` • back ${itemCb}%` : "";
+    const cbPart = Number.isFinite(itemFixed) && itemFixed > 0
+      ? ` • back ${fmtVnd(itemFixed)}`
+      : (Number.isFinite(itemCb) && itemCb > 0 ? ` • back ${itemCb}%` : "");
     return `${idx + 1}. ${timePart}**${notePart}** — **${fmtVnd(item.amount)}**${cbPart}`;
   });
 
@@ -447,12 +469,15 @@ export function buildBatchDraftEmbed({
       value: buildDraftPersonFieldValue({
         personName,
         cbPercent,
+        cbFixed,
         finalPrice: totalFinalPrice,
         isSyncSheet: first.is_sync_sheet !== false,
         people,
       }),
       inline: false,
     });
+  } else if (Number.isFinite(cbFixed) && cbFixed > 0) {
+    fields.push({ name: "CB Share", value: `**${fmtVnd(cbFixed)}** • Final: **${fmtVnd(totalFinalPrice)}**`, inline: true });
   } else if (Number.isFinite(cbPercent) && cbPercent > 0) {
     fields.push({ name: "CB Share", value: `**${cbPercent}%** • Final: **${fmtVnd(totalFinalPrice)}**`, inline: true });
   }
@@ -461,6 +486,9 @@ export function buildBatchDraftEmbed({
     value: truncateText(lines.join("\n") || "-", 1024),
     inline: false,
   });
+  if (smartShareAdvice) {
+    fields.push(formatSmartShareAdviceField(smartShareAdvice));
+  }
   if (warning) {
     fields.push({ name: "⚠️ Cảnh báo", value: String(warning), inline: false });
   }
@@ -477,7 +505,7 @@ export function buildBatchDraftEmbed({
   return buildEmbed({
     title: `🧾 Xem trước ${list.length} giao dịch (chưa ghi sổ)`,
     description: `${promptLine}${statusLine}`,
-    color: DISCORD_COLORS.warning,
+    color: smartShareAdvice?.severity === "loss" ? DISCORD_COLORS.danger : DISCORD_COLORS.warning,
     author,
     fields,
     thumbnail,

@@ -5,6 +5,8 @@ import {
   formatSmartShareAdviceField,
   smartShareAdvisor,
 } from "../src/finance/smart_share.mjs";
+import { createDiscordInteractions, DISCORD_INTERACTION_TYPE, DISCORD_RESPONSE_TYPE } from "../src/discord/interactions.mjs";
+import { createDiscordIngestHandler } from "../src/discord/ingest.mjs";
 
 describe("Milestone 3E: Smart Cashback Share Advisor", () => {
   it("exposes both named functions and single smartShareAdvisor facade", () => {
@@ -154,5 +156,118 @@ describe("Milestone 3E: Smart Cashback Share Advisor", () => {
     const field = formatSmartShareAdviceField(advice);
     assert.match(field.value, /Chạm trần CB/);
     assert.match(field.value, /\+200\.000 ₫/);
+  });
+
+  it("attaches Smart Cashback Advisor field & Dùng Smart Share button on cap-hit Discord Draft and applies via type 6 DEFERRED_UPDATE_MESSAGE", async () => {
+    const issued = [];
+    const edits = [];
+    let currentPending = null;
+    const accounts = [
+      { id: "acc-vib-max", name: "Vib Max", type: "credit_card", is_active: 1 },
+      { id: "acc-vcb", name: "VCB Visa Signature", type: "credit_card", is_active: 1 },
+    ];
+    const people = [{ name: "Lam", label: "Lâm", sheet_url: "https://docs.google.com/spreadsheets/d/lam" }];
+    const cashbackRows = [
+      { account_id: "acc-vib-max", account_name: "Vib Max", remaining_cb_cap: 600_000, max_cashback_cap: 1_000_000, est_cashback: 400_000, spent_amount: 4_000_000, type: "credit_card", is_active: 1 },
+      { account_id: "acc-vcb", account_name: "VCB Visa Signature", remaining_cb_cap: 2_000_000, max_cashback_cap: 2_000_000, est_cashback: 0, spent_amount: 0, type: "credit_card", is_active: 1 },
+    ];
+
+    const reads = {
+      listActiveAccounts: async () => accounts,
+      listCategories: async () => [{ name: "Online Shopping", type: "expense" }],
+      listActivePeople: async () => people,
+      listCardCycleCashback: async () => cashbackRows,
+    };
+    const approvals = {
+      issue: async (_env, _key, payload) => {
+        const rec = { id: `appr-${issued.length + 1}`, ...payload };
+        issued.push(rec);
+        currentPending = rec;
+        return rec;
+      },
+      inspect: async (_env, _key, id, type) => {
+        if (!currentPending || currentPending.id !== id || currentPending.type !== type) {
+          throw new Error("stale");
+        }
+        return currentPending;
+      },
+      replace: async (_env, _key, _orig, next) => {
+        currentPending = next;
+      },
+    };
+    const discordClient = {
+      editInteractionResponse: async (_env, _appId, _token, payload) => {
+        edits.push(payload);
+        return { ok: true };
+      },
+      sendChannelMessage: async () => ({ id: "msg-smart-1" }),
+    };
+
+    const ingest = createDiscordIngestHandler({
+      config: { bridgeToken: () => "tok", discordChannelTxnId: () => "chan-1", sensitiveValues: () => [] },
+      reads,
+      approvals,
+      discordClient,
+    });
+    const ingestRes = await ingest.ingestMessage({}, {
+      channel_id: "chan-1",
+      author_id: "u1",
+      content: "thẻ Max cho Lâm, back 8%",
+      parsed: {
+        kind: "transaction",
+        amount: 12_993_750,
+        type: "expense",
+        account_name: "Vib Max",
+        person_name: "Lam",
+        cashback_share_percent: 8,
+        notes: "Shopee 12.993.750",
+      },
+    });
+    assert.equal(ingestRes.status, 200);
+    const embed = ingestRes.body.payload.embeds[0];
+    const advisorField = embed.fields.find((f) => f.name === "💡 Smart Cashback Advisor");
+    assert.ok(advisorField, "Draft embed should include 💡 Smart Cashback Advisor field");
+    assert.match(advisorField.value, /Cảnh báo lỗ CB/);
+    assert.match(advisorField.value, /480\.000 ₫/);
+
+    const buttons = ingestRes.body.payload.components[0].components;
+    const smartBtn = buttons.find((b) => b.custom_id === "discord_smart_share:appr-1");
+    assert.ok(smartBtn, "Draft should include 💡 Dùng Smart Share button");
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => "pub", sensitiveValues: () => [] },
+      reads,
+      approvals,
+      discordClient,
+      verifyRequest: async (req) => ({ valid: true, rawBody: await req.text() }),
+    });
+
+    const waitTasks = [];
+    const ctx = { waitUntil: (p) => waitTasks.push(p) };
+    const clickReq = new Request("https://example.com/discord/interactions", {
+      method: "POST",
+      body: JSON.stringify({
+        type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+        application_id: "app-1",
+        token: "tok-1",
+        channel_id: "chan-1",
+        member: { user: { id: "u1" } },
+        data: { custom_id: "discord_smart_share:appr-1" },
+      }),
+    });
+    const clickRes = await handler(clickReq, {}, ctx);
+    assert.equal(clickRes.status, 200);
+    const ackBody = await clickRes.json();
+    assert.equal(ackBody.type, DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE);
+    await Promise.all(waitTasks);
+
+    assert.equal(edits.length, 1);
+    assert.equal(currentPending.draft.cashback_share_fixed, 480_000);
+    assert.equal(currentPending.draft.cashback_share_percent, 0);
+    const updatedEmbed = edits[0].embeds[0];
+    const personField = updatedEmbed.fields.find((f) => f.name === "👤 Người mượn");
+    assert.match(personField.value, /480\.000 ₫/);
+    const updatedButtons = edits[0].components[0].components;
+    assert.equal(updatedButtons.some((b) => b.custom_id.startsWith("discord_smart_share:")), false);
   });
 });

@@ -202,6 +202,9 @@ export function buildApprovalButtons(approvalId, {
   includeEdit = false,
   editLabel = "Sửa nhanh",
   editEmoji = "✏️",
+  includeSmartShare = false,
+  smartShareLabel = "Dùng Smart Share",
+  smartShareEmoji = "💡",
 } = {}) {
   const buttons = [
     buildButton({
@@ -224,6 +227,14 @@ export function buildApprovalButtons(approvalId, {
       label: editLabel,
       style: DISCORD_BUTTON_STYLES.secondary,
       emoji: editEmoji,
+    }));
+  }
+  if (includeSmartShare) {
+    buttons.push(buildButton({
+      customId: `discord_smart_share:${approvalId}`,
+      label: smartShareLabel,
+      style: DISCORD_BUTTON_STYLES.primary,
+      emoji: smartShareEmoji,
     }));
   }
   return [buildActionRow(buttons)];
@@ -460,6 +471,8 @@ export function buildDraftComponents(approvalId, {
   confirmEmoji,
   cancelEmoji,
   includeEdit = true,
+  includeSmartShare = false,
+  smartShareLabel,
 } = {}) {
   const rows = [
     ...buildApprovalButtons(approvalId, {
@@ -470,6 +483,8 @@ export function buildDraftComponents(approvalId, {
       ...(confirmEmoji ? { confirmEmoji } : {}),
       ...(cancelEmoji ? { cancelEmoji } : {}),
       includeEdit,
+      includeSmartShare,
+      ...(smartShareLabel ? { smartShareLabel } : {}),
     }),
   ];
   const accountSelect = buildDraftAccountSelect(approvalId, accounts, selectedAccountName, { prefix });
