@@ -28,6 +28,20 @@ export function truncateText(text, maxLen = 4000) {
   return `${str.slice(0, Math.max(0, maxLen - 1))}…`;
 }
 
+export function formatShopWithIcon(shopName) {
+  const raw = String(shopName || "").trim();
+  if (!raw) return "";
+  const folded = foldVietnameseText(raw);
+  if (folded === "shopee" || folded.startsWith("shopee ")) return `🧡 ${raw}`;
+  if (folded === "tiktok" || folded.startsWith("tiktok ")) return `🎵 ${raw}`;
+  if (folded === "lazada" || folded.startsWith("lazada ")) return `💙 ${raw}`;
+  if (folded === "tiki" || folded.startsWith("tiki ")) return `🛒 ${raw}`;
+  if (folded === "grab" || folded.startsWith("grab ")) return `💚 ${raw}`;
+  if (folded === "be" || folded.startsWith("be ")) return `💛 ${raw}`;
+  if (folded === "xanh sm" || folded.startsWith("xanh sm ")) return `🩵 ${raw}`;
+  return `🛍️ ${raw}`;
+}
+
 export function buildProgressBar(current, max, { width = 6 } = {}) {
   const total = Number(max);
   if (!Number.isFinite(total) || total <= 0) return "";
@@ -347,6 +361,7 @@ export function buildTxnDraftEmbed({
   people = [],
   accounts = [],
   smartShareAdvice = null,
+  volunteerConfirmed = false,
 } = {}) {
   const tx = preview?.transaction || draft;
   const amount = Number(tx.amount ?? draft.amount ?? 0);
@@ -354,6 +369,7 @@ export function buildTxnDraftEmbed({
   const cbFixed = Number(tx.cashback_share_fixed ?? draft.cashback_share_fixed ?? 0);
   const personName = String(tx.person_name || draft.person_name || "").trim();
   const accountName = String(tx.account_name || draft.account_name || "").trim();
+  const shopSource = String(tx.shop_source || draft.shop_source || "").trim();
   const finalPrice = computeFinalPrice(amount, cbPercent, tx.final_price ?? draft.final_price, cbFixed);
   const fields = [
     { name: "Số tiền", value: `**${fmtVnd(amount)}**`, inline: true },
@@ -365,6 +381,9 @@ export function buildTxnDraftEmbed({
   }
   if (tx.category_name || draft.category_name) {
     fields.push({ name: "Danh mục", value: `\`${tx.category_name || draft.category_name}\``, inline: true });
+  }
+  if (shopSource) {
+    fields.push({ name: "🛍️ Cửa hàng", value: formatShopWithIcon(shopSource), inline: true });
   }
   if (personName) {
     fields.push({
@@ -386,7 +405,7 @@ export function buildTxnDraftEmbed({
   }
   fields.push({ name: "Ghi chú", value: String(tx.notes || draft.notes || "-"), inline: false });
   if (smartShareAdvice) {
-    fields.push(formatSmartShareAdviceField(smartShareAdvice));
+    fields.push(formatSmartShareAdviceField(smartShareAdvice, { volunteerConfirmed }));
   }
   if (warning) {
     fields.push({ name: "⚠️ Cảnh báo", value: String(warning), inline: false });
@@ -424,12 +443,14 @@ export function buildBatchDraftEmbed({
   people = [],
   accounts = [],
   smartShareAdvice = null,
+  volunteerConfirmed = false,
 } = {}) {
   const list = Array.isArray(items) ? items : [];
   const totalAmount = list.reduce((sum, item) => sum + Number(item?.amount || 0), 0);
   const first = list[0] || {};
   const accountName = first.account_name || "(chưa xác định)";
   const categoryName = first.category_name || "";
+  const shopSource = String(first.shop_source || list.find((it) => it?.shop_source)?.shop_source || "").trim();
   const personName = String(first.person_name || list.find((it) => it?.person_name)?.person_name || "").trim();
   const cbFixed = list.reduce((sum, item) => sum + Number(item?.cashback_share_fixed || 0), 0);
   const cbPercent = cbFixed > 0
@@ -463,6 +484,9 @@ export function buildBatchDraftEmbed({
   if (categoryName) {
     fields.push({ name: "Danh mục", value: `\`${categoryName}\``, inline: true });
   }
+  if (shopSource) {
+    fields.push({ name: "🛍️ Cửa hàng", value: formatShopWithIcon(shopSource), inline: true });
+  }
   if (personName) {
     fields.push({
       name: "👤 Người mượn",
@@ -487,7 +511,7 @@ export function buildBatchDraftEmbed({
     inline: false,
   });
   if (smartShareAdvice) {
-    fields.push(formatSmartShareAdviceField(smartShareAdvice));
+    fields.push(formatSmartShareAdviceField(smartShareAdvice, { volunteerConfirmed }));
   }
   if (warning) {
     fields.push({ name: "⚠️ Cảnh báo", value: String(warning), inline: false });
@@ -529,6 +553,10 @@ export function buildTxnReceiptEmbed(result = {}, { people = [], accounts = [], 
   ];
   if (result.category_name) {
     fields.push({ name: "Danh mục", value: `\`${result.category_name}\``, inline: true });
+  }
+  const shopSource = String(result.shop_source || draft?.shop_source || "").trim();
+  if (shopSource) {
+    fields.push({ name: "🛍️ Cửa hàng", value: formatShopWithIcon(shopSource), inline: true });
   }
   if (result.persisted_cycle_tag) {
     fields.push({ name: "Kỳ", value: `\`${result.persisted_cycle_tag}\``, inline: true });
@@ -617,8 +645,18 @@ export function buildBatchReceiptEmbed(result = {}, { people = [], accounts = []
 
   const fields = [
     { name: "Tổng đã lưu", value: `**${insertedCount}/${totalCount} đơn** • **${fmtVnd(totalAmount)}**`, inline: false },
-    { name: "Chi tiết UUID", value: truncateText(lines.join("\n") || "-", 1024), inline: false },
   ];
+  const shopSource = String(
+    firstTx.shop_source
+    || results.find((r) => r?.transaction?.shop_source)?.transaction?.shop_source
+    || firstDraft.shop_source
+    || draftItems.find((it) => it?.shop_source)?.shop_source
+    || "",
+  ).trim();
+  if (shopSource) {
+    fields.push({ name: "🛍️ Cửa hàng", value: formatShopWithIcon(shopSource), inline: true });
+  }
+  fields.push({ name: "Chi tiết UUID", value: truncateText(lines.join("\n") || "-", 1024), inline: false });
 
   if (personName) {
     const info = findPersonInfo(personName, people);

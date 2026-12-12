@@ -153,7 +153,7 @@ function computeSmartShareAdvice({
   };
 }
 
-function formatSmartShareAdviceField(advice) {
+function formatSmartShareAdviceField(advice, { volunteerConfirmed = false } = {}) {
   const a = advice && typeof advice === "object" ? advice : computeSmartShareAdvice();
   const statusBadge = a.severity === "loss"
     ? "🚨 **Cảnh báo lỗ CB**"
@@ -167,6 +167,15 @@ function formatSmartShareAdviceField(advice) {
     `Lãi/Lỗ ròng: **${fmtSignedVnd(a.net_profit)}** | Hòa vốn: **${fmtVnd(a.breakeven_fixed_share)}**`,
     `Đề xuất \`cashback_share_fixed\`: **${fmtVnd(a.smart_fixed_share)}** (~**${a.smart_effective_pct}%**)${a.bank_cb_earned > 0 ? ` • Giữ lãi **${fmtVnd(a.bank_cb_earned - a.smart_fixed_share)}**` : ""}`,
   ];
+
+  if (a.severity === "loss") {
+    const lossAbs = fmtVnd(Math.abs(a.net_profit));
+    if (volunteerConfirmed === true) {
+      lines.push(`🤝 **Đã đánh dấu Volunteer Share** (chủ động chịu lỗ **-${lossAbs}**).`);
+    } else {
+      lines.push(`⚠️ **Chịu lỗ tự nguyện:** **-${lossAbs}** nếu vẫn chia mức này (bấm **🤝 Volunteer Share** để ghi nhận tự nguyện hoặc **💡 Dùng Smart Share**).`);
+    }
+  }
 
   if (Array.isArray(a.alternative_cards) && a.alternative_cards.length > 0) {
     const alts = a.alternative_cards

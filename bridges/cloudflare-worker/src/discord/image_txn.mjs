@@ -249,6 +249,26 @@ export function applySmartShareToPending(pending, advice) {
   return { approvalType: "submit_draft", draft, awaitingAccount: !String(draft.account_name || "").trim() };
 }
 
+export function appendVolunteerTag(notes) {
+  const base = String(notes || "").trim();
+  if (/\[volunteer\]/i.test(base)) return base;
+  return base ? `${base} [volunteer]` : "[volunteer]";
+}
+
+export function applyVolunteerShareToPending(pending) {
+  if (pending?.type === "submit_batch") {
+    const baseItems = Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [];
+    const items = baseItems.map((item) => {
+      const { idempotency_key: _k, ...rest } = item || {};
+      return { ...rest, volunteer_share: true, notes: appendVolunteerTag(rest.notes) };
+    });
+    return { approvalType: "submit_batch", items, awaitingAccount: !items.every((it) => String(it.account_name || "").trim()) };
+  }
+  const { idempotency_key: _k, ...baseDraft } = pending?.draft || {};
+  const draft = { ...baseDraft, volunteer_share: true, notes: appendVolunteerTag(baseDraft.notes) };
+  return { approvalType: "submit_draft", draft, awaitingAccount: !String(draft.account_name || "").trim() };
+}
+
 export function renderDraftMessage({
   pending,
   draft,
@@ -267,9 +287,16 @@ export function renderDraftMessage({
   const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
   const resolvedPrompt = userPrompt || pending?.userPrompt || "";
   const resolvedAdvice = smartShareAdvice || pending?.smartShareAdvice || null;
+  const volunteerConfirmed = Boolean(pending?.volunteer_share || pending?.volunteerConfirmed || effectiveDraft?.volunteer_share);
   const includeSmartShare = Boolean(
     resolvedAdvice
     && (resolvedAdvice.cap_hit || resolvedAdvice.severity === "loss")
+    && !pending?.smartShareApplied,
+  );
+  const includeVolunteerShare = Boolean(
+    resolvedAdvice
+    && resolvedAdvice.severity === "loss"
+    && !volunteerConfirmed
     && !pending?.smartShareApplied,
   );
   const displayDraft = awaitingAccountChoice && !effectiveDraft.account_name
@@ -288,6 +315,7 @@ export function renderDraftMessage({
         people,
         accounts,
         smartShareAdvice: resolvedAdvice,
+        volunteerConfirmed,
       }),
     ],
     components: pending?.id
@@ -300,6 +328,7 @@ export function renderDraftMessage({
         type: tx.type || effectiveDraft.type || "expense",
         confirmDisabled: awaitingAccountChoice,
         includeSmartShare,
+        includeVolunteerShare,
       })
       : [],
   };
@@ -323,9 +352,16 @@ export function renderBatchDraftMessage({
   const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
   const resolvedPrompt = userPrompt || pending?.userPrompt || "";
   const resolvedAdvice = smartShareAdvice || pending?.smartShareAdvice || null;
+  const volunteerConfirmed = Boolean(pending?.volunteer_share || pending?.volunteerConfirmed || first?.volunteer_share);
   const includeSmartShare = Boolean(
     resolvedAdvice
     && (resolvedAdvice.cap_hit || resolvedAdvice.severity === "loss")
+    && !pending?.smartShareApplied,
+  );
+  const includeVolunteerShare = Boolean(
+    resolvedAdvice
+    && resolvedAdvice.severity === "loss"
+    && !volunteerConfirmed
     && !pending?.smartShareApplied,
   );
   const displayItems = awaitingAccountChoice
@@ -343,6 +379,7 @@ export function renderBatchDraftMessage({
         people,
         accounts,
         smartShareAdvice: resolvedAdvice,
+        volunteerConfirmed,
       }),
     ],
     components: pending?.id
@@ -358,6 +395,7 @@ export function renderBatchDraftMessage({
         cancelEmoji: "❌",
         confirmDisabled: awaitingAccountChoice,
         includeSmartShare,
+        includeVolunteerShare,
       })
       : [],
   };

@@ -343,4 +343,113 @@ describe("Milestone 3E: Smart Cashback Share Advisor", () => {
     assert.equal(liveRows[0].est_cashback, 260_095);
     assert.equal(liveRows[0].remaining_cb_cap, 1_239_905);
   });
+
+  it("renders loss-awareness line + 🤝 Volunteer Share button on loss Draft and marks [volunteer] via type 6 DEFERRED_UPDATE_MESSAGE", async () => {
+    const issued = [];
+    const edits = [];
+    let currentPending = null;
+    const accounts = [{ id: "acc-vib-max", name: "Vib Max", type: "credit_card", is_active: 1 }];
+    const people = [{ name: "Lam", label: "Lâm", sheet_url: "https://docs.google.com/spreadsheets/d/lam" }];
+    const cashbackRows = [
+      { account_id: "acc-vib-max", account_name: "Vib Max", remaining_cb_cap: 0, max_cashback_cap: 1_500_000, est_cashback: 1_500_000, spent_amount: 15_000_000, type: "credit_card", is_active: 1 },
+    ];
+    const reads = {
+      listActiveAccounts: async () => accounts,
+      listCategories: async () => [{ name: "Online Shopping", type: "expense" }],
+      listActivePeople: async () => people,
+      listCardCycleCashback: async () => cashbackRows,
+    };
+    const approvals = {
+      issue: async (_env, _key, payload) => {
+        const rec = { id: `appr-vol-${issued.length + 1}`, ...payload };
+        issued.push(rec);
+        currentPending = rec;
+        return rec;
+      },
+      inspect: async (_env, _key, id, type) => {
+        if (!currentPending || currentPending.id !== id || currentPending.type !== type) throw new Error("stale");
+        return currentPending;
+      },
+      replace: async (_env, _key, _orig, next) => { currentPending = next; },
+    };
+    const discordClient = {
+      editInteractionResponse: async (_env, _appId, _token, payload) => {
+        edits.push(payload);
+        return { ok: true };
+      },
+      sendChannelMessage: async () => ({ id: "msg-vol-1" }),
+    };
+
+    const ingest = createDiscordIngestHandler({
+      config: { bridgeToken: () => "tok", discordChannelTxnId: () => "chan-1", sensitiveValues: () => [] },
+      reads,
+      approvals,
+      discordClient,
+    });
+    const ingestRes = await ingest.ingestMessage({}, {
+      channel_id: "chan-1",
+      author_id: "u1",
+      content: "thẻ Max cho Lâm, back 8%",
+      parsed: {
+        kind: "transaction",
+        amount: 12_993_750,
+        type: "expense",
+        account_name: "Vib Max",
+        person_name: "Lam",
+        cashback_share_percent: 8,
+        shop_source: "Shopee",
+        notes: "Shopee",
+      },
+    });
+    assert.equal(ingestRes.status, 200);
+    const embed = ingestRes.body.payload.embeds[0];
+    assert.deepEqual(
+      embed.fields.find((f) => f.name === "🛍️ Cửa hàng"),
+      { name: "🛍️ Cửa hàng", value: "🧡 Shopee", inline: true },
+    );
+    const advisorField = embed.fields.find((f) => f.name === "💡 Smart Cashback Advisor");
+    assert.match(advisorField.value, /Chịu lỗ tự nguyện:.*-1\.039\.500 ₫/);
+    assert.match(advisorField.value, /Volunteer Share/);
+
+    const buttons = ingestRes.body.payload.components[0].components;
+    assert.ok(buttons.length <= 5, "ActionRow must never exceed 5 buttons");
+    assert.ok(buttons.some((b) => b.custom_id === "discord_smart_share:appr-vol-1"));
+    const volBtn = buttons.find((b) => b.custom_id === "discord_volunteer_share:appr-vol-1");
+    assert.ok(volBtn, "Loss draft must render 🤝 Volunteer Share button");
+    assert.equal(volBtn.style, 2);
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => "pub", sensitiveValues: () => [] },
+      reads,
+      approvals,
+      discordClient,
+      verifyRequest: async (req) => ({ valid: true, rawBody: await req.text() }),
+    });
+    const waitTasks = [];
+    const clickReq = new Request("https://example.com/discord/interactions", {
+      method: "POST",
+      body: JSON.stringify({
+        type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+        application_id: "app-1",
+        token: "tok-vol",
+        channel_id: "chan-1",
+        member: { user: { id: "u1" } },
+        data: { custom_id: "discord_volunteer_share:appr-vol-1" },
+      }),
+    });
+    const clickRes = await handler(clickReq, {}, { waitUntil: (p) => waitTasks.push(p) });
+    assert.equal((await clickRes.json()).type, DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE);
+    await Promise.all(waitTasks);
+
+    assert.equal(edits.length, 1);
+    assert.equal(currentPending.volunteer_share, true);
+    assert.equal(currentPending.draft.volunteer_share, true);
+    assert.match(currentPending.draft.notes, /\[volunteer\]$/);
+    const updatedAdvisor = edits[0].embeds[0].fields.find((f) => f.name === "💡 Smart Cashback Advisor");
+    assert.match(updatedAdvisor.value, /Đã đánh dấu Volunteer Share.*-1\.039\.500 ₫/);
+    assert.equal(
+      edits[0].components[0].components.some((b) => b.custom_id.startsWith("discord_volunteer_share:")),
+      false,
+    );
+  });
 });

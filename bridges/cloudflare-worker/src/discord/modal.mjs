@@ -113,6 +113,80 @@ export function formatPersonCbPrefill(personName = "", cbPercent = null) {
   return "";
 }
 
+export function formatBackPrefill(cbPercent = null, cbFixed = null) {
+  const fixed = Number(cbFixed);
+  if (Number.isFinite(fixed) && fixed > 0) return String(Math.round(fixed));
+  const pct = Number(cbPercent);
+  if (Number.isFinite(pct) && pct > 0) return `${pct}%`;
+  return "";
+}
+
+function matchPersonFromList(cleanedName, people = []) {
+  if (!cleanedName) return null;
+  const foldedQuery = foldVietnameseText(cleanedName);
+  const list = (Array.isArray(people) ? people : []).filter((p) => p && String(p.name || "").trim());
+  const exact = list.find(
+    (p) => foldVietnameseText(p.name) === foldedQuery || (p.label && foldVietnameseText(p.label) === foldedQuery),
+  );
+  const sub = exact || list.find(
+    (p) => foldVietnameseText(p.name).includes(foldedQuery) || (p.label && foldVietnameseText(p.label).includes(foldedQuery)),
+  );
+  return sub ? String(sub.name).trim() : cleanedName;
+}
+
+export function parseBackInput(rawInput) {
+  const raw = String(rawInput || "").trim();
+  if (!raw || /^0+(?:[.,]0+)?\s*(?:%|k|tr|m|đ|d|vnd)?$/i.test(raw)) {
+    return { cashback_share_percent: 0, cashback_share_fixed: 0 };
+  }
+
+  const pctMatch = raw.match(/^(\d+(?:[.,]\d+)?)\s*%$/i);
+  if (pctMatch) {
+    const val = Number(pctMatch[1].replace(",", "."));
+    if (Number.isFinite(val) && val > 0 && val <= 100) {
+      return { cashback_share_percent: val, cashback_share_fixed: 0 };
+    }
+    return { cashback_share_percent: 0, cashback_share_fixed: 0 };
+  }
+
+  const kMatch = raw.match(/^(\d+(?:[.,]\d+)?)\s*k$/i);
+  if (kMatch) {
+    const val = Number(kMatch[1].replace(",", "."));
+    if (Number.isFinite(val) && val > 0) {
+      return { cashback_share_percent: 0, cashback_share_fixed: Math.round(val * 1000) };
+    }
+  }
+
+  const trMatch = raw.match(/^(\d+(?:[.,]\d+)?)\s*(?:tr|m)$/i);
+  if (trMatch) {
+    const val = Number(trMatch[1].replace(",", "."));
+    if (Number.isFinite(val) && val > 0) {
+      return { cashback_share_percent: 0, cashback_share_fixed: Math.round(val * 1_000_000) };
+    }
+  }
+
+  if (/^\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|d|vnd))?$/i.test(raw)) {
+    const fixed = Number(raw.replace(/[^\d]/g, ""));
+    if (Number.isFinite(fixed) && fixed > 0) {
+      return { cashback_share_percent: 0, cashback_share_fixed: Math.round(fixed) };
+    }
+  }
+
+  const numMatch = raw.match(/^(\d+(?:[.,]\d+)?)\s*(đ|d|vnd)?$/i);
+  if (numMatch) {
+    const val = Number(numMatch[1].replace(",", "."));
+    const hasCurrency = Boolean(numMatch[2]);
+    if (Number.isFinite(val) && val > 0) {
+      if (!hasCurrency && val <= 25) {
+        return { cashback_share_percent: val, cashback_share_fixed: 0 };
+      }
+      return { cashback_share_percent: 0, cashback_share_fixed: Math.round(val) };
+    }
+  }
+
+  return { cashback_share_percent: 0, cashback_share_fixed: 0 };
+}
+
 export function parsePersonCbInput(rawInput, people = []) {
   const raw = String(rawInput || "").trim();
   if (!raw) {
@@ -146,18 +220,7 @@ export function parsePersonCbInput(rawInput, people = []) {
     .replace(/\s+/g, " ")
     .trim();
 
-  let person_name = null;
-  if (cleanedName) {
-    const foldedQuery = foldVietnameseText(cleanedName);
-    const list = (Array.isArray(people) ? people : []).filter((p) => p && String(p.name || "").trim());
-    const exact = list.find(
-      (p) => foldVietnameseText(p.name) === foldedQuery || (p.label && foldVietnameseText(p.label) === foldedQuery),
-    );
-    const sub = exact || list.find(
-      (p) => foldVietnameseText(p.name).includes(foldedQuery) || (p.label && foldVietnameseText(p.label).includes(foldedQuery)),
-    );
-    person_name = sub ? String(sub.name).trim() : cleanedName;
-  }
+  const person_name = matchPersonFromList(cleanedName, people);
 
   return {
     cleared: false,
@@ -168,13 +231,36 @@ export function parsePersonCbInput(rawInput, people = []) {
   };
 }
 
+export function parseModalPersonAndBack(values = {}, people = []) {
+  const hasSeparate = Object.prototype.hasOwnProperty.call(values, "person")
+    || Object.prototype.hasOwnProperty.call(values, "back");
+  if (!hasSeparate && Object.prototype.hasOwnProperty.call(values, "person_cb")) {
+    return parsePersonCbInput(values.person_cb, people);
+  }
+
+  const rawPerson = String(values.person || "").trim();
+  const person_name = matchPersonFromList(rawPerson, people);
+  const { cashback_share_percent, cashback_share_fixed } = parseBackInput(values.back);
+  const cleared = !person_name && !(cashback_share_percent > 0) && !(cashback_share_fixed > 0);
+
+  return {
+    cleared,
+    person_name,
+    cashback_share_percent,
+    cashback_share_fixed,
+    subtype: person_name ? "lent" : null,
+    is_sync_sheet: Boolean(person_name),
+  };
+}
+
 export function applyModalPatch(base, { resolvedAccount, personPatch, nextNotes, updateNotes }) {
-  const { idempotency_key: _oldKey, ...rest } = base || {};
+  const { idempotency_key: _oldKey, final_price: _oldFp, ...rest } = base || {};
   const next = { ...rest };
   if (resolvedAccount) next.account_name = resolvedAccount;
   if (personPatch.cleared) {
     delete next.person_name;
     delete next.cashback_share_percent;
+    delete next.cashback_share_fixed;
     delete next.subtype;
     delete next.is_sync_sheet;
   } else {
@@ -187,10 +273,15 @@ export function applyModalPatch(base, { resolvedAccount, personPatch, nextNotes,
       delete next.subtype;
       delete next.is_sync_sheet;
     }
-    if (Number.isFinite(personPatch.cashback_share_percent) && personPatch.cashback_share_percent > 0) {
+    if (Number.isFinite(personPatch.cashback_share_fixed) && personPatch.cashback_share_fixed > 0) {
+      next.cashback_share_fixed = Math.round(personPatch.cashback_share_fixed);
+      delete next.cashback_share_percent;
+    } else if (Number.isFinite(personPatch.cashback_share_percent) && personPatch.cashback_share_percent > 0) {
       next.cashback_share_percent = personPatch.cashback_share_percent;
+      delete next.cashback_share_fixed;
     } else {
       delete next.cashback_share_percent;
+      delete next.cashback_share_fixed;
     }
   }
   if (updateNotes && nextNotes) {

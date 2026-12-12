@@ -18,12 +18,13 @@ import { createDiscordReadCommands } from "./read_commands.mjs";
 import {
   applyModalPatch,
   extractModalValues,
-  formatPersonCbPrefill,
+  formatBackPrefill,
   fuzzyMatchAccount,
-  parsePersonCbInput,
+  parseModalPersonAndBack,
 } from "./modal.mjs";
 import {
   applySmartShareToPending,
+  applyVolunteerShareToPending,
   collectTxnPromptText,
   createDiscordImageTxnProcessor,
   renderBatchDraftMessage,
@@ -207,7 +208,7 @@ export function createDiscordInteractions({
     }
   }
 
-  async function reissueDraftMessage(env, sessionKey, pending, approvalType, { items, draft, awaitingAccount, accounts, categories, people, warning = null, smartShareApplied = false }) {
+  async function reissueDraftMessage(env, sessionKey, pending, approvalType, { items, draft, awaitingAccount, accounts, categories, people, warning = null, smartShareApplied = false, volunteerConfirmed = false }) {
     const isBatch = approvalType === "submit_batch";
     const smartShareAdvice = await resolveDraftSmartShareAdvice(env, { reads, queryPrimary, accounts, ...(isBatch ? { items } : { draft }) });
     const meta = {
@@ -217,6 +218,7 @@ export function createDiscordInteractions({
       ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
       ...(smartShareAdvice ? { smartShareAdvice } : {}),
       ...(smartShareApplied ? { smartShareApplied: true } : {}),
+      ...(volunteerConfirmed ? { volunteer_share: true, volunteerConfirmed: true } : {}),
     };
     const nextPending = await approvals.issue(env, sessionKey, isBatch
       ? { type: "submit_batch", args: { transactions: items }, ...meta }
@@ -514,15 +516,19 @@ export function createDiscordInteractions({
       });
     }
 
-    const smartShareMatch = customId.match(/^discord_smart_share:([A-Za-z0-9-]+)$/);
-    if (smartShareMatch) {
-      const approvalId = smartShareMatch[1];
-      return await deferOrUpdateMessage(env, interaction, ctx, "discord_smart_share", async () => {
+    const smartOrVolunteerMatch = customId.match(/^discord_(smart_share|volunteer_share):([A-Za-z0-9-]+)$/);
+    if (smartOrVolunteerMatch) {
+      const [, actionKind, approvalId] = smartOrVolunteerMatch;
+      return await deferOrUpdateMessage(env, interaction, ctx, `discord_${actionKind}`, async () => {
         const sessionKey = resolveSessionKey(interaction);
         let pending;
         try { pending = await approvals.inspect(env, sessionKey, approvalId, "submit_draft"); }
         catch { pending = await approvals.inspect(env, sessionKey, approvalId, "submit_batch"); }
         const [accounts, categories, people] = await Promise.all([loadActiveAccounts(env), loadCategories(env), loadActivePeople(env)]);
+        if (actionKind === "volunteer_share") {
+          const patched = applyVolunteerShareToPending(pending);
+          return reissueDraftMessage(env, sessionKey, pending, patched.approvalType, { ...patched, accounts, categories, people, volunteerConfirmed: true });
+        }
         const advice = pending?.smartShareAdvice || await resolveDraftSmartShareAdvice(env, {
           reads, queryPrimary, accounts,
           ...(pending.type === "submit_batch" ? { items: pending?.args?.transactions || [] } : { draft: pending?.draft || {} }),
@@ -541,15 +547,14 @@ export function createDiscordInteractions({
       }
       const sessionKey = resolveSessionKey(interaction);
       const pending = await approvals.inspect(env, sessionKey, approvalId, approvalType);
-      const source = approvalType === "submit_batch"
-        ? (pending?.args?.transactions?.[0] || {})
-        : (pending?.draft || {});
+      const source = approvalType === "submit_batch" ? (pending?.args?.transactions?.[0] || {}) : (pending?.draft || {});
       return jsonResponse({
         type: DISCORD_RESPONSE_TYPE.MODAL,
         data: buildDraftEditModal(approvalId, {
           prefix,
           account: source.account_name || "",
-          personCb: formatPersonCbPrefill(source.person_name, source.cashback_share_percent),
+          person: source.person_name || "",
+          back: formatBackPrefill(source.cashback_share_percent, source.cashback_share_fixed),
           notes: source.notes || "",
         }),
       });
@@ -685,7 +690,6 @@ export function createDiscordInteractions({
 
       const values = extractModalValues(interaction);
       const accountInput = String(values.account || "").trim();
-      const personCbInput = String(values.person_cb || "");
       const notesInput = String(values.notes || "").trim();
 
       let resolvedAccount = "";
@@ -694,34 +698,14 @@ export function createDiscordInteractions({
         if (!resolvedAccount) {
           const errText = `Không tìm thấy tài khoản khớp \`${accountInput}\` trong Live DB. Hãy thử gõ tên khác (VD: \`max\`, \`vcb\`, \`vpb\`, \`shinhan\`).`;
           if (!deferred) return ephemeralMessage(errText);
-          if (approvalType === "submit_batch") {
-            return renderBatchDraftMessage({
-              pending,
-              items: Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [],
-              vision: pending.vision || null,
-              warning: errText,
-              imageUrl: pending.imageUrl || "",
-              userPrompt: pending.userPrompt || "",
-              accounts: activeAccounts,
-              categories,
-              people: activePeople,
-            });
-          }
-          return renderDraftMessage({
-            pending,
-            draft: pending.draft || {},
-            vision: pending.vision || null,
-            warning: errText,
-            imageUrl: pending.imageUrl || "",
-            userPrompt: pending.userPrompt || "",
-            accounts: activeAccounts,
-            categories,
-            people: activePeople,
-          });
+          const baseRender = { pending, vision: pending.vision || null, warning: errText, imageUrl: pending.imageUrl || "", userPrompt: pending.userPrompt || "", accounts: activeAccounts, categories, people: activePeople };
+          return approvalType === "submit_batch"
+            ? renderBatchDraftMessage({ ...baseRender, items: Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [] })
+            : renderDraftMessage({ ...baseRender, draft: pending.draft || {} });
         }
       }
 
-      const personPatch = parsePersonCbInput(personCbInput, activePeople);
+      const personPatch = parseModalPersonAndBack(values, activePeople);
 
       if (approvalType === "submit_batch") {
         const baseItems = Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [];
@@ -756,30 +740,15 @@ export function createDiscordInteractions({
   }
 
   return async function handleDiscordInteraction(request, env, ctx) {
-    if (request.method !== "POST") {
-      return jsonResponse({ error: "Method Not Allowed" }, 405);
-    }
-
+    if (request.method !== "POST") return jsonResponse({ error: "Method Not Allowed" }, 405);
     const publicKey = typeof config?.discordPublicKey === "function" ? config.discordPublicKey(env) : "";
-    if (!publicKey) {
-      return jsonResponse({ error: "DISCORD_PUBLIC_KEY is not configured" }, 503);
-    }
-
+    if (!publicKey) return jsonResponse({ error: "DISCORD_PUBLIC_KEY is not configured" }, 503);
     const { valid, rawBody } = await verifyRequest(request, publicKey);
-    if (!valid) {
-      return new Response("invalid request signature", { status: 401 });
-    }
-
+    if (!valid) return new Response("invalid request signature", { status: 401 });
     let interaction;
-    try {
-      interaction = JSON.parse(rawBody);
-    } catch {
-      return jsonResponse({ error: "Invalid JSON payload" }, 400);
-    }
-
-    if (interaction?.type === DISCORD_INTERACTION_TYPE.PING) {
-      return jsonResponse({ type: DISCORD_RESPONSE_TYPE.PONG });
-    }
+    try { interaction = JSON.parse(rawBody); }
+    catch { return jsonResponse({ error: "Invalid JSON payload" }, 400); }
+    if (interaction?.type === DISCORD_INTERACTION_TYPE.PING) return jsonResponse({ type: DISCORD_RESPONSE_TYPE.PONG });
 
     const startedMs = Date.now();
     const startedPerf = performance.now();
@@ -795,24 +764,15 @@ export function createDiscordInteractions({
         if (commandName === "butler") return await handleButlerCommand(env, interaction, options, ctx);
         return ephemeralMessage(`Lệnh \`/${commandName}\` chưa được hỗ trợ.`);
       }
-
       if (interaction?.type === DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT) {
         return await handleComponentInteraction(env, interaction, ctx, startedMs);
       }
-
       if (interaction?.type === DISCORD_INTERACTION_TYPE.MODAL_SUBMIT) {
         return await handleModalSubmit(env, interaction, ctx);
       }
-
       return ephemeralMessage("Loại tương tác Discord chưa được hỗ trợ.");
     } catch (error) {
-      observer?.failure?.({
-        route: "discord",
-        operation: "discord_interaction",
-        phase: "handler",
-        error,
-        startedAt: startedPerf,
-      });
+      observer?.failure?.({ route: "discord", operation: "discord_interaction", phase: "handler", error, startedAt: startedPerf });
       const secrets = typeof config?.sensitiveValues === "function" ? config.sensitiveValues(env) : [];
       return ephemeralMessage(`⚠️ ${publicErrorMessage(error, secrets)}`, DISCORD_COLORS.danger);
     }

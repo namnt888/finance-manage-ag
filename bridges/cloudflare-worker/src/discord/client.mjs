@@ -20,6 +20,7 @@ import {
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
   fmtVnd,
+  formatShopWithIcon,
   truncateText,
 } from "./embeds.mjs";
 
@@ -38,6 +39,7 @@ export {
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
   fmtVnd,
+  formatShopWithIcon,
   truncateText,
 };
 
@@ -205,6 +207,9 @@ export function buildApprovalButtons(approvalId, {
   includeSmartShare = false,
   smartShareLabel = "Dùng Smart Share",
   smartShareEmoji = "💡",
+  includeVolunteerShare = false,
+  volunteerShareLabel = "Volunteer Share",
+  volunteerShareEmoji = "🤝",
 } = {}) {
   const buttons = [
     buildButton({
@@ -235,6 +240,14 @@ export function buildApprovalButtons(approvalId, {
       label: smartShareLabel,
       style: DISCORD_BUTTON_STYLES.primary,
       emoji: smartShareEmoji,
+    }));
+  }
+  if (includeVolunteerShare) {
+    buttons.push(buildButton({
+      customId: `discord_volunteer_share:${approvalId}`,
+      label: volunteerShareLabel,
+      style: DISCORD_BUTTON_STYLES.secondary,
+      emoji: volunteerShareEmoji,
     }));
   }
   return [buildActionRow(buttons)];
@@ -473,6 +486,8 @@ export function buildDraftComponents(approvalId, {
   includeEdit = true,
   includeSmartShare = false,
   smartShareLabel,
+  includeVolunteerShare = false,
+  volunteerShareLabel,
 } = {}) {
   const rows = [
     ...buildApprovalButtons(approvalId, {
@@ -485,6 +500,8 @@ export function buildDraftComponents(approvalId, {
       includeEdit,
       includeSmartShare,
       ...(smartShareLabel ? { smartShareLabel } : {}),
+      includeVolunteerShare,
+      ...(volunteerShareLabel ? { volunteerShareLabel } : {}),
     }),
   ];
   const accountSelect = buildDraftAccountSelect(approvalId, accounts, selectedAccountName, { prefix });
@@ -497,6 +514,8 @@ export function buildDraftComponents(approvalId, {
 export function buildDraftEditModal(approvalId, {
   prefix = "discord_draft",
   account = "",
+  person = "",
+  back = "",
   personCb = "",
   notes = "",
 } = {}) {
@@ -520,15 +539,21 @@ export function buildDraftEditModal(approvalId, {
     components: [
       textInput({
         customId: "account",
-        label: "Tài khoản / Thẻ (VD: max, vcb, vpb)",
-        placeholder: "Tài khoản / Thẻ — gõ tắt VD: max, vcb, vpb, shinhan",
+        label: "Tài khoản / Thẻ — VD: max, vcb, vpb",
+        placeholder: "Gõ tắt VD: max, vcb, vpb, shinhan",
         value: account,
       }),
       textInput({
-        customId: "person_cb",
-        label: "Người mượn & Back % (VD: Lam 8%)",
-        placeholder: "Người mượn & Back % — VD: Lam 8% hoặc để trống",
-        value: personCb,
+        customId: "person",
+        label: "Người mượn — VD: Lam hoặc để trống",
+        placeholder: "VD: Lam hoặc để trống",
+        value: person || personCb,
+      }),
+      textInput({
+        customId: "back",
+        label: "Back % hoặc tiền cố định (VD: 7%, 80k)",
+        placeholder: "VD: 7%, 80k, 80000, 0",
+        value: back,
       }),
       textInput({
         customId: "notes",

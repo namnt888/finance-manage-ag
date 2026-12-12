@@ -21,7 +21,8 @@ import {
   fmtVnd,
 } from "../src/discord/client.mjs";
 import { createTelegramReads } from "../src/finance/telegram_reads.mjs";
-import { fuzzyMatchAccount, parsePersonCbInput } from "../src/discord/modal.mjs";
+import { formatShopWithIcon } from "../src/discord/embeds.mjs";
+import { fuzzyMatchAccount, parseBackInput, parseModalPersonAndBack, parsePersonCbInput } from "../src/discord/modal.mjs";
 import {
   DISCORD_INTERACTION_TYPE,
   DISCORD_MESSAGE_FLAGS,
@@ -1515,7 +1516,7 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(editBtn.custom_id, "discord_draft_edit:appr-mod-1");
     assert.equal(editBtn.label, "Sửa nhanh");
 
-    // 2. Clicking ✏️ Sửa nhanh opens Modal (type 9) with 3 pre-filled inputs
+    // 2. Clicking ✏️ Sửa nhanh opens Modal (type 9) with 4 pre-filled inputs (account, person, back, notes)
     const openModalReq = await signedInteractionRequest(fixture, {
       type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
       channel_id: "ch-mod",
@@ -1525,12 +1526,13 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     const modalJson = await (await handler(openModalReq, {})).json();
     assert.equal(modalJson.type, DISCORD_RESPONSE_TYPE.MODAL);
     assert.equal(modalJson.data.custom_id, "discord_draft_modal:appr-mod-1");
-    assert.equal(modalJson.data.components.length, 3);
+    assert.equal(modalJson.data.components.length, 4);
     assert.equal(modalJson.data.components[0].components[0].custom_id, "account");
     assert.equal(modalJson.data.components[0].components[0].value, "Vib Max");
-    assert.equal(modalJson.data.components[1].components[0].custom_id, "person_cb");
-    assert.equal(modalJson.data.components[2].components[0].custom_id, "notes");
-    assert.equal(modalJson.data.components[2].components[0].value, "Shopee đơn 1");
+    assert.equal(modalJson.data.components[1].components[0].custom_id, "person");
+    assert.equal(modalJson.data.components[2].components[0].custom_id, "back");
+    assert.equal(modalJson.data.components[3].components[0].custom_id, "notes");
+    assert.equal(modalJson.data.components[3].components[0].value, "Shopee đơn 1");
 
     // 3. Submitting Modal (type 5) with "vpb" / "Lam 8%" updates Draft Embed (type 7)
     const submitModalReq = await signedInteractionRequest(fixture, {
@@ -2661,5 +2663,85 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(issuedDrafts[1].account_name, "Vib Max");
     assert.equal(issuedDrafts[1].person_name, "Lam");
     assert.equal(issuedDrafts[1].cashback_share_percent, 8);
+  });
+
+  test("UX Upgrades — 🛍️ Cửa hàng with shop icons on Draft & Receipt embeds, and 4-input modal parses 7% / 80k / 0", async () => {
+    assert.equal(formatShopWithIcon("Shopee"), "🧡 Shopee");
+    assert.equal(formatShopWithIcon("TikTok"), "🎵 TikTok");
+    assert.equal(formatShopWithIcon("Lazada"), "💙 Lazada");
+    assert.equal(formatShopWithIcon("Tiki"), "🛒 Tiki");
+    assert.equal(formatShopWithIcon("Grab"), "💚 Grab");
+    assert.equal(formatShopWithIcon("Be"), "💛 Be");
+    assert.equal(formatShopWithIcon("Xanh SM"), "🩵 Xanh SM");
+    assert.equal(formatShopWithIcon("Highlands Coffee"), "🛍️ Highlands Coffee");
+
+    assert.deepEqual(parseBackInput("7%"), { cashback_share_percent: 7, cashback_share_fixed: 0 });
+    assert.deepEqual(parseBackInput("7"), { cashback_share_percent: 7, cashback_share_fixed: 0 });
+    assert.deepEqual(parseBackInput("80k"), { cashback_share_percent: 0, cashback_share_fixed: 80000 });
+    assert.deepEqual(parseBackInput("80000"), { cashback_share_percent: 0, cashback_share_fixed: 80000 });
+    assert.deepEqual(parseBackInput("0"), { cashback_share_percent: 0, cashback_share_fixed: 0 });
+    assert.deepEqual(parseBackInput(""), { cashback_share_percent: 0, cashback_share_fixed: 0 });
+
+    const people = [{ name: "Lam", label: "Lâm", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" }];
+    assert.deepEqual(parseModalPersonAndBack({ person: "Lâm", back: "80k" }, people), {
+      cleared: false,
+      person_name: "Lam",
+      cashback_share_percent: 0,
+      cashback_share_fixed: 80000,
+      subtype: "lent",
+      is_sync_sheet: true,
+    });
+    assert.deepEqual(parseModalPersonAndBack({ person: "Lam", back: "7%" }, people), {
+      cleared: false,
+      person_name: "Lam",
+      cashback_share_percent: 7,
+      cashback_share_fixed: 0,
+      subtype: "lent",
+      is_sync_sheet: true,
+    });
+
+    const singleDraftEmbed = buildTxnDraftEmbed({
+      draft: { amount: 12993750, type: "expense", account_name: "Vib Max", category_name: "Online Shopping", shop_source: "Shopee", notes: "Shopee" },
+      approvalId: "appr-shop-1",
+    });
+    assert.deepEqual(
+      singleDraftEmbed.fields.find((f) => f.name === "🛍️ Cửa hàng"),
+      { name: "🛍️ Cửa hàng", value: "🧡 Shopee", inline: true },
+    );
+
+    const batchDraftEmbed = buildBatchDraftEmbed({
+      items: [
+        { amount: 200000, type: "expense", account_name: "Vib Max", category_name: "Online Shopping", shop_source: "TikTok", notes: "Đơn 1" },
+        { amount: 300000, type: "expense", account_name: "Vib Max", category_name: "Online Shopping", shop_source: "TikTok", notes: "Đơn 2" },
+      ],
+      approvalId: "appr-shop-2",
+    });
+    assert.deepEqual(
+      batchDraftEmbed.fields.find((f) => f.name === "🛍️ Cửa hàng"),
+      { name: "🛍️ Cửa hàng", value: "🎵 TikTok", inline: true },
+    );
+
+    const singleReceiptEmbed = buildTxnReceiptEmbed(
+      { id: "uuid-shop-1", amount: 12993750, type: "expense", executed_account: "Vib Max", category_name: "Online Shopping", shop_source: "Shopee" },
+    );
+    assert.deepEqual(
+      singleReceiptEmbed.fields.find((f) => f.name === "🛍️ Cửa hàng"),
+      { name: "🛍️ Cửa hàng", value: "🧡 Shopee", inline: true },
+    );
+
+    const batchReceiptEmbed = buildBatchReceiptEmbed(
+      {
+        count: 2,
+        inserted_count: 2,
+        results: [
+          { transaction: { id: "u1", amount: 200000, shop_source: "Lazada", notes: "Lazada 1" } },
+          { transaction: { id: "u2", amount: 300000, shop_source: "Lazada", notes: "Lazada 2" } },
+        ],
+      },
+    );
+    assert.deepEqual(
+      batchReceiptEmbed.fields.find((f) => f.name === "🛍️ Cửa hàng"),
+      { name: "🛍️ Cửa hàng", value: "💙 Lazada", inline: true },
+    );
   });
 });
