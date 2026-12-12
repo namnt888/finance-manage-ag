@@ -164,7 +164,15 @@ export async function requestTelegramProvider({ fetch: fetchApi }, provider, mes
     body.tools = tools;
     body.tool_choice = "auto";
   }
-  if (responseFormat) body.response_format = responseFormat;
+  const skipResponseFormat = provider.name === "nvidia" && /gemma-3/i.test(String(provider.model || ""));
+  if (responseFormat && !skipResponseFormat) body.response_format = responseFormat;
+  if (provider.name === "nvidia" && responseFormat?.type === "json_object" && /nemotron-3/i.test(String(provider.model || ""))) {
+    body.chat_template_kwargs = { enable_thinking: false };
+    body.temperature = 0;
+  }
+  if (provider.name === "gemini" && responseFormat?.type === "json_object" && /gemini-2\.5/i.test(String(provider.model || ""))) {
+    body.reasoning_effort = "none";
+  }
   return fetchApi(provider.url, {
     method: "POST",
     headers,

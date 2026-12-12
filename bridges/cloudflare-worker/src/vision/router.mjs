@@ -9,12 +9,13 @@ import { requestTelegramProvider } from "../telegram/agent/provider_client.mjs";
 
 const VISION_PRIORITY = {
   groq: 0,
-  cloudflare: 1,
+  nvidia: 1,
   gemini: 2,
   openrouter: 3,
   mistral: 4,
   github: 5,
-  custom: 6,
+  cloudflare: 6,
+  custom: 7,
 };
 
 const DEFAULT_IMAGE_HEDGE_AFTER_MS = 2500;
@@ -28,19 +29,45 @@ function containsJsonObject(content) {
   const text = String(content || "").trim();
   if (!text) return false;
   const candidates = [text];
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const fencedMatches = text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi);
+  for (const match of fencedMatches) {
+    if (match?.[1]) candidates.push(match[1].trim());
+  }
   const first = text.indexOf("{");
   const last = text.lastIndexOf("}");
   if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
-  return candidates.some((candidate) => {
+  if (candidates.some((candidate) => {
     try {
       const value = JSON.parse(candidate);
       return value !== null && typeof value === "object" && !Array.isArray(value);
     } catch {
       return false;
     }
-  });
+  })) return true;
+
+  // Balanced-brace fallback when valid JSON is surrounded by prose containing stray braces.
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index++) {
+      const char = text[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        try {
+          const value = JSON.parse(text.slice(start, index + 1));
+          if (value !== null && typeof value === "object" && !Array.isArray(value)) return true;
+        } catch {}
+        break;
+      }
+    }
+  }
+  return false;
 }
 
 export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList }) {
@@ -65,7 +92,7 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
     });
     return {
       capability_filter: "vision",
-      vision_order: ["groq", "cloudflare", "gemini", "openrouter", "mistral", "github"],
+      vision_order: ["groq", "nvidia", "gemini", "openrouter", "mistral", "github", "cloudflare"],
       vision_providers: visionList.map(summarize),
       text_provider_count: textList.length,
     };
@@ -78,8 +105,8 @@ export function createVisionRouter({ fetch: fetchApi, buildTelegramProviderList 
       messages,
       tools = null,
       responseFormat = null,
-      perProviderTimeoutMs = 10000,
-      totalBudgetMs = 20000,
+      perProviderTimeoutMs = 12000,
+      totalBudgetMs = 25000,
       hedgeAfterMs = undefined,
       onAttempt = null,
     },

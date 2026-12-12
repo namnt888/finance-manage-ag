@@ -8,9 +8,11 @@ import { PublicError } from "../core/errors.mjs";
 
 function parseJsonDraft(content) {
   const text = String(content || "").trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1];
   const candidates = [text];
-  if (fenced) candidates.unshift(fenced.trim());
+  const fencedMatches = text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi);
+  for (const match of fencedMatches) {
+    if (match?.[1]) candidates.unshift(match[1].trim());
+  }
   const first = text.indexOf("{");
   const last = text.lastIndexOf("}");
   if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
@@ -19,6 +21,27 @@ function parseJsonDraft(content) {
       const parsed = JSON.parse(candidate);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
     } catch {}
+  }
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index++) {
+      const char = text[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        try {
+          const parsed = JSON.parse(text.slice(start, index + 1));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+        } catch {}
+        break;
+      }
+    }
   }
   throw new PublicError("Provider returned an invalid draft");
 }
@@ -189,6 +212,7 @@ Quy tắc chiều tiền (chỉ đọc dấu và từ khóa, KHÔNG tự cộng 
         provider: result?.provider?.name || null,
         model: result?.provider?.model || null,
         latencyMs: Number.isFinite(result?.latencyMs) ? result.latencyMs : null,
+        attempts: Array.isArray(result?.attempts) ? result.attempts : undefined,
       },
       enumerable: false,
       configurable: true,

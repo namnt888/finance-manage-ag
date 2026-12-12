@@ -122,9 +122,59 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
     return picked;
   }
 
-  const GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
+  async function discoverGroqVisionModels(apiKey) {
+    const data = await fetchJsonCached(
+      "groq_models",
+      "https://api.groq.com/openai/v1/models",
+      { Authorization: `Bearer ${apiKey}` }
+    );
+    const list = Array.isArray(data?.data) ? data.data : [];
+    return list
+      .filter((m) =>
+        m.id
+        && /(llama-4|vision|vl|pixtral|llava)/i.test(m.id)
+        && !/(whisper|guard|safeguard|tts|distil|playai|orpheus)/i.test(m.id)
+      )
+      .map((m) => m.id)
+      .sort((a, b) => {
+        const score = (id) => (
+          /llama-4-scout/i.test(id) ? 5
+            : /llama-4-maverick/i.test(id) ? 4
+              : /llama-4/i.test(id) ? 3
+                : /vision|vl/i.test(id) ? 2 : 1
+        );
+        return score(b) - score(a);
+      })
+      .slice(0, 2);
+  }
+
+  async function discoverNvidiaVisionModels(apiKey) {
+    const data = await fetchJsonCached(
+      "nvidia_models",
+      "https://integrate.api.nvidia.com/v1/models",
+      { Authorization: `Bearer ${apiKey}` }
+    );
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const vision = list
+      .filter((m) =>
+        m.id
+        && /(super-vl|nano-omni|qwen.*vl|llama-4|llama-3\.2.*vision|pixtral|phi-4-multimodal|vision-instruct)/i.test(m.id)
+        && !/(embed|rerank|guard|safety|nvclip|video-detector|parse|ocr|flux|sdxl|cosmos|audio|riva|translate)/i.test(m.id)
+      )
+      .map((m) => m.id)
+      .sort((a, b) => {
+        const score = (id) => {
+          if (/super-vl/i.test(id)) return 5;
+          if (/nano-omni/i.test(id)) return 4;
+          if (/qwen.*vl|llama-4|pixtral/i.test(id)) return 3;
+          return 1;
+        };
+        return score(b) - score(a);
+      });
+    return vision.slice(0, 2);
+  }
   const CLOUDFLARE_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
-  const VISION_ORDER = { groq: 0, cloudflare: 1, gemini: 2, openrouter: 3, mistral: 4, github: 5, custom: 6 };
+  const VISION_ORDER = { groq: 0, nvidia: 1, gemini: 2, openrouter: 3, mistral: 4, github: 5, cloudflare: 6, custom: 7 };
 
   async function buildTelegramProviderList(env, hasImage) {
     const providers = [];
@@ -164,14 +214,18 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
       const key = String(settings.GROQ_API_KEY).trim();
       if (key) {
         if (hasImage) {
-          const model = (settings.GROQ_VISION_MODEL || GROQ_VISION_MODEL).trim();
-          providers.push({
-            name: "groq",
-            url: "https://api.groq.com/openai/v1/chat/completions",
-            key,
-            model,
-            capabilities: { text: true, vision: true },
-          });
+          const models = settings.GROQ_VISION_MODEL
+            ? [settings.GROQ_VISION_MODEL.trim()]
+            : await discoverGroqVisionModels(key);
+          for (const model of models) {
+            providers.push({
+              name: "groq",
+              url: "https://api.groq.com/openai/v1/chat/completions",
+              key,
+              model,
+              capabilities: { text: true, vision: true },
+            });
+          }
         } else {
           const models = settings.GROQ_MODEL
             ? [settings.GROQ_MODEL.trim()]
@@ -239,19 +293,34 @@ export function createProviderCatalog({ fetch: fetchApi, config }) {
         });
       }
     }
-    if (!hasImage && settings.NVIDIA_API_KEY) {
+    if (settings.NVIDIA_API_KEY) {
       const key = settings.NVIDIA_API_KEY.trim();
-      const models = settings.NVIDIA_MODEL
-        ? [settings.NVIDIA_MODEL.trim()]
-        : await discoverNvidiaModels(key);
-      for (const m of (models.length ? models : ["meta/llama-3.3-70b-instruct"])) {
-        providers.push({
-          name: "nvidia",
-          url: "https://integrate.api.nvidia.com/v1/chat/completions",
-          key,
-          model: m,
-          capabilities: { text: true, vision: false },
-        });
+      if (hasImage) {
+        const models = settings.NVIDIA_VISION_MODEL
+          ? [settings.NVIDIA_VISION_MODEL.trim()]
+          : await discoverNvidiaVisionModels(key);
+        for (const m of (models.length ? models : ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"])) {
+          providers.push({
+            name: "nvidia",
+            url: "https://integrate.api.nvidia.com/v1/chat/completions",
+            key,
+            model: m,
+            capabilities: { text: true, vision: true },
+          });
+        }
+      } else {
+        const models = settings.NVIDIA_MODEL
+          ? [settings.NVIDIA_MODEL.trim()]
+          : await discoverNvidiaModels(key);
+        for (const m of (models.length ? models : ["meta/llama-3.3-70b-instruct"])) {
+          providers.push({
+            name: "nvidia",
+            url: "https://integrate.api.nvidia.com/v1/chat/completions",
+            key,
+            model: m,
+            capabilities: { text: true, vision: false },
+          });
+        }
       }
     }
     if (hasImage) {

@@ -17,8 +17,21 @@ const ALL_KEYS_ENV = {
   GEMINI_API_KEY: "gemini-secret",
 };
 
-test("provider_catalog keeps groq vision rank 0 + gemini-2.5-flash/2.0-flash, filters out text-only providers for images, and orders Groq -> Gemini -> OpenRouter -> Mistral", async () => {
+test("provider_catalog keeps groq vision rank 0 (when live) + nvidia vision + gemini-2.5-flash/2.0-flash, filters out text-only providers for images, and orders Groq -> NVIDIA -> Gemini -> OpenRouter -> Mistral", async () => {
   const fetchMock = async (url) => {
+    if (String(url).includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [{ id: "meta-llama/llama-4-scout-17b-16e-instruct" }],
+      }), { status: 200 });
+    }
+    if (String(url).includes("integrate.api.nvidia.com/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [
+          { id: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" },
+        ],
+      }), { status: 200 });
+    }
     if (String(url).includes("generativelanguage.googleapis.com")) {
       return new Response(JSON.stringify({
         models: [
@@ -42,16 +55,18 @@ test("provider_catalog keeps groq vision rank 0 + gemini-2.5-flash/2.0-flash, fi
   const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
   const visionList = await buildTelegramProviderList(ALL_KEYS_ENV, true);
 
-  assert.ok(visionList.length >= 5);
+  assert.ok(visionList.length >= 6);
   const names = visionList.map((p) => p.name);
   assert.ok(!names.includes("deepseek"), "deepseek must never receive images");
-  assert.ok(!names.includes("nvidia"), "nvidia must never receive images");
-  assert.deepEqual([...new Set(names)], ["groq", "gemini", "openrouter", "mistral"]);
+  assert.deepEqual([...new Set(names)], ["groq", "nvidia", "gemini", "openrouter", "mistral"]);
   assert.equal(visionList[0].name, "groq");
   assert.equal(visionList[0].model, "meta-llama/llama-4-scout-17b-16e-instruct");
-  assert.equal(visionList[1].name, "gemini");
-  assert.equal(visionList[1].model, "gemini-2.5-flash");
-  assert.equal(visionList[2].model, "gemini-2.0-flash");
+  assert.equal(visionList[1].name, "nvidia");
+  assert.equal(visionList[1].model, "nvidia/nemotron-3.5-super-vl-120b-a12b");
+  assert.equal(visionList[2].model, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning");
+  assert.equal(visionList[3].name, "gemini");
+  assert.equal(visionList[3].model, "gemini-2.5-flash");
+  assert.equal(visionList[4].model, "gemini-2.0-flash");
   assert.equal(visionList.find((p) => p.name === "openrouter").model, "qwen/qwen2.5-vl-72b-instruct:free");
   assert.equal(visionList.find((p) => p.name === "mistral").model, "pixtral-12b-2409");
 });
@@ -67,6 +82,9 @@ test("visionRouter falls back Gemini -> OpenRouter on HTTP 429 and never leaks k
   const calledUrls = [];
   const fetchMock = async (url) => {
     const s = String(url);
+    if (s.includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({ data: [{ id: "meta-llama/llama-4-scout-17b-16e-instruct" }] }), { status: 200 });
+    }
     if (s.includes("v1beta/models?")) return new Response("err", { status: 500 });
     if (s.includes("openrouter.ai/api/v1/models")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
     calledUrls.push(s);
@@ -144,7 +162,7 @@ test("visionRouter throws clear PublicError when only text-only providers are co
 
   await assert.rejects(
     () => router.callWithFallback(
-      { DEEPSEEK_API_KEY: "sk-deepseek", NVIDIA_API_KEY: "nvapi-secret" },
+      { DEEPSEEK_API_KEY: "sk-deepseek" },
       { hasImage: true, messages: [{ role: "user", content: "hi" }] },
     ),
     (err) => err instanceof PublicError && /Không có provider vision nào khả dụng/i.test(err.message),
@@ -168,7 +186,7 @@ test("GET /api/ai-models?capability=vision returns ordered vision providers with
   assert.ok(!raw.includes("mistral-secret"));
   const body = JSON.parse(raw);
   assert.equal(body.capability_filter, "vision");
-  assert.deepEqual([...new Set(body.vision_providers.map((p) => p.name))], ["groq", "gemini", "openrouter", "mistral"]);
+  assert.deepEqual([...new Set(body.vision_providers.map((p) => p.name))], ["nvidia", "gemini", "openrouter", "mistral"]);
 });
 
 test("Workers AI binding is exposed as a keyless vision provider and returns an OpenAI-compatible response", async () => {
@@ -280,7 +298,7 @@ test("Workers AI skips a retired JSON model and reports a safe error code when e
   );
 });
 
-test("Workers AI is primary and reports model agreement failures without exposing provider details", async () => {
+test("Workers AI is fallback after Gemini and reports model agreement failures without exposing provider details", async () => {
   const agreementText = "Model Agreement: Prior to using this model, you must submit the prompt 'agree'. PRIVATE_ACCOUNT_DETAIL";
   const env = {
     GEMINI_API_KEY: "gemini-secret",
@@ -297,7 +315,8 @@ test("Workers AI is primary and reports model agreement failures without exposin
   const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
   const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
   const providers = await router.selectProviders(env, { hasImage: true });
-  assert.equal(providers[0].name, "cloudflare");
+  assert.equal(providers[0].name, "gemini");
+  assert.equal(providers.at(-1).name, "cloudflare");
 
   await assert.rejects(
     () => router.callWithFallback({ AI: env.AI }, {

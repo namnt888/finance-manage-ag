@@ -113,5 +113,6 @@ export const runtimeConfig = Object.freeze({
     OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
     NVIDIA_API_KEY: env.NVIDIA_API_KEY,
     NVIDIA_MODEL: env.NVIDIA_MODEL,
+    NVIDIA_VISION_MODEL: env.NVIDIA_VISION_MODEL,
   }),
 });

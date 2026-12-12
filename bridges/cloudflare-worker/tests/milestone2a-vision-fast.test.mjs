@@ -30,9 +30,22 @@ const FULL_VISION_ENV = {
   NVIDIA_API_KEY: "nvidia-secret",
 };
 
-test("Groq Vision is selected at rank 0 with llama-4-scout-17b-16e-instruct and full priority order groq -> cloudflare -> gemini -> openrouter -> mistral -> github", async () => {
+test("Vision priority order is groq (when live/configured) -> nvidia -> gemini -> openrouter -> mistral -> github -> cloudflare", async () => {
   const fetchMock = async (url) => {
     const s = String(url);
+    if (s.includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [{ id: "meta-llama/llama-4-scout-17b-16e-instruct" }],
+      }), { status: 200 });
+    }
+    if (s.includes("integrate.api.nvidia.com/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [
+          { id: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" },
+        ],
+      }), { status: 200 });
+    }
     if (s.includes("generativelanguage.googleapis.com/v1beta/models")) {
       return new Response(JSON.stringify({
         models: [{ name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] }],
@@ -58,24 +71,53 @@ test("Groq Vision is selected at rank 0 with llama-4-scout-17b-16e-instruct and 
 
   const providers = await router.selectProviders(FULL_VISION_ENV, { hasImage: true });
   assert.deepEqual(
-    providers.map((p) => p.name),
-    ["groq", "cloudflare", "gemini", "openrouter", "mistral", "github"],
+    [...new Set(providers.map((p) => p.name))],
+    ["groq", "nvidia", "gemini", "openrouter", "mistral", "github", "cloudflare"],
   );
   assert.equal(providers[0].model, "meta-llama/llama-4-scout-17b-16e-instruct");
   assert.equal(providers[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(providers[0].key, "gsk-groq-secret");
   assert.deepEqual(providers[0].capabilities, { text: true, vision: true });
+  assert.equal(providers[1].name, "nvidia");
+  assert.equal(providers[1].model, "nvidia/nemotron-3.5-super-vl-120b-a12b");
 
   const caps = await router.inspectCapabilities(FULL_VISION_ENV);
-  assert.deepEqual(caps.vision_order, ["groq", "cloudflare", "gemini", "openrouter", "mistral", "github"]);
+  assert.deepEqual(caps.vision_order, ["groq", "nvidia", "gemini", "openrouter", "mistral", "github", "cloudflare"]);
   assert.equal(caps.vision_providers[0].name, "groq");
   assert.equal(caps.vision_providers[0].model, "meta-llama/llama-4-scout-17b-16e-instruct");
+});
+
+test("Groq vision is skipped cleanly when live /models has no vision model (prevents groq:404)", async () => {
+  const fetchMock = async (url) => {
+    const s = String(url);
+    if (s.includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [{ id: "qwen/qwen3.8-27b" }, { id: "openai/gpt-oss-120b" }],
+      }), { status: 200 });
+    }
+    if (s.includes("integrate.api.nvidia.com/v1/models")) {
+      return new Response(JSON.stringify({
+        data: [{ id: "nvidia/nemotron-3.5-super-vl-120b-a12b" }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+
+  const { buildTelegramProviderList } = createProviderCatalog({ fetch: fetchMock, config });
+  const router = createVisionRouter({ fetch: fetchMock, buildTelegramProviderList });
+
+  const providers = await router.selectProviders({ GROQ_API_KEY: "gsk-groq-secret", NVIDIA_API_KEY: "nvapi-secret" }, { hasImage: true });
+  assert.deepEqual(providers.map((p) => p.name), ["nvidia"]);
+  assert.equal(providers[0].model, "nvidia/nemotron-3.5-super-vl-120b-a12b");
 });
 
 test("Groq Vision rank-0 executes first on image requests and sends OpenAI-compatible payload without leaking keys", async () => {
   const requests = [];
   const fetchMock = async (url, init = {}) => {
     const s = String(url);
+    if (s.includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({ data: [{ id: "meta-llama/llama-4-scout-17b-16e-instruct" }] }), { status: 200 });
+    }
     if (s.includes("v1beta/models")) return new Response("err", { status: 503 });
     if (s.includes("openrouter.ai/api/v1/models")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
     requests.push({ url: s, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
@@ -112,6 +154,9 @@ test("default hedgeAfterMs=2500 on image calls hedges to Gemini/OpenRouter when 
 
   const fetchMock = async (url, init = {}) => {
     const s = String(url);
+    if (s.includes("api.groq.com/openai/v1/models")) {
+      return new Response(JSON.stringify({ data: [{ id: "meta-llama/llama-4-scout-17b-16e-instruct" }] }), { status: 200 });
+    }
     if (s.includes("v1beta/models")) {
       return new Response(JSON.stringify({
         models: [{ name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] }],
@@ -174,7 +219,7 @@ test("default hedgeAfterMs=2500 on image calls hedges to Gemini/OpenRouter when 
   assert.ok(totalElapsed < 4500, `expected fast hedged completion < 4500ms, got ${totalElapsed}ms`);
 });
 
-test("backwards compatibility when GROQ_API_KEY is absent: keeps cloudflare -> gemini -> openrouter -> mistral -> github order", async () => {
+test("backwards compatibility when GROQ_API_KEY is absent: keeps gemini -> openrouter -> mistral -> github -> cloudflare order", async () => {
   const fetchMock = async (url) => {
     const s = String(url);
     if (s.includes("v1beta/models")) {
@@ -212,7 +257,7 @@ test("backwards compatibility when GROQ_API_KEY is absent: keeps cloudflare -> g
   const providers = await router.selectProviders(envWithoutGroq, { hasImage: true });
   assert.deepEqual(
     providers.map((p) => p.name),
-    ["cloudflare", "gemini", "openrouter", "mistral", "github"],
+    ["gemini", "openrouter", "mistral", "github", "cloudflare"],
   );
   assert.ok(!providers.some((p) => p.name === "groq"));
 
