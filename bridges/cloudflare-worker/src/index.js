@@ -23,6 +23,7 @@ import { createTelegramFastPaths } from "./telegram/fast_paths/router.mjs";
 import { createTelegramRouter } from "./telegram/router.mjs";
 import { createTelegramWebhook } from "./http/routes/telegram_webhook.mjs";
 import { createDiscordInteractions } from "./discord/interactions.mjs";
+import { createDiscordClient } from "./discord/client.mjs";
 import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mjs";
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
@@ -171,7 +172,8 @@ const handleTelegramUpdate = createTelegramRouter({
   TG_APPROVAL, applyTelegramDecision, deleteButtons, runTelegramAgent, dispatchBatchExport: batchExportService.dispatchBatchExport, syncBatchSheet: syncBatchSheetFromWorker, pruneBatchSheetRows, fetch: fetchApi, config, observer: OBSERVE,
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
-const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, getVnDateParts, observer: OBSERVE });
+const discordClient = createDiscordClient({ fetch: fetchApi, config });
+const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, getVnDateParts, observer: OBSERVE, parseImageDraft: parseSamsungDraft, discordClient, fetch: fetchApi });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
 const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
 const { handleSettings, handleNotifyTelegram, handleNotifyLocalTask, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config, fetch: fetchApi });

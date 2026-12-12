@@ -79,25 +79,31 @@ export const DISCORD_SLASH_COMMANDS = Object.freeze([
   },
   {
     name: "txn",
-    description: "Tạo bản nháp giao dịch để xem trước và bấm xác nhận ghi sổ",
+    description: "Tạo bản nháp giao dịch (nhập tay hoặc đính kèm ảnh bill) để xác nhận ghi sổ",
     options: [
       {
         name: "amount",
-        description: "Số tiền giao dịch (VND)",
+        description: "Số tiền giao dịch (VND) — bỏ trống nếu gửi ảnh bill",
         type: 10,
-        required: true,
+        required: false,
       },
       {
         name: "account",
         description: "Tên tài khoản hoặc thẻ nguồn (vd: Vcb Digi, Vib Max)",
         type: 3,
-        required: true,
+        required: false,
       },
       {
         name: "note",
-        description: "Ghi chú giao dịch (vd: Ăn trưa, Grab, Hoàn tiền)",
+        description: "Ghi chú giao dịch hoặc gợi ý thêm cho ảnh bill",
         type: 3,
-        required: true,
+        required: false,
+      },
+      {
+        name: "image",
+        description: "Ảnh chụp bill / thông báo ngân hàng để tự đọc bằng AI Vision",
+        type: 11,
+        required: false,
       },
       {
         name: "type",

@@ -491,4 +491,148 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.match(cancelJson.data.embeds[0].title, /Đã huỷ/);
     assert.deepEqual(cancelJson.data.components, []);
   });
+
+  test("/txn image attachment uses deferred response, parses via Vision, and issues draft approval", async () => {
+    const txnCmd = DISCORD_SLASH_COMMANDS.find((c) => c.name === "txn");
+    const imageOpt = txnCmd.options.find((o) => o.name === "image");
+    assert.equal(imageOpt.type, 11);
+    assert.equal(imageOpt.required, false);
+
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const editedPayloads = [];
+    const parsedCalls = [];
+    const waitTasks = [];
+
+    const approvals = {
+      issue: async (_env, sessionKey, action) => ({
+        id: "appr-img-1",
+        chat: sessionKey,
+        ...action,
+        reviewed: { transaction: action.draft },
+      }),
+    };
+    const sessions = {
+      loadTgSession: async () => ({ history: [] }),
+      saveTgSession: async (_env, sessionKey, _history, pending) => {
+        store.set(sessionKey, pending);
+      },
+    };
+    const discordClient = {
+      editInteractionResponse: async (_env, appId, token, payload) => {
+        editedPayloads.push({ appId, token, payload });
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+    const parseImageDraft = async (_env, input) => {
+      parsedCalls.push(input);
+      if (input.text === "snapshot") {
+        return { kind: "balance_snapshot", account_name: "Vpbank", balance_after: 15000000 };
+      }
+      return {
+        kind: "transaction",
+        type: "income",
+        amount: 123456,
+        account_name: "Vpbank",
+        notes: "Lãi số dư sinh lời VPBank",
+        category_name: "Interest & Yield",
+      };
+    };
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      approvals,
+      sessions,
+      parseImageDraft,
+      discordClient,
+      fetch: fakeFetch,
+    });
+
+    // 1. Deferred flow with valid PNG attachment
+    const imgReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      application_id: "app-1",
+      token: "tok-1",
+      channel_id: "ch-txn",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [{ name: "image", value: "att-1" }],
+        resolved: {
+          attachments: {
+            "att-1": {
+              id: "att-1",
+              filename: "vpbank-interest.png",
+              content_type: "image/png",
+              size: 4096,
+              url: "https://cdn.discordapp.com/attachments/1/2/vpbank-interest.png",
+            },
+          },
+        },
+      },
+    });
+    const deferredRes = await handler(imgReq, {}, { waitUntil: (p) => waitTasks.push(p) });
+    assert.equal(deferredRes.status, 200);
+    assert.deepEqual(await deferredRes.json(), { type: DISCORD_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE });
+    assert.equal(waitTasks.length, 1);
+    await Promise.all(waitTasks);
+
+    assert.equal(parsedCalls.length, 1);
+    assert.match(parsedCalls[0].imageBase64, /^data:image\/png;base64,/);
+    assert.equal(editedPayloads.length, 1);
+    assert.equal(editedPayloads[0].payload.components[0].components[0].custom_id, "discord_draft_ok:appr-img-1");
+    assert.match(editedPayloads[0].payload.embeds[0].fields[0].value, /123\.456 ₫/);
+
+    // 2. Balance snapshot image returns read-only embed without issuing approval
+    const snapReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-txn",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "image", value: "att-2" },
+          { name: "note", value: "snapshot" },
+        ],
+        resolved: {
+          attachments: {
+            "att-2": {
+              id: "att-2",
+              filename: "bal.jpg",
+              content_type: "image/jpeg",
+              url: "https://cdn.discordapp.com/attachments/1/2/bal.jpg",
+            },
+          },
+        },
+      },
+    });
+    const snapJson = await (await handler(snapReq, {})).json();
+    assert.equal(snapJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.match(snapJson.data.embeds[0].title, /chỉ đọc/i);
+    assert.equal(snapJson.data.components, undefined);
+
+    // 3. Non-image attachment returns ephemeral error
+    const badAttReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: {
+        name: "txn",
+        options: [{ name: "image", value: "att-3" }],
+        resolved: {
+          attachments: {
+            "att-3": {
+              id: "att-3",
+              filename: "notes.txt",
+              content_type: "text/plain",
+              url: "https://cdn.discordapp.com/attachments/1/2/notes.txt",
+            },
+          },
+        },
+      },
+    });
+    const badAttJson = await (await handler(badAttReq, {})).json();
+    assert.equal(badAttJson.data.flags, DISCORD_MESSAGE_FLAGS.EPHEMERAL);
+  });
 });

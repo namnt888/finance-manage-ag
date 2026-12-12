@@ -14,6 +14,7 @@ import {
   buildEmbed,
   buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
+  fmtVnd,
 } from "./client.mjs";
 import { resolveTelegramBalanceIntent } from "../telegram_balance.mjs";
 import { publicErrorMessage } from "../core/errors.mjs";
@@ -77,6 +78,27 @@ function ephemeralMessage(text, color = DISCORD_COLORS.warning) {
   });
 }
 
+const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function isImageAttachment(attachment) {
+  if (!attachment || typeof attachment.url !== "string" || !/^https:\/\//i.test(attachment.url)) {
+    return false;
+  }
+  const contentType = String(attachment.content_type || "").toLowerCase();
+  if (contentType.startsWith("image/")) return true;
+  const target = String(attachment.filename || attachment.url || "");
+  return /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(target);
+}
+
 export function createDiscordInteractions({
   config,
   reads,
@@ -85,6 +107,9 @@ export function createDiscordInteractions({
   sessions,
   getVnDateParts,
   observer,
+  parseImageDraft = null,
+  discordClient = null,
+  fetch: fetchApi = globalThis.fetch,
   verifyRequest = verifyDiscordRequest,
 } = {}) {
   async function handleBalanceCommand(env, options, startedMs) {
@@ -157,7 +182,158 @@ export function createDiscordInteractions({
     });
   }
 
-  async function handleTxnCommand(env, interaction, options) {
+  async function issueDraftPayload(env, interaction, draft) {
+    const sessionKey = resolveSessionKey(interaction);
+    const pending = await approvals.issue(env, sessionKey, { type: "submit_draft", draft });
+    if (typeof sessions?.saveTgSession === "function") {
+      const existing = typeof sessions.loadTgSession === "function"
+        ? await sessions.loadTgSession(env, sessionKey)
+        : { history: [] };
+      await sessions.saveTgSession(env, sessionKey, existing?.history || [], pending);
+    }
+
+    return {
+      embeds: [buildTxnDraftEmbed({ draft: pending.draft || draft, preview: pending.reviewed, approvalId: pending.id })],
+      components: buildApprovalButtons(pending.id, { prefix: "discord_draft" }),
+    };
+  }
+
+  async function processImageAttachmentTxn(env, interaction, options, attachment) {
+    if (attachment.size && Number(attachment.size) > MAX_IMAGE_ATTACHMENT_BYTES) {
+      return {
+        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
+      };
+    }
+
+    const res = await fetchApi(attachment.url);
+    if (!res.ok) {
+      throw new Error(`Không tải được ảnh đính kèm (HTTP ${res.status})`);
+    }
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength > MAX_IMAGE_ATTACHMENT_BYTES) {
+      return {
+        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
+      };
+    }
+    const mimeType = String(attachment.content_type || res.headers?.get?.("content-type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
+    const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+
+    const noteHint = String(options.note || "").trim();
+    const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
+
+    if (String(parsed?.kind || "").toLowerCase() === "balance_snapshot") {
+      const fields = [];
+      if (parsed.account_name) fields.push({ name: "Tài khoản", value: `**${parsed.account_name}**`, inline: true });
+      if (parsed.balance_after != null) fields.push({ name: "Số dư trong ảnh", value: `**${fmtVnd(parsed.balance_after)}**`, inline: true });
+      if (parsed.notes) fields.push({ name: "Ghi chú", value: String(parsed.notes), inline: false });
+      return {
+        embeds: [
+          buildEmbed({
+            title: "📸 Ảnh chụp số dư (chỉ đọc)",
+            description: "Hệ thống nhận diện đây là ảnh chụp số dư, không tạo giao dịch ghi sổ.",
+            color: DISCORD_COLORS.info,
+            fields,
+            timestamp: true,
+          }),
+        ],
+      };
+    }
+
+    const overrideAmount = options.amount != null ? Number(options.amount) : NaN;
+    const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
+    const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
+    const accountName = String(options.account || parsed?.account_name || "").trim();
+    const notes = String(options.note || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
+    const type = String(options.type || parsed?.type || "expense").trim().toLowerCase();
+    const categoryName = String(options.category || parsed?.category_name || "").trim() || undefined;
+    const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
+    const personName = String(options.person || parsed?.person_name || "").trim() || undefined;
+
+    if (!amount || !accountName) {
+      return {
+        embeds: [
+          buildEmbed({
+            title: "⚠️ Chưa đủ thông tin từ ảnh",
+            description: "AI Vision chưa bóc tách đủ `amount` hoặc `account`. Bạn có thể chạy lại `/txn` kèm ảnh và bổ sung `amount` / `account`.",
+            color: DISCORD_COLORS.warning,
+            fields: [
+              { name: "Số tiền đọc được", value: amount ? fmtVnd(amount) : "(chưa rõ)", inline: true },
+              { name: "Tài khoản đọc được", value: accountName || "(chưa rõ)", inline: true },
+              { name: "Ghi chú", value: notes || "-", inline: false },
+            ],
+            timestamp: true,
+          }),
+        ],
+      };
+    }
+
+    const draft = {
+      type: ["expense", "income", "transfer"].includes(type) ? type : "expense",
+      amount,
+      account_name: accountName,
+      notes,
+      ...(categoryName ? { category_name: categoryName } : {}),
+      ...(targetAccountName ? { target_account_name: targetAccountName } : {}),
+      ...(personName ? { person_name: personName } : {}),
+      ...(parsed?.occurred_at ? { occurred_at: parsed.occurred_at } : {}),
+      ...(parsed?.shop_source ? { shop_source: parsed.shop_source } : {}),
+      ...(parsed?.subtype ? { subtype: parsed.subtype } : {}),
+    };
+
+    return await issueDraftPayload(env, interaction, draft);
+  }
+
+  async function handleTxnCommand(env, interaction, options, ctx) {
+    if (options.image) {
+      const attachmentId = String(options.image).trim();
+      const attachment = interaction?.data?.resolved?.attachments?.[attachmentId];
+      if (!isImageAttachment(attachment)) {
+        return ephemeralMessage("Tệp đính kèm không phải ảnh hợp lệ (PNG/JPG/WEBP).");
+      }
+      if (typeof parseImageDraft !== "function") {
+        return ephemeralMessage("Dịch vụ đọc ảnh AI Vision chưa được kết nối.");
+      }
+
+      const canDefer = Boolean(
+        ctx?.waitUntil
+        && typeof discordClient?.editInteractionResponse === "function"
+        && interaction?.application_id
+        && interaction?.token,
+      );
+      if (canDefer) {
+        const secrets = typeof config?.sensitiveValues === "function" ? config.sensitiveValues(env) : [];
+        const task = processImageAttachmentTxn(env, interaction, options, attachment)
+          .then((payload) => discordClient.editInteractionResponse(env, interaction.application_id, interaction.token, payload))
+          .catch((error) => {
+            observer?.failure?.({
+              route: "discord",
+              operation: "discord_txn_image",
+              phase: "deferred",
+              error,
+              startedAt: performance.now(),
+            });
+            return discordClient.editInteractionResponse(env, interaction.application_id, interaction.token, {
+              embeds: [
+                buildEmbed({
+                  title: "⚠️ Không đọc được ảnh bill",
+                  description: publicErrorMessage(error, secrets),
+                  color: DISCORD_COLORS.danger,
+                  timestamp: true,
+                }),
+              ],
+            });
+          });
+        ctx.waitUntil(task);
+        return jsonResponse({ type: DISCORD_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE });
+      }
+
+      const data = await processImageAttachmentTxn(env, interaction, options, attachment);
+      return jsonResponse({
+        type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+        data,
+      });
+    }
+
     const amount = Number(options.amount);
     const accountName = String(options.account || "").trim();
     const notes = String(options.note || "").trim();
@@ -167,7 +343,7 @@ export function createDiscordInteractions({
     const personName = String(options.person || "").trim() || undefined;
 
     if (!Number.isFinite(amount) || amount <= 0 || !accountName || !notes) {
-      return ephemeralMessage("Thiếu thông tin hợp lệ: cần `amount > 0`, `account`, và `note`.");
+      return ephemeralMessage("Thiếu thông tin hợp lệ: cần `amount > 0`, `account`, `note` hoặc đính kèm `image` bill.");
     }
     if (type === "transfer" && !targetAccountName) {
       return ephemeralMessage("Giao dịch `transfer` cần thêm tùy chọn `target_account`.");
@@ -183,21 +359,10 @@ export function createDiscordInteractions({
       ...(personName ? { person_name: personName } : {}),
     };
 
-    const sessionKey = resolveSessionKey(interaction);
-    const pending = await approvals.issue(env, sessionKey, { type: "submit_draft", draft });
-    if (typeof sessions?.saveTgSession === "function") {
-      const existing = typeof sessions.loadTgSession === "function"
-        ? await sessions.loadTgSession(env, sessionKey)
-        : { history: [] };
-      await sessions.saveTgSession(env, sessionKey, existing?.history || [], pending);
-    }
-
+    const data = await issueDraftPayload(env, interaction, draft);
     return jsonResponse({
       type: DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
-      data: {
-        embeds: [buildTxnDraftEmbed({ draft: pending.draft || draft, preview: pending.reviewed, approvalId: pending.id })],
-        components: buildApprovalButtons(pending.id, { prefix: "discord_draft" }),
-      },
+      data,
     });
   }
 
