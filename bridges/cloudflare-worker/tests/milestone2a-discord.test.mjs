@@ -1,0 +1,494 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { hexToBytes, verifyDiscordRequest, verifyDiscordSignature } from "../src/discord/verify.mjs";
+import {
+  DISCORD_BUTTON_STYLES,
+  DISCORD_COLORS,
+  DISCORD_SLASH_COMMANDS,
+  buildApprovalButtons,
+  buildBalanceEmbed,
+  buildDebtsEmbed,
+  buildLocalTaskWebhookPayload,
+  buildTxnDraftEmbed,
+  buildTxnReceiptEmbed,
+  createDiscordClient,
+  fmtVnd,
+} from "../src/discord/client.mjs";
+import {
+  DISCORD_INTERACTION_TYPE,
+  DISCORD_MESSAGE_FLAGS,
+  DISCORD_RESPONSE_TYPE,
+  createDiscordInteractions,
+} from "../src/discord/interactions.mjs";
+
+function bytesToHex(bytes) {
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function createEd25519Fixture() {
+  const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawPub = await crypto.subtle.exportKey("raw", keyPair.publicKey);
+  const publicKeyHex = bytesToHex(rawPub);
+  async function sign(timestamp, body) {
+    const payload = new TextEncoder().encode(`${timestamp}${body}`);
+    const sig = await crypto.subtle.sign("Ed25519", keyPair.privateKey, payload);
+    return bytesToHex(sig);
+  }
+  return { publicKeyHex, sign };
+}
+
+async function signedInteractionRequest(fixture, payload, timestamp = "1733971200") {
+  const body = JSON.stringify(payload);
+  const signature = await fixture.sign(timestamp, body);
+  return new Request("https://bridge.example/discord/interactions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Signature-Ed25519": signature,
+      "X-Signature-Timestamp": timestamp,
+    },
+    body,
+  });
+}
+
+describe("Milestone 2A — Discord Ed25519 verification", () => {
+  test("verifies valid Ed25519 signature and rejects tampered body, wrong key, or bad hex", async () => {
+    const fixture = await createEd25519Fixture();
+    const otherFixture = await createEd25519Fixture();
+    const timestamp = "1733971200";
+    const rawBody = JSON.stringify({ type: 1 });
+    const signatureHex = await fixture.sign(timestamp, rawBody);
+
+    assert.equal(
+      await verifyDiscordSignature({
+        publicKeyHex: fixture.publicKeyHex,
+        signatureHex,
+        timestamp,
+        rawBody,
+      }),
+      true,
+    );
+
+    // Tampered body fails
+    assert.equal(
+      await verifyDiscordSignature({
+        publicKeyHex: fixture.publicKeyHex,
+        signatureHex,
+        timestamp,
+        rawBody: JSON.stringify({ type: 2 }),
+      }),
+      false,
+    );
+
+    // Wrong public key fails
+    assert.equal(
+      await verifyDiscordSignature({
+        publicKeyHex: otherFixture.publicKeyHex,
+        signatureHex,
+        timestamp,
+        rawBody,
+      }),
+      false,
+    );
+
+    // Invalid hex / lengths fail cleanly
+    assert.equal(hexToBytes("zzzz"), null);
+    assert.equal(hexToBytes("abc"), null);
+    assert.equal(
+      await verifyDiscordSignature({
+        publicKeyHex: "deadbeef",
+        signatureHex,
+        timestamp,
+        rawBody,
+      }),
+      false,
+    );
+  });
+
+  test("verifyDiscordRequest reads headers and validates body", async () => {
+    const fixture = await createEd25519Fixture();
+    const req = await signedInteractionRequest(fixture, { type: 1 });
+    const res = await verifyDiscordRequest(req, fixture.publicKeyHex);
+    assert.equal(res.valid, true);
+    assert.equal(res.rawBody, '{"type":1}');
+  });
+});
+
+describe("Milestone 2A — Discord Embed, VND & Webhook builders", () => {
+  test("fmtVnd formats Vietnamese currency with dot separators", () => {
+    assert.equal(fmtVnd(1234567), "1.234.567 ₫");
+    assert.equal(fmtVnd(-45000), "-45.000 ₫");
+    assert.equal(fmtVnd(0), "0 ₫");
+  });
+
+  test("buildBalanceEmbed separates Bank/Yield and Credit Cards cleanly", () => {
+    const embed = buildBalanceEmbed(
+      [
+        {
+          account_name: "Vcb Digi",
+          type: "bank",
+          own_balance: 5000000,
+          yield_balance: 2000000,
+          available_balance: 7000000,
+        },
+        {
+          account_name: "Vib Max",
+          type: "credit_card",
+          available_balance: 224248848,
+          utilized_debt: 175751152,
+          effective_credit_limit: 400000000,
+          remaining_cb_cap: 350000,
+        },
+      ],
+      { query: "all", elapsedMs: 42 },
+    );
+
+    assert.equal(embed.color, DISCORD_COLORS.info);
+    assert.equal(embed.fields.length, 2);
+    assert.match(embed.fields[0].name, /ngân hàng/i);
+    assert.match(embed.fields[0].value, /5\.000\.000 ₫/);
+    assert.match(embed.fields[0].value, /2\.000\.000 ₫/);
+    assert.match(embed.fields[0].value, /7\.000\.000 ₫/);
+    assert.match(embed.fields[1].name, /Thẻ tín dụng/i);
+    assert.match(embed.fields[1].value, /224\.248\.848 ₫/);
+    assert.match(embed.fields[1].value, /175\.751\.152 ₫/);
+    assert.match(embed.fields[1].value, /350\.000 ₫/);
+    assert.match(embed.footer.text, /42ms/);
+  });
+
+  test("buildDebtsEmbed includes Gốc, CB Share, Final, Đã trả, Còn lại", () => {
+    const embed = buildDebtsEmbed(
+      [
+        {
+          person_name: "Nam",
+          debt_cycle_tag: "2026-12",
+          total_original: 1000000,
+          total_cashback: 50000,
+          total_final_price: 950000,
+          total_repaid: 400000,
+          net_debt: 550000,
+        },
+      ],
+      { person: "Nam", elapsedMs: 18 },
+    );
+    assert.equal(embed.fields.length, 1);
+    assert.match(embed.fields[0].value, /1\.000\.000 ₫/);
+    assert.match(embed.fields[0].value, /50\.000 ₫/);
+    assert.match(embed.fields[0].value, /950\.000 ₫/);
+    assert.match(embed.fields[0].value, /400\.000 ₫/);
+    assert.match(embed.fields[0].value, /550\.000 ₫/);
+  });
+
+  test("buildLocalTaskWebhookPayload builds valid Discord webhook embed payload", () => {
+    const payload = buildLocalTaskWebhookPayload({
+      agent: "Hermes",
+      title: "Auto-Pay Sync",
+      status: "success",
+      summary: "Đã đồng bộ 3 thẻ VIB",
+      commit: "feat/discord@abc1234",
+      uuid: "11111111-2222-3333-4444-555555555555",
+      durationMs: 2340,
+    });
+    assert.equal(payload.username, "Finance OS Local Notifier");
+    assert.equal(payload.embeds.length, 1);
+    assert.equal(payload.embeds[0].color, DISCORD_COLORS.success);
+    assert.match(payload.embeds[0].title, /\[Hermes\] Auto-Pay Sync/);
+    assert.equal(payload.embeds[0].fields.some((f) => f.value.includes("2.3s")), true);
+    assert.equal(payload.embeds[0].fields.some((f) => f.value.includes("11111111-2222-3333-4444-555555555555")), true);
+  });
+
+  test("buildApprovalButtons & buildTxnDraftEmbed / buildTxnReceiptEmbed", () => {
+    const rows = buildApprovalButtons("appr-123");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].type, 1);
+    assert.equal(rows[0].components.length, 2);
+    assert.equal(rows[0].components[0].custom_id, "discord_draft_ok:appr-123");
+    assert.equal(rows[0].components[0].style, DISCORD_BUTTON_STYLES.success);
+    assert.equal(rows[0].components[1].custom_id, "discord_draft_cancel:appr-123");
+
+    const draftEmbed = buildTxnDraftEmbed({
+      draft: { amount: 45000, type: "expense", account_name: "Vcb Digi", notes: "Ăn trưa" },
+      approvalId: "appr-123",
+    });
+    assert.match(draftEmbed.title, /Xem trước giao dịch/);
+    assert.match(draftEmbed.fields[0].value, /45\.000 ₫/);
+
+    const receipt = buildTxnReceiptEmbed({
+      id: "uuid-live-1",
+      amount: 45000,
+      type: "expense",
+      executed_account: "Vcb Digi",
+      updated_account: { account_name: "Vcb Digi", type: "bank", own_balance: 1000000, available_balance: 1000000 },
+    });
+    assert.match(receipt.fields[0].value, /uuid-live-1/);
+    assert.match(receipt.fields[4].value, /1\.000\.000 ₫/);
+  });
+
+  test("createDiscordClient calls REST endpoints and redacts secrets on error", async () => {
+    const calls = [];
+    const fakeFetch = async (url, init) => {
+      calls.push({ url, init });
+      if (url.includes("/fail")) {
+        return new Response(JSON.stringify({ message: "bad token SUPER_SECRET_TOKEN" }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ id: "msg-1" }), { status: 200 });
+    };
+    const client = createDiscordClient({
+      fetch: fakeFetch,
+      config: {
+        discordBotToken: () => "SUPER_SECRET_TOKEN",
+        discordApplicationId: () => "app-1",
+        discordGuildId: () => "guild-1",
+        sensitiveValues: () => ["SUPER_SECRET_TOKEN"],
+      },
+    });
+
+    await client.sendChannelMessage({}, "chan-1", { content: "hello" });
+    assert.equal(calls[0].url, "https://discord.com/api/v10/channels/chan-1/messages");
+    assert.equal(calls[0].init.headers.Authorization, "Bot SUPER_SECRET_TOKEN");
+
+    await client.sendWebhookMessage("https://discord.com/api/webhooks/123456/abcdef_token", { content: "done" }, { wait: true });
+    assert.equal(calls[1].url, "https://discord.com/api/webhooks/123456/abcdef_token?wait=true");
+
+    await client.registerGuildCommands({}, { commands: DISCORD_SLASH_COMMANDS });
+    assert.equal(calls[2].url, "https://discord.com/api/v10/applications/app-1/guilds/guild-1/commands");
+    assert.equal(calls[2].init.method, "PUT");
+
+    await assert.rejects(
+      () => client.sendWebhookMessage("https://evil.example/not-discord", { content: "x" }),
+      /Invalid Discord webhook URL/,
+    );
+
+    const errClient = createDiscordClient({
+      fetch: fakeFetch,
+      apiBase: "https://discord.com/api/v10/fail",
+      config: {
+        discordBotToken: () => "SUPER_SECRET_TOKEN",
+        sensitiveValues: () => ["SUPER_SECRET_TOKEN"],
+      },
+    });
+    await assert.rejects(
+      () => errClient.sendChannelMessage({}, "chan-1", "hi"),
+      (err) => !String(err.publicMessage || "").includes("SUPER_SECRET_TOKEN"),
+    );
+  });
+});
+
+describe("Milestone 2A — Discord Interactions HTTP handler", () => {
+  test("handles PING (type 1 -> {type:1}), rejects GET (405) and invalid signature (401)", async () => {
+    const fixture = await createEd25519Fixture();
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+    });
+
+    // GET -> 405
+    const getRes = await handler(new Request("https://bridge.example/discord/interactions", { method: "GET" }), {});
+    assert.equal(getRes.status, 405);
+
+    // Invalid signature -> 401
+    const badReq = new Request("https://bridge.example/discord/interactions", {
+      method: "POST",
+      headers: { "X-Signature-Ed25519": "00".repeat(64), "X-Signature-Timestamp": "1733971200" },
+      body: JSON.stringify({ type: 1 }),
+    });
+    const badRes = await handler(badReq, {});
+    assert.equal(badRes.status, 401);
+
+    // Valid PING -> { type: 1 }
+    const pingReq = await signedInteractionRequest(fixture, { type: DISCORD_INTERACTION_TYPE.PING });
+    const pingRes = await handler(pingReq, {});
+    assert.equal(pingRes.status, 200);
+    assert.deepEqual(await pingRes.json(), { type: DISCORD_RESPONSE_TYPE.PONG });
+  });
+
+  test("routes /balance, /debts, /autopay slash commands to existing read/autopay services", async () => {
+    const fixture = await createEd25519Fixture();
+    const reads = {
+      listActiveAccounts: async () => [
+        { id: "a1", name: "Vib Max", type: "credit_card" },
+        { id: "a2", name: "Vcb Digi", type: "bank" },
+      ],
+      getBalances: async (_env, names) =>
+        names.map((name) => ({
+          account_name: name,
+          type: name === "Vib Max" ? "credit_card" : "bank",
+          own_balance: 5000000,
+          available_balance: name === "Vib Max" ? 220000000 : 5000000,
+          utilized_debt: name === "Vib Max" ? 180000000 : null,
+          effective_credit_limit: name === "Vib Max" ? 400000000 : null,
+          remaining_cb_cap: name === "Vib Max" ? 300000 : null,
+        })),
+      getOpenDebts: async (_env, person) => [
+        {
+          person_name: person || "An",
+          debt_cycle_tag: "2026-12",
+          total_original: 500000,
+          total_cashback: 25000,
+          total_final_price: 475000,
+          total_repaid: 0,
+          net_debt: 475000,
+        },
+      ],
+    };
+    const autopay = {
+      formatAutopayOverviewCard: async (_env, cycleMonth, opts) => ({
+        text: `Auto-Pay ${cycleMonth || "current"} (${opts.clusterFilter || "all"})`,
+      }),
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      autopay,
+      getVnDateParts: () => ({ isoDate: "2026-12-12" }),
+    });
+
+    // /balance account:VIB
+    const balReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { name: "balance", options: [{ name: "account", value: "VIB" }] },
+    });
+    const balJson = await (await handler(balReq, {})).json();
+    assert.equal(balJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.match(balJson.data.embeds[0].fields[0].value, /Vib Max/);
+
+    // /debts person:An
+    const debtReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { name: "debts", options: [{ name: "person", value: "An" }] },
+    });
+    const debtJson = await (await handler(debtReq, {})).json();
+    assert.equal(debtJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.match(debtJson.data.embeds[0].fields[0].name, /An \(2026-12\)/);
+
+    // /autopay cycle:2026-12 cluster:VIB
+    const apReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: {
+        name: "autopay",
+        options: [
+          { name: "cycle", value: "2026-12" },
+          { name: "cluster", value: "VIB" },
+        ],
+      },
+    });
+    const apJson = await (await handler(apReq, {})).json();
+    assert.equal(apJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.match(apJson.data.embeds[0].description, /Auto-Pay 2026-12 \(VIB\)/);
+  });
+
+  test("/txn issues draft preview with approval buttons and button confirm/cancel mutates only via approvals", async () => {
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const confirmed = [];
+    const approvals = {
+      issue: async (_env, sessionKey, action) => {
+        const pending = { id: "appr-99", chat: sessionKey, ...action, reviewed: { transaction: action.draft } };
+        return pending;
+      },
+      inspect: async (_env, sessionKey, id, type) => {
+        const pending = store.get(sessionKey);
+        if (!pending || pending.id !== id || pending.type !== type) throw new Error("Expired");
+        return pending;
+      },
+      replace: async (_env, sessionKey) => {
+        store.delete(sessionKey);
+      },
+      confirm: async (_env, sessionKey, pending) => {
+        store.delete(sessionKey);
+        confirmed.push(pending);
+        return {
+          id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          amount: pending.draft.amount,
+          type: pending.draft.type,
+          executed_account: pending.draft.account_name,
+          updated_account: {
+            account_name: pending.draft.account_name,
+            type: "bank",
+            own_balance: 955000,
+            available_balance: 955000,
+          },
+        };
+      },
+    };
+    const sessions = {
+      loadTgSession: async () => ({ history: [] }),
+      saveTgSession: async (_env, sessionKey, _history, pending) => {
+        store.set(sessionKey, pending);
+      },
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      approvals,
+      sessions,
+    });
+
+    // 1. /txn creates draft preview (does NOT confirm/write)
+    const txnReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "amount", value: 45000 },
+          { name: "account", value: "Vcb Digi" },
+          { name: "note", value: "Ăn trưa" },
+        ],
+      },
+    });
+    const txnJson = await (await handler(txnReq, {})).json();
+    assert.equal(confirmed.length, 0);
+    assert.equal(txnJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.equal(txnJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-99");
+
+    // 2. Clicking Confirm button executes approvals.confirm and updates message with UUID receipt
+    const confirmReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: { custom_id: "discord_draft_ok:appr-99" },
+    });
+    const confirmJson = await (await handler(confirmReq, {})).json();
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.deepEqual(confirmJson.data.components, []);
+    assert.match(confirmJson.data.embeds[0].fields[0].value, /aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
+
+    // 3. Clicking again after consumption returns ephemeral error
+    const replayReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: { custom_id: "discord_draft_ok:appr-99" },
+    });
+    const replayJson = await (await handler(replayReq, {})).json();
+    assert.equal(replayJson.data.flags, DISCORD_MESSAGE_FLAGS.EPHEMERAL);
+
+    // 4. Cancel button clears pending approval without confirming
+    const txnReq2 = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "amount", value: 30000 },
+          { name: "account", value: "Vcb Digi" },
+          { name: "note", value: "Cà phê" },
+        ],
+      },
+    });
+    await handler(txnReq2, {});
+    const cancelReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-1",
+      member: { user: { id: "u-1" } },
+      data: { custom_id: "discord_draft_cancel:appr-99" },
+    });
+    const cancelJson = await (await handler(cancelReq, {})).json();
+    assert.equal(confirmed.length, 1);
+    assert.equal(cancelJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.match(cancelJson.data.embeds[0].title, /Đã huỷ/);
+    assert.deepEqual(cancelJson.data.components, []);
+  });
+});
