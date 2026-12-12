@@ -167,3 +167,34 @@ export function parsePersonCbInput(rawInput, people = []) {
     is_sync_sheet: Boolean(person_name),
   };
 }
+
+export function applyModalPatch(base, { resolvedAccount, personPatch, nextNotes, updateNotes }) {
+  const { idempotency_key: _oldKey, ...rest } = base || {};
+  const next = { ...rest };
+  if (resolvedAccount) next.account_name = resolvedAccount;
+  if (personPatch.cleared) {
+    delete next.person_name;
+    delete next.cashback_share_percent;
+    delete next.subtype;
+    delete next.is_sync_sheet;
+  } else {
+    if (personPatch.person_name) {
+      next.person_name = personPatch.person_name;
+      next.subtype = personPatch.subtype || "lent";
+      next.is_sync_sheet = true;
+    } else {
+      delete next.person_name;
+      delete next.subtype;
+      delete next.is_sync_sheet;
+    }
+    if (Number.isFinite(personPatch.cashback_share_percent) && personPatch.cashback_share_percent > 0) {
+      next.cashback_share_percent = personPatch.cashback_share_percent;
+    } else {
+      delete next.cashback_share_percent;
+    }
+  }
+  if (updateNotes && nextNotes) {
+    next.notes = nextNotes;
+  }
+  return next;
+}

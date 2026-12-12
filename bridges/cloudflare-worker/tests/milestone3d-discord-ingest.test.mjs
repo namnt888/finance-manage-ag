@@ -157,9 +157,9 @@ test("ingest-message with image + 'Txn thẻ Max cho Lâm, back 8%' posts multi-
     assert.equal(txn.cashback_share_percent, 8);
   }
 
-  // Verify Embed content: thumbnail, Prompt, Vib Max, Lam, Back 8%
+  // Verify Embed content: bill image, Prompt, Vib Max, Lam, Back 8%
   const embed = posted.payload.embeds[0];
-  assert.equal(embed.thumbnail?.url, "https://cdn.discordapp.com/attachments/1/2/bill.jpg");
+  assert.equal(embed.image?.url, "https://cdn.discordapp.com/attachments/1/2/bill.jpg");
   assert.match(embed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
 
   // Verify interactive components: confirm/cancel/edit buttons + Account & Category select menus

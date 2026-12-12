@@ -1191,7 +1191,7 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     const resJson = await (await handler(req, {})).json();
     assert.equal(resJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
     const embed = resJson.data.embeds[0];
-    assert.equal(embed.thumbnail.url, imageUrl);
+    assert.equal(embed.image.url, imageUrl);
     assert.match(embed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
     assert.match(embed.title, /5 giao dịch/);
     assert.match(embed.fields.find((f) => f.name === "Tài khoản / Thẻ").value, /Vib Max/);
@@ -1229,7 +1229,7 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     });
     const accUpdJson = await (await handler(accUpdReq, {})).json();
     assert.equal(accUpdJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
-    assert.equal(accUpdJson.data.embeds[0].thumbnail.url, imageUrl);
+    assert.equal(accUpdJson.data.embeds[0].image.url, imageUrl);
     assert.match(accUpdJson.data.embeds[0].description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
     assert.match(accUpdJson.data.embeds[0].fields.find((f) => f.name === "Tài khoản / Thẻ").value, /VIB Online 2in1/);
     assert.equal(accUpdJson.data.components[0].components[0].custom_id, "discord_batch_ok:appr-batch-2");
@@ -1285,7 +1285,7 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
       userPrompt: "Txn thẻ Max cho Lâm, back 8%",
       vision: { provider: "groq", latencyMs: 1100 },
     });
-    assert.equal(draftEmbed.thumbnail.url, "https://cdn.discordapp.com/attachments/1/2/test.png");
+    assert.equal(draftEmbed.image.url, "https://cdn.discordapp.com/attachments/1/2/test.png");
     assert.match(draftEmbed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
     assert.match(draftEmbed.fields.find((f) => f.name === "Tổng cộng").value, /1\.082\.472 ₫/);
 
@@ -1678,11 +1678,12 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(issuedDrafts[0].cashback_share_percent, 8);
     assert.equal(issuedDrafts[0].subtype, "lent");
     assert.equal(issuedDrafts[0].is_sync_sheet, true);
-    assert.deepEqual(json.data.embeds[0].author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
-    assert.deepEqual(json.data.embeds[0].thumbnail, { url: "https://cdn.discordapp.com/attachments/1/2/bill.png" });
+    assert.deepEqual(json.data.embeds[0].author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam.png" });
+    assert.deepEqual(json.data.embeds[0].thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(json.data.embeds[0].image, { url: "https://cdn.discordapp.com/attachments/1/2/bill.png" });
   });
 
-  test("Task 2 — Bank/Card Logo (author.icon_url) & Person Avatar (thumbnail fallback) on Draft & Receipt Embeds + SQL columns", async () => {
+  test("Task 2 — Uncropped Card Thumbnail (account.image_url), Person Avatar (author.icon_url), & Full Bill Image (embed.image) + SQL columns", async () => {
     const accounts = [
       { id: "a1", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
       { id: "a2", name: "NoLogo Card", type: "credit_card", image_url: "not-a-valid-url" },
@@ -1691,43 +1692,50 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
       { name: "Lam", label: "Lâm", avatar_url: "https://cdn.example/lam-avatar.png", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" },
     ];
 
-    // 1. Draft with no attachment falls back to person avatar_url for thumbnail, and sets author from account.image_url
-    const draftWithPerson = buildTxnDraftEmbed({
+    // 1. Draft with person + card image + bill attachment shows ALL THREE cleanly:
+    //    person avatar in author.icon_url, uncropped card in thumbnail, bill screenshot in image
+    const draftWithPersonAndBill = buildTxnDraftEmbed({
       draft: { amount: 500000, type: "expense", account_name: "Vib Max", person_name: "Lam", cashback_share_percent: 8, notes: "Shopee" },
       approvalId: "appr-logo-1",
+      imageUrl: "https://cdn.discordapp.com/attachments/1/2/bill.png",
       accounts,
       people,
     });
-    assert.deepEqual(draftWithPerson.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
-    assert.deepEqual(draftWithPerson.thumbnail, { url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(draftWithPersonAndBill.author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(draftWithPersonAndBill.thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(draftWithPersonAndBill.image, { url: "https://cdn.discordapp.com/attachments/1/2/bill.png" });
 
-    // 2. Draft with no attachment and no person falls back to account.image_url for thumbnail
+    // 2. Draft with no person falls back author to account name WITHOUT circular-cropped icon_url, and keeps card in thumbnail
     const draftNoPerson = buildTxnDraftEmbed({
       draft: { amount: 100000, type: "expense", account_name: "Vib Max", notes: "Cafe" },
       approvalId: "appr-logo-2",
       accounts,
       people,
     });
-    assert.deepEqual(draftNoPerson.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(draftNoPerson.author, { name: "Vib Max" });
+    assert.equal(draftNoPerson.author.icon_url, undefined);
     assert.deepEqual(draftNoPerson.thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.equal(draftNoPerson.image, undefined);
 
-    // 3. Invalid image_url omits author cleanly
+    // 3. Invalid image_url omits thumbnail cleanly and keeps plain account author name without icon_url
     const draftInvalidLogo = buildTxnDraftEmbed({
       draft: { amount: 100000, type: "expense", account_name: "NoLogo Card", notes: "Test" },
       approvalId: "appr-logo-3",
       accounts,
       people,
     });
-    assert.equal(draftInvalidLogo.author, undefined);
+    assert.deepEqual(draftInvalidLogo.author, { name: "NoLogo Card" });
+    assert.equal(draftInvalidLogo.author.icon_url, undefined);
     assert.equal(draftInvalidLogo.thumbnail, undefined);
 
-    // 4. Receipt (single & batch) sets author + thumbnail priority (attachmentUrl > personAvatarUrl > account.image_url)
+    // 4. Receipt (single & batch) places person avatar in author.icon_url, card in thumbnail, and bill in image
     const singleReceipt = buildTxnReceiptEmbed(
       { id: "uuid-1", amount: 500000, type: "expense", executed_account: "Vib Max", person_name: "Lam" },
       { accounts, people },
     );
-    assert.deepEqual(singleReceipt.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
-    assert.deepEqual(singleReceipt.thumbnail, { url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(singleReceipt.author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(singleReceipt.thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.equal(singleReceipt.image, undefined);
 
     const batchReceipt = buildBatchReceiptEmbed(
       {
@@ -1740,8 +1748,9 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
       },
       { accounts, people, imageUrl: "https://cdn.discordapp.com/attachments/1/2/receipt.png" },
     );
-    assert.deepEqual(batchReceipt.author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
-    assert.deepEqual(batchReceipt.thumbnail, { url: "https://cdn.discordapp.com/attachments/1/2/receipt.png" });
+    assert.deepEqual(batchReceipt.author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(batchReceipt.thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(batchReceipt.image, { url: "https://cdn.discordapp.com/attachments/1/2/receipt.png" });
 
     // 5. Verify telegram_reads queries include image_url & avatar_url (and listActivePeople falls back safely)
     const executedSql = [];
@@ -1865,13 +1874,14 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
       getVnDateParts: () => ({ isoDate: "2026-12-12" }),
     });
 
-    // 1. /balance single card -> author.icon_url + CB & Min progress bars + refresh button
+    // 1. /balance single card -> uncropped thumbnail + plain author name (no circular crop) + CB & Min progress bars + refresh button
     const balReq = await signedInteractionRequest(fixture, {
       type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
       data: { name: "balance", options: [{ name: "account", value: "Vib Max" }] },
     });
     const balJson = await (await handler(balReq, {})).json();
-    assert.deepEqual(balJson.data.embeds[0].author, { name: "Vib Max", icon_url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(balJson.data.embeds[0].author, { name: "Vib Max" });
+    assert.deepEqual(balJson.data.embeds[0].thumbnail, { url: "https://cdn.example/vib-max.png" });
     assert.match(balJson.data.embeds[0].fields[0].value, /CB `\[████░░\] 65%`/);
     assert.match(balJson.data.embeds[0].fields[0].value, /Min `\[████░░\] 65%`/);
     assert.equal(balJson.data.components[0].components[0].custom_id, "discord_refresh:balance:Vib Max");
@@ -2330,5 +2340,212 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(ignoredJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
     assert.equal(ignoredJson.data.flags, DISCORD_MESSAGE_FLAGS.EPHEMERAL);
     assert.match(ignoredJson.data.embeds[0].description, /Thiếu thông tin hợp lệ/);
+  });
+
+  test("Deferred ACK (type 6 DEFERRED_UPDATE_MESSAGE) on confirm, batch confirm, undo, select menus, and modal submit edits original message via ctx.waitUntil", async () => {
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const editedPayloads = [];
+    let issueSeq = 0;
+
+    const accounts = [
+      { id: "acc-max", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
+      { id: "acc-vcb", name: "Vcb Digi", type: "bank", image_url: "https://cdn.example/vcb-digi.png" },
+    ];
+    const people = [
+      { name: "Lam", label: "Lâm", avatar_url: "https://cdn.example/lam-avatar.png", sheet_url: "https://docs.google.com/spreadsheets/d/lam/edit" },
+    ];
+    const categories = [
+      { id: "c1", name: "Online Shopping", type: "expense" },
+      { id: "c2", name: "Food & Dining", type: "expense" },
+    ];
+
+    const approvals = {
+      issue: async (_env, sessionKey, action) => ({
+        id: `appr-def-${++issueSeq}`,
+        chat: sessionKey,
+        ...action,
+        reviewed: { transaction: action.draft || action.args?.transactions?.[0] },
+      }),
+      inspect: async (_env, sessionKey, id, type) => {
+        const pending = store.get(sessionKey);
+        if (!pending || pending.id !== id || pending.type !== type) throw new Error("Approval expired");
+        return pending;
+      },
+      replace: async (_env, sessionKey, _oldPending, nextPending) => {
+        if (nextPending) store.set(sessionKey, nextPending);
+        else store.delete(sessionKey);
+      },
+      confirm: async (_env, sessionKey, pending) => {
+        store.delete(sessionKey);
+        if (pending.type === "submit_batch") {
+          return {
+            count: pending.args.transactions.length,
+            inserted_count: pending.args.transactions.length,
+            results: pending.args.transactions.map((t, idx) => ({
+              index: idx,
+              transaction: { id: `uuid-batch-${idx + 1}`, ...t, executed_account: t.account_name, inserted: true },
+            })),
+            updated_accounts: [{ account_name: "Vib Max", type: "credit_card", available_balance: 200000000, utilized_debt: 200000000, effective_credit_limit: 400000000 }],
+          };
+        }
+        return {
+          id: "uuid-single-deferred-1",
+          ...pending.draft,
+          executed_account: pending.draft.account_name,
+          updated_account: { account_name: pending.draft.account_name, type: "credit_card", available_balance: 200000000, utilized_debt: 200000000, effective_credit_limit: 400000000 },
+        };
+      },
+    };
+    const ledger = {
+      executeOperation: async (_env, op, args) => ({
+        status: "deleted",
+        deleted_id: args.txn_id,
+        updated_account: { account_name: "Vib Max", type: "credit_card", available_balance: 200500000, utilized_debt: 199500000, effective_credit_limit: 400000000 },
+      }),
+    };
+    const discordClient = {
+      editInteractionResponse: async (_env, appId, token, payload) => {
+        editedPayloads.push({ appId, token, payload });
+        return { ok: true };
+      },
+    };
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads: {
+        listActiveAccounts: async () => accounts,
+        listActivePeople: async () => people,
+        listCategories: async () => categories,
+      },
+      approvals,
+      ledger,
+      discordClient,
+    });
+
+    const sessionKey = "discord:ch-def:u-def";
+    const baseCtx = { application_id: "app-def", channel_id: "ch-def", member: { user: { id: "u-def" } } };
+
+    // 1. discord_draft_acc: returns type 6 immediately & edits via waitUntil
+    store.set(sessionKey, {
+      id: "appr-def-1",
+      type: "submit_draft",
+      draft: { type: "expense", amount: 500000, account_name: "Vcb Digi", person_name: "Lam", notes: "Shopee" },
+      imageUrl: "https://cdn.discordapp.com/attachments/1/2/bill.png",
+    });
+    const wait1 = [];
+    const accReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-acc",
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { component_type: 3, custom_id: "discord_draft_acc:appr-def-1", values: ["Vib Max"] },
+    });
+    const accRes = await (await handler(accReq, {}, { waitUntil: (p) => wait1.push(p) })).json();
+    assert.deepEqual(accRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    assert.equal(wait1.length, 1);
+    await Promise.all(wait1);
+    assert.equal(editedPayloads.length, 1);
+    assert.equal(editedPayloads[0].token, "tok-acc");
+    assert.deepEqual(editedPayloads[0].payload.embeds[0].thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(editedPayloads[0].payload.embeds[0].author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(editedPayloads[0].payload.embeds[0].image, { url: "https://cdn.discordapp.com/attachments/1/2/bill.png" });
+
+    // 2. discord_draft_cat: returns type 6 immediately & edits via waitUntil
+    const nextIdAfterAcc = store.get(sessionKey).id;
+    const wait2 = [];
+    const catReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-cat",
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { component_type: 3, custom_id: `discord_draft_cat:${nextIdAfterAcc}`, values: ["Online Shopping"] },
+    });
+    const catRes = await (await handler(catReq, {}, { waitUntil: (p) => wait2.push(p) })).json();
+    assert.deepEqual(catRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    await Promise.all(wait2);
+    assert.equal(editedPayloads.length, 2);
+    assert.equal(editedPayloads[1].token, "tok-cat");
+
+    // 3. Modal submit (type 5) returns type 6 immediately & edits via waitUntil
+    const nextIdAfterCat = store.get(sessionKey).id;
+    const wait3 = [];
+    const modalReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-modal",
+      type: DISCORD_INTERACTION_TYPE.MODAL_SUBMIT,
+      data: {
+        custom_id: `discord_draft_modal:${nextIdAfterCat}`,
+        components: [
+          { type: 1, components: [{ type: 4, custom_id: "account", value: "max" }] },
+          { type: 1, components: [{ type: 4, custom_id: "person_cb", value: "Lam 8%" }] },
+          { type: 1, components: [{ type: 4, custom_id: "notes", value: "Shopee updated" }] },
+        ],
+      },
+    });
+    const modalRes = await (await handler(modalReq, {}, { waitUntil: (p) => wait3.push(p) })).json();
+    assert.deepEqual(modalRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    await Promise.all(wait3);
+    assert.equal(editedPayloads.length, 3);
+    assert.equal(editedPayloads[2].token, "tok-modal");
+
+    // 4. discord_draft_ok: returns type 6 immediately & edits with UUID receipt + Undo button
+    const nextIdAfterModal = store.get(sessionKey).id;
+    const wait4 = [];
+    const okReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-ok",
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: `discord_draft_ok:${nextIdAfterModal}` },
+    });
+    const okRes = await (await handler(okReq, {}, { waitUntil: (p) => wait4.push(p) })).json();
+    assert.deepEqual(okRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    await Promise.all(wait4);
+    assert.equal(editedPayloads.length, 4);
+    assert.equal(editedPayloads[3].token, "tok-ok");
+    assert.match(editedPayloads[3].payload.embeds[0].fields[0].value, /uuid-single-deferred-1/);
+    assert.equal(editedPayloads[3].payload.components[0].components[0].custom_id, "discord_undo:uuid-single-deferred-1");
+
+    // 5. discord_undo: returns type 6 immediately & edits with undo confirmation
+    const wait5 = [];
+    const undoReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-undo",
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: "discord_undo:uuid-single-deferred-1" },
+    });
+    const undoRes = await (await handler(undoReq, {}, { waitUntil: (p) => wait5.push(p) })).json();
+    assert.deepEqual(undoRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    await Promise.all(wait5);
+    assert.equal(editedPayloads.length, 5);
+    assert.equal(editedPayloads[4].token, "tok-undo");
+    assert.match(editedPayloads[4].payload.embeds[0].title, /Đã hoàn tác giao dịch uuid-single-deferred-1/);
+    assert.deepEqual(editedPayloads[4].payload.components, []);
+
+    // 6. discord_batch_ok: returns type 6 immediately & edits with batch receipt embed
+    store.set(sessionKey, {
+      id: "appr-batch-def-1",
+      type: "submit_batch",
+      args: {
+        transactions: [
+          { type: "expense", amount: 100000, account_name: "Vib Max", person_name: "Lam", notes: "Đơn 1" },
+          { type: "expense", amount: 200000, account_name: "Vib Max", person_name: "Lam", notes: "Đơn 2" },
+        ],
+      },
+      imageUrl: "https://cdn.discordapp.com/attachments/1/2/batch-bill.png",
+    });
+    const wait6 = [];
+    const batchOkReq = await signedInteractionRequest(fixture, {
+      ...baseCtx,
+      token: "tok-batch-ok",
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: "discord_batch_ok:appr-batch-def-1" },
+    });
+    const batchOkRes = await (await handler(batchOkReq, {}, { waitUntil: (p) => wait6.push(p) })).json();
+    assert.deepEqual(batchOkRes, { type: DISCORD_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
+    await Promise.all(wait6);
+    assert.equal(editedPayloads.length, 6);
+    assert.equal(editedPayloads[5].token, "tok-batch-ok");
+    assert.match(editedPayloads[5].payload.embeds[0].title, /2\/2 giao dịch/);
+    assert.deepEqual(editedPayloads[5].payload.embeds[0].thumbnail, { url: "https://cdn.example/vib-max.png" });
+    assert.deepEqual(editedPayloads[5].payload.embeds[0].author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
+    assert.deepEqual(editedPayloads[5].payload.embeds[0].image, { url: "https://cdn.discordapp.com/attachments/1/2/batch-bill.png" });
   });
 });

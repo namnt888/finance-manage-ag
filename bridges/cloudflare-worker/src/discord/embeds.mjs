@@ -49,28 +49,33 @@ function findAccountInfo(accountName, accounts = []) {
   return accounts.find((acc) => acc && foldVietnameseText(acc.name || acc.account_name) === target) || null;
 }
 
-function resolveAccountAuthor(accountName, accounts = [], fallbackImageUrl = "") {
-  const name = String(accountName || "").trim();
-  if (!name || name.startsWith("(")) return undefined;
-  const info = findAccountInfo(name, accounts);
-  const iconUrl = extractValidHttpsUrl(info?.image_url || fallbackImageUrl);
-  if (!iconUrl) return undefined;
-  return { name: String(info?.name || info?.account_name || name).trim(), icon_url: iconUrl };
+function resolveTxnAuthor({ personName = "", people = [], accountName = "", accounts = [] } = {}) {
+  const personInfo = findPersonInfo(personName, people);
+  const personAvatarUrl = extractValidHttpsUrl(personInfo?.avatar_url || personInfo?.image_url);
+  if (personName && personAvatarUrl) {
+    return {
+      name: formatPersonDisplay(personName, personInfo),
+      icon_url: personAvatarUrl,
+    };
+  }
+  const accName = String(accountName || "").trim();
+  if (!accName || accName.startsWith("(")) return undefined;
+  const accInfo = findAccountInfo(accName, accounts);
+  return { name: String(accInfo?.name || accInfo?.account_name || accName).trim() };
 }
 
-function resolvePersonAvatarUrl(personName, people = []) {
-  const info = findPersonInfo(personName, people);
-  return extractValidHttpsUrl(info?.avatar_url || info?.image_url);
-}
-
-function resolveEmbedThumbnail(attachmentUrl, personAvatarUrl = "", accountImageUrl = "") {
-  const url = extractValidHttpsUrl(attachmentUrl)
-    || extractValidHttpsUrl(personAvatarUrl)
-    || extractValidHttpsUrl(accountImageUrl);
+function resolveAccountThumbnail(accountName, accounts = [], fallbackImageUrl = "") {
+  const info = findAccountInfo(accountName, accounts);
+  const url = extractValidHttpsUrl(info?.image_url || fallbackImageUrl);
   return url ? { url } : undefined;
 }
 
-export function buildEmbed({ title, description, color = DISCORD_COLORS.info, fields, footer, timestamp, thumbnail, author } = {}) {
+function resolveBillImage(attachmentUrl = "") {
+  const url = extractValidHttpsUrl(attachmentUrl);
+  return url ? { url } : undefined;
+}
+
+export function buildEmbed({ title, description, color = DISCORD_COLORS.info, fields, footer, timestamp, thumbnail, image, author } = {}) {
   const embed = { color };
   if (author && author.name) {
     const iconUrl = extractValidHttpsUrl(author.icon_url);
@@ -90,6 +95,9 @@ export function buildEmbed({ title, description, color = DISCORD_COLORS.info, fi
   }
   if (thumbnail) {
     embed.thumbnail = typeof thumbnail === "string" ? { url: thumbnail } : thumbnail;
+  }
+  if (image) {
+    embed.image = typeof image === "string" ? { url: image } : image;
   }
   if (footer) {
     embed.footer = typeof footer === "string" ? { text: truncateText(footer, 2048) } : footer;
@@ -145,10 +153,9 @@ export function buildBalanceEmbed(rows = [], { query = "", elapsedMs = null } = 
   }
 
   const singleRow = rows.length === 1 ? rows[0] : null;
-  const singleIconUrl = extractValidHttpsUrl(singleRow?.image_url);
-  const author = singleRow && singleIconUrl
-    ? { name: singleRow.account_name, icon_url: singleIconUrl }
-    : undefined;
+  const singleCardImageUrl = extractValidHttpsUrl(singleRow?.image_url);
+  const author = singleRow ? { name: singleRow.account_name } : undefined;
+  const thumbnail = singleCardImageUrl ? { url: singleCardImageUrl } : undefined;
 
   const footerParts = ["Live DB • Fast-Path (0 token)"];
   if (Number.isFinite(elapsedMs)) footerParts.push(`${Math.max(0, Math.round(elapsedMs))}ms`);
@@ -156,6 +163,7 @@ export function buildBalanceEmbed(rows = [], { query = "", elapsedMs = null } = 
     title: query ? `💰 Số dư: ${query}` : "💰 Tổng quan số dư Live DB",
     color: DISCORD_COLORS.info,
     author,
+    thumbnail,
     fields,
     footer: footerParts.join(" • "),
     timestamp: true,
@@ -374,10 +382,9 @@ export function buildTxnDraftEmbed({
     ? "Kiểm tra thông tin bên dưới và bấm **Xác nhận ghi sổ** trong vòng 5 phút."
     : "Bản nháp chỉ xem trước — cần tài khoản hợp lệ trước khi ghi sổ.";
 
-  const accountInfo = findAccountInfo(accountName, accounts);
-  const author = resolveAccountAuthor(accountName, accounts);
-  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
-  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url);
+  const author = resolveTxnAuthor({ personName, people, accountName, accounts });
+  const thumbnail = resolveAccountThumbnail(accountName, accounts);
+  const image = resolveBillImage(imageUrl);
 
   return buildEmbed({
     title: "🧾 Xem trước giao dịch (chưa ghi sổ)",
@@ -386,6 +393,7 @@ export function buildTxnDraftEmbed({
     author,
     fields,
     thumbnail,
+    image,
     footer: formatVisionFooter(vision, approvalId),
     timestamp: true,
   });
@@ -462,10 +470,9 @@ export function buildBatchDraftEmbed({
     ? `Kiểm tra danh sách bên dưới và bấm **Xác nhận lưu ${list.length} đơn** trong vòng 5 phút.`
     : "Chọn **Tài khoản / Thẻ** bên dưới để kích hoạt nút xác nhận lưu.";
 
-  const accountInfo = findAccountInfo(accountName, accounts);
-  const author = resolveAccountAuthor(accountName, accounts);
-  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
-  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url);
+  const author = resolveTxnAuthor({ personName, people, accountName, accounts });
+  const thumbnail = resolveAccountThumbnail(accountName, accounts);
+  const image = resolveBillImage(imageUrl);
 
   return buildEmbed({
     title: `🧾 Xem trước ${list.length} giao dịch (chưa ghi sổ)`,
@@ -474,6 +481,7 @@ export function buildBatchDraftEmbed({
     author,
     fields,
     thumbnail,
+    image,
     footer: formatVisionFooter(vision, approvalId),
     timestamp: true,
   });
@@ -522,10 +530,9 @@ export function buildTxnReceiptEmbed(result = {}, { people = [], accounts = [], 
     fields.push({ name: `Số dư sau ghi (${ua.account_name || "-"})`, value: balanceLine, inline: false });
   }
 
-  const accountInfo = findAccountInfo(accountName, accounts);
-  const author = resolveAccountAuthor(accountName, accounts, result.account_image_url || ua?.image_url);
-  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
-  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url || result.account_image_url || ua?.image_url);
+  const author = resolveTxnAuthor({ personName, people, accountName, accounts });
+  const thumbnail = resolveAccountThumbnail(accountName, accounts, result.account_image_url || ua?.image_url);
+  const image = resolveBillImage(imageUrl);
 
   return buildEmbed({
     title: "✅ Đã ghi giao dịch vào Live DB",
@@ -533,6 +540,7 @@ export function buildTxnReceiptEmbed(result = {}, { people = [], accounts = [], 
     author,
     fields,
     thumbnail,
+    image,
     timestamp: true,
   });
 }
@@ -618,10 +626,9 @@ export function buildBatchReceiptEmbed(result = {}, { people = [], accounts = []
     fields.push({ name: `Số dư sau ghi (${ua.account_name || "-"})`, value: balanceLine, inline: false });
   }
 
-  const accountInfo = findAccountInfo(accountName, accounts);
-  const author = resolveAccountAuthor(accountName, accounts, updatedAccounts[0]?.image_url);
-  const personAvatarUrl = resolvePersonAvatarUrl(personName, people);
-  const thumbnail = resolveEmbedThumbnail(imageUrl, personAvatarUrl, accountInfo?.image_url || updatedAccounts[0]?.image_url);
+  const author = resolveTxnAuthor({ personName, people, accountName, accounts });
+  const thumbnail = resolveAccountThumbnail(accountName, accounts, updatedAccounts[0]?.image_url);
+  const image = resolveBillImage(imageUrl);
 
   return buildEmbed({
     title: `✅ Đã ghi ${insertedCount}/${totalCount} giao dịch vào Live DB`,
@@ -629,6 +636,7 @@ export function buildBatchReceiptEmbed(result = {}, { people = [], accounts = []
     author,
     fields,
     thumbnail,
+    image,
     timestamp: true,
   });
 }
