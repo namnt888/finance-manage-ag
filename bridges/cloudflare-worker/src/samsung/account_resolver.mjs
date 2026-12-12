@@ -181,7 +181,7 @@ const CATEGORY_KEYWORD_RULES = Object.freeze([
   { test: (t) => /(credit pay|thanh toan the|tra the|du no the)/.test(t), preferredNames: ["credit pay", "internal transfer"] },
   { test: (t) => /(internal transfer|chuyen khoan noi bo|tu chuyen)/.test(t), preferredNames: ["internal transfer"] },
   { test: (t) => /(withdraw|rut tien|\batm\b)/.test(t), preferredNames: ["withdraw"] },
-  { test: (t) => /(tiktok\s*shop|tiktok)/.test(t), preferredNames: ["tiktok shop", "online shopping", "shopping"] },
+  { test: (t) => /(tiktok\s*shop|tiktok)/.test(t), preferredNames: ["online shopping", "tiktok shop", "shopping"] },
   { test: (t) => /(online shopping|shopee|lazada|tiki|sendo|mua online)/.test(t), preferredNames: ["online shopping", "shopping"] },
   { test: (t) => /(supermarket|sieu thi|winmart|coopmart|bach hoa xanh|bigc|lotte mart|aeon|emart|mega market)/.test(t), preferredNames: ["supermarket", "food & dining", "shopping"] },
   { test: (t) => /(food|dining|drinks|\ban\b|an uong|ca phe|coffee|cafe|tra sua|nha hang|quan an|grabfood|shopeefood|befood|\bpho\b|\bbun\b|\bcom\b|highland|starbucks|phuc long)/.test(t), preferredNames: ["food & dining", "food & drinks"] },
@@ -557,4 +557,216 @@ export function parsePromptHints(promptText, accounts = [], people = []) {
     is_sync_sheet,
     cashback_share_percent,
   };
+}
+
+export const ECOMMERCE_SHOPS = Object.freeze(["Shopee", "TikTok", "Lazada", "Tiki"]);
+
+const KNOWN_MERCHANT_RULES = Object.freeze([
+  { name: "Shopee", test: (f) => /\bshopee(?:\s*food|\s*pay|\s*mall)?\b/.test(f) },
+  { name: "TikTok", test: (f) => /\btiktok(?:\s*shop)?\b/.test(f) },
+  { name: "Lazada", test: (f) => /\blazada\b/.test(f) },
+  { name: "Tiki", test: (f) => /\btiki(?:\.vn)?\b/.test(f) },
+  { name: "Xanh SM", test: (f) => /\bxanh\s*sm\b/.test(f) },
+  { name: "Bách Hóa Xanh", test: (f) => /\b(?:bach\s*hoa\s*xanh|bhx)\b/.test(f) },
+  { name: "WinMart", test: (f) => /\bwinmart\+?\b/.test(f) },
+  { name: "Grab", test: (f) => /\bgrab(?:\s*food|\s*mart|\s*car|\s*bike|\s*express)?\b/.test(f) },
+  { name: "Highlands", test: (f) => /\bhighlands?(?:\s*coffee)?\b/.test(f) },
+  { name: "Starbucks", test: (f) => /\bstarbucks\b/.test(f) },
+  { name: "Phúc Long", test: (f) => /\bphuc\s*long\b/.test(f) },
+  { name: "The Coffee House", test: (f) => /\bthe\s*coffee\s*house\b/.test(f) },
+  { name: "Katinat", test: (f) => /\bkatinat\b/.test(f) },
+  { name: "Co.opmart", test: (f) => /\bco\.?op\s*mart\b/.test(f) },
+  { name: "AEON", test: (f) => /\baeon(?:\s*mall)?\b/.test(f) },
+  { name: "Lotte Mart", test: (f) => /\blotte\s*mart\b/.test(f) },
+  { name: "Circle K", test: (f) => /\bcircle\s*k\b/.test(f) },
+  { name: "GS25", test: (f) => /\bgs25\b/.test(f) },
+  { name: "FamilyMart", test: (f) => /\bfamily\s*mart\b/.test(f) },
+  { name: "Long Châu", test: (f) => /\blong\s*chau\b/.test(f) },
+  { name: "Pharmacity", test: (f) => /\bpharmacity\b/.test(f) },
+  { name: "CellphoneS", test: (f) => /\bcellphones\b/.test(f) },
+  { name: "FPT Shop", test: (f) => /\bfpt\s*shop\b/.test(f) },
+  { name: "Thế Giới Di Động", test: (f) => /\b(?:the\s*gioi\s*di\s*dong|tgdd)\b/.test(f) },
+  { name: "Điện Máy Xanh", test: (f) => /\b(?:dien\s*may\s*xanh|dmx)\b/.test(f) },
+  { name: "Uniqlo", test: (f) => /\buniqlo\b/.test(f) },
+  { name: "Zara", test: (f) => /\bzara\b/.test(f) },
+  { name: "CGV", test: (f) => /\bcgv\b/.test(f) },
+  { name: "Agoda", test: (f) => /\bagoda\b/.test(f) },
+  { name: "Traveloka", test: (f) => /\btraveloka\b/.test(f) },
+  { name: "Booking.com", test: (f) => /\bbooking(?:\.com)?\b/.test(f) },
+  { name: "Apple", test: (f) => /\b(?:apple(?:\.com)?|app\s*store|icloud)\b/.test(f) },
+  { name: "Google", test: (f) => /\b(?:google(?:\s*one|\s*play)?|youtube)\b/.test(f) },
+  { name: "Netflix", test: (f) => /\bnetflix\b/.test(f) },
+  { name: "Spotify", test: (f) => /\bspotify\b/.test(f) },
+  { name: "Petrolimex", test: (f) => /\bpetrolimex\b/.test(f) },
+  { name: "PVOIL", test: (f) => /\bpvoil\b/.test(f) },
+  { name: "Be", test: (f, raw) => /\bbe(?:food|car|bike|delivery|group)\b/.test(f) || (/\bbe\b/.test(f) && !/\bbé\b/i.test(raw) && !/(?:cho|cua|em|mua ho)\s+be\b/.test(f)) },
+]);
+
+const DEFAULT_ACCOUNT_BLOCKLIST = new Set([
+  "vib max", "vib super card", "vib online 2in1", "vib travel elite", "vib bank",
+  "vcb visa signature", "vcb salad", "vcb digi", "vpbank", "vpbank diamond world",
+  "mbb bank", "mbb jcb platinum", "techcombank", "shinhan", "shinhan supreme",
+  "sacombank", "hdbank", "tpbank", "msb", "acb", "zalo pay",
+]);
+
+export function isEcommerceShop(shopSource) {
+  const folded = foldVietnameseText(shopSource).trim();
+  if (!folded) return false;
+  return ECOMMERCE_SHOPS.some((s) => foldVietnameseText(s) === folded);
+}
+
+function isAccountOrCardName(candidate, accounts = []) {
+  const folded = foldVietnameseText(candidate).trim();
+  if (!folded) return false;
+  if (DEFAULT_ACCOUNT_BLOCKLIST.has(folded)) return true;
+  for (const acc of Array.isArray(accounts) ? accounts : []) {
+    const name = typeof acc === "string" ? acc : (acc?.name || acc?.account_name || "");
+    const foldedAcc = foldVietnameseText(name).trim();
+    if (foldedAcc && foldedAcc === folded) return true;
+  }
+  return false;
+}
+
+function foldWithIndexMap(raw) {
+  const str = String(raw || "");
+  let folded = "";
+  const indexMap = [];
+  for (let i = 0; i < str.length; i += 1) {
+    const f = foldVietnameseText(str[i]);
+    for (let j = 0; j < f.length; j += 1) {
+      folded += f[j];
+      indexMap.push(i);
+    }
+  }
+  indexMap.push(str.length);
+  return { folded, indexMap };
+}
+
+/**
+ * Strip command/routing directive tokens ("txn", "thẻ <name>", "cho <person>", "back <X>%", "cb <X>%", "hoàn <X>%")
+ * from a user prompt before ever falling back to transaction notes.
+ */
+export function stripPromptDirectives(rawText = "", {
+  accountName = "",
+  personName = "",
+  accounts = [],
+  people = [],
+} = {}) {
+  const str = String(rawText || "").trim();
+  if (!str) return "";
+
+  const { folded, indexMap } = foldWithIndexMap(str);
+  const ranges = [];
+  const addRegexMatches = (re) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(folded)) !== null) {
+      if (!m[0]) break;
+      const start = indexMap[m.index] ?? 0;
+      const end = indexMap[m.index + m[0].length] ?? str.length;
+      if (end > start) ranges.push([start, end]);
+    }
+  };
+
+  // 1. Leading /txn or txn directive token
+  addRegexMatches(/(?:^|[\s•|,;:-])\/?txn(?=$|[\s•|,;:-])/g);
+
+  // 2. Cashback share directives: back 8%, cb 5.5%, cashback 10%, hoàn 8%, 8% back, back 8
+  addRegexMatches(/(?:^|[^a-z0-9])(?:back|cb|cashback|hoan)\s*\d+(?:[.,]\d+)?\s*%?(?=$|[^a-z0-9])/g);
+  addRegexMatches(/(?:^|[^a-z0-9])\d+(?:[.,]\d+)?\s*%\s*(?:back|cb|cashback|hoan)(?=$|[^a-z0-9])/g);
+
+  // 3. Account directives: "thẻ <account/alias>", "card <account/alias>", "tk <account/alias>"
+  const accountTerms = new Set(Object.keys(PROMPT_ACCOUNT_ALIASES));
+  const addAccountTerm = (name) => {
+    const f = foldVietnameseText(name).trim();
+    if (!f) return;
+    accountTerms.add(f);
+    for (const tok of tokenizeFolded(f)) {
+      if (tok.length >= 2 && !PROMPT_STOP_WORDS.has(tok)) accountTerms.add(tok);
+    }
+  };
+  addAccountTerm(accountName);
+  for (const acc of Array.isArray(accounts) ? accounts : []) {
+    addAccountTerm(typeof acc === "string" ? acc : (acc?.name || acc?.account_name || ""));
+  }
+  const sortedAccTerms = [...accountTerms].filter((t) => t.length >= 2).sort((a, b) => b.length - a.length);
+  if (sortedAccTerms.length) {
+    const accAlt = sortedAccTerms.map(escapeRegExp).join("|");
+    addRegexMatches(new RegExp(`(?:^|[^a-z0-9])(?:the|card|tai\\s+khoan|tk)\\s+(?:${accAlt})(?:\\s+(?:${accAlt}))*(?=$|[^a-z0-9])`, "g"));
+  } else {
+    addRegexMatches(/(?:^|[^a-z0-9])(?:the|card|tai\s+khoan|tk)\s+[a-z0-9]+(?=$|[^a-z0-9])/g);
+  }
+
+  // 4. Person directives: "cho <person>", "mua hộ <person>", "của <person>", etc.
+  const personTerms = new Set();
+  if (personName) {
+    const f = foldVietnameseText(personName).trim();
+    if (f) personTerms.add(f);
+  }
+  for (const p of normalizePeopleList(people)) {
+    for (const term of p.terms) {
+      if (term.length >= 2) personTerms.add(term);
+    }
+  }
+  const sortedPersonTerms = [...personTerms].filter((t) => t.length >= 2).sort((a, b) => b.length - a.length);
+  if (sortedPersonTerms.length) {
+    const personAlt = sortedPersonTerms.map(escapeRegExp).join("|");
+    addRegexMatches(
+      new RegExp(`(?:^|[^a-z0-9])(?:cho|cua|giup|mua\\s+ho|tra\\s+ho|ho|ung)\\s+(?:(?:anh|chi|em|be|ban|co|chu|bac|a|c|e)\\s+)?(?:${personAlt})(?=$|[^a-z0-9])`, "g"),
+    );
+  }
+
+  if (!ranges.length) return str;
+
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const [s, e] of ranges) {
+    if (!merged.length || s > merged[merged.length - 1][1]) merged.push([s, e]);
+    else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], e);
+  }
+
+  let out = "";
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) out += str.slice(cursor, s);
+    out += " ";
+    cursor = e;
+  }
+  if (cursor < str.length) out += str.slice(cursor);
+
+  return out
+    .replace(/[\s,.;:•|/-]+/g, (sep) => (sep.includes(",") || sep.includes("•") || sep.includes("|") ? " " : sep))
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,.;:•|()/-]+|[\s,.;:•|()/-]+$/g, "")
+    .trim();
+}
+
+/**
+ * Deterministically resolve shop_source from text & Vision merchant while NEVER allowing an account/card name.
+ */
+export function resolveShopSource(text = "", merchant = "", accounts = []) {
+  const rawMerchant = String(merchant || "").trim();
+  const safeMerchant = rawMerchant && !isAccountOrCardName(rawMerchant, accounts) ? rawMerchant : "";
+
+  if (safeMerchant) {
+    const foldedMerchant = foldVietnameseText(safeMerchant);
+    for (const rule of KNOWN_MERCHANT_RULES) {
+      if (rule.test(foldedMerchant, safeMerchant)) return rule.name;
+    }
+  }
+
+  const combinedRaw = [safeMerchant, String(text || "")].filter(Boolean).join(" ");
+  if (combinedRaw) {
+    const foldedCombined = foldVietnameseText(combinedRaw);
+    for (const rule of KNOWN_MERCHANT_RULES) {
+      if (rule.test(foldedCombined, combinedRaw)) return rule.name;
+    }
+  }
+
+  if (safeMerchant) {
+    const cleaned = stripPromptDirectives(safeMerchant, { accounts });
+    if (cleaned && !isAccountOrCardName(cleaned, accounts)) return cleaned;
+  }
+
+  return "";
 }

@@ -21,6 +21,9 @@ triggers:
 - `type`: `expense`, `income`, `transfer`; `null` cho ảnh số dư.
 - `account_name` và `matched_account_id`: chỉ chọn từ Turso account catalog active; không gửi/hardcode STK hay số thẻ vào prompt.
 - `occurred_at`, `notes`, `shop_source`, `person_name`, `cashback_share_percent`.
+- **Chuẩn hóa `shop_source` & `notes` (FORCE):**
+  - Luôn bóc đúng tên merchant / sàn TMĐT thật vào `shop_source` (`Shopee`, `TikTok`, `Lazada`, `Tiki` → mặc định category `Online Shopping`); **TUYỆT ĐỐI KHÔNG** điền tên thẻ/ngân hàng (ví dụ `Vib Max`) vào `shop_source`.
+  - **TUYỆT ĐỐI KHÔNG** copy prompt directive của user (`txn`, `thẻ Max cho Lâm, back 8%`, `cb <X>%`, `hoàn <X>%`) vào `notes`, và không ghi đè `notes` sạch mà Vision đã bóc (ví dụ `Shopee`) bằng prompt lệnh của user.
 - `confidence`: số từ 0 đến 1; dưới `0.7` hoặc không khớp account phải mở picker, không đoán.
 
 ## 3. Phê Duyệt & Ghi Ledger

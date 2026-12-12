@@ -14,11 +14,15 @@ import {
 } from "./client.mjs";
 import { foldVietnameseText } from "../core/text.mjs";
 import { computeSmartShareAdvice } from "../finance/smart_share.mjs";
+import { selectCurrentCycleCashbackRows } from "../finance/telegram_reads.mjs";
 import {
+  isEcommerceShop,
   parsePromptHints,
   resolveCategoryName,
   resolveImageAccount,
   resolvePersonName,
+  resolveShopSource,
+  stripPromptDirectives,
 } from "../samsung/account_resolver.mjs";
 import { fuzzyMatchAccount } from "./modal.mjs";
 
@@ -150,20 +154,13 @@ export function normalizeItemOccurredAt(rawOccurredAt, getVnDateParts) {
   return raw;
 }
 
-const CARD_CYCLE_CASHBACK_SQL = `WITH ranked_cb AS (
-  SELECT account_id, account_name, cycle_tag, spent_amount, min_spend_required,
-         est_cashback, max_cashback_cap, remaining_cb_cap,
-         ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
-  FROM public.v_card_cycle_cashback
-  WHERE cycle_tag IS NOT NULL
-)
-SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
+const CARD_CYCLE_CASHBACK_SQL = `SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
        c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap,
-       a.type, a.is_active
-FROM ranked_cb c
+       a.billing_day, a.cashback_type, a.type, a.is_active
+FROM public.v_card_cycle_cashback c
 LEFT JOIN public.accounts a ON a.id = c.account_id
-WHERE c.rn = 1 AND COALESCE(a.is_active, 1) = 1
-ORDER BY c.remaining_cb_cap DESC, c.account_name`;
+WHERE c.cycle_tag IS NOT NULL AND COALESCE(a.is_active, 1) = 1
+ORDER BY c.cycle_tag DESC, c.account_name`;
 
 export async function resolveDraftSmartShareAdvice(env, {
   reads = null,
@@ -171,6 +168,7 @@ export async function resolveDraftSmartShareAdvice(env, {
   accounts = [],
   draft = null,
   items = null,
+  nowIso = undefined,
 } = {}) {
   const list = Array.isArray(items) && items.length ? items : null;
   const first = list ? (list[0] || {}) : (draft || {});
@@ -208,13 +206,14 @@ export async function resolveDraftSmartShareAdvice(env, {
 
   let rows = null;
   if (typeof reads?.listCardCycleCashback === "function") {
-    rows = await reads.listCardCycleCashback(env).catch(() => null);
+    rows = await reads.listCardCycleCashback(env, { nowIso }).catch(() => null);
   } else if (typeof queryPrimary === "function") {
     rows = await queryPrimary(env, CARD_CYCLE_CASHBACK_SQL).catch(() => null);
   }
   if (!Array.isArray(rows) || !rows.length) return null;
 
-  const cardCashbackRow = rows.find(
+  const currentRows = selectCurrentCycleCashbackRows(rows, { nowIso });
+  const cardCashbackRow = currentRows.find(
     (row) => row && foldVietnameseText(row.account_name || row.card_name) === targetFolded,
   );
   if (!cardCashbackRow) return null;
@@ -224,7 +223,7 @@ export async function resolveDraftSmartShareAdvice(env, {
     sharePercent,
     shareFixed,
     cardCashbackRow,
-    allCardCashbackRows: rows,
+    allCardCashbackRows: currentRows,
   });
 }
 
@@ -479,16 +478,30 @@ export function createDiscordImageTxnProcessor({
       const batchItems = rawTxnList.map((item) => {
         const rawItemType = String(options.type || item.type || parsed?.type || normalizedDefaultType).trim().toLowerCase();
         const itemType = ["expense", "income", "transfer"].includes(rawItemType) ? rawItemType : "expense";
-        const itemNotes = String(item.notes || item.shop_source || "Giao dịch từ ảnh bill").trim();
-        const itemContext = [item.notes, item.shop_source, item.category_name, noteHint].filter(Boolean).join(" ");
+        const rawItemPerson = String(effectiveOptionPerson || item.person_name || parsed?.person_name || "").trim();
+        const itemPerson = (rawItemPerson ? resolvePersonName(rawItemPerson, activePeople) : "") || undefined;
+        const itemShopText = [item.notes, item.shop_source, parsed?.shop_source, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
+        const itemShopSource = resolveShopSource(itemShopText, item.shop_source || parsed?.shop_source || "", activeAccounts);
+        const cleanedItemNote = stripPromptDirectives(item.notes || "", {
+          accountName,
+          personName: itemPerson,
+          accounts: activeAccounts,
+          people: activePeople,
+        });
+        const itemNotes = String(cleanedItemNote || itemShopSource || "Giao dịch từ ảnh bill").trim();
+        const itemContext = [itemNotes, itemShopSource, item.category_name, noteHint].filter(Boolean).join(" ");
+        const rawItemCategory = String(
+          options.category
+          || item.category_name
+          || parsed?.category_name
+          || (itemType === "expense" && isEcommerceShop(itemShopSource) ? "Online Shopping" : ""),
+        ).trim();
         const itemCategory = resolveCategoryName(
-          String(options.category || item.category_name || parsed?.category_name || "").trim(),
+          rawItemCategory,
           itemType,
           categories,
           itemContext,
         ) || undefined;
-        const rawItemPerson = String(effectiveOptionPerson || item.person_name || parsed?.person_name || "").trim();
-        const itemPerson = (rawItemPerson ? resolvePersonName(rawItemPerson, activePeople) : "") || undefined;
         const rawCb = promptHints.cashback_share_percent
           ?? (Number(item.cashback_share_percent) > 0 ? Number(item.cashback_share_percent) : null)
           ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);
@@ -504,7 +517,7 @@ export function createDiscordImageTxnProcessor({
           ...(itemSubtype ? { subtype: itemSubtype } : {}),
           ...(Number.isFinite(rawCb) && rawCb > 0 ? { cashback_share_percent: rawCb } : {}),
           ...(itemOccurredAt ? { occurred_at: itemOccurredAt } : {}),
-          ...(item.shop_source ? { shop_source: item.shop_source } : {}),
+          ...(itemShopSource ? { shop_source: itemShopSource } : {}),
         };
       });
 
@@ -553,7 +566,6 @@ export function createDiscordImageTxnProcessor({
     const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
     const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
     const explicitNote = String(options.note || options.prompt || options.notes || options.text || options.description || "").trim();
-    const notes = String(explicitNote || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
     const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
     const foldedContext = foldVietnameseText(contextText);
     const inferredType = options.type
@@ -561,11 +573,6 @@ export function createDiscordImageTxnProcessor({
       || (/(tra lai|lai ngay|nhan tien|hoan tien)/.test(foldedContext) ? "income" : "expense");
     const type = String(inferredType || "expense").trim().toLowerCase();
     const normalizedType = ["expense", "income", "transfer"].includes(type) ? type : "expense";
-    const rawCategoryName = String(
-      options.category
-      || parsed?.category_name
-      || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
-    ).trim();
     const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
     const rawPerson = String(effectiveOptionPerson || parsed?.person_name || "").trim();
     const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
@@ -583,7 +590,37 @@ export function createDiscordImageTxnProcessor({
       contextText,
     });
     const accountName = resolvedAcc.accountName;
-    const categoryName = resolveCategoryName(rawCategoryName, normalizedType, categories, contextText) || undefined;
+    const shopSource = resolveShopSource(
+      [parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" "),
+      parsed?.shop_source || "",
+      activeAccounts,
+    );
+    const cleanedVisionNote = stripPromptDirectives(parsed?.notes || "", {
+      accountName,
+      personName,
+      accounts: activeAccounts,
+      people: activePeople,
+    });
+    const cleanedPromptNote = stripPromptDirectives(explicitNote, {
+      accountName,
+      personName,
+      accounts: activeAccounts,
+      people: activePeople,
+    });
+    // Prefer Vision's clean merchant/description note over user prompt directives.
+    const notes = String(cleanedVisionNote || cleanedPromptNote || shopSource || "Giao dịch từ ảnh bill").trim();
+    const rawCategoryName = String(
+      options.category
+      || parsed?.category_name
+      || (normalizedType === "expense" && isEcommerceShop(shopSource) ? "Online Shopping" : "")
+      || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
+    ).trim();
+    const categoryName = resolveCategoryName(
+      rawCategoryName,
+      normalizedType,
+      categories,
+      [shopSource, notes, contextText].filter(Boolean).join(" "),
+    ) || undefined;
 
     if (!amount) {
       return {
@@ -617,7 +654,7 @@ export function createDiscordImageTxnProcessor({
       ...(personName ? { person_name: personName, is_sync_sheet: promptHints.is_sync_sheet || true } : {}),
       ...(Number.isFinite(cbPercent) && cbPercent > 0 ? { cashback_share_percent: cbPercent } : {}),
       ...(occurredAt ? { occurred_at: occurredAt } : {}),
-      ...(parsed?.shop_source ? { shop_source: parsed.shop_source } : {}),
+      ...(shopSource ? { shop_source: shopSource } : {}),
       ...(subtype ? { subtype } : {}),
     };
 

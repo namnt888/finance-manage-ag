@@ -36,12 +36,24 @@ import { handleDiscordButler } from "./butler.mjs";
 import { publicErrorMessage } from "../core/errors.mjs";
 import {
   extractStkCandidates,
+  isEcommerceShop,
   parsePromptHints,
   resolveCategoryName,
   resolvePersonName,
+  resolveShopSource,
+  stripPromptDirectives,
 } from "../samsung/account_resolver.mjs";
 
-export { collectTxnPromptText, extractStkCandidates, parsePromptHints, resolveCategoryName, resolvePersonName };
+export {
+  collectTxnPromptText,
+  extractStkCandidates,
+  isEcommerceShop,
+  parsePromptHints,
+  resolveCategoryName,
+  resolvePersonName,
+  resolveShopSource,
+  stripPromptDirectives,
+};
 
 export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
@@ -316,7 +328,7 @@ export function createDiscordInteractions({
 
     const amount = Number(options.amount);
     const rawAccount = String(options.account || "").trim();
-    const notes = String(options.note || options.prompt || options.notes || options.text || options.description || "").trim();
+    const rawNotes = String(options.note || options.prompt || options.notes || options.text || options.description || "").trim();
     const promptText = collectTxnPromptText(options);
     const type = String(options.type || "expense").trim().toLowerCase();
     const rawCategoryName = String(options.category || "").trim();
@@ -336,6 +348,18 @@ export function createDiscordInteractions({
     const personName = (rawPerson ? resolvePersonName(rawPerson, activePeople) : "") || undefined;
     const cbPercent = promptHints.cashback_share_percent;
     const subtype = promptHints.subtype || (personName ? "lent" : undefined);
+    const shopSource = resolveShopSource(
+      [options.shop, rawNotes, promptText].filter(Boolean).join(" "),
+      String(options.shop || "").trim(),
+      activeAccounts,
+    );
+    const cleanedNotes = stripPromptDirectives(rawNotes, {
+      accountName,
+      personName,
+      accounts: activeAccounts,
+      people: activePeople,
+    });
+    const notes = String(cleanedNotes || shopSource || (rawNotes && (personName || accountName) ? "Giao dịch" : "")).trim();
 
     if (!Number.isFinite(amount) || amount <= 0 || !accountName || !notes) {
       return ephemeralMessage("Thiếu thông tin hợp lệ: cần `amount > 0`, `account`, `note` hoặc đính kèm `image` bill.");
@@ -344,8 +368,10 @@ export function createDiscordInteractions({
       return ephemeralMessage("Giao dịch `transfer` cần thêm tùy chọn `target_account`.");
     }
 
-    const categoryName = rawCategoryName
-      ? (resolveCategoryName(rawCategoryName, type, categories, notes) || rawCategoryName)
+    const effectiveRawCategory = rawCategoryName
+      || (type === "expense" && isEcommerceShop(shopSource) ? "Online Shopping" : "");
+    const categoryName = effectiveRawCategory
+      ? (resolveCategoryName(effectiveRawCategory, type, categories, [shopSource, notes].filter(Boolean).join(" ")) || effectiveRawCategory)
       : undefined;
 
     const draft = {
@@ -357,6 +383,7 @@ export function createDiscordInteractions({
       ...(targetAccountName ? { target_account_name: targetAccountName } : {}),
       ...(personName ? { person_name: personName, is_sync_sheet: promptHints.is_sync_sheet || true } : {}),
       ...(Number.isFinite(cbPercent) && cbPercent > 0 ? { cashback_share_percent: cbPercent } : {}),
+      ...(shopSource ? { shop_source: shopSource } : {}),
       ...(subtype ? { subtype } : {}),
     };
 

@@ -7,6 +7,8 @@ import {
 } from "../src/finance/smart_share.mjs";
 import { createDiscordInteractions, DISCORD_INTERACTION_TYPE, DISCORD_RESPONSE_TYPE } from "../src/discord/interactions.mjs";
 import { createDiscordIngestHandler } from "../src/discord/ingest.mjs";
+import { resolveDraftSmartShareAdvice } from "../src/discord/image_txn.mjs";
+import { createTelegramReads, selectCurrentCycleCashbackRows } from "../src/finance/telegram_reads.mjs";
 
 describe("Milestone 3E: Smart Cashback Share Advisor", () => {
   it("exposes both named functions and single smartShareAdvisor facade", () => {
@@ -269,5 +271,76 @@ describe("Milestone 3E: Smart Cashback Share Advisor", () => {
     assert.match(personField.value, /480\.000 ₫/);
     const updatedButtons = edits[0].components[0].components;
     assert.equal(updatedButtons.some((b) => b.custom_id.startsWith("discord_smart_share:")), false);
+  });
+
+  it("selects Vib Max current cycle 2026-12 cashback cap over stale 2026-11 (both view rows and live-spend fallback)", async () => {
+    const nowIso = "2026-12-12T09:31:00.000Z";
+
+    // Case 1: v_card_cycle_cashback has both 2026-11 (higher remaining_cb_cap=1,417,050) and 2026-12 (1,239,905)
+    const mixedRows = [
+      {
+        account_id: "acc-vib-max",
+        account_name: "Vib Max",
+        billing_day: 27,
+        cashback_type: "vib_max_elite",
+        cycle_tag: "2026-11",
+        spent_amount: 37_348_929,
+        est_cashback: 82_950,
+        max_cashback_cap: 1_500_000,
+        remaining_cb_cap: 1_417_050,
+        type: "credit_card",
+        is_active: 1,
+      },
+      {
+        account_id: "acc-vib-max",
+        account_name: "Vib Max",
+        billing_day: 27,
+        cashback_type: "vib_max_elite",
+        cycle_tag: "2026-12",
+        spent_amount: 2_600_952,
+        est_cashback: 260_095,
+        max_cashback_cap: 1_500_000,
+        remaining_cb_cap: 1_239_905,
+        type: "credit_card",
+        is_active: 1,
+      },
+    ];
+    const selectedMixed = selectCurrentCycleCashbackRows(mixedRows, { nowIso });
+    assert.equal(selectedMixed.length, 1);
+    assert.equal(selectedMixed[0].cycle_tag, "2026-12");
+    assert.equal(selectedMixed[0].remaining_cb_cap, 1_239_905);
+
+    const adviceMixed = await resolveDraftSmartShareAdvice({}, {
+      reads: { listCardCycleCashback: async () => mixedRows },
+      accounts: [{ id: "acc-vib-max", name: "Vib Max", type: "credit_card" }],
+      draft: { account_name: "Vib Max", person_name: "Lam", amount: 12_993_750, cashback_share_percent: 8 },
+      nowIso,
+    });
+    assert.equal(adviceMixed.remaining_cap, 1_239_905);
+    assert.equal(adviceMixed.cap_hit, true);
+
+    // Case 2: Live DB only has 2026-11 in cashback_cycles, while transactions has 2,600,952 VND Shopee spend in 2026-12
+    const reads = createTelegramReads({
+      queryNeon: async () => [],
+      queryPrimary: async (_env, sql) => {
+        if (/v_card_cycle_cashback/i.test(sql)) {
+          return [mixedRows[0]]; // stale 2026-11 only (remaining_cb_cap = 1,417,050)
+        }
+        return [
+          {
+            account_id: "acc-vib-max",
+            cycle_tag: "2026-12",
+            spent_amount: 2_600_952,
+            online_spent: 2_600_952,
+          },
+        ];
+      },
+    });
+    const liveRows = await reads.listCardCycleCashback({}, { nowIso });
+    assert.equal(liveRows.length, 1);
+    assert.equal(liveRows[0].cycle_tag, "2026-12");
+    assert.equal(liveRows[0].spent_amount, 2_600_952);
+    assert.equal(liveRows[0].est_cashback, 260_095);
+    assert.equal(liveRows[0].remaining_cb_cap, 1_239_905);
   });
 });

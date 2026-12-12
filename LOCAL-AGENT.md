@@ -18,6 +18,7 @@
    - Hoàn thành tác vụ thường trong **1–3 tool calls**, trả lời tiếng Việt ngắn gọn (2–5 dòng + bảng compact), kèm **UUID thật** và số dư mới từ output CLI.
 4. **Invariants bất biến:**
    - **Zero Mental Arithmetic:** Mọi số dư/công nợ/cashback lấy từ `neon_cli.py`, không tự cộng trừ nhẩm.
+   - **Shop & Notes Hygiene:** Luôn tách đúng merchant/sàn TMĐT thật vào `--shop` / `shop_source` (`Shopee`, `TikTok`, `Lazada`, `Tiki` → category `Online Shopping`), **không bao giờ** đặt tên thẻ/bank (như `Vib Max`) làm `shop_source`. **Không bao giờ** copy prompt directive (`thẻ Max cho Lâm, back 8%`, `cb <X>%`, `hoàn <X>%`) vào `notes`.
    - **Protect Secrets:** Không bao giờ in/commit `.env.local` hay token.
    - **Git Branching:** Mọi thay đổi code/docs/skill/dashboard đều tạo branch riêng, không push trực tiếp lên `main` trừ khi user yêu cầu merge.
 

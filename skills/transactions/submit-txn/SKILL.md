@@ -19,6 +19,8 @@ triggers:
   - **Thu nợ (`subtype = repayment`):** dùng `Repayment` (`c1000000-0000-0000-0000-000000000012`).
   - **Hoàn tiền (`Refund`):** dùng `Refund` (`c1000000-0000-0000-0000-000000000011`).
   - **Chuyển khoản nội bộ / rút hũ (`type = transfer`):** dùng `Internal Transfer` (`e2443534-cf57-4e0b-a8f7-d797af865094`).
+  - **Chuẩn hóa `shop_source` & Category TMĐT (FORCE):** Luôn bóc đúng tên merchant / sàn TMĐT thật vào `shop_source` (`--shop Shopee`, `TikTok`, `Lazada`, `Tiki`, `Grab`, `Be`, `Xanh SM`, `Bách Hóa Xanh`, `WinMart`, `Highlands`, `Starbucks`...). Với sàn TMĐT (`Shopee`, `TikTok`, `Lazada`, `Tiki`), mặc định category là `Online Shopping` trừ khi user chỉ định khác. **TUYỆT ĐỐI KHÔNG** điền tên thẻ hoặc ngân hàng (như `Vib Max`, `VCB Visa Signature`, `VPBank`) vào `shop_source` / `--shop`.
+  - **Sạch hóa `notes` (FORCE):** **TUYỆT ĐỐI KHÔNG** copy nguyên câu lệnh/directive của user (như `txn`, `thẻ Max cho Lâm, back 8%`, `cb 8%`, `hoàn 8%`) vào trường `notes`. Chỉ lưu tên merchant hoặc mô tả nội dung chi tiêu sạch (ví dụ `Shopee`, `Shopee 07:46`, `Cọc fpt`).
   - **Mượn & trả liền không muốn hiện trên Google Sheet người nợ:** giữ cả 2 giao dịch trong DB để khớp sao kê ngân hàng và đặt `is_sync_sheet = false` (rồi chạy `sync-sheet`).
   - **Dọn dữ liệu test & file tạm (CRITICAL):** Nếu quá trình kiểm thử có tạo giao dịch test, **PHẢI xoá sạch giao dịch test khỏi Live DB (Turso)** (và xoá file tạm/script test) trước khi hoàn tất hoặc `git commit` — **tuyệt đối không để giao dịch test hay commit rác lọt vào PR**.
 

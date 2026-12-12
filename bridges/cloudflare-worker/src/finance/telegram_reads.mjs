@@ -4,6 +4,88 @@
  * Dependencies: Injected primary and read/fallback database adapters.
  * Invariants: These methods never issue financial writes; the caller owns presentation and approval.
  */
+import { computeCycleTagJs } from "../core/dates.mjs";
+import { foldVietnameseText } from "../core/text.mjs";
+
+const VIB_MAX_RE = /vib[\s_-]*max/i;
+
+/**
+ * Select the current billing cycle row per active credit card.
+ * Prefers the exact current cycle (`computeCycleTagJs(nowIso, billing_day)`), never serving a stale past cycle's
+ * `remaining_cb_cap` when live transactions exist or when a newer cycle row is present.
+ */
+export function selectCurrentCycleCashbackRows(viewRows = [], { nowIso = undefined, liveSpendRows = null } = {}) {
+  const rows = Array.isArray(viewRows) ? viewRows.filter((r) => r && typeof r === "object") : [];
+  if (!rows.length) return [];
+
+  const liveMap = new Map();
+  if (Array.isArray(liveSpendRows)) {
+    for (const row of liveSpendRows) {
+      if (!row?.account_id || !row?.cycle_tag) continue;
+      liveMap.set(`${row.account_id}|||${row.cycle_tag}`, row);
+    }
+  }
+
+  const byCard = new Map();
+  for (const row of rows) {
+    const key = String(row.account_id || foldVietnameseText(row.account_name || row.card_name) || "").trim();
+    if (!key) continue;
+    if (!byCard.has(key)) byCard.set(key, []);
+    byCard.get(key).push(row);
+  }
+
+  const selected = [];
+  for (const group of byCard.values()) {
+    const billingDay = group.find((r) => Number(r.billing_day) > 0)?.billing_day ?? null;
+    const currentCycle = computeCycleTagJs(nowIso, billingDay);
+
+    const exactCurrent = group.find((r) => String(r.cycle_tag || "").trim() === currentCycle);
+    if (exactCurrent) {
+      selected.push(exactCurrent);
+      continue;
+    }
+
+    const sortedDesc = [...group].sort((a, b) => String(b.cycle_tag || "").localeCompare(String(a.cycle_tag || "")));
+    const eligiblePastOrCurrent = sortedDesc.find((r) => {
+      const tag = String(r.cycle_tag || "").trim();
+      return !tag || tag <= currentCycle;
+    });
+    const latest = eligiblePastOrCurrent || sortedDesc[0];
+    const latestTag = String(latest.cycle_tag || "").trim();
+
+    if (latestTag && latestTag < currentCycle && Array.isArray(liveSpendRows)) {
+      const live = liveMap.get(`${latest.account_id}|||${currentCycle}`) || null;
+      const maxCap = Math.max(0, Number(latest.max_cashback_cap || 0));
+      const liveSpent = Math.max(0, Number(live?.spent_amount || 0));
+      const onlineSpent = Math.max(0, Number(live?.online_spent ?? liveSpent));
+      const isVibMax = String(latest.cashback_type || "").toLowerCase() === "vib_max_elite"
+        || VIB_MAX_RE.test(String(latest.account_name || latest.card_name || ""));
+      let estCashback = 0;
+      if (liveSpent > 0 && isVibMax) {
+        estCashback = Math.round(onlineSpent * 0.1);
+        if (maxCap > 0) estCashback = Math.min(maxCap, estCashback);
+      }
+      const remainingCap = maxCap > 0 ? Math.max(0, maxCap - estCashback) : 0;
+      selected.push({
+        ...latest,
+        cycle_tag: currentCycle,
+        spent_amount: liveSpent,
+        est_cashback: estCashback,
+        max_cashback_cap: maxCap,
+        remaining_cb_cap: remainingCap,
+      });
+      continue;
+    }
+
+    selected.push(latest);
+  }
+
+  return selected.sort(
+    (a, b) => (Number(b.remaining_cb_cap || 0) - Number(a.remaining_cb_cap || 0))
+      || String(a.account_name || a.card_name || "").localeCompare(String(b.account_name || b.card_name || "")),
+  );
+}
+
 export function createTelegramReads({ queryNeon, queryPrimary }) {
   function getBalanceTrace(env) {
     return Promise.all([
@@ -127,25 +209,40 @@ export function createTelegramReads({ queryNeon, queryPrimary }) {
     );
   }
 
-  /** Latest cycle cashback cap snapshot per active credit card (reads fresh Turso primary). */
-  function listCardCycleCashback(env) {
-    return queryPrimary(
-      env,
-      `WITH ranked_cb AS (
-         SELECT account_id, account_name, cycle_tag, spent_amount, min_spend_required,
-                est_cashback, max_cashback_cap, remaining_cb_cap,
-                ROW_NUMBER() OVER (PARTITION BY account_name ORDER BY cycle_tag DESC) AS rn
-         FROM public.v_card_cycle_cashback
-         WHERE cycle_tag IS NOT NULL
-       )
-       SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
-              c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap,
-              a.type, a.is_active
-       FROM ranked_cb c
-       LEFT JOIN public.accounts a ON a.id = c.account_id
-       WHERE c.rn = 1 AND COALESCE(a.is_active, 1) = 1
-       ORDER BY c.remaining_cb_cap DESC, c.account_name`,
-    );
+  /** Current cycle cashback cap snapshot per active credit card (reads fresh Turso primary). */
+  async function listCardCycleCashback(env, { nowIso = undefined } = {}) {
+    const [viewRows, liveSpendRows] = await Promise.all([
+      queryPrimary(
+        env,
+        `SELECT c.account_id, c.account_name, c.cycle_tag, c.spent_amount, c.min_spend_required,
+                c.est_cashback, c.max_cashback_cap, c.remaining_cb_cap,
+                a.billing_day, a.cashback_type, a.type, a.is_active
+         FROM public.v_card_cycle_cashback c
+         LEFT JOIN public.accounts a ON a.id = c.account_id
+         WHERE c.cycle_tag IS NOT NULL AND COALESCE(a.is_active, 1) = 1
+         ORDER BY c.cycle_tag DESC, c.account_name`,
+      ),
+      queryPrimary(
+        env,
+        `SELECT t.account_id,
+                COALESCE(t.persisted_cycle_tag, substr(t.occurred_at, 1, 7)) AS cycle_tag,
+                SUM(CASE WHEN t.type = 'expense' AND COALESCE(t.subtype, '') <> 'repayment' THEN ABS(t.amount) ELSE 0 END) AS spent_amount,
+                SUM(CASE WHEN t.type = 'expense' AND COALESCE(t.subtype, '') <> 'repayment'
+                  AND (
+                    LOWER(COALESCE(cat.name, '')) IN ('online shopping', 'tiktok shop')
+                    OR LOWER(COALESCE(t.shop_source, '')) IN ('shopee', 'tiktok', 'lazada', 'tiki')
+                  ) THEN ABS(t.amount) ELSE 0 END) AS online_spent
+         FROM public.transactions t
+         JOIN public.accounts a ON a.id = t.account_id
+         LEFT JOIN public.categories cat ON cat.id = t.category_id
+         WHERE t.status = 'posted'
+           AND a.type = 'credit_card'
+           AND COALESCE(a.is_active, 1) = 1
+           AND t.occurred_at >= date('now', '-65 days')
+         GROUP BY t.account_id, COALESCE(t.persisted_cycle_tag, substr(t.occurred_at, 1, 7))`,
+      ).catch(() => null),
+    ]);
+    return selectCurrentCycleCashbackRows(viewRows, { nowIso, liveSpendRows });
   }
 
   /** Resolve OCR account numbers against fresh Live DB values; values stay inside the Worker. */

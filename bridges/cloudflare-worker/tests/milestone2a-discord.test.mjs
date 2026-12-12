@@ -29,6 +29,8 @@ import {
   createDiscordInteractions,
   parsePromptHints,
   resolveCategoryName,
+  resolveShopSource,
+  stripPromptDirectives,
 } from "../src/discord/interactions.mjs";
 import { normalizeParsedDraft } from "../src/samsung/parser.mjs";
 
@@ -2547,5 +2549,117 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.deepEqual(editedPayloads[5].payload.embeds[0].thumbnail, { url: "https://cdn.example/vib-max.png" });
     assert.deepEqual(editedPayloads[5].payload.embeds[0].author, { name: "Lâm (Lam)", icon_url: "https://cdn.example/lam-avatar.png" });
     assert.deepEqual(editedPayloads[5].payload.embeds[0].image, { url: "https://cdn.discordapp.com/attachments/1/2/batch-bill.png" });
+  });
+
+  test("Regression — prompt directives never leak into notes, and Shopee/TikTok sets shop_source + Online Shopping without ever using Vib Max as shop", async () => {
+    const accounts = [
+      { id: "a1", name: "Vib Max", type: "credit_card", image_url: "https://cdn.example/vib-max.png" },
+      { id: "a2", name: "VPBank", type: "bank" },
+    ];
+    const categories = [
+      { id: "c1", name: "Online Shopping", type: "expense" },
+      { id: "c2", name: "Shopping", type: "expense" },
+      { id: "c3", name: "Food & Dining", type: "expense" },
+    ];
+    const people = [{ name: "Lam", label: "Lâm" }];
+
+    // (a) Unit tests for stripPromptDirectives
+    assert.equal(stripPromptDirectives("thẻ Max cho Lâm, back 8%", { accountName: "Vib Max", personName: "Lam", accounts, people }), "");
+    assert.equal(stripPromptDirectives("Txn thẻ Max cho Lâm, back 8%", { accountName: "Vib Max", personName: "Lam", accounts, people }), "");
+    assert.equal(stripPromptDirectives("Shopee thẻ Max cho Lâm, cb 8%", { accountName: "Vib Max", personName: "Lam", accounts, people }), "Shopee");
+    assert.equal(stripPromptDirectives("Mua bàn phím thẻ Max cho Lâm, hoàn 8%", { accountName: "Vib Max", personName: "Lam", accounts, people }), "Mua bàn phím");
+
+    // (b) Unit tests for resolveShopSource
+    assert.equal(resolveShopSource("Đơn Shopee 12.993.750", "Vib Max", accounts), "Shopee");
+    assert.equal(resolveShopSource("Thanh toán TikTok Shop 450k", "Vib Max", accounts), "TikTok");
+    assert.equal(resolveShopSource("Giao dịch thẻ Vib Max", "Vib Max", accounts), "");
+    assert.equal(resolveShopSource("Mua cho bé", "", accounts), "");
+    assert.equal(resolveShopSource("BeFood đặt đồ ăn", "", accounts), "Be");
+
+    // (c) End-to-end /txn image with prompt "thẻ Max cho Lâm, back 8%" & Vision notes "Shopee" + bad shop_source "Vib Max"
+    const fixture = await createEd25519Fixture();
+    const issuedDrafts = [];
+    const reads = {
+      listActiveAccounts: async () => accounts,
+      listCategories: async () => categories,
+      listActivePeople: async () => people,
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => {
+        issuedDrafts.push(action.draft || action.args?.transactions);
+        return { id: `appr-hygiene-${issuedDrafts.length}`, chat: sessionKey, ...action, reviewed: { transaction: action.draft || {} } };
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+
+    const singleHandler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      parseImageDraft: async () => ({
+        kind: "transaction",
+        type: "expense",
+        amount: 12_993_750,
+        notes: "Shopee",
+        shop_source: "Vib Max",
+      }),
+      fetch: fakeFetch,
+    });
+
+    const singleReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-hyg",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "image", value: "att-hyg-1" },
+          { name: "prompt", value: "thẻ Max cho Lâm, back 8%" },
+        ],
+        resolved: {
+          attachments: {
+            "att-hyg-1": {
+              id: "att-hyg-1",
+              filename: "shopee.png",
+              content_type: "image/png",
+              url: "https://cdn.discordapp.com/attachments/1/2/shopee.png",
+            },
+          },
+        },
+      },
+    });
+    const singleRes = await singleHandler(singleReq, {});
+    assert.equal(singleRes.status, 200);
+    assert.equal(issuedDrafts[0].notes, "Shopee");
+    assert.equal(issuedDrafts[0].shop_source, "Shopee");
+    assert.equal(issuedDrafts[0].category_name, "Online Shopping");
+    assert.equal(issuedDrafts[0].account_name, "Vib Max");
+    assert.equal(issuedDrafts[0].person_name, "Lam");
+    assert.equal(issuedDrafts[0].cashback_share_percent, 8);
+
+    // (d) End-to-end /txn text with TikTok + prompt directives
+    const textReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-hyg",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "amount", value: 450_000 },
+          { name: "prompt", value: "TikTok thẻ Max cho Lâm, back 8%" },
+        ],
+      },
+    });
+    const textRes = await singleHandler(textReq, {});
+    assert.equal(textRes.status, 200);
+    assert.equal(issuedDrafts[1].notes, "TikTok");
+    assert.equal(issuedDrafts[1].shop_source, "TikTok");
+    assert.equal(issuedDrafts[1].category_name, "Online Shopping");
+    assert.equal(issuedDrafts[1].account_name, "Vib Max");
+    assert.equal(issuedDrafts[1].person_name, "Lam");
+    assert.equal(issuedDrafts[1].cashback_share_percent, 8);
   });
 });
