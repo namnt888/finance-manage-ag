@@ -271,3 +271,178 @@ export function resolveCategoryName(rawCategory, type = "expense", categories = 
   if (byTypeCol) return byTypeCol.name;
   return pool[0]?.name || entries[0]?.name;
 }
+
+const PROMPT_STOP_WORDS = new Set([
+  "txn", "the", "card", "bank", "tk", "tai", "khoan", "stk",
+  "cho", "cua", "giup", "ho", "mua", "chi", "thu", "tra", "no", "ung",
+  "back", "cb", "cashback", "hoan", "tien", "don", "bill", "anh",
+  "shopee", "lazada", "tiki", "tiktok", "grab", "online", "shopping",
+  "visa", "mastercard", "jcb", "credit", "debit", "world", "plus", "pro",
+  "an", "uong", "ngay", "hom", "nay", "voi", "tu", "den", "va",
+]);
+
+function escapeRegExp(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasWholePhrase(foldedText, foldedPhrase) {
+  if (!foldedText || !foldedPhrase) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(foldedPhrase)}(?:$|[^a-z0-9])`);
+  return re.test(foldedText);
+}
+
+function tokenizeFolded(text) {
+  return String(text || "").split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Extract structured account, person, and cashback hints from a user's natural-language prompt
+ * (e.g. "Txn thẻ Max cho Lâm, back 8%" -> { account_name: "Vib Max", person_name: "Lam", subtype: "lent", is_sync_sheet: true, cashback_share_percent: 8 }).
+ */
+export function parsePromptHints(promptText, accounts = [], people = []) {
+  const empty = {
+    account_name: null,
+    person_name: null,
+    subtype: null,
+    is_sync_sheet: false,
+    cashback_share_percent: null,
+  };
+  const raw = String(promptText || "").trim();
+  if (!raw) return empty;
+
+  const folded = foldVietnameseText(raw);
+
+  // 1. Cashback share percent: e.g. "back 8%", "cb 5.5%", "cashback 10%", "hoàn 8%"
+  let cashback_share_percent = null;
+  const cbMatch = folded.match(/(?:^|[^a-z0-9])(?:back|cb|cashback|hoan)\s*(\d+(?:[.,]\d+)?)\s*%/i);
+  if (cbMatch) {
+    const parsedPct = Number(cbMatch[1].replace(",", "."));
+    if (Number.isFinite(parsedPct) && parsedPct >= 0 && parsedPct <= 100) {
+      cashback_share_percent = parsedPct;
+    }
+  }
+
+  // 2. Person match against Live DB people (name or Vietnamese label without diacritics)
+  let person_name = null;
+  let subtype = null;
+  let is_sync_sheet = false;
+  const matchedPersonTokens = new Set();
+
+  const normalizedPeople = (Array.isArray(people) ? people : [])
+    .filter((p) => p && String(p.name || "").trim())
+    .map((p) => ({
+      name: String(p.name).trim(),
+      terms: [...new Set([foldVietnameseText(p.label || ""), foldVietnameseText(p.name || "")].filter(Boolean))]
+        .sort((a, b) => b.length - a.length),
+    }));
+
+  const personCandidates = [];
+  for (const person of normalizedPeople) {
+    for (const term of person.terms) {
+      const prepRe = new RegExp(`(?:^|[^a-z0-9])(?:cho|cua|giup|mua ho|tra ho|ung|no|thu|tu)\\s+${escapeRegExp(term)}(?:$|[^a-z0-9])`);
+      if (prepRe.test(folded)) {
+        personCandidates.push({ person, term, score: 100 + term.length });
+        break;
+      }
+      if (term.length >= 2 && !PROMPT_STOP_WORDS.has(term) && hasWholePhrase(folded, term)) {
+        personCandidates.push({ person, term, score: 10 + term.length });
+        break;
+      }
+    }
+  }
+  if (personCandidates.length) {
+    personCandidates.sort((a, b) => b.score - a.score);
+    person_name = personCandidates[0].person.name;
+    subtype = /(?:tra no|thu no|tat toan|repay)/.test(folded) ? "repayment" : "lent";
+    is_sync_sheet = true;
+    for (const tok of tokenizeFolded(personCandidates[0].term)) matchedPersonTokens.add(tok);
+  }
+
+  // 3. Account match against active accounts (smart preference for credit_card when "thẻ" is mentioned)
+  let account_name = null;
+  const activeAccounts = (Array.isArray(accounts) ? accounts : [])
+    .filter((acc) => acc && String(acc.name || "").trim())
+    .map((acc) => {
+      const name = String(acc.name).trim();
+      const foldedName = foldVietnameseText(name);
+      return {
+        name,
+        type: String(acc.type || "").toLowerCase(),
+        foldedName,
+        tokens: tokenizeFolded(foldedName),
+      };
+    });
+
+  if (activeAccounts.length) {
+    const preferCard = /\b(?:the|card|credit|visa|mastercard|jcb)\b/.test(folded);
+    const preferBank = !preferCard && /\b(?:tk|tai khoan|bank|stk)\b/.test(folded);
+    const typeBonus = (acc) => {
+      if (preferCard && acc.type === "credit_card") return 4;
+      if (preferBank && acc.type === "bank") return 4;
+      return 0;
+    };
+
+    // 3a. Exact full account name match in prompt
+    const fullMatches = activeAccounts
+      .filter((acc) => hasWholePhrase(folded, acc.foldedName))
+      .sort((a, b) => (b.foldedName.length + typeBonus(b)) - (a.foldedName.length + typeBonus(a)));
+    if (fullMatches.length) {
+      account_name = fullMatches[0].name;
+    }
+
+    // 3b. Phrase right after "thẻ" / "card" / "tk" / "tài khoản"
+    if (!account_name) {
+      const cueMatch = folded.match(/(?:^|[^a-z0-9])(?:the|card|tai khoan|tk)\s+([a-z0-9][a-z0-9\s-]{0,30})/);
+      if (cueMatch) {
+        const stopAt = cueMatch[1].split(/(?:,|;|\.|\n|\b(?:cho|cua|giup|back|cb|cashback|hoan|mua|chi|thu|tra|voi|ngay|luc)\b)/)[0].trim();
+        const phraseTokens = tokenizeFolded(stopAt).filter((tok) => !PROMPT_STOP_WORDS.has(tok) && !matchedPersonTokens.has(tok));
+        if (phraseTokens.length) {
+          const scored = activeAccounts
+            .map((acc) => {
+              let score = 0;
+              for (const tok of phraseTokens) {
+                if (acc.tokens.includes(tok)) score += 10 + tok.length;
+                else if (tok.length >= 3 && acc.foldedName.includes(tok)) score += 5 + tok.length;
+              }
+              if (score > 0) score += typeBonus(acc);
+              return { acc, score };
+            })
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) => b.score - a.score || a.acc.foldedName.length - b.acc.foldedName.length);
+          if (scored.length) {
+            account_name = scored[0].acc.name;
+          }
+        }
+      }
+    }
+
+    // 3c. Distinctive standalone token match (e.g. "Max cho Lâm" without "thẻ")
+    if (!account_name) {
+      const promptTokens = tokenizeFolded(folded).filter(
+        (tok) => tok.length >= 3 && !PROMPT_STOP_WORDS.has(tok) && !matchedPersonTokens.has(tok),
+      );
+      const scored = activeAccounts
+        .map((acc) => {
+          let score = 0;
+          for (const tok of promptTokens) {
+            if (acc.tokens.includes(tok)) score += 10 + tok.length;
+          }
+          if (score > 0) score += typeBonus(acc);
+          return { acc, score };
+        })
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score);
+      if (scored.length === 1 || (scored.length > 1 && scored[0].score > scored[1].score)) {
+        account_name = scored[0].acc.name;
+      }
+    }
+  }
+
+  return {
+    account_name,
+    person_name,
+    subtype,
+    is_sync_sheet,
+    cashback_share_percent,
+  };
+}

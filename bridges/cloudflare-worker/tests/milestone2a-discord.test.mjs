@@ -7,6 +7,8 @@ import {
   DISCORD_SLASH_COMMANDS,
   buildApprovalButtons,
   buildBalanceEmbed,
+  buildBatchDraftEmbed,
+  buildBatchReceiptEmbed,
   buildDebtsEmbed,
   buildLocalTaskWebhookPayload,
   buildTxnDraftEmbed,
@@ -19,8 +21,10 @@ import {
   DISCORD_MESSAGE_FLAGS,
   DISCORD_RESPONSE_TYPE,
   createDiscordInteractions,
+  parsePromptHints,
   resolveCategoryName,
 } from "../src/discord/interactions.mjs";
+import { normalizeParsedDraft } from "../src/samsung/parser.mjs";
 
 function bytesToHex(bytes) {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -655,15 +659,15 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     };
     const approvals = {
       issue: async (_env, sessionKey, action) => {
-        if (!liveAccounts.some((a) => a.name === action.draft.account_name)) {
+        if (!action.awaitingAccountChoice && !liveAccounts.some((a) => a.name === action.draft.account_name)) {
           throw new Error(`ACCOUNT_NOT_FOUND: Account not found: ${action.draft.account_name}`);
         }
-        issuedDrafts.push(action.draft);
+        if (!action.awaitingAccountChoice) issuedDrafts.push(action.draft);
         return {
-          id: `appr-${issuedDrafts.length}`,
+          id: `appr-${issuedDrafts.length + (action.awaitingAccountChoice ? 100 : 0)}`,
           chat: sessionKey,
           ...action,
-          reviewed: { transaction: action.draft },
+          reviewed: action.awaitingAccountChoice ? undefined : { transaction: action.draft },
         };
       },
     };
@@ -757,12 +761,14 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(issuedDrafts[1].category_name, "Interest & Yield");
     assert.match(kwJson.data.embeds[0].footer.text, /gemini · 2\.1s|gemini · 2\.2s/);
 
-    // Case 3: Truly unknown account shows warning field in Draft Embed instead of crashing with ACCOUNT_NOT_FOUND
+    // Case 3: Truly unknown account shows warning field + Account Select Menu with Confirm disabled instead of crashing
     mode = "unknown";
     const unkJson = await (await handler(await makeImgReq("att-unk"), {})).json();
     assert.equal(unkJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
     assert.equal(issuedDrafts.length, 2);
-    assert.equal(unkJson.data.components, undefined);
+    assert.equal(unkJson.data.components.length, 2); // Row 1 buttons (Confirm disabled) + Row 2 Account Select Menu
+    assert.equal(unkJson.data.components[0].components[0].disabled, true);
+    assert.equal(unkJson.data.components[1].components[0].type, 3);
     assert.equal(unkJson.data.embeds[0].fields.some((f) => f.name.includes("Cảnh báo") && f.value.includes("Unknown Ghost Wallet")), true);
     assert.match(unkJson.data.embeds[0].footer.text, /groq · 1\.0s/);
   });
@@ -978,5 +984,310 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     assert.equal(confirmed.length, 1);
     assert.equal(confirmed[0].account_name, "Vcb Digi");
     assert.equal(confirmed[0].category_name, "Cashback Income");
+  });
+
+  test("normalizeParsedDraft handles multi-txn arrays and keeps single-txn backwards-compatible", () => {
+    const multi = normalizeParsedDraft({
+      kind: "transaction",
+      type: "expense",
+      transactions: [
+        { amount: "-401,672", notes: "Shopee", occurred_at: "07:47" },
+        { amount: 444000, notes: "Shopee", occurred_at: "07:47" },
+        { amount: "488.400", notes: "Shopee", occurred_at: "07:47" },
+        { amount: 586080, notes: "Shopee", occurred_at: "07:47" },
+        { amount: 680800, notes: "Shopee", occurred_at: "07:46" },
+      ],
+    });
+    assert.equal(multi.kind, "transaction");
+    assert.equal(multi.transactions.length, 5);
+    assert.deepEqual(
+      multi.transactions.map((t) => t.amount),
+      [401672, 444000, 488400, 586080, 680800],
+    );
+    assert.equal(multi.transactions.every((t) => t.type === "expense"), true);
+
+    const singleWrapped = normalizeParsedDraft({
+      transactions: [{ amount: 120000, type: "expense", notes: "Highlands Coffee" }],
+    });
+    assert.equal(singleWrapped.amount, 120000);
+    assert.equal(singleWrapped.notes, "Highlands Coffee");
+    assert.equal(singleWrapped.type, "expense");
+  });
+
+  test("parsePromptHints extracts account (card preference), person (diacritic-insensitive), and cashback %", () => {
+    const accounts = [
+      { id: "a1", name: "VPBank", type: "bank" },
+      { id: "a2", name: "Vcb Digi", type: "bank" },
+      { id: "a3", name: "Vib Max", type: "credit_card" },
+      { id: "a4", name: "VIB Online 2in1", type: "credit_card" },
+      { id: "a5", name: "VCB Visa Signature", type: "credit_card" },
+      { id: "a6", name: "Max Saving", type: "bank" },
+    ];
+    const people = [
+      { name: "Lam", label: "Lâm" },
+      { name: "An", label: "An" },
+      { name: "Minh Anh", label: "Minh Anh" },
+    ];
+
+    const h1 = parsePromptHints("Txn thẻ Max cho Lâm, back 8%", accounts, people);
+    assert.equal(h1.account_name, "Vib Max");
+    assert.equal(h1.person_name, "Lam");
+    assert.equal(h1.subtype, "lent");
+    assert.equal(h1.is_sync_sheet, true);
+    assert.equal(h1.cashback_share_percent, 8);
+
+    const h2 = parsePromptHints("mua hộ Minh Anh bằng thẻ Signature hoàn 5.5%", accounts, people);
+    assert.equal(h2.account_name, "VCB Visa Signature");
+    assert.equal(h2.person_name, "Minh Anh");
+    assert.equal(h2.subtype, "lent");
+    assert.equal(h2.cashback_share_percent, 5.5);
+
+    const h3 = parsePromptHints("tk Digi thu nợ An", accounts, people);
+    assert.equal(h3.account_name, "Vcb Digi");
+    assert.equal(h3.person_name, "An");
+    assert.equal(h3.subtype, "repayment");
+    assert.equal(h3.cashback_share_percent, null);
+  });
+
+  test("/txn image multi-txn batch draft shows thumbnail + prompt echo, updates all items via Select Menus, and confirms via submit_batch", async () => {
+    const fixture = await createEd25519Fixture();
+    const store = new Map();
+    const confirmedBatches = [];
+    let nextId = 1;
+
+    const liveAccounts = [
+      { id: "a1", name: "Vib Max", type: "credit_card" },
+      { id: "a2", name: "VIB Online 2in1", type: "credit_card" },
+      { id: "a3", name: "Vcb Digi", type: "bank" },
+    ];
+    const liveCategories = [
+      { id: "c1", name: "Online Shopping", type: null },
+      { id: "c2", name: "Shopping", type: null },
+      { id: "c3", name: "Food & Dining", type: null },
+      { id: "c4", name: "Uncategorized", type: null },
+    ];
+    const livePeople = [
+      { name: "Lam", label: "Lâm" },
+    ];
+
+    const reads = {
+      listActiveAccounts: async () => liveAccounts,
+      listCategories: async () => liveCategories,
+      listActivePeople: async () => livePeople,
+      resolveAccountNumbers: async () => [],
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => ({
+        id: `appr-batch-${nextId++}`,
+        chat: sessionKey,
+        ...action,
+      }),
+      inspect: async (_env, sessionKey, id, type) => {
+        const pending = store.get(sessionKey);
+        if (!pending || pending.id !== id || pending.type !== type) throw new Error("Expired");
+        return pending;
+      },
+      replace: async (_env, sessionKey, _original, next = null) => {
+        if (next) store.set(sessionKey, next);
+        else store.delete(sessionKey);
+      },
+      confirm: async (_env, sessionKey, pending) => {
+        store.delete(sessionKey);
+        confirmedBatches.push(pending.args.transactions);
+        return {
+          count: pending.args.transactions.length,
+          inserted_count: pending.args.transactions.length,
+          duplicate_skipped_count: 0,
+          results: pending.args.transactions.map((tx, index) => ({
+            index,
+            transaction: {
+              id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+              inserted: true,
+              ...tx,
+            },
+          })),
+          updated_accounts: [
+            {
+              account_name: pending.args.transactions[0].account_name,
+              type: "credit_card",
+              available_balance: 200000000,
+              utilized_debt: 200000000,
+              effective_credit_limit: 400000000,
+            },
+          ],
+        };
+      },
+    };
+    const sessions = {
+      loadTgSession: async () => ({ history: [] }),
+      saveTgSession: async (_env, sessionKey, _history, pending) => {
+        store.set(sessionKey, pending);
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+    const parseImageDraft = async () => {
+      const res = {
+        kind: "transaction",
+        type: "expense",
+        transactions: [
+          { amount: 401672, type: "expense", notes: "Shopee", shop_source: "Shopee", occurred_at: "07:47" },
+          { amount: 444000, type: "expense", notes: "Shopee", shop_source: "Shopee", occurred_at: "07:47" },
+          { amount: 488400, type: "expense", notes: "Shopee", shop_source: "Shopee", occurred_at: "07:47" },
+          { amount: 586080, type: "expense", notes: "Shopee", shop_source: "Shopee", occurred_at: "07:47" },
+          { amount: 680800, type: "expense", notes: "Shopee", shop_source: "Shopee", occurred_at: "07:46" },
+        ],
+      };
+      Object.defineProperty(res, "_vision", { value: { provider: "gemini", latencyMs: 1850 }, enumerable: false });
+      return res;
+    };
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      sessions,
+      getVnDateParts: () => ({ isoDate: "2026-12-12" }),
+      parseImageDraft,
+      fetch: fakeFetch,
+    });
+
+    const imageUrl = "https://cdn.discordapp.com/attachments/1/2/shopee-5.png";
+    const promptText = "Txn thẻ Max cho Lâm, back 8%";
+    const req = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-batch",
+      member: { user: { id: "u-batch" } },
+      data: {
+        name: "txn",
+        options: [
+          { name: "image", value: "att-5" },
+          { name: "note", value: promptText },
+        ],
+        resolved: {
+          attachments: {
+            "att-5": {
+              id: "att-5",
+              filename: "shopee-5.png",
+              content_type: "image/png",
+              size: 54321,
+              url: imageUrl,
+            },
+          },
+        },
+      },
+    });
+
+    const resJson = await (await handler(req, {})).json();
+    assert.equal(resJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    const embed = resJson.data.embeds[0];
+    assert.equal(embed.thumbnail.url, imageUrl);
+    assert.match(embed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
+    assert.match(embed.title, /5 giao dịch/);
+    assert.match(embed.fields.find((f) => f.name === "Tài khoản / Thẻ").value, /Vib Max/);
+    assert.match(embed.fields.find((f) => f.name === "Tổng cộng").value, /2\.600\.952 ₫/);
+    assert.match(embed.fields.find((f) => f.name === "Người").value, /Lam/);
+    assert.match(embed.fields.find((f) => f.name === "CB Share").value, /8%/);
+    const listField = embed.fields.find((f) => f.name.includes("Danh sách giao dịch")).value;
+    assert.match(listField, /401\.672 ₫/);
+    assert.match(listField, /444\.000 ₫/);
+    assert.match(listField, /488\.400 ₫/);
+    assert.match(listField, /586\.080 ₫/);
+    assert.match(listField, /680\.800 ₫/);
+
+    // 3 component rows: Row 1 buttons, Row 2 Account Select, Row 3 Category Select
+    assert.equal(resJson.data.components.length, 3);
+    assert.equal(resJson.data.components[0].components[0].custom_id, "discord_batch_ok:appr-batch-1");
+    assert.match(resJson.data.components[0].components[0].label, /Xác nhận lưu 5 đơn/);
+    assert.equal(resJson.data.components[0].components[1].custom_id, "discord_batch_cancel:appr-batch-1");
+    assert.equal(resJson.data.components[1].components[0].custom_id, "discord_batch_acc:appr-batch-1");
+    assert.equal(resJson.data.components[2].components[0].custom_id, "discord_batch_cat:appr-batch-1");
+
+    // Update Account via Select Menu -> updates all 5 items in place & preserves thumbnail + prompt echo
+    const accUpdReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-batch",
+      member: { user: { id: "u-batch" } },
+      data: {
+        component_type: 3,
+        custom_id: "discord_batch_acc:appr-batch-1",
+        values: ["VIB Online 2in1"],
+      },
+    });
+    const accUpdJson = await (await handler(accUpdReq, {})).json();
+    assert.equal(accUpdJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.equal(accUpdJson.data.embeds[0].thumbnail.url, imageUrl);
+    assert.match(accUpdJson.data.embeds[0].description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
+    assert.match(accUpdJson.data.embeds[0].fields.find((f) => f.name === "Tài khoản / Thẻ").value, /VIB Online 2in1/);
+    assert.equal(accUpdJson.data.components[0].components[0].custom_id, "discord_batch_ok:appr-batch-2");
+
+    // Update Category via Select Menu -> updates all 5 items in place
+    const catUpdReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-batch",
+      member: { user: { id: "u-batch" } },
+      data: {
+        component_type: 3,
+        custom_id: "discord_batch_cat:appr-batch-2",
+        values: ["Shopping"],
+      },
+    });
+    const catUpdJson = await (await handler(catUpdReq, {})).json();
+    assert.equal(catUpdJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.match(catUpdJson.data.embeds[0].fields.find((f) => f.name === "Danh mục").value, /Shopping/);
+    assert.equal(catUpdJson.data.components[0].components[0].custom_id, "discord_batch_ok:appr-batch-3");
+
+    // Confirm batch -> commits all 5 items with updated account/category + person/cb%/sync_sheet
+    const confirmReq = await signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.MESSAGE_COMPONENT,
+      channel_id: "ch-batch",
+      member: { user: { id: "u-batch" } },
+      data: { custom_id: "discord_batch_ok:appr-batch-3" },
+    });
+    const confirmJson = await (await handler(confirmReq, {})).json();
+    assert.equal(confirmJson.type, DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE);
+    assert.deepEqual(confirmJson.data.components, []);
+    assert.equal(confirmedBatches.length, 1);
+    assert.equal(confirmedBatches[0].length, 5);
+    assert.equal(confirmedBatches[0].every((t) => t.account_name === "VIB Online 2in1"), true);
+    assert.equal(confirmedBatches[0].every((t) => t.category_name === "Shopping"), true);
+    assert.equal(confirmedBatches[0].every((t) => t.person_name === "Lam"), true);
+    assert.equal(confirmedBatches[0].every((t) => t.cashback_share_percent === 8), true);
+    assert.equal(confirmedBatches[0].every((t) => t.is_sync_sheet === true), true);
+    assert.equal(confirmedBatches[0].every((t) => t.subtype === "lent"), true);
+    assert.equal(confirmedBatches[0][0].occurred_at, "2026-12-12T07:47:00+07:00");
+    assert.equal(confirmedBatches[0][4].occurred_at, "2026-12-12T07:46:00+07:00");
+    assert.match(confirmJson.data.embeds[0].title, /5\/5 giao dịch/);
+    assert.match(confirmJson.data.embeds[0].fields[0].value, /2\.600\.952 ₫/);
+  });
+
+  test("buildBatchDraftEmbed and buildBatchReceiptEmbed format cleanly", () => {
+    const draftEmbed = buildBatchDraftEmbed({
+      items: [
+        { amount: 401672, notes: "Shopee", account_name: "Vib Max", category_name: "Online Shopping", person_name: "Lam", cashback_share_percent: 8, occurred_at: "07:47" },
+        { amount: 680800, notes: "Shopee", account_name: "Vib Max", category_name: "Online Shopping", person_name: "Lam", cashback_share_percent: 8, occurred_at: "07:46" },
+      ],
+      approvalId: "appr-b1",
+      imageUrl: "https://cdn.discordapp.com/attachments/1/2/test.png",
+      userPrompt: "Txn thẻ Max cho Lâm, back 8%",
+      vision: { provider: "groq", latencyMs: 1100 },
+    });
+    assert.equal(draftEmbed.thumbnail.url, "https://cdn.discordapp.com/attachments/1/2/test.png");
+    assert.match(draftEmbed.description, /💬 Prompt: Txn thẻ Max cho Lâm, back 8%/);
+    assert.match(draftEmbed.fields.find((f) => f.name === "Tổng cộng").value, /1\.082\.472 ₫/);
+
+    const receiptEmbed = buildBatchReceiptEmbed({
+      count: 2,
+      inserted_count: 2,
+      results: [
+        { index: 0, transaction: { id: "uuid-1", amount: 401672, notes: "Shopee", inserted: true } },
+        { index: 1, transaction: { id: "uuid-2", amount: 680800, notes: "Shopee", inserted: true } },
+      ],
+    });
+    assert.match(receiptEmbed.title, /2\/2 giao dịch/);
+    assert.match(receiptEmbed.fields[1].value, /uuid-1/);
+    assert.match(receiptEmbed.fields[1].value, /uuid-2/);
   });
 });

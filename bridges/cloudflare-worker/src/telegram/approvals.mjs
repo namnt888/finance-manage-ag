@@ -58,13 +58,17 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
       record.plan = plan;
       record.reviewed = preview;
     }
-    if (record.type === "submit_batch") {
+    if (record.type === "submit_batch" && !record.awaitingAccountChoice) {
       record.args.transactions = record.args.transactions.map((txn) => ({ ...txn, occurred_at: normalizeOccurredAt(txn.occurred_at) }));
       const frozen = await Promise.all(record.args.transactions.map((txn) => ledger.prepareBoundSubmit(env, txn)));
       record.plans = frozen.map((item) => item.plan);
       if (record.payment) autopayCommitFence(record.payment, record.plans);
-      else if (stableStringify(frozen.map((item) => item.preview.transaction)) !==
-          stableStringify(record.reviewed.transactions.map((item) => item.transaction))) throw stale();
+      else if (record.reviewed?.transactions) {
+        if (stableStringify(frozen.map((item) => item.preview.transaction)) !==
+            stableStringify(record.reviewed.transactions.map((item) => item.transaction))) throw stale();
+      } else {
+        record.reviewed = { transactions: frozen.map((item) => item.preview) };
+      }
     }
     const stored = JSON.parse(JSON.stringify(record));
     return { ...stored, fingerprint: await fingerprint(config.telegramWebhookSecret(env), stored) };
@@ -100,6 +104,7 @@ export function createTelegramApprovals({ queryPrimary, ledger, normalizeOccurre
       return ledger.submitBound(env, { ...pending.draft, confirm: true }, pending.plan);
     }
     if (pending.type === "submit_batch") {
+      if (pending.awaitingAccountChoice || !pending.plans?.length) throw stale();
       let fence;
       if (pending.payment) {
         const current = await readAutopayPayment(queryPrimary, env, pending.payment.cycle.id);

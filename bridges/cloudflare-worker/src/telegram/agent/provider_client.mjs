@@ -99,7 +99,7 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFo
     }
 
     const userText = input.messages.filter((message) => message.role === "user").map((message) => message.content).filter(Boolean).join("\n");
-    const ocr = await run(provider.model, { prompt: OCR_PROMPT, image: input.image, max_tokens: 250, temperature: 0 });
+    const ocr = await run(provider.model, { prompt: OCR_PROMPT, image: input.image, max_tokens: 450, temperature: 0 });
     const transcript = outputText(ocr).trim();
     const conversion = [
       ...input.messages.filter((message) => message.role === "system"),
@@ -108,7 +108,7 @@ async function requestWorkersAi(provider, messages, tools, timeoutMs, responseFo
     let lastError = null;
     for (const model of JSON_TEXT_MODELS) {
       try {
-        const output = await run(model, { messages: conversion, max_tokens: 500, temperature: 0, response_format: responseFormat });
+        const output = await run(model, { messages: conversion, max_tokens: 1024, temperature: 0, response_format: responseFormat });
         const json = extractJsonObject(outputText(output));
         if (json) return { output, content: json };
       } catch (error) {

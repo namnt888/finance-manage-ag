@@ -1,0 +1,427 @@
+/**
+ * Purpose: Process Discord `/txn image` attachments into single or multi-transaction preview drafts using Vision OCR and prompt hints.
+ * Owns: Attachment validation, base64 download, multi-txn/single-txn normalization and draft message rendering.
+ * Dependencies: Injected finance reads, Vision parser, Discord embed/component builders and account/prompt resolvers.
+ * Invariants: Read-only preview issuance only; never commits directly to Live DB without explicit button confirmation.
+ */
+import {
+  DISCORD_COLORS,
+  buildBatchDraftEmbed,
+  buildDraftComponents,
+  buildEmbed,
+  buildTxnDraftEmbed,
+  fmtVnd,
+} from "./client.mjs";
+import { foldVietnameseText } from "../core/text.mjs";
+import {
+  parsePromptHints,
+  resolveCategoryName,
+  resolveImageAccount,
+} from "../samsung/account_resolver.mjs";
+
+const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function isAccountNotFoundError(error) {
+  const msg = String(error?.code || error?.message || error || "");
+  return /ACCOUNT_NOT_FOUND|Account not found/i.test(msg);
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function isImageAttachment(attachment) {
+  if (!attachment || typeof attachment.url !== "string" || !/^https:\/\//i.test(attachment.url)) {
+    return false;
+  }
+  const contentType = String(attachment.content_type || "").toLowerCase();
+  if (contentType.startsWith("image/")) return true;
+  const target = String(attachment.filename || attachment.url || "");
+  return /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(target);
+}
+
+export function normalizeItemOccurredAt(rawOccurredAt, getVnDateParts) {
+  const raw = String(rawOccurredAt || "").trim();
+  if (!raw) return undefined;
+  const hmMatch = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (hmMatch) {
+    const hh = hmMatch[1].padStart(2, "0");
+    const mm = hmMatch[2];
+    const ss = hmMatch[3] || "00";
+    const isoDate = typeof getVnDateParts === "function"
+      ? getVnDateParts().isoDate
+      : new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+    return `${isoDate}T${hh}:${mm}:${ss}+07:00`;
+  }
+  return raw;
+}
+
+export function renderDraftMessage({
+  pending,
+  draft,
+  vision = null,
+  warning = null,
+  imageUrl = "",
+  userPrompt = "",
+  accounts = [],
+  categories = [],
+}) {
+  const effectiveDraft = pending?.draft || draft || {};
+  const tx = pending?.reviewed?.transaction || effectiveDraft;
+  const awaitingAccountChoice = Boolean(pending?.awaitingAccountChoice);
+  const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
+  const resolvedPrompt = userPrompt || pending?.userPrompt || "";
+  const displayDraft = awaitingAccountChoice && !effectiveDraft.account_name
+    ? { ...effectiveDraft, account_name: "(chưa khớp Live DB)" }
+    : effectiveDraft;
+  return {
+    embeds: [
+      buildTxnDraftEmbed({
+        draft: displayDraft,
+        preview: awaitingAccountChoice ? null : pending?.reviewed,
+        approvalId: pending?.id || "",
+        vision: vision || pending?.vision || null,
+        warning,
+        imageUrl: resolvedImageUrl,
+        userPrompt: resolvedPrompt,
+      }),
+    ],
+    components: pending?.id
+      ? buildDraftComponents(pending.id, {
+        prefix: "discord_draft",
+        accounts,
+        categories,
+        selectedAccountName: awaitingAccountChoice ? "" : (tx.account_name || effectiveDraft.account_name || ""),
+        selectedCategoryName: tx.category_name || effectiveDraft.category_name || "",
+        type: tx.type || effectiveDraft.type || "expense",
+        confirmDisabled: awaitingAccountChoice,
+      })
+      : [],
+  };
+}
+
+export function renderBatchDraftMessage({
+  pending,
+  items,
+  vision = null,
+  warning = null,
+  imageUrl = "",
+  userPrompt = "",
+  accounts = [],
+  categories = [],
+}) {
+  const effectiveItems = pending?.args?.transactions || items || [];
+  const first = effectiveItems[0] || {};
+  const awaitingAccountChoice = Boolean(pending?.awaitingAccountChoice);
+  const resolvedImageUrl = imageUrl || pending?.imageUrl || "";
+  const resolvedPrompt = userPrompt || pending?.userPrompt || "";
+  const displayItems = awaitingAccountChoice
+    ? effectiveItems.map((item) => ({ ...item, account_name: item.account_name || "(chưa khớp Live DB)" }))
+    : effectiveItems;
+  return {
+    embeds: [
+      buildBatchDraftEmbed({
+        items: displayItems,
+        approvalId: pending?.id || "",
+        vision: vision || pending?.vision || null,
+        warning,
+        imageUrl: resolvedImageUrl,
+        userPrompt: resolvedPrompt,
+      }),
+    ],
+    components: pending?.id
+      ? buildDraftComponents(pending.id, {
+        prefix: "discord_batch",
+        accounts,
+        categories,
+        selectedAccountName: awaitingAccountChoice ? "" : (first.account_name || ""),
+        selectedCategoryName: first.category_name || "",
+        type: first.type || "expense",
+        confirmLabel: `Xác nhận lưu ${effectiveItems.length} đơn`,
+        cancelLabel: "Hủy",
+        cancelEmoji: "❌",
+        confirmDisabled: awaitingAccountChoice,
+      })
+      : [],
+  };
+}
+
+export function createDiscordImageTxnProcessor({
+  reads,
+  parseImageDraft,
+  fetchApi = globalThis.fetch,
+  getVnDateParts,
+  loadActiveAccounts,
+  loadCategories,
+  loadActivePeople,
+  issueDraftPayload,
+  issueBatchDraftPayload,
+}) {
+  return async function processImageAttachmentTxn(env, interaction, options, attachment) {
+    if (attachment.size && Number(attachment.size) > MAX_IMAGE_ATTACHMENT_BYTES) {
+      return {
+        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
+      };
+    }
+
+    const res = await fetchApi(attachment.url);
+    if (!res.ok) {
+      throw new Error(`Không tải được ảnh đính kèm (HTTP ${res.status})`);
+    }
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength > MAX_IMAGE_ATTACHMENT_BYTES) {
+      return {
+        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
+      };
+    }
+    const mimeType = String(attachment.content_type || res.headers?.get?.("content-type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
+    const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+
+    const noteHint = String(options.note || "").trim();
+    const visionStartedMs = Date.now();
+    const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
+    const visionElapsedMs = Date.now() - visionStartedMs;
+    const visionMeta = {
+      provider: parsed?._vision?.provider || parsed?.vision_provider || null,
+      model: parsed?._vision?.model || null,
+      latencyMs: Number.isFinite(Number(parsed?._vision?.latencyMs)) ? Number(parsed._vision.latencyMs) : visionElapsedMs,
+    };
+
+    if (String(parsed?.kind || "").toLowerCase() === "balance_snapshot") {
+      const fields = [];
+      if (parsed.account_name) fields.push({ name: "Tài khoản", value: `**${parsed.account_name}**`, inline: true });
+      if (parsed.balance_after != null) fields.push({ name: "Số dư trong ảnh", value: `**${fmtVnd(parsed.balance_after)}**`, inline: true });
+      if (parsed.notes) fields.push({ name: "Ghi chú", value: String(parsed.notes), inline: false });
+      const snapFooter = visionMeta.provider
+        ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
+        : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`;
+      return {
+        embeds: [
+          buildEmbed({
+            title: "📸 Ảnh chụp số dư (chỉ đọc)",
+            description: `${noteHint ? `💬 Prompt: ${noteHint}\n` : ""}Hệ thống nhận diện đây là ảnh chụp số dư, không tạo giao dịch ghi sổ.`,
+            color: DISCORD_COLORS.info,
+            fields,
+            thumbnail: attachment.url ? { url: attachment.url } : undefined,
+            footer: snapFooter,
+            timestamp: true,
+          }),
+        ],
+      };
+    }
+
+    const [activeAccounts, categories, activePeople] = await Promise.all([
+      loadActiveAccounts(env),
+      loadCategories(env),
+      loadActivePeople(env),
+    ]);
+    const promptHints = parsePromptHints(noteHint, activeAccounts, activePeople);
+    const effectiveExplicitAccount = String(options.account || promptHints.account_name || "").trim();
+
+    const rawTxnList = Array.isArray(parsed?.transactions)
+      ? parsed.transactions.filter((item) => item && Number.isFinite(Number(item.amount)) && Number(item.amount) > 0)
+      : [];
+    if (rawTxnList.length > 1) {
+      const batchContextText = [
+        parsed?.account_name,
+        parsed?.shop_source,
+        parsed?.notes,
+        parsed?.raw_text,
+        ...rawTxnList.map((item) => [item.notes, item.shop_source].filter(Boolean).join(" ")),
+        noteHint,
+      ].filter(Boolean).join(" ");
+      const defaultType = String(options.type || parsed?.type || rawTxnList[0]?.type || "expense").trim().toLowerCase();
+      const normalizedDefaultType = ["expense", "income", "transfer"].includes(defaultType) ? defaultType : "expense";
+
+      const resolvedAcc = await resolveImageAccount(env, {
+        reads,
+        parsed,
+        explicitAccount: effectiveExplicitAccount,
+        noteHint,
+        type: normalizedDefaultType,
+        contextText: batchContextText,
+      });
+      const accountName = resolvedAcc.accountName;
+
+      const batchItems = rawTxnList.map((item) => {
+        const rawItemType = String(options.type || item.type || parsed?.type || normalizedDefaultType).trim().toLowerCase();
+        const itemType = ["expense", "income", "transfer"].includes(rawItemType) ? rawItemType : "expense";
+        const itemNotes = String(item.notes || item.shop_source || "Giao dịch từ ảnh bill").trim();
+        const itemContext = [item.notes, item.shop_source, item.category_name, noteHint].filter(Boolean).join(" ");
+        const itemCategory = resolveCategoryName(
+          String(options.category || item.category_name || parsed?.category_name || "").trim(),
+          itemType,
+          categories,
+          itemContext,
+        ) || undefined;
+        const itemPerson = String(options.person || promptHints.person_name || item.person_name || parsed?.person_name || "").trim() || undefined;
+        const rawCb = promptHints.cashback_share_percent
+          ?? (Number(item.cashback_share_percent) > 0 ? Number(item.cashback_share_percent) : null)
+          ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);
+        const itemSubtype = promptHints.subtype || item.subtype || parsed?.subtype || undefined;
+        const itemOccurredAt = normalizeItemOccurredAt(item.occurred_at || parsed?.occurred_at, getVnDateParts);
+        return {
+          type: itemType,
+          amount: Math.round(Number(item.amount)),
+          account_name: accountName,
+          notes: itemNotes,
+          ...(itemCategory ? { category_name: itemCategory } : {}),
+          ...(itemPerson ? { person_name: itemPerson, is_sync_sheet: promptHints.is_sync_sheet || true } : {}),
+          ...(itemSubtype ? { subtype: itemSubtype } : {}),
+          ...(Number.isFinite(rawCb) && rawCb > 0 ? { cashback_share_percent: rawCb } : {}),
+          ...(itemOccurredAt ? { occurred_at: itemOccurredAt } : {}),
+          ...(item.shop_source ? { shop_source: item.shop_source } : {}),
+        };
+      });
+
+      if (!accountName) {
+        const rawHint = parsed?.account_name ? ` (Vision đọc: \`${parsed.account_name}\`)` : "";
+        const stkHint = resolvedAcc.stkCandidates.length ? ` • STK: \`${resolvedAcc.stkCandidates.join(", ")}\`` : "";
+        return await issueBatchDraftPayload(env, interaction, batchItems, {
+          vision: visionMeta,
+          imageUrl: attachment.url,
+          userPrompt: noteHint,
+          awaitingAccountChoice: true,
+          warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
+          accounts: activeAccounts,
+          categories,
+        });
+      }
+
+      try {
+        return await issueBatchDraftPayload(env, interaction, batchItems, {
+          vision: visionMeta,
+          imageUrl: attachment.url,
+          userPrompt: noteHint,
+          accounts: activeAccounts,
+          categories,
+        });
+      } catch (error) {
+        if (isAccountNotFoundError(error)) {
+          return await issueBatchDraftPayload(env, interaction, batchItems.map((it) => ({ ...it, account_name: "" })), {
+            vision: visionMeta,
+            imageUrl: attachment.url,
+            userPrompt: noteHint,
+            awaitingAccountChoice: true,
+            warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
+            accounts: activeAccounts,
+            categories,
+          });
+        }
+        throw error;
+      }
+    }
+
+    const overrideAmount = options.amount != null ? Number(options.amount) : NaN;
+    const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
+    const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
+    const notes = String(options.note || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
+    const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
+    const foldedContext = foldVietnameseText(contextText);
+    const inferredType = options.type
+      || parsed?.type
+      || (/(tra lai|lai ngay|nhan tien|hoan tien)/.test(foldedContext) ? "income" : "expense");
+    const type = String(inferredType || "expense").trim().toLowerCase();
+    const normalizedType = ["expense", "income", "transfer"].includes(type) ? type : "expense";
+    const rawCategoryName = String(
+      options.category
+      || parsed?.category_name
+      || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
+    ).trim();
+    const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
+    const personName = String(options.person || promptHints.person_name || parsed?.person_name || "").trim() || undefined;
+    const cbPercent = promptHints.cashback_share_percent
+      ?? (Number(parsed?.cashback_share_percent) > 0 ? Number(parsed.cashback_share_percent) : null);
+    const subtype = promptHints.subtype || parsed?.subtype || undefined;
+    const occurredAt = normalizeItemOccurredAt(parsed?.occurred_at, getVnDateParts);
+
+    const resolvedAcc = await resolveImageAccount(env, {
+      reads,
+      parsed,
+      explicitAccount: effectiveExplicitAccount,
+      noteHint,
+      type: normalizedType,
+      contextText,
+    });
+    const accountName = resolvedAcc.accountName;
+    const categoryName = resolveCategoryName(rawCategoryName, normalizedType, categories, contextText) || undefined;
+
+    if (!amount) {
+      return {
+        embeds: [
+          buildEmbed({
+            title: "⚠️ Chưa đủ thông tin từ ảnh",
+            description: `${noteHint ? `💬 Prompt: ${noteHint}\n` : ""}AI Vision chưa bóc tách được \`amount\`. Bạn có thể chạy lại \`/txn\` kèm ảnh và bổ sung \`amount\`.`,
+            color: DISCORD_COLORS.warning,
+            fields: [
+              { name: "Số tiền đọc được", value: "(chưa rõ)", inline: true },
+              { name: "Tài khoản đọc được", value: accountName || parsed?.account_name || "(chưa rõ)", inline: true },
+              { name: "Ghi chú", value: notes || "-", inline: false },
+            ],
+            thumbnail: attachment.url ? { url: attachment.url } : undefined,
+            footer: visionMeta.provider
+              ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
+              : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`,
+            timestamp: true,
+          }),
+        ],
+      };
+    }
+
+    const draft = {
+      type: normalizedType,
+      amount,
+      account_name: accountName,
+      notes,
+      ...(categoryName ? { category_name: categoryName } : {}),
+      ...(targetAccountName ? { target_account_name: targetAccountName } : {}),
+      ...(personName ? { person_name: personName, is_sync_sheet: promptHints.is_sync_sheet || true } : {}),
+      ...(Number.isFinite(cbPercent) && cbPercent > 0 ? { cashback_share_percent: cbPercent } : {}),
+      ...(occurredAt ? { occurred_at: occurredAt } : {}),
+      ...(parsed?.shop_source ? { shop_source: parsed.shop_source } : {}),
+      ...(subtype ? { subtype } : {}),
+    };
+
+    if (!accountName) {
+      const rawHint = parsed?.account_name ? ` (Vision đọc: \`${parsed.account_name}\`)` : "";
+      const stkHint = resolvedAcc.stkCandidates.length ? ` • STK: \`${resolvedAcc.stkCandidates.join(", ")}\`` : "";
+      return await issueDraftPayload(env, interaction, draft, {
+        vision: visionMeta,
+        imageUrl: attachment.url,
+        userPrompt: noteHint,
+        awaitingAccountChoice: true,
+        warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
+        accounts: activeAccounts,
+        categories,
+      });
+    }
+
+    try {
+      return await issueDraftPayload(env, interaction, draft, {
+        vision: visionMeta,
+        imageUrl: attachment.url,
+        userPrompt: noteHint,
+        accounts: activeAccounts,
+        categories,
+      });
+    } catch (error) {
+      if (isAccountNotFoundError(error)) {
+        return await issueDraftPayload(env, interaction, { ...draft, account_name: "" }, {
+          vision: visionMeta,
+          imageUrl: attachment.url,
+          userPrompt: noteHint,
+          awaitingAccountChoice: true,
+          warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chọn tài khoản ở menu bên dưới để xác nhận lưu.`,
+          accounts: activeAccounts,
+          categories,
+        });
+      }
+      throw error;
+    }
+  };
+}

@@ -1,7 +1,7 @@
 /**
  * Purpose: Handle Discord Interactions HTTP endpoint (POST /discord/interactions).
- * Owns: Ed25519 signature gate, PING ack, slash command routing (/balance, /debts, /autopay, /txn) and button approvals.
- * Dependencies: Injected config, finance reads, approval service, Auto-Pay facade, session store and Discord client builders.
+ * Owns: Ed25519 signature gate, PING ack, slash command routing (/balance, /debts, /autopay, /txn) and button/select approvals.
+ * Dependencies: Injected config, finance reads, approval service, Auto-Pay facade, session store, Discord client and image_txn processor.
  * Invariants: Every request must pass Ed25519 verification; slash commands never mutate Live DB directly without button approval.
  */
 import { verifyDiscordRequest } from "./verify.mjs";
@@ -9,19 +9,26 @@ import {
   DISCORD_COLORS,
   buildAutopayEmbed,
   buildBalanceEmbed,
+  buildBatchReceiptEmbed,
   buildDebtsEmbed,
-  buildDraftComponents,
   buildEmbed,
-  buildTxnDraftEmbed,
   buildTxnReceiptEmbed,
-  fmtVnd,
 } from "./client.mjs";
+import {
+  createDiscordImageTxnProcessor,
+  isImageAttachment,
+  renderBatchDraftMessage,
+  renderDraftMessage,
+} from "./image_txn.mjs";
 import { resolveTelegramBalanceIntent } from "../telegram_balance.mjs";
 import { publicErrorMessage } from "../core/errors.mjs";
-import { foldVietnameseText } from "../core/text.mjs";
-import { extractStkCandidates, resolveCategoryName, resolveImageAccount } from "../samsung/account_resolver.mjs";
+import {
+  extractStkCandidates,
+  parsePromptHints,
+  resolveCategoryName,
+} from "../samsung/account_resolver.mjs";
 
-export { extractStkCandidates, resolveCategoryName };
+export { extractStkCandidates, parsePromptHints, resolveCategoryName };
 
 export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
@@ -80,32 +87,6 @@ function ephemeralMessage(text, color = DISCORD_COLORS.warning) {
       embeds: [buildEmbed({ description: text, color })],
     },
   });
-}
-
-const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-
-function isAccountNotFoundError(error) {
-  const msg = String(error?.code || error?.message || error || "");
-  return /ACCOUNT_NOT_FOUND|Account not found/i.test(msg);
-}
-
-function bytesToBase64(bytes) {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function isImageAttachment(attachment) {
-  if (!attachment || typeof attachment.url !== "string" || !/^https:\/\//i.test(attachment.url)) {
-    return false;
-  }
-  const contentType = String(attachment.content_type || "").toLowerCase();
-  if (contentType.startsWith("image/")) return true;
-  const target = String(attachment.filename || attachment.url || "");
-  return /\.(png|jpe?g|webp|gif|heic)(\?|$)/i.test(target);
 }
 
 export function createDiscordInteractions({
@@ -213,202 +194,112 @@ export function createDiscordInteractions({
     return [];
   }
 
-  function renderDraftMessage({ pending, draft, vision = null, warning = null, accounts = [], categories = [] }) {
-    const effectiveDraft = pending?.draft || draft || {};
-    const tx = pending?.reviewed?.transaction || effectiveDraft;
-    return {
-      embeds: [buildTxnDraftEmbed({ draft: effectiveDraft, preview: pending?.reviewed, approvalId: pending?.id || "", vision, warning })],
-      components: pending?.id
-        ? buildDraftComponents(pending.id, {
-          prefix: "discord_draft",
-          accounts,
-          categories,
-          selectedAccountName: tx.account_name || effectiveDraft.account_name || "",
-          selectedCategoryName: tx.category_name || effectiveDraft.category_name || "",
-          type: tx.type || effectiveDraft.type || "expense",
-        })
-        : [],
-    };
+  async function loadActivePeople(env) {
+    if (typeof reads?.listActivePeople === "function") {
+      return (await reads.listActivePeople(env).catch(() => [])) || [];
+    }
+    if (typeof reads?.listRecentPeople === "function") {
+      return (await reads.listRecentPeople(env, 16).catch(() => [])) || [];
+    }
+    if (typeof reads?.getAgentCatalog === "function") {
+      const catalog = await reads.getAgentCatalog(env).catch(() => null);
+      return catalog?.people || [];
+    }
+    return [];
   }
 
-  async function issueDraftPayload(env, interaction, draft, { vision = null, warning = null, accounts = null, categories = null } = {}) {
-    const sessionKey = resolveSessionKey(interaction);
-    const [pending, activeAccounts, categoryList] = await Promise.all([
-      approvals.issue(env, sessionKey, {
-        type: "submit_draft",
-        draft,
-        ...(vision ? { vision } : {}),
-      }),
-      accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
-      categories !== null ? Promise.resolve(categories) : loadCategories(env),
-    ]);
+  async function persistPending(env, sessionKey, pending) {
     if (typeof sessions?.saveTgSession === "function") {
       const existing = typeof sessions.loadTgSession === "function"
         ? await sessions.loadTgSession(env, sessionKey)
         : { history: [] };
       await sessions.saveTgSession(env, sessionKey, existing?.history || [], pending);
     }
+  }
+
+  async function issueDraftPayload(env, interaction, draft, {
+    vision = null,
+    warning = null,
+    imageUrl = "",
+    userPrompt = "",
+    awaitingAccountChoice = false,
+    accounts = null,
+    categories = null,
+  } = {}) {
+    const sessionKey = resolveSessionKey(interaction);
+    const [pending, activeAccounts, categoryList] = await Promise.all([
+      approvals.issue(env, sessionKey, {
+        type: "submit_draft",
+        draft,
+        ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
+        ...(vision ? { vision } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(userPrompt ? { userPrompt } : {}),
+      }),
+      accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
+      categories !== null ? Promise.resolve(categories) : loadCategories(env),
+    ]);
+    await persistPending(env, sessionKey, pending);
 
     return renderDraftMessage({
       pending,
       draft,
       vision,
       warning,
+      imageUrl,
+      userPrompt,
       accounts: activeAccounts,
       categories: categoryList,
     });
   }
 
-  async function processImageAttachmentTxn(env, interaction, options, attachment) {
-    if (attachment.size && Number(attachment.size) > MAX_IMAGE_ATTACHMENT_BYTES) {
-      return {
-        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
-      };
-    }
-
-    const res = await fetchApi(attachment.url);
-    if (!res.ok) {
-      throw new Error(`Không tải được ảnh đính kèm (HTTP ${res.status})`);
-    }
-    const buffer = await res.arrayBuffer();
-    if (buffer.byteLength > MAX_IMAGE_ATTACHMENT_BYTES) {
-      return {
-        embeds: [buildEmbed({ title: "⚠️ Ảnh quá lớn", description: "Vui lòng gửi ảnh dưới 10 MB.", color: DISCORD_COLORS.warning })],
-      };
-    }
-    const mimeType = String(attachment.content_type || res.headers?.get?.("content-type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
-    const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
-
-    const noteHint = String(options.note || "").trim();
-    const visionStartedMs = Date.now();
-    const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
-    const visionElapsedMs = Date.now() - visionStartedMs;
-    const visionMeta = {
-      provider: parsed?._vision?.provider || parsed?.vision_provider || null,
-      model: parsed?._vision?.model || null,
-      latencyMs: Number.isFinite(Number(parsed?._vision?.latencyMs)) ? Number(parsed._vision.latencyMs) : visionElapsedMs,
-    };
-
-    if (String(parsed?.kind || "").toLowerCase() === "balance_snapshot") {
-      const fields = [];
-      if (parsed.account_name) fields.push({ name: "Tài khoản", value: `**${parsed.account_name}**`, inline: true });
-      if (parsed.balance_after != null) fields.push({ name: "Số dư trong ảnh", value: `**${fmtVnd(parsed.balance_after)}**`, inline: true });
-      if (parsed.notes) fields.push({ name: "Ghi chú", value: String(parsed.notes), inline: false });
-      const snapFooter = visionMeta.provider
-        ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
-        : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`;
-      return {
-        embeds: [
-          buildEmbed({
-            title: "📸 Ảnh chụp số dư (chỉ đọc)",
-            description: "Hệ thống nhận diện đây là ảnh chụp số dư, không tạo giao dịch ghi sổ.",
-            color: DISCORD_COLORS.info,
-            fields,
-            footer: snapFooter,
-            timestamp: true,
-          }),
-        ],
-      };
-    }
-
-    const overrideAmount = options.amount != null ? Number(options.amount) : NaN;
-    const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
-    const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
-    const notes = String(options.note || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
-    const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
-    const foldedContext = foldVietnameseText(contextText);
-    const inferredType = options.type
-      || parsed?.type
-      || (/(tra lai|lai ngay|nhan tien|hoan tien)/.test(foldedContext) ? "income" : "expense");
-    const type = String(inferredType || "expense").trim().toLowerCase();
-    const normalizedType = ["expense", "income", "transfer"].includes(type) ? type : "expense";
-    const rawCategoryName = String(
-      options.category
-      || parsed?.category_name
-      || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
-    ).trim();
-    const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
-    const personName = String(options.person || parsed?.person_name || "").trim() || undefined;
-
-    const [resolvedAcc, categories] = await Promise.all([
-      resolveImageAccount(env, {
-        reads,
-        parsed,
-        explicitAccount: options.account,
-        noteHint,
-        type: normalizedType,
-        contextText,
+  async function issueBatchDraftPayload(env, interaction, items, {
+    vision = null,
+    warning = null,
+    imageUrl = "",
+    userPrompt = "",
+    awaitingAccountChoice = false,
+    accounts = null,
+    categories = null,
+  } = {}) {
+    const sessionKey = resolveSessionKey(interaction);
+    const [pending, activeAccounts, categoryList] = await Promise.all([
+      approvals.issue(env, sessionKey, {
+        type: "submit_batch",
+        args: { transactions: items },
+        ...(awaitingAccountChoice ? { awaitingAccountChoice: true } : {}),
+        ...(vision ? { vision } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(userPrompt ? { userPrompt } : {}),
       }),
-      loadCategories(env),
+      accounts !== null ? Promise.resolve(accounts) : loadActiveAccounts(env),
+      categories !== null ? Promise.resolve(categories) : loadCategories(env),
     ]);
-    const accountName = resolvedAcc.accountName;
-    const categoryName = resolveCategoryName(rawCategoryName, normalizedType, categories, contextText) || undefined;
+    await persistPending(env, sessionKey, pending);
 
-    if (!amount) {
-      return {
-        embeds: [
-          buildEmbed({
-            title: "⚠️ Chưa đủ thông tin từ ảnh",
-            description: "AI Vision chưa bóc tách được `amount`. Bạn có thể chạy lại `/txn` kèm ảnh và bổ sung `amount`.",
-            color: DISCORD_COLORS.warning,
-            fields: [
-              { name: "Số tiền đọc được", value: "(chưa rõ)", inline: true },
-              { name: "Tài khoản đọc được", value: accountName || parsed?.account_name || "(chưa rõ)", inline: true },
-              { name: "Ghi chú", value: notes || "-", inline: false },
-            ],
-            footer: visionMeta.provider
-              ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
-              : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`,
-            timestamp: true,
-          }),
-        ],
-      };
-    }
-
-    const draft = {
-      type: normalizedType,
-      amount,
-      account_name: accountName,
-      notes,
-      ...(categoryName ? { category_name: categoryName } : {}),
-      ...(targetAccountName ? { target_account_name: targetAccountName } : {}),
-      ...(personName ? { person_name: personName } : {}),
-      ...(parsed?.occurred_at ? { occurred_at: parsed.occurred_at } : {}),
-      ...(parsed?.shop_source ? { shop_source: parsed.shop_source } : {}),
-      ...(parsed?.subtype ? { subtype: parsed.subtype } : {}),
-    };
-
-    if (!accountName) {
-      const rawHint = parsed?.account_name ? ` (Vision đọc: \`${parsed.account_name}\`)` : "";
-      const stkHint = resolvedAcc.stkCandidates.length ? ` • STK: \`${resolvedAcc.stkCandidates.join(", ")}\`` : "";
-      return {
-        embeds: [
-          buildTxnDraftEmbed({
-            draft: { ...draft, account_name: "(chưa khớp Live DB)" },
-            vision: visionMeta,
-            warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chạy lại \`/txn\` kèm ảnh và truyền \`account:<tên tài khoản>\`.`,
-          }),
-        ],
-      };
-    }
-
-    try {
-      return await issueDraftPayload(env, interaction, draft, { vision: visionMeta, categories });
-    } catch (error) {
-      if (isAccountNotFoundError(error)) {
-        return {
-          embeds: [
-            buildTxnDraftEmbed({
-              draft,
-              vision: visionMeta,
-              warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chạy lại \`/txn\` kèm ảnh và truyền \`account:<tên tài khoản>\`.`,
-            }),
-          ],
-        };
-      }
-      throw error;
-    }
+    return renderBatchDraftMessage({
+      pending,
+      items,
+      vision,
+      warning,
+      imageUrl,
+      userPrompt,
+      accounts: activeAccounts,
+      categories: categoryList,
+    });
   }
+
+  const processImageAttachmentTxn = createDiscordImageTxnProcessor({
+    reads,
+    parseImageDraft,
+    fetchApi,
+    getVnDateParts,
+    loadActiveAccounts,
+    loadCategories,
+    loadActivePeople,
+    issueDraftPayload,
+    issueBatchDraftPayload,
+  });
 
   async function handleTxnCommand(env, interaction, options, ctx) {
     if (options.image) {
@@ -505,7 +396,7 @@ export function createDiscordInteractions({
     if (selectMatch) {
       const [, prefix, field, approvalId] = selectMatch;
       const approvalType = COMPONENT_APPROVAL_TYPES[prefix];
-      if (approvalType !== "submit_draft") {
+      if (approvalType !== "submit_draft" && approvalType !== "submit_batch") {
         return ephemeralMessage("Menu chọn không được hỗ trợ cho loại thao tác này.");
       }
       const selectedValue = String(interaction?.data?.values?.[0] || "").trim();
@@ -520,6 +411,41 @@ export function createDiscordInteractions({
         loadCategories(env),
       ]);
 
+      if (approvalType === "submit_batch") {
+        const baseItems = Array.isArray(pending?.args?.transactions) ? pending.args.transactions : [];
+        const updatedItems = baseItems.map((item) => {
+          const { idempotency_key: _oldKey, ...rest } = item || {};
+          if (field === "acc") {
+            return { ...rest, account_name: selectedValue };
+          }
+          const resolvedCat = resolveCategoryName(selectedValue, rest.type || "expense", categories) || selectedValue;
+          return { ...rest, category_name: resolvedCat };
+        });
+        const stillAwaitingAccount = !updatedItems.every((item) => String(item.account_name || "").trim());
+        const nextPending = await approvals.issue(env, sessionKey, {
+          type: "submit_batch",
+          args: { transactions: updatedItems },
+          ...(stillAwaitingAccount ? { awaitingAccountChoice: true } : {}),
+          ...(pending.vision ? { vision: pending.vision } : {}),
+          ...(pending.imageUrl ? { imageUrl: pending.imageUrl } : {}),
+          ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
+        });
+        await approvals.replace(env, sessionKey, pending, nextPending);
+
+        return jsonResponse({
+          type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
+          data: renderBatchDraftMessage({
+            pending: nextPending,
+            items: updatedItems,
+            vision: nextPending.vision || pending.vision || null,
+            imageUrl: nextPending.imageUrl || pending.imageUrl || "",
+            userPrompt: nextPending.userPrompt || pending.userPrompt || "",
+            accounts: activeAccounts,
+            categories,
+          }),
+        });
+      }
+
       const { idempotency_key: _oldKey, ...baseDraft } = pending.draft || {};
       const updatedDraft = { ...baseDraft };
       if (field === "acc") {
@@ -527,11 +453,15 @@ export function createDiscordInteractions({
       } else {
         updatedDraft.category_name = resolveCategoryName(selectedValue, updatedDraft.type || "expense", categories) || selectedValue;
       }
+      const stillAwaitingAccount = !String(updatedDraft.account_name || "").trim();
 
       const nextPending = await approvals.issue(env, sessionKey, {
         type: "submit_draft",
         draft: updatedDraft,
+        ...(stillAwaitingAccount ? { awaitingAccountChoice: true } : {}),
         ...(pending.vision ? { vision: pending.vision } : {}),
+        ...(pending.imageUrl ? { imageUrl: pending.imageUrl } : {}),
+        ...(pending.userPrompt ? { userPrompt: pending.userPrompt } : {}),
       });
       await approvals.replace(env, sessionKey, pending, nextPending);
 
@@ -541,6 +471,8 @@ export function createDiscordInteractions({
           pending: nextPending,
           draft: updatedDraft,
           vision: nextPending.vision || pending.vision || null,
+          imageUrl: nextPending.imageUrl || pending.imageUrl || "",
+          userPrompt: nextPending.userPrompt || pending.userPrompt || "",
           accounts: activeAccounts,
           categories,
         }),
@@ -579,10 +511,13 @@ export function createDiscordInteractions({
     }
 
     const result = await approvals.confirm(env, sessionKey, pending);
+    const receiptEmbed = approvalType === "submit_batch" || Array.isArray(result?.results)
+      ? buildBatchReceiptEmbed(result)
+      : buildTxnReceiptEmbed(result);
     return jsonResponse({
       type: DISCORD_RESPONSE_TYPE.UPDATE_MESSAGE,
       data: {
-        embeds: [buildTxnReceiptEmbed(result)],
+        embeds: [receiptEmbed],
         components: [],
       },
     });

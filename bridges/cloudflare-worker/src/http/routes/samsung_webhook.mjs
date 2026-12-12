@@ -76,6 +76,9 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
     if (resolvedAcc.accountName) {
       parsed.account_name = resolvedAcc.accountName;
     }
+    if (Array.isArray(parsed?.transactions) && parsed.transactions.length > 1) {
+      return jsonResponse({ status: "ok", parsed, ...(parsed?._vision ? { vision: parsed._vision } : {}) }, 200, cors);
+    }
     if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
     delete parsed.confirm;
     parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);

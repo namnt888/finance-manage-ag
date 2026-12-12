@@ -23,6 +23,72 @@ function parseJsonDraft(content) {
   throw new PublicError("Provider returned an invalid draft");
 }
 
+function normalizePositiveAmount(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value !== 0 ? Math.abs(Math.round(value)) : null;
+  if (typeof value === "string") {
+    const cleaned = value.replace(/[^0-9.,-]/g, "").trim();
+    if (!cleaned) return null;
+    // Handle VND formatting like "-401,672" or "401.672"
+    const digitsOnly = cleaned.replace(/[.,-]/g, "");
+    const num = Number(digitsOnly);
+    return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
+  }
+  return null;
+}
+
+export function normalizeParsedDraft(parsed) {
+  if (!parsed || typeof parsed !== "object") return parsed;
+  const rawList = Array.isArray(parsed.transactions) ? parsed.transactions : null;
+  if (!rawList || !rawList.length) {
+    if ("transactions" in parsed) delete parsed.transactions;
+    if (parsed.amount != null) {
+      const amt = normalizePositiveAmount(parsed.amount);
+      if (amt !== null) parsed.amount = amt;
+    }
+    return parsed;
+  }
+
+  const normalizedItems = rawList
+    .filter((item) => item && typeof item === "object")
+    .map((item) => {
+      const amount = normalizePositiveAmount(item.amount);
+      return {
+        ...item,
+        ...(amount !== null ? { amount } : {}),
+        type: item.type || parsed.type || null,
+        account_name: item.account_name || parsed.account_name || null,
+        account_number: item.account_number || parsed.account_number || null,
+        matched_account_id: item.matched_account_id || parsed.matched_account_id || null,
+        person_name: item.person_name || parsed.person_name || null,
+        cashback_share_percent: item.cashback_share_percent ?? parsed.cashback_share_percent ?? 0,
+        subtype: item.subtype || parsed.subtype || null,
+      };
+    })
+    .filter((item) => Number.isFinite(Number(item.amount)) && Number(item.amount) > 0);
+
+  if (normalizedItems.length === 1) {
+    const single = normalizedItems[0];
+    const { transactions: _drop, ...rest } = parsed;
+    return {
+      ...rest,
+      ...single,
+      kind: parsed.kind || "transaction",
+    };
+  }
+
+  if (normalizedItems.length > 1) {
+    return {
+      ...parsed,
+      kind: parsed.kind || "transaction",
+      amount: parsed.amount != null ? normalizePositiveAmount(parsed.amount) : normalizedItems[0].amount,
+      type: parsed.type || normalizedItems[0].type || null,
+      transactions: normalizedItems,
+    };
+  }
+
+  return parsed;
+}
+
 export function createSamsungParser({ visionRouter, loadContext }) {
   if (!visionRouter || typeof loadContext !== "function") {
     throw new Error("Samsung parser requires Vision Router and catalog loader");
@@ -63,8 +129,25 @@ Cấu trúc:
   "occurred_at": "timestamp trong ảnh định dạng ISO hoặc null",
   "balance_before": <số dư TRƯỚC giao dịch nếu ảnh có ghi, hoặc null>,
   "balance_after": <số dư hoặc hạn mức còn lại SAU giao dịch hiển thị trong ảnh, hoặc null>,
-  "confidence": <0 đến 1>
+  "confidence": <0 đến 1>,
+  "transactions": [
+    {
+      "amount": <số tiền VND nguyên dương>,
+      "type": "expense | income | transfer | null",
+      "notes": "nội dung / merchant ngắn gọn",
+      "shop_source": "merchant/ứng dụng hoặc null",
+      "occurred_at": "timestamp ISO hoặc giờ HH:MM hiển thị trong dòng (vd '07:47') hoặc null",
+      "category_name": "một category hợp lệ hoặc null",
+      "person_name": "tên người hoặc null",
+      "cashback_share_percent": <phần trăm hoặc 0>,
+      "subtype": "repayment | lent | null"
+    }
+  ]
 }
+
+Quy tắc NHIỀU giao dịch trong cùng 1 ảnh (QUAN TRỌNG):
+- Nếu ảnh là danh sách / lịch sử giao dịch có từ 2 dòng giao dịch trở lên (ví dụ 5 dòng Shopee trong app ngân hàng/thẻ): BẮT BUỘC trả về đầy đủ TẤT CẢ các dòng trong mảng "transactions" theo đúng thứ tự từ trên xuống dưới. KHÔNG gộp dòng, KHÔNG bỏ sót dòng nào dù cùng merchant hay cùng giờ.
+- Nếu ảnh chỉ có 1 giao dịch duy nhất: điền các trường ở cấp ngoài cùng như trên và bỏ qua hoặc để rỗng mảng "transactions".
 
 Tài khoản active (chỉ chọn trong danh sách này):
 ${JSON.stringify(accounts)}
@@ -96,11 +179,11 @@ Quy tắc chiều tiền (chỉ đọc dấu và từ khóa, KHÔNG tự cộng 
         { role: "user", content: userContent },
       ],
       responseFormat: { type: "json_object" },
-      perProviderTimeoutMs: 15000,
-      totalBudgetMs: 22000,
-      hedgeAfterMs: 7000,
+      perProviderTimeoutMs: 22000,
+      totalBudgetMs: 28000,
+      hedgeAfterMs: 2500,
     });
-    const parsed = parseJsonDraft(result?.data?.choices?.[0]?.message?.content);
+    const parsed = normalizeParsedDraft(parseJsonDraft(result?.data?.choices?.[0]?.message?.content));
     Object.defineProperty(parsed, "_vision", {
       value: {
         provider: result?.provider?.name || null,
