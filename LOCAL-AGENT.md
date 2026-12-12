@@ -36,6 +36,8 @@
 | Upsert / Prune Auto-Pay Batch Sheet | `python3 scripts/neon_cli.py batch-sheet --operation upsert_card_autopay_batch --arguments-json '{...}' --confirm` |
 | Query SQL đọc nhanh (Live Turso) | `python3 scripts/neon_cli.py sql "SELECT ..."` |
 | Sync Sheet công nợ cá nhân *(tối đa 1 lần/lượt)* | `python3 scripts/neon_cli.py sync-sheet --person "Lâm" --cycle 2026-11` |
+| Shared Memory (`set` / `get` / `delete`) | `python3 scripts/neon_cli.py memory get [--scope global] [--key ...]` · `memory set --scope global --key ... --content "..."` · `memory delete --scope global --key ...` |
+| Ghi / xem Episode dài hạn (`agent_episodes`) | `python3 scripts/neon_cli.py memory episode --channel local --summary "..."` · `memory episodes --limit 10` |
 | Xuất file `.xlsx` chuyển khoản hàng loạt | `python3 scripts/batch_xlsx.py ...` |
 
 ---

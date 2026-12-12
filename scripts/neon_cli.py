@@ -16,6 +16,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -1669,6 +1670,140 @@ def cmd_delete_txn(args):
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_memory_set(args):
+    now = datetime.now(timezone.utc).isoformat()
+    mem_id = str(uuid.uuid4())
+    direct = bool(getattr(args, "direct", False))
+    run_sql(
+        """
+        INSERT INTO agent_memories (id, scope, key, content, confidence, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (scope, key) DO UPDATE SET
+          content = excluded.content,
+          confidence = excluded.confidence,
+          updated_at = excluded.updated_at
+        """,
+        [mem_id, args.scope, args.key, args.content, float(args.confidence), now],
+        direct=direct,
+    )
+    rows = run_sql(
+        """
+        SELECT id, scope, key, content, confidence, updated_at
+        FROM agent_memories
+        WHERE scope = $1 AND key = $2
+        LIMIT 1
+        """,
+        [args.scope, args.key],
+        direct=direct,
+    ).get("rows", [])
+    memory = rows[0] if rows else {
+        "id": mem_id,
+        "scope": args.scope,
+        "key": args.key,
+        "content": args.content,
+        "confidence": float(args.confidence),
+        "updated_at": now,
+    }
+    print(json.dumps({"status": "ok", "memory": memory}, ensure_ascii=False, indent=2))
+
+
+def cmd_memory_get(args):
+    direct = bool(getattr(args, "direct", False))
+    where = []
+    params = []
+    if args.scope:
+        params.append(args.scope)
+        where.append(f"scope = ${len(params)}")
+    if args.key:
+        params.append(args.key)
+        where.append(f"key = ${len(params)}")
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    rows = run_sql(
+        f"""
+        SELECT id, scope, key, content, confidence, updated_at
+        FROM agent_memories
+        {where_sql}
+        ORDER BY scope ASC, updated_at DESC, key ASC
+        """,
+        params,
+        direct=direct,
+    ).get("rows", [])
+    print(json.dumps({"count": len(rows), "memories": rows}, ensure_ascii=False, indent=2))
+
+
+def cmd_memory_delete(args):
+    direct = bool(getattr(args, "direct", False))
+    run_sql(
+        "DELETE FROM agent_memories WHERE scope = $1 AND key = $2",
+        [args.scope, args.key],
+        direct=direct,
+    )
+    print(json.dumps({
+        "status": "deleted",
+        "scope": args.scope,
+        "key": args.key,
+    }, ensure_ascii=False, indent=2))
+
+
+def cmd_memory_episode(args):
+    direct = bool(getattr(args, "direct", False))
+    now = datetime.now(timezone.utc).isoformat()
+    episode_id = str(uuid.uuid4())
+    raw_entities = args.entities if args.entities is not None else "[]"
+    try:
+        parsed_entities = json.loads(raw_entities)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"Invalid --entities JSON: {e}")
+    entities_json = json.dumps(parsed_entities, ensure_ascii=False)
+    run_sql(
+        """
+        INSERT INTO agent_episodes (id, channel, summary, entities_json, created_at)
+        VALUES ($1, $2, $3, $4, $5)
+        """,
+        [episode_id, args.channel, args.summary, entities_json, now],
+        direct=direct,
+    )
+    print(json.dumps({
+        "status": "ok",
+        "episode": {
+            "id": episode_id,
+            "channel": args.channel,
+            "summary": args.summary,
+            "entities_json": entities_json,
+            "created_at": now,
+        },
+    }, ensure_ascii=False, indent=2))
+
+
+def cmd_memory_episodes(args):
+    direct = bool(getattr(args, "direct", False))
+    limit = max(1, min(int(args.limit), 200))
+    if args.channel:
+        rows = run_sql(
+            """
+            SELECT id, channel, summary, entities_json, created_at
+            FROM agent_episodes
+            WHERE channel = $1
+            ORDER BY created_at DESC
+            LIMIT $2
+            """,
+            [args.channel, limit],
+            direct=direct,
+        ).get("rows", [])
+    else:
+        rows = run_sql(
+            """
+            SELECT id, channel, summary, entities_json, created_at
+            FROM agent_episodes
+            ORDER BY created_at DESC
+            LIMIT $1
+            """,
+            [limit],
+            direct=direct,
+        ).get("rows", [])
+    print(json.dumps({"count": len(rows), "episodes": rows}, ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Zero-Dependency Finance CLI (Turso/Bridge primary)")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1807,6 +1942,42 @@ def main():
     p_batch_sub.add_argument("--no-sync-sheet", action="store_true", help="Skip Google Sheet sync")
     p_batch_sub.add_argument("--no-snapshot", action="store_true", help="Skip Obsidian snapshot refresh")
     p_batch_sub.set_defaults(func=cmd_submit_batch)
+
+    p_mem = sub.add_parser("memory", help="Read/write shared Turso agent memories & episode summaries")
+    mem_sub = p_mem.add_subparsers(dest="memory_cmd", required=True)
+
+    p_mem_set = mem_sub.add_parser("set", help="Upsert a shared memory entry by (scope, key)")
+    p_mem_set.add_argument("--scope", default="global", help="Memory scope (default: global)")
+    p_mem_set.add_argument("--key", required=True, help="Unique key within scope")
+    p_mem_set.add_argument("--content", required=True, help="Memory content text")
+    p_mem_set.add_argument("--confidence", type=float, default=1.0, help="Confidence score 0.0-1.0 (default: 1.0)")
+    p_mem_set.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
+    p_mem_set.set_defaults(func=cmd_memory_set)
+
+    p_mem_get = mem_sub.add_parser("get", help="Query shared memories optionally filtered by scope/key")
+    p_mem_get.add_argument("--scope", default=None, help="Filter by memory scope")
+    p_mem_get.add_argument("--key", default=None, help="Filter by memory key")
+    p_mem_get.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
+    p_mem_get.set_defaults(func=cmd_memory_get)
+
+    p_mem_del = mem_sub.add_parser("delete", help="Delete a shared memory entry by (scope, key)")
+    p_mem_del.add_argument("--scope", default="global", help="Memory scope (default: global)")
+    p_mem_del.add_argument("--key", required=True, help="Memory key to delete")
+    p_mem_del.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
+    p_mem_del.set_defaults(func=cmd_memory_delete)
+
+    p_mem_ep = mem_sub.add_parser("episode", help="Record a short session/decision episode summary")
+    p_mem_ep.add_argument("--channel", required=True, help="Source channel (e.g. local, discord, telegram)")
+    p_mem_ep.add_argument("--summary", required=True, help="Concise episode summary")
+    p_mem_ep.add_argument("--entities", default="[]", help="Optional JSON array/object of related entities")
+    p_mem_ep.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
+    p_mem_ep.set_defaults(func=cmd_memory_episode)
+
+    p_mem_eps = mem_sub.add_parser("episodes", help="List recent session/decision episodes")
+    p_mem_eps.add_argument("--channel", default=None, help="Optional filter by channel")
+    p_mem_eps.add_argument("--limit", type=int, default=10, help="Max episodes to return (default: 10)")
+    p_mem_eps.add_argument("--direct", action="store_true", help="Bypass Worker Bridge, query Turso directly via libsql")
+    p_mem_eps.set_defaults(func=cmd_memory_episodes)
 
     args = parser.parse_args()
     args.func(args)
