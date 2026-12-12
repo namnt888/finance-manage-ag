@@ -562,7 +562,23 @@ export function createDiscordClient({ fetch = globalThis.fetch, config = {}, api
     const token = typeof config?.discordBotToken === "function" ? config.discordBotToken(env) : null;
     if (!token) throw new Error("DISCORD_BOT_TOKEN is not configured");
     if (!channelId) throw new Error("Discord channelId is required");
-    const body = typeof payload === "string" ? { content: payload } : payload;
+    const body = typeof payload === "string"
+      ? { content: payload }
+      : { ...(payload || {}) };
+    if (body.message_reference) {
+      const refId = typeof body.message_reference === "string"
+        ? body.message_reference.trim()
+        : String(body.message_reference.message_id || "").trim();
+      if (refId) {
+        body.message_reference = typeof body.message_reference === "object"
+          ? { ...body.message_reference, message_id: refId }
+          : { message_id: refId };
+      } else {
+        delete body.message_reference;
+      }
+    } else {
+      delete body.message_reference;
+    }
     return discordRequest(`${apiBase}/channels/${encodeURIComponent(String(channelId))}/messages`, {
       method: "POST",
       token,

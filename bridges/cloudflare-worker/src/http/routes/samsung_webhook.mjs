@@ -10,7 +10,39 @@ import { normalizeOccurredAt } from "../../core/dates.mjs";
 import { jsonResponse } from "../../mcp/protocol.mjs";
 import { canonicalImageData } from "../../core/image_hash.mjs";
 
-export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTelegramImage, reads }) {
+export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTelegramImage, pushDiscordDraft = null, reads }) {
+  function canMirrorToDiscord(env, body) {
+    if (typeof pushDiscordDraft !== "function") return false;
+    const channelId = String(body?.channel_id || config?.discordChannelTxnId?.(env) || "").trim();
+    const botToken = String(config?.discordBotToken?.(env) || "").trim();
+    if (!channelId || !botToken) return false;
+    if (String(body?.target || "").trim().toLowerCase() === "discord") return true;
+    if (body?.mirror_discord === false) return false;
+    return typeof config?.discordSamsungMirror === "function" ? config.discordSamsungMirror(env) : true;
+  }
+
+  function buildDiscordMirrorPayload(body, extra = {}) {
+    return {
+      channel_id: body?.channel_id,
+      author_id: body?.author_id || body?.discord_user_id,
+      content: String(body?.text || body?.notification_text || body?.content || "").trim(),
+      attachment_url: body?.attachment_url,
+      attachment_content_type: body?.attachment_content_type,
+      image_base64: body?.image_base64,
+      image_mime: body?.image_mime,
+      ...extra,
+    };
+  }
+
+  async function mirrorDiscordSafe(env, payload) {
+    try {
+      const res = await pushDiscordDraft(env, payload);
+      return res?.body || res;
+    } catch (error) {
+      return { status: "error", error: error?.message || "DISCORD_MIRROR_FAILED" };
+    }
+  }
+
   /** Requires a matching bridge token; preview calls AI with a 10s timeout, and confirmed signed plans delegate to ledger. */
   return async function handleSamsungWebhook(request, env, url, cors) {
     const token = url.searchParams.get("token") || request.headers.get("X-Bridge-Token");
@@ -33,7 +65,21 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
       const inserted = await LEDGER.submitBound(env, { ...parsed, confirm: true }, verified.plan);
       return jsonResponse({ status: "ok", parsed, inserted }, 200, cors);
     }
+    if (String(body.target || "").trim().toLowerCase() === "discord" && body.push_telegram !== true) {
+      if (!canMirrorToDiscord(env, body)) {
+        return jsonResponse({ error_code: "DISCORD_NOT_CONFIGURED" }, 503, cors);
+      }
+      const res = await pushDiscordDraft(env, buildDiscordMirrorPayload(body, { dry_run: body.dry_run === true }));
+      return jsonResponse(res?.body || res, res?.status || 200, cors);
+    }
     if (body.push_telegram === true) {
+      if (canMirrorToDiscord(env, body)) {
+        const [result, discordMirror] = await Promise.all([
+          pushTelegramImage(env, body),
+          mirrorDiscordSafe(env, buildDiscordMirrorPayload(body)),
+        ]);
+        return jsonResponse({ ...result, discord_mirror: discordMirror }, result.error_code ? 400 : 200, cors);
+      }
       const result = await pushTelegramImage(env, body);
       return jsonResponse(result, result.error_code ? 400 : 200, cors);
     }
@@ -77,7 +123,15 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
       parsed.account_name = resolvedAcc.accountName;
     }
     if (Array.isArray(parsed?.transactions) && parsed.transactions.length > 1) {
-      return jsonResponse({ status: "ok", parsed, ...(parsed?._vision ? { vision: parsed._vision } : {}) }, 200, cors);
+      const discordMirror = canMirrorToDiscord(env, body)
+        ? await mirrorDiscordSafe(env, buildDiscordMirrorPayload(body, { content: noteHint, parsed }))
+        : null;
+      return jsonResponse({
+        status: "ok",
+        parsed,
+        ...(parsed?._vision ? { vision: parsed._vision } : {}),
+        ...(discordMirror ? { discord_mirror: discordMirror } : {}),
+      }, 200, cors);
     }
     if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
     delete parsed.confirm;
@@ -90,6 +144,16 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
     }
     const signed = await signSamsungDraft(parsed, plan, secret);
     if (signed.error_code) return jsonResponse(signed, 400, cors);
-    return jsonResponse({ status: "ok", parsed, inserted, ...(parsed?._vision ? { vision: parsed._vision } : {}), ...signed }, 200, cors);
+    const discordMirror = canMirrorToDiscord(env, body)
+      ? await mirrorDiscordSafe(env, buildDiscordMirrorPayload(body, { content: noteHint, parsed }))
+      : null;
+    return jsonResponse({
+      status: "ok",
+      parsed,
+      inserted,
+      ...(parsed?._vision ? { vision: parsed._vision } : {}),
+      ...signed,
+      ...(discordMirror ? { discord_mirror: discordMirror } : {}),
+    }, 200, cors);
   };
 }
