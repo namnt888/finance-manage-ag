@@ -122,31 +122,23 @@ flowchart TD
 
 ---
 
-## 5. Lộ trình triển khai Milestone 2 (Đã chốt: Discord + Fast OCR trước → Telegram 3 DM Bots → E2E Auto-Test)
+## 5. Lộ trình triển khai Milestone 2 (Đã chốt thứ tự) & Điều phối bằng `/swarm`
 
-| Thứ tự | Phase | Mục tiêu | Deliverables chính | Tự động kiểm thử (100% Agent làm) |
-|---|---|---|---|---|
-| **1** | **2B — Fast Vision OCR (< 4s)** | Cắt thời gian đọc ảnh từ 15s xuống 2–4s | Thêm `Groq Vision` rank 0 vào `vision/router.mjs`, bật `hedgeAfterMs: 2500`, deterministic Turso matcher (không qua n8n) | Benchmark 5 ảnh bill thật, đo latency p50/p95 |
-| **2** | **2C — Discord Full Setup (Ưu tiên #1)** | Tự động dựng toàn bộ Server + Bot + Webhooks | Script `scripts/setup_discord_server.py` tự tạo 5 kênh (`#autopay-alerts`, `#local-tasks`, `#submit-txn`, `#finance-agent`, `#test-sandbox`) + Webhooks; Worker route `/discord/interactions` (Ed25519 verify) + Slash commands + Embeds + Buttons | Auto-test trên `#test-sandbox`: bắn text/ảnh tạo txn, đo response time, kiểm tra UI Embed & Buttons, tự dọn txn test |
-| **3** | **2A — Telegram 3 DM Bots riêng** | Tách 3 khung chat DM độc lập | Hỗ trợ 3 token (`TELEGRAM_ALERTS_BOT_TOKEN`, `TELEGRAM_TASKS_BOT_TOKEN`, `TELEGRAM_TXN_BOT_TOKEN`) + `POST /api/notify/local-task` + `scripts/notify_task_done.py` | Unit test routing + bắn test 3 bot DM |
-| **4** | **2D — Shared Turso Memory & Gemini-Free Agent** | Không phụ thuộc Gemini, có memory + reasoning y chang local | Migration `agent_memories` + `agent_episodes`, `neon_cli.py memory`, nối Groq/OpenRouter reasoning + tùy chọn Hermes ↔ Discord daemon | Test chuyển đổi model (Groq ↔ OpenRouter) vẫn nhớ alias & ngữ cảnh |
+> **Quyết định đã chốt (2026-12-12):**
+> 1. **Discord trước (Phase 2A)** — setup code complete + Fast Vision OCR + full E2E test tự động trên Private Server của user (tạo/sửa/xóa txn test, đo response time, kiểm tra UI Embeds/Buttons, dọn sạch dữ liệu test). Xem hướng dẫn setup 5 phút tại [DISCORD-SETUP-GUIDE.md](DISCORD-SETUP-GUIDE.md).
+> 2. **Telegram 3 DM Bots riêng sau (Phase 2B)** — tách `TELEGRAM_BOT_TOKEN` (Submit Txn + OCR), `TELEGRAM_ALERTS_BOT_TOKEN` (Alerts/Buttons), `TELEGRAM_TASKS_BOT_TOKEN` (Local Task Done).
+> 3. **Shared Turso Memory & Gemini-Free Agent (Phase 2C)** — `agent_memories`/`agent_episodes` trên Turso + Multi-Provider LLM Router (Groq/OpenRouter/Cerebras/Ollama) + Hermes ↔ Discord daemon.
 
-### Kế hoạch dùng `/swarm` (`@[plugin:swarm]`)
-Khi user cấp xong Discord Guild ID + Bot credentials và kích hoạt `/swarm`, Coordinator chia 5 worker chạy song song:
-1. **`vision-fast`** *(share)*: Tích hợp Groq Vision rank 0, `hedgeAfterMs: 2500`, deterministic draft builder + latency benchmark.
-2. **`discord-bridge`** *(share)*: Script auto-provision 5 kênh/Webhooks + Worker `/discord/interactions` + UI Embeds/Buttons dùng chung `approvals.mjs`.
-3. **`telegram-split`** *(share)*: Refactor `client.mjs` + `router.mjs` hỗ trợ 3 DM Bot riêng + `POST /api/notify/local-task` + `scripts/notify_task_done.py`.
-4. **`memory-layer`** *(share)*: Schema SQL Turso `agent_memories`/`agent_episodes`, `neon_cli.py memory`, cập nhật `LOCAL-AGENT.md`.
-5. **`verifier-e2e`** *(inherit)*: Chạy `node --test`, chạy E2E trên kênh Discord `#test-sandbox` (tạo txn text + ảnh, đo response time ms, kiểm tra UI card/buttons, tự xóa txn test khỏi Turso) và xuất báo cáo bàn giao để user vào xài ngay.
+| Phase | Mục tiêu | Deliverables chính | Kiểm thử tự động (Agent làm 100%) |
+|---|---|---|---|
+| **2A — Discord Complete + Fast Vision OCR (< 4s)** | Xây Command Center 4 kênh trên Discord + tối ưu OCR ảnh xuống 2–4s | `/discord/interactions` (Ed25519 verify), Slash Commands (`/balance`, `/debts`, `/autopay`, `/txn`), Buttons dùng chung `approvals.mjs`, Webhook `#local-tasks`, Groq Vision rank 0 + `hedgeAfterMs: 2500` + deterministic Turso matcher | **Full E2E trên Discord Server thật:** gửi txn test text + ảnh bill, đo latency, verify UI Embeds/Buttons, rollback & xóa sạch txn test |
+| **2B — Telegram 3 DM Bots + Local Task Notifier** | Tách 3 khung chat DM riêng trên Telegram, chống loãng chat | Hỗ trợ `bot_role` (`alerts` / `tasks` / `txn`) trong `client.mjs`; thêm `POST /api/notify/local-task` + `scripts/notify_task_done.py` (bắn song song Discord `#local-tasks` & Telegram Tasks Bot) | Unit test routing + smoke test đủ 3 DM bot |
+| **2C — Shared Turso Memory & Gemini-Free Agent** | Không phụ thuộc Gemini, có Memory + Reasoning y chang local | Migration `agent_memories` + `agent_episodes`, `neon_cli.py memory`, nối Groq/OpenRouter reasoning + Hermes ↔ Discord daemon | Test đổi model (Groq ↔ OpenRouter) vẫn nhớ alias & ngữ cảnh dài hạn |
 
----
-
-## 6. Quyết định đã chốt & Bước duy nhất User cần làm (3 phút)
-
-- **Telegram:** Tách **3 DM Bot riêng** (`Alerts/Buttons`, `Local Task Done`, `Submit Txn + OCR`) — agent code & deploy xong sẽ gửi guide tạo 2 bot phụ ở `@BotFather` trong 1 phút.
-- **Discord (làm trước):** User chỉ cần làm đúng **3 bước khởi tạo quyền** (vì Discord không cho bot tự đăng ký tài khoản/server):
-  1. Tạo **1 Discord Server trống** (đặt tên `Finance OS`) và copy **Server ID (Guild ID)** *(bật Developer Mode trong Discord Settings → chuột phải tên Server → Copy Server ID)*.
-  2. Vào [Discord Developer Portal](https://discord.com/developers/applications) → **New Application** (`Finance OS`) → lấy **Application ID**, **Public Key**, và tạo **Bot Token** *(bật **Message Content Intent** trong mục Bot)*.
-  3. Mời Bot vào Server qua OAuth2 URL Generator (tick `bot` + `applications.commands`, quyền: `Manage Channels`, `Manage Webhooks`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`).
-  4. Lưu `DISCORD_GUILD_ID`, `DISCORD_APP_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN` vào `.env.local` (và nhắn mình biết đã lưu xong).
-- **100% phần còn lại do Agent & `/swarm` tự làm:** Tự tạo đủ 5 kênh + Webhooks, code & deploy Worker, chạy E2E test trên `#test-sandbox` (tạo txn, đo response time, kiểm tra UI Embed/Buttons, dọn sạch data test), rồi gửi 1 trang hướng dẫn để bạn nhảy vào xài ngay!
+### Kế hoạch dùng `/swarm` (`@[plugin:swarm]`) khi triển khai
+Sau khi user điền Discord IDs/Token vào `.env.local` theo [DISCORD-SETUP-GUIDE.md](DISCORD-SETUP-GUIDE.md) và kích hoạt `/swarm`, Coordinator chia 5 worker chạy song song:
+1. **`discord-bridge`** *(share)*: Implement `/discord/interactions`, đăng ký Slash Commands cho Guild, Embeds/Buttons dùng chung `approvals.mjs`, Webhook `#local-tasks`.
+2. **`vision-fast`** *(share)*: Tích hợp Groq Vision rank 0, hedged start `2500ms`, deterministic draft builder + unit tests latency/fallback.
+3. **`telegram-split`** *(share)*: Refactor `client.mjs` + `router.mjs` + `system_automation.mjs` tách 3 DM bots (`alerts` / `tasks` / `txn`) + `POST /api/notify/local-task`.
+4. **`memory-layer`** *(share)*: Schema Turso `agent_memories`/`agent_episodes`, `neon_cli.py memory`, cập nhật `LOCAL-AGENT.md`.
+5. **`verifier-e2e`** *(inherit)*: Chạy `node --test`, deploy Worker, thực thi E2E test thật trên Discord Server (tạo txn test, đo response time, kiểm tra UI Embeds/Buttons, dọn sạch txn test) và xuất báo cáo benchmark.
