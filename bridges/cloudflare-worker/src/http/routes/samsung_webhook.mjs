@@ -5,6 +5,7 @@
  * Invariants: Only a server-signed frozen plan and explicit confirmation can reach a ledger commit.
  */
 import { isSamsungDraft, signSamsungDraft, verifySamsungDraft } from "../../samsung/draft.mjs";
+import { resolveImageAccount } from "../../samsung/account_resolver.mjs";
 import { normalizeOccurredAt } from "../../core/dates.mjs";
 import { jsonResponse } from "../../mcp/protocol.mjs";
 import { canonicalImageData } from "../../core/image_hash.mjs";
@@ -63,6 +64,18 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
       imageBase64: image?.dataUri || body.image_base64,
       imageUrl: image ? null : body.image_url,
     });
+    const noteHint = String(body.text || body.notification_text || "").trim();
+    const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
+    const resolvedAcc = await resolveImageAccount(env, {
+      reads,
+      parsed,
+      noteHint,
+      type: String(parsed?.type || "expense").toLowerCase(),
+      contextText,
+    });
+    if (resolvedAcc.accountName) {
+      parsed.account_name = resolvedAcc.accountName;
+    }
     if (!isSamsungDraft(parsed)) return jsonResponse({ error_code: "INVALID_PARSED_DRAFT" }, 400, cors);
     delete parsed.confirm;
     parsed.occurred_at = normalizeOccurredAt(parsed.occurred_at);
@@ -74,6 +87,6 @@ export function createSamsungWebhook({ LEDGER, parseWithMistral, config, pushTel
     }
     const signed = await signSamsungDraft(parsed, plan, secret);
     if (signed.error_code) return jsonResponse(signed, 400, cors);
-    return jsonResponse({ status: "ok", parsed, inserted, ...signed }, 200, cors);
+    return jsonResponse({ status: "ok", parsed, inserted, ...(parsed?._vision ? { vision: parsed._vision } : {}), ...signed }, 200, cors);
   };
 }

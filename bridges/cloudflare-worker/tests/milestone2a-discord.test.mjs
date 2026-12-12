@@ -635,4 +635,134 @@ describe("Milestone 2A — Discord Interactions HTTP handler", () => {
     const badAttJson = await (await handler(badAttReq, {})).json();
     assert.equal(badAttJson.data.flags, DISCORD_MESSAGE_FLAGS.EPHEMERAL);
   });
+
+  test("/txn image resolves STK 8668668899 to VPBank bank over credit_card even when Vision puts 'eKash HD' in account_name, and never crashes with ACCOUNT_NOT_FOUND", async () => {
+    const fixture = await createEd25519Fixture();
+    const issuedDrafts = [];
+    const liveAccounts = [
+      { id: "acc-vpbank", name: "VPBank", type: "bank", account_number: "8668668899", bank_number: null },
+      { id: "acc-vpb-cc", name: "VPBank Diamond World", type: "credit_card", account_number: "8668668899", bank_number: null },
+      { id: "acc-ekash", name: "Vpbank eKash", type: "bank", account_number: "0000123499", bank_number: null },
+      { id: "acc-vcb", name: "Vcb Digi", type: "bank", account_number: "0441000804422", bank_number: null },
+    ];
+    const reads = {
+      listActiveAccounts: async () => liveAccounts,
+      resolveAccountNumbers: async (_env, numbers) => numbers.map((number) => ({
+        number,
+        accounts: liveAccounts.filter((acc) => acc.account_number === number),
+      })),
+    };
+    const approvals = {
+      issue: async (_env, sessionKey, action) => {
+        if (!liveAccounts.some((a) => a.name === action.draft.account_name)) {
+          throw new Error(`ACCOUNT_NOT_FOUND: Account not found: ${action.draft.account_name}`);
+        }
+        issuedDrafts.push(action.draft);
+        return {
+          id: `appr-${issuedDrafts.length}`,
+          chat: sessionKey,
+          ...action,
+          reviewed: { transaction: action.draft },
+        };
+      },
+    };
+    const fakeFetch = async () => new Response(new Uint8Array([255, 216, 255, 224]), {
+      status: 200,
+      headers: { "Content-Type": "image/jpeg" },
+    });
+
+    let mode = "stk";
+    const parseImageDraft = async () => {
+      if (mode === "stk") {
+        const res = {
+          kind: "transaction",
+          type: "income",
+          amount: 29271,
+          account_name: "eKash HD",
+          account_number: "8668668899",
+          notes: "eKash HD WHCVPB079096027558KW60A Tra lai ngay 11.12.2026 da tru thue TNCN",
+          category_name: "Interest & Yield",
+        };
+        Object.defineProperty(res, "_vision", { value: { provider: "groq", model: "llama-4-scout", latencyMs: 1420 }, enumerable: false });
+        return res;
+      }
+      if (mode === "keyword") {
+        const res = {
+          kind: "transaction",
+          type: "income",
+          amount: 29271,
+          account_name: "eKash HD",
+          notes: "eKash HD WHCVPB079096027558KW60A Tra lai ngay 11.12.2026 da tru thue TNCN",
+        };
+        Object.defineProperty(res, "_vision", { value: { provider: "gemini", latencyMs: 2150 }, enumerable: false });
+        return res;
+      }
+      const res = {
+        kind: "transaction",
+        type: "expense",
+        amount: 50000,
+        account_name: "Unknown Ghost Wallet",
+        notes: "Thanh toan bi an",
+      };
+      Object.defineProperty(res, "_vision", { value: { provider: "groq", latencyMs: 980 }, enumerable: false });
+      return res;
+    };
+
+    const handler = createDiscordInteractions({
+      config: { discordPublicKey: () => fixture.publicKeyHex, sensitiveValues: () => [] },
+      reads,
+      approvals,
+      parseImageDraft,
+      fetch: fakeFetch,
+    });
+
+    const makeImgReq = (id) => signedInteractionRequest(fixture, {
+      type: DISCORD_INTERACTION_TYPE.APPLICATION_COMMAND,
+      channel_id: "ch-txn",
+      member: { user: { id: "u-1" } },
+      data: {
+        name: "txn",
+        options: [{ name: "image", value: id }],
+        resolved: {
+          attachments: {
+            [id]: {
+              id,
+              filename: "vpbank-ekash.jpg",
+              content_type: "image/jpeg",
+              size: 102400,
+              url: `https://cdn.discordapp.com/attachments/1/2/${id}.jpg`,
+            },
+          },
+        },
+      },
+    });
+
+    // Case 1: STK 8668668899 resolves to VPBank (bank) over VPBank Diamond World (credit_card)
+    mode = "stk";
+    const stkJson = await (await handler(await makeImgReq("att-stk"), {})).json();
+    assert.equal(stkJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.equal(issuedDrafts.length, 1);
+    assert.equal(issuedDrafts[0].account_name, "VPBank");
+    assert.equal(issuedDrafts[0].amount, 29271);
+    assert.equal(issuedDrafts[0].type, "income");
+    assert.match(stkJson.data.embeds[0].footer.text, /groq · 1\.4s/);
+    assert.equal(stkJson.data.components[0].components[0].custom_id, "discord_draft_ok:appr-1");
+
+    // Case 2: No STK, bank keyword fallback (eKash HD + WHCVPB + Tra lai -> VPBank)
+    mode = "keyword";
+    const kwJson = await (await handler(await makeImgReq("att-kw"), {})).json();
+    assert.equal(issuedDrafts.length, 2);
+    assert.equal(issuedDrafts[1].account_name, "VPBank");
+    assert.equal(issuedDrafts[1].category_name, "Interest & Yield");
+    assert.match(kwJson.data.embeds[0].footer.text, /gemini · 2\.1s|gemini · 2\.2s/);
+
+    // Case 3: Truly unknown account shows warning field in Draft Embed instead of crashing with ACCOUNT_NOT_FOUND
+    mode = "unknown";
+    const unkJson = await (await handler(await makeImgReq("att-unk"), {})).json();
+    assert.equal(unkJson.type, DISCORD_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE);
+    assert.equal(issuedDrafts.length, 2);
+    assert.equal(unkJson.data.components, undefined);
+    assert.equal(unkJson.data.embeds[0].fields.some((f) => f.name.includes("Cảnh báo") && f.value.includes("Unknown Ghost Wallet")), true);
+    assert.match(unkJson.data.embeds[0].footer.text, /groq · 1\.0s/);
+  });
 });

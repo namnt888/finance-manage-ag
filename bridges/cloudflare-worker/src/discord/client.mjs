@@ -299,12 +299,12 @@ export function buildAutopayEmbed(overviewText, { cycleMonth = "", elapsedMs = n
   });
 }
 
-export function buildTxnDraftEmbed({ draft = {}, preview = null, approvalId = "" } = {}) {
+export function buildTxnDraftEmbed({ draft = {}, preview = null, approvalId = "", vision = null, warning = null } = {}) {
   const tx = preview?.transaction || draft;
   const fields = [
     { name: "Số tiền", value: `**${fmtVnd(tx.amount ?? draft.amount)}**`, inline: true },
     { name: "Loại", value: `\`${tx.type || draft.type || "expense"}\``, inline: true },
-    { name: "Tài khoản / Thẻ", value: `**${tx.account_name || draft.account_name || "-"}**`, inline: true },
+    { name: "Tài khoản / Thẻ", value: `**${tx.account_name || draft.account_name || "(chưa xác định)"}**`, inline: true },
   ];
   if (tx.target_account_name || draft.target_account_name) {
     fields.push({ name: "TK nhận", value: `**${tx.target_account_name || draft.target_account_name}**`, inline: true });
@@ -316,13 +316,33 @@ export function buildTxnDraftEmbed({ draft = {}, preview = null, approvalId = ""
     fields.push({ name: "Người", value: `**${tx.person_name || draft.person_name}**`, inline: true });
   }
   fields.push({ name: "Ghi chú", value: String(tx.notes || draft.notes || "-"), inline: false });
+  if (warning) {
+    fields.push({ name: "⚠️ Cảnh báo", value: String(warning), inline: false });
+  }
+
+  const footerParts = [];
+  const latencyMs = Number(vision?.latencyMs);
+  if (vision?.provider && Number.isFinite(latencyMs)) {
+    footerParts.push(`${vision.provider} · ${(latencyMs / 1000).toFixed(1)}s`);
+  } else if (Number.isFinite(latencyMs)) {
+    footerParts.push(`vision · ${(latencyMs / 1000).toFixed(1)}s`);
+  } else if (vision?.provider) {
+    footerParts.push(String(vision.provider));
+  }
+  if (approvalId) {
+    footerParts.push(`Approval ID: ${approvalId}`);
+  } else if (!footerParts.length) {
+    footerParts.push("Chưa ghi Live DB");
+  }
 
   return buildEmbed({
     title: "🧾 Xem trước giao dịch (chưa ghi sổ)",
-    description: "Kiểm tra thông tin bên dưới và bấm **Xác nhận ghi sổ** trong vòng 5 phút.",
+    description: approvalId
+      ? "Kiểm tra thông tin bên dưới và bấm **Xác nhận ghi sổ** trong vòng 5 phút."
+      : "Bản nháp chỉ xem trước — cần tài khoản hợp lệ trước khi ghi sổ.",
     color: DISCORD_COLORS.warning,
     fields,
-    footer: approvalId ? `Approval ID: ${approvalId}` : "Chưa ghi Live DB",
+    footer: footerParts.join(" • "),
     timestamp: true,
   });
 }

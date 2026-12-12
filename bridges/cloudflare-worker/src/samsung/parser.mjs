@@ -48,11 +48,12 @@ Cấu trúc:
   "kind": "transaction | balance_snapshot",
   "amount": <số tiền giao dịch VND nguyên dương, giá trị tuyệt đối>,
   "type": "expense | income | transfer | null",
+  "account_number": "số tài khoản/thẻ chính xuất hiện trong ảnh (chỉ gồm chữ số) hoặc null",
   "source_account_number": "số tài khoản/thẻ NGUỒN (Tài khoản nguồn, Debit Account, From) chỉ gồm chữ số, hoặc null",
   "target_account_number": "số tài khoản NHẬN (Tài khoản người hưởng, Credit Account, To) chỉ gồm chữ số, hoặc null",
   "target_account_name": "tên tài khoản nhận chính xác trong catalog hoặc null",
   "subtype": "repayment | lent | null",
-  "account_name": "tên tài khoản chính xác trong catalog hoặc null",
+  "account_name": "tên tài khoản chính xác trong catalog hoặc null (KHÔNG điền nội dung giao dịch hay tên gói lãi)",
   "matched_account_id": "id tài khoản trong catalog hoặc null",
   "category_name": "một category trong danh sách bên dưới hoặc null",
   "person_name": "tên người nợ hiển thị trong ảnh hoặc null",
@@ -99,6 +100,16 @@ Quy tắc chiều tiền (chỉ đọc dấu và từ khóa, KHÔNG tự cộng 
       totalBudgetMs: 22000,
       hedgeAfterMs: 7000,
     });
-    return parseJsonDraft(result?.data?.choices?.[0]?.message?.content);
+    const parsed = parseJsonDraft(result?.data?.choices?.[0]?.message?.content);
+    Object.defineProperty(parsed, "_vision", {
+      value: {
+        provider: result?.provider?.name || null,
+        model: result?.provider?.model || null,
+        latencyMs: Number.isFinite(result?.latencyMs) ? result.latencyMs : null,
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    return parsed;
   };
 }

@@ -18,6 +18,10 @@ import {
 } from "./client.mjs";
 import { resolveTelegramBalanceIntent } from "../telegram_balance.mjs";
 import { publicErrorMessage } from "../core/errors.mjs";
+import { foldVietnameseText } from "../core/text.mjs";
+import { extractStkCandidates, resolveImageAccount } from "../samsung/account_resolver.mjs";
+
+export { extractStkCandidates };
 
 export const DISCORD_INTERACTION_TYPE = Object.freeze({
   PING: 1,
@@ -79,6 +83,11 @@ function ephemeralMessage(text, color = DISCORD_COLORS.warning) {
 }
 
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function isAccountNotFoundError(error) {
+  const msg = String(error?.code || error?.message || error || "");
+  return /ACCOUNT_NOT_FOUND|Account not found/i.test(msg);
+}
 
 function bytesToBase64(bytes) {
   let binary = "";
@@ -182,7 +191,7 @@ export function createDiscordInteractions({
     });
   }
 
-  async function issueDraftPayload(env, interaction, draft) {
+  async function issueDraftPayload(env, interaction, draft, { vision = null, warning = null } = {}) {
     const sessionKey = resolveSessionKey(interaction);
     const pending = await approvals.issue(env, sessionKey, { type: "submit_draft", draft });
     if (typeof sessions?.saveTgSession === "function") {
@@ -193,7 +202,7 @@ export function createDiscordInteractions({
     }
 
     return {
-      embeds: [buildTxnDraftEmbed({ draft: pending.draft || draft, preview: pending.reviewed, approvalId: pending.id })],
+      embeds: [buildTxnDraftEmbed({ draft: pending.draft || draft, preview: pending.reviewed, approvalId: pending.id, vision, warning })],
       components: buildApprovalButtons(pending.id, { prefix: "discord_draft" }),
     };
   }
@@ -219,13 +228,23 @@ export function createDiscordInteractions({
     const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
 
     const noteHint = String(options.note || "").trim();
+    const visionStartedMs = Date.now();
     const parsed = await parseImageDraft(env, { text: noteHint || undefined, imageBase64: dataUri });
+    const visionElapsedMs = Date.now() - visionStartedMs;
+    const visionMeta = {
+      provider: parsed?._vision?.provider || parsed?.vision_provider || null,
+      model: parsed?._vision?.model || null,
+      latencyMs: Number.isFinite(Number(parsed?._vision?.latencyMs)) ? Number(parsed._vision.latencyMs) : visionElapsedMs,
+    };
 
     if (String(parsed?.kind || "").toLowerCase() === "balance_snapshot") {
       const fields = [];
       if (parsed.account_name) fields.push({ name: "Tài khoản", value: `**${parsed.account_name}**`, inline: true });
       if (parsed.balance_after != null) fields.push({ name: "Số dư trong ảnh", value: `**${fmtVnd(parsed.balance_after)}**`, inline: true });
       if (parsed.notes) fields.push({ name: "Ghi chú", value: String(parsed.notes), inline: false });
+      const snapFooter = visionMeta.provider
+        ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
+        : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`;
       return {
         embeds: [
           buildEmbed({
@@ -233,6 +252,7 @@ export function createDiscordInteractions({
             description: "Hệ thống nhận diện đây là ảnh chụp số dư, không tạo giao dịch ghi sổ.",
             color: DISCORD_COLORS.info,
             fields,
+            footer: snapFooter,
             timestamp: true,
           }),
         ],
@@ -242,25 +262,47 @@ export function createDiscordInteractions({
     const overrideAmount = options.amount != null ? Number(options.amount) : NaN;
     const rawAmount = Number.isFinite(overrideAmount) && overrideAmount > 0 ? overrideAmount : Number(parsed?.amount);
     const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
-    const accountName = String(options.account || parsed?.account_name || "").trim();
     const notes = String(options.note || parsed?.notes || parsed?.shop_source || "Giao dịch từ ảnh bill").trim();
-    const type = String(options.type || parsed?.type || "expense").trim().toLowerCase();
-    const categoryName = String(options.category || parsed?.category_name || "").trim() || undefined;
+    const contextText = [parsed?.account_name, parsed?.shop_source, parsed?.notes, parsed?.raw_text, noteHint].filter(Boolean).join(" ");
+    const foldedContext = foldVietnameseText(contextText);
+    const inferredType = options.type
+      || parsed?.type
+      || (/(tra lai|lai ngay|nhan tien|hoan tien)/.test(foldedContext) ? "income" : "expense");
+    const type = String(inferredType || "expense").trim().toLowerCase();
+    const normalizedType = ["expense", "income", "transfer"].includes(type) ? type : "expense";
+    const categoryName = String(
+      options.category
+      || parsed?.category_name
+      || (normalizedType === "income" && /(tra lai|lai ngay|ekash|sinh loi)/.test(foldedContext) ? "Interest & Yield" : ""),
+    ).trim() || undefined;
     const targetAccountName = String(options.target_account || parsed?.target_account_name || "").trim() || undefined;
     const personName = String(options.person || parsed?.person_name || "").trim() || undefined;
 
-    if (!amount || !accountName) {
+    const resolvedAcc = await resolveImageAccount(env, {
+      reads,
+      parsed,
+      explicitAccount: options.account,
+      noteHint,
+      type: normalizedType,
+      contextText,
+    });
+    const accountName = resolvedAcc.accountName;
+
+    if (!amount) {
       return {
         embeds: [
           buildEmbed({
             title: "⚠️ Chưa đủ thông tin từ ảnh",
-            description: "AI Vision chưa bóc tách đủ `amount` hoặc `account`. Bạn có thể chạy lại `/txn` kèm ảnh và bổ sung `amount` / `account`.",
+            description: "AI Vision chưa bóc tách được `amount`. Bạn có thể chạy lại `/txn` kèm ảnh và bổ sung `amount`.",
             color: DISCORD_COLORS.warning,
             fields: [
-              { name: "Số tiền đọc được", value: amount ? fmtVnd(amount) : "(chưa rõ)", inline: true },
-              { name: "Tài khoản đọc được", value: accountName || "(chưa rõ)", inline: true },
+              { name: "Số tiền đọc được", value: "(chưa rõ)", inline: true },
+              { name: "Tài khoản đọc được", value: accountName || parsed?.account_name || "(chưa rõ)", inline: true },
               { name: "Ghi chú", value: notes || "-", inline: false },
             ],
+            footer: visionMeta.provider
+              ? `${visionMeta.provider} · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`
+              : `vision · ${(visionMeta.latencyMs / 1000).toFixed(1)}s`,
             timestamp: true,
           }),
         ],
@@ -268,7 +310,7 @@ export function createDiscordInteractions({
     }
 
     const draft = {
-      type: ["expense", "income", "transfer"].includes(type) ? type : "expense",
+      type: normalizedType,
       amount,
       account_name: accountName,
       notes,
@@ -280,7 +322,36 @@ export function createDiscordInteractions({
       ...(parsed?.subtype ? { subtype: parsed.subtype } : {}),
     };
 
-    return await issueDraftPayload(env, interaction, draft);
+    if (!accountName) {
+      const rawHint = parsed?.account_name ? ` (Vision đọc: \`${parsed.account_name}\`)` : "";
+      const stkHint = resolvedAcc.stkCandidates.length ? ` • STK: \`${resolvedAcc.stkCandidates.join(", ")}\`` : "";
+      return {
+        embeds: [
+          buildTxnDraftEmbed({
+            draft: { ...draft, account_name: "(chưa khớp Live DB)" },
+            vision: visionMeta,
+            warning: `Chưa xác định được tài khoản trong Live DB${rawHint}${stkHint}. Hãy chạy lại \`/txn\` kèm ảnh và truyền \`account:<tên tài khoản>\`.`,
+          }),
+        ],
+      };
+    }
+
+    try {
+      return await issueDraftPayload(env, interaction, draft, { vision: visionMeta });
+    } catch (error) {
+      if (isAccountNotFoundError(error)) {
+        return {
+          embeds: [
+            buildTxnDraftEmbed({
+              draft,
+              vision: visionMeta,
+              warning: `Tài khoản \`${accountName}\` không khớp Live DB. Hãy chạy lại \`/txn\` kèm ảnh và truyền \`account:<tên tài khoản>\`.`,
+            }),
+          ],
+        };
+      }
+      throw error;
+    }
   }
 
   async function handleTxnCommand(env, interaction, options, ctx) {
