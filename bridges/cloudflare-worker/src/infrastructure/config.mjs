@@ -6,7 +6,7 @@
  */
 function sensitiveValues(env) {
   const values = Object.entries(env).flatMap(([name, value]) =>
-    /(?:TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL)/i.test(name) && typeof value === "string" ? [value] : []);
+    /(?:TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL|WEBHOOK_URL)/i.test(name) && typeof value === "string" ? [value] : []);
   if (typeof env.AI_PROVIDERS_JSON === "string") {
     values.push(env.AI_PROVIDERS_JSON);
     try {
@@ -56,7 +56,15 @@ export const runtimeConfig = Object.freeze({
   // Set AUTOPAY_CRON_TELEGRAM=off when Hermes cron owns the reminders.
   telegramCronSendsEnabled: (env) => !/^(off|0|false|no)$/i.test(String(env?.AUTOPAY_CRON_TELEGRAM ?? "").trim()),
   telegramCronSilent: (env) => env?.TELEGRAM_CRON_SILENT === "1",
-  telegramBotToken: (env) => env.TELEGRAM_BOT_TOKEN,
+  telegramBotToken: (env, botRole = "txn") => {
+    const role = String(botRole || "txn").trim().toLowerCase();
+    if (role === "alerts") return String(env?.TELEGRAM_ALERTS_BOT_TOKEN || "").trim() || env?.TELEGRAM_BOT_TOKEN;
+    if (role === "tasks") return String(env?.TELEGRAM_TASKS_BOT_TOKEN || "").trim() || env?.TELEGRAM_BOT_TOKEN;
+    return env?.TELEGRAM_BOT_TOKEN;
+  },
+  telegramAlertsBotToken: (env) => String(env?.TELEGRAM_ALERTS_BOT_TOKEN || "").trim(),
+  telegramTasksBotToken: (env) => String(env?.TELEGRAM_TASKS_BOT_TOKEN || "").trim(),
+  discordTasksWebhookUrl: (env) => String(env?.DISCORD_TASKS_WEBHOOK_URL || "").trim(),
   telegramWebhookSecret: (env) => String(env?.TELEGRAM_WEBHOOK_SECRET ?? "").trim(),
   telegramWebhookSecrets: (env) => [
     env?.TELEGRAM_WEBHOOK_SECRET,
