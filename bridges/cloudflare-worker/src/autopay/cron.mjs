@@ -10,8 +10,18 @@
  */
 import { addDaysIso, getVnDateParts } from "./cycle_resolver.mjs";
 import { format17hConfirmMessage, formatFundingCheckMessage, formatPreConditionMessage } from "./telegram.mjs";
+import { buildAutopayAlertEmbed, sendDiscordAutopayAlert } from "../discord/alerts.mjs";
 
-export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable, sendTgText, resolver, cycles, syncBatchSheet }) {
+export function createAutopayCron({
+  config,
+  queryPrimary,
+  assertPrimaryWritable,
+  sendTgText,
+  resolver,
+  cycles,
+  syncBatchSheet,
+  discordClient = null,
+}) {
   async function resolveDefaultChatId(env) {
     const configuredChatId = config.telegramChatId(env);
     if (configuredChatId) return String(configuredChatId).trim();
@@ -25,7 +35,7 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
   /**
    * Hourly-cron entry for stage "08h" or "17h" (Vietnam time from `now`). Skips without a bot token or chat id.
    * Side effects: asserts the primary is writable, may INSERT missing cycle rows, sends Telegram reminders and updates
-   * last_notified_stage. Not deduplicated by itself: the scheduler invokes each stage once per day.
+   * last_notified_stage. Optionally mirrors T-3, T-1, T-0 deadline alerts to Discord #autopay-alerts (non-blocking).
    */
   async function runAutopayCron(env, { stage = "08h", now = new Date() } = {}) {
     if (!config.telegramBotToken(env)) return { status: "skipped", reason: "TELEGRAM_BOT_TOKEN missing" };
@@ -34,9 +44,15 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
     await assertPrimaryWritable(env);
     await cycles.ensureAutopayTables(env);
 
+    const discordMirrorEnabled = Boolean(
+      String(env?.DISCORD_CHANNEL_ALERTS_ID || "").trim()
+      && String(env?.DISCORD_BOT_TOKEN || "").trim(),
+    );
+
     const vn = getVnDateParts(now);
     const todayIso = vn.isoDate;
     const tomorrowIso = addDaysIso(todayIso, 1);
+    const in3DaysIso = addDaysIso(todayIso, 3);
     const in10DaysIso = addDaysIso(todayIso, 10);
     const targetMonths = Array.from(new Set([
       todayIso.slice(0, 7),
@@ -49,6 +65,37 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
     }
 
     const sent = [];
+    const discordAlerts = [];
+
+    async function mirrorDiscordAlert(cluster, stageTag) {
+      if (!discordMirrorEnabled) return;
+      try {
+        const sourceBalance = {
+          account_name: cluster.source_bank_name,
+          own_balance: cluster.bank_own_balance,
+          yield_balance: cluster.bank_yield_balance,
+          available_balance: cluster.bank_available_balance,
+          image_url: cluster.source_bank_image_url || cluster.bank_logo_url || null,
+        };
+        const embed = buildAutopayAlertEmbed({ ...cluster, stage: stageTag }, sourceBalance, { stage: stageTag });
+        const delivery = await sendDiscordAutopayAlert(env, discordClient, embed);
+        discordAlerts.push({
+          stage: stageTag,
+          cluster: cluster.cluster_name,
+          due_date: cluster.due_date,
+          ...delivery,
+        });
+      } catch (err) {
+        discordAlerts.push({
+          stage: stageTag,
+          cluster: cluster.cluster_name,
+          due_date: cluster.due_date,
+          status: "failed",
+          error: err?.publicMessage || err?.message || "Discord alert mirror failed",
+        });
+      }
+    }
+
     for (const cluster of allClusters) {
       if (stage === "08h") {
         // Pre-condition T-10
@@ -58,6 +105,13 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
           await sendTgText(env, chatId, msg.text, msg.replyMarkup);
           await cycles.recordNotifiedStage(env, cluster.cycle_id, "T-10");
           sent.push({ stage: "T-10", cluster: cluster.cluster_name, due_date: cluster.due_date });
+          continue;
+        }
+        // Discord early deadline reminder T-3 (non-blocking, does not alter Telegram schedule)
+        if (discordMirrorEnabled
+            && cluster.due_date === in3DaysIso
+            && !["funded_ready", "skipped_zero", "completed", "archived"].includes(cluster.status)) {
+          await mirrorDiscordAlert(cluster, "T-3");
           continue;
         }
         // Funding check T-1 & T-0
@@ -70,6 +124,7 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
           const stageTag = isToday ? "T-0_08H" : "T-1_08H";
           await cycles.recordNotifiedStage(env, cluster.cycle_id, stageTag);
           sent.push({ stage: stageTag, cluster: cluster.cluster_name, due_date: cluster.due_date });
+          await mirrorDiscordAlert(cluster, isToday ? "T-0" : "T-1");
         }
       } else if (stage === "17h") {
         if (cluster.due_date === todayIso && ["funded_ready", "batch_ready"].includes(cluster.status)) {
@@ -78,10 +133,17 @@ export function createAutopayCron({ config, queryPrimary, assertPrimaryWritable,
           await sendTgText(env, chatId, msg.text, msg.replyMarkup);
           await cycles.recordNotifiedStage(env, cluster.cycle_id, "T-0_17H");
           sent.push({ stage: "T-0_17H", cluster: cluster.cluster_name, due_date: cluster.due_date });
+          await mirrorDiscordAlert(cluster, "T-0_17H");
         }
       }
     }
-    return { status: "ok", stage, today: todayIso, sent_count: sent.length, sent };
+
+    const summary = { status: "ok", stage, today: todayIso, sent_count: sent.length, sent };
+    if (discordMirrorEnabled) {
+      summary.discord_sent_count = discordAlerts.filter((entry) => entry.status === "sent").length;
+      summary.discord_alerts = discordAlerts;
+    }
+    return summary;
   }
 
   return { resolveDefaultChatId, runAutopayCron };

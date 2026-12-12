@@ -63,21 +63,63 @@ def resolve_env(file_env: dict[str, str], key: str, default: str = "") -> str:
     return file_env.get(key, default).strip()
 
 
-def build_discord_payload(agent: str, title: str, status: str, duration: str, detail: str) -> dict:
+def _sanitize_commit_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("https://") or url.startswith("http://"):
+        return url[:500]
+    return ""
+
+
+def _commit_link_label(commit_url: str) -> str:
+    tail = commit_url.rstrip("/").rsplit("/", 1)[-1]
+    if 7 <= len(tail) <= 40 and all(c in "0123456789abcdefABCDEF" for c in tail):
+        return f"🔗 `{tail[:7]}`"
+    return "🔗 Xem commit"
+
+
+def build_discord_payload(
+    agent: str,
+    title: str,
+    status: str,
+    duration: str,
+    detail: str,
+    commit_url: str = "",
+    channel_tag: str = "",
+) -> dict:
     norm_status = (status or "done").strip().lower() or "done"
     icon, color = STATUS_STYLES.get(norm_status, ("ℹ️", 0x3B82F6))
+    clean_commit_url = _sanitize_commit_url(commit_url)
+    clean_channel_tag = (channel_tag or "").strip().lower()
+
     fields = [
         {"name": "Agent", "value": agent, "inline": True},
         {"name": "Status", "value": f"{icon} {norm_status}", "inline": True},
     ]
     if duration:
         fields.append({"name": "Duration", "value": duration, "inline": True})
-    embed = {
+    if clean_channel_tag:
+        fields.append({"name": "Channel", "value": f"`#{clean_channel_tag}`", "inline": True})
+    if clean_commit_url:
+        fields.append(
+            {
+                "name": "Commit",
+                "value": f"[{_commit_link_label(clean_commit_url)}]({clean_commit_url})",
+                "inline": True,
+            }
+        )
+
+    embed: dict = {
         "title": f"{icon} [{agent}] {title}"[:256],
         "color": color,
         "fields": fields,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    if clean_commit_url:
+        embed["url"] = clean_commit_url
+    if clean_channel_tag:
+        embed["footer"] = {"text": f"#{clean_channel_tag}"}
     if detail:
         embed["description"] = detail[:2000]
     return {"embeds": [embed]}
@@ -144,6 +186,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--status", default="done", help="Task status (done, failed, warn, info)")
     parser.add_argument("--duration", default="", help="Elapsed time (e.g. 42s, 2m10s)")
     parser.add_argument("--detail", default="", help="Optional concise summary / commit / UUID")
+    parser.add_argument("--commit-url", default="", help="Optional clickable commit/PR URL for Discord embed")
+    parser.add_argument(
+        "--channel-tag",
+        choices=("local-tasks", "ci"),
+        default="",
+        help="Optional channel tag badge (local-tasks or ci)",
+    )
     parser.add_argument(
         "--target",
         choices=("auto", "discord", "bridge", "both"),
@@ -160,7 +209,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     file_env = load_env_file(pathlib.Path(args.env_file))
 
-    discord_webhook_url = resolve_env(file_env, "DISCORD_TASKS_WEBHOOK_URL")
+    channel_tag = (args.channel_tag or "").strip().lower()
+    if channel_tag == "ci":
+        discord_webhook_url = (
+            resolve_env(file_env, "DISCORD_CI_WEBHOOK_URL")
+            or resolve_env(file_env, "DISCORD_TASKS_WEBHOOK_URL")
+        )
+    else:
+        discord_webhook_url = resolve_env(file_env, "DISCORD_TASKS_WEBHOOK_URL")
     bridge_url = (
         resolve_env(file_env, "BRIDGE_URL")
         or resolve_env(file_env, "BRIDGE_BASE_URL")
@@ -173,14 +229,25 @@ def main(argv: list[str] | None = None) -> int:
     status = args.status.strip().lower() or "done"
     duration = args.duration.strip()[:40]
     detail = args.detail.strip()[:1000]
+    commit_url = _sanitize_commit_url(args.commit_url)
 
-    discord_payload = build_discord_payload(agent, title, status, duration, detail)
+    discord_payload = build_discord_payload(
+        agent,
+        title,
+        status,
+        duration,
+        detail,
+        commit_url=commit_url,
+        channel_tag=channel_tag,
+    )
     bridge_payload = {
         "agent": agent,
         "title": title,
         "status": status,
         "duration": duration,
         "detail": detail,
+        **({"commit_url": commit_url} if commit_url else {}),
+        **({"channel_tag": channel_tag} if channel_tag else {}),
     }
 
     want_discord = args.target in ("auto", "discord", "both")
