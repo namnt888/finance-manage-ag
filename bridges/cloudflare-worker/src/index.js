@@ -24,6 +24,7 @@ import { createTelegramRouter } from "./telegram/router.mjs";
 import { createTelegramWebhook } from "./http/routes/telegram_webhook.mjs";
 import { createDiscordInteractions } from "./discord/interactions.mjs";
 import { createDiscordClient } from "./discord/client.mjs"; import { buildAutopayAlertEmbed, sendDiscordAutopayAlert } from "./discord/alerts.mjs";
+import { createDiscordIngestHandler } from "./discord/ingest.mjs";
 import { createTelegramUpdateClaims } from "./infrastructure/telegram_updates.mjs";
 import { createTelegramReads } from "./finance/telegram_reads.mjs";
 import { createTelegramBalanceFastPath } from "./telegram/fast_paths/balance.mjs";
@@ -175,6 +176,7 @@ const handleTelegramUpdate = createTelegramRouter({
 });
 const handleTelegramWebhook = createTelegramWebhook({ handleTelegramUpdate, claimTgUpdate, completeTgUpdate, releaseTgUpdate, config, observer: OBSERVE, sendTgText });
 const handleDiscordInteractions = createDiscordInteractions({ config, reads: telegramReads, approvals: TG_APPROVAL, autopay: AUTOPAY_CYCLE, sessions: { loadTgSession, saveTgSession }, ledger: LEDGER, getVnDateParts, observer: OBSERVE, parseImageDraft: parseSamsungDraft, discordClient, queryPrimary, visionRouter, fetch: fetchApi });
+const handleDiscordIngest = createDiscordIngestHandler({ config, reads: telegramReads, approvals: TG_APPROVAL, visionRouter, parseImageDraft: parseSamsungDraft, discordClient, sessions: { loadTgSession, saveTgSession }, getVnDateParts, observer: OBSERVE, fetch: fetchApi });
 const httpReads = createHttpReads({ queryNeon, getDbBackend });
 const { handleFullSnapshot, handleSnapshot, handleTransactions } = createSnapshotRoutes({ httpReads, getFinanceTransactions, config });
 const { handleSettings, handleNotifyTelegram, handleNotifyLocalTask, handleTelegramWebhookAdmin } = createSettingsRoutes({ SYSTEM_AUTO, getRecentChatRows, sendTgText, tgApi, config, fetch: fetchApi });
@@ -183,7 +185,8 @@ const handleLedgerRest = createLedgerRestRoute({ LEDGER, config });
 const handlePromptParser = createPromptParserRoute({ httpReads, buildTelegramProviderList, fetch: fetchApi, config });
 const handleAiModels = createAiModelsRoute({ fetch: fetchApi, config, visionRouter });
 const handleSamsungWebhook = createSamsungWebhook({ LEDGER, config, parseWithMistral: parseSamsungDraft, reads: telegramReads,
-  pushTelegramImage: createTelegramImagePush({ config, runTelegramAgent, loadTgSession, saveTgSession, sendTgText, approvals: TG_APPROVAL }) });
+  pushTelegramImage: createTelegramImagePush({ config, runTelegramAgent, loadTgSession, saveTgSession, sendTgText, approvals: TG_APPROVAL }),
+  pushDiscordDraft: handleDiscordIngest.ingestMessage });
 const handleSamsungAutoInterest = createSamsungAutoInterestHandler({ config, ledger: LEDGER, reads: telegramReads, discordClient, observer: OBSERVE });
 async function executeBridgeTool(env, toolName, args = {}, ctx = null) {
   if (toolName === "upsert_obsidian_markdown_page") return await executeObsidianMarkdownUpsert(env, args, config, queryPrimary);
@@ -249,6 +252,7 @@ export default {
       if (url.pathname === "/webhook/samsung/auto-interest" && request.method === "POST") return await handleSamsungAutoInterest(request, env, url, cors);
       if (url.pathname === "/webhook/telegram" && request.method === "POST") return await handleTelegramWebhook(request, env, ctx);
       if (url.pathname === "/discord/interactions") return await handleDiscordInteractions(request, env, ctx);
+      if (url.pathname === "/api/discord/ingest-message" && request.method === "POST") return await handleDiscordIngest(request, env, url, cors);
 
       return new Response(JSON.stringify({ service: "finance-manage-ag-bridge", ui: "/ui", openapi: "/openapi.json" }), {
         headers: { ...cors, "Content-Type": "application/json" },
